@@ -220,6 +220,13 @@
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
 
+* Correct the `PipelineTaskFinalStatus` field documentation to clarify that
+  the open source KFP backend sets `state` to one of `SUCCEEDED`, `FAILED`,
+  `SKIPPED`, or `CACHED` (other KFP-conformant backends may return additional
+  `PipelineTaskState` values such as `CANCELLED`), and that
+  `pipeline_job_resource_name` is the pipeline run name (or a synthetic
+  `local-pipeline-<task>` identifier during local execution).
+
 # 2.18.0
 
 ## Features
