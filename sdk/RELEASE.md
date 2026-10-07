@@ -119,6 +119,10 @@
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
 
+* Fix `local.init(workspace_root=...)` deleting the user-provided workspace
+  directory once a local pipeline run finishes. Only an auto-created temporary
+  workspace is removed now.
+
 # 2.15.2
 
 ## Bug fixes and other changes
