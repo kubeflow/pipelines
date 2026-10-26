@@ -56,6 +56,8 @@ defines initial migration expectations and cutover checks.
   `ListArtifacts`, `GetArtifact`, and `ListArtifactTasks`. Reuse one fixture and
   cover distinct filters, projections, and relationship hydration. PRs 2 and 3
   exercise the endpoints on migrated data.
+  PR 1 captures the `Default` experiment and its 11 runs in the SQL fixture.
+  PR 2 owns the experiment-listing smoke check on the upgraded database.
 - **Startup reproducer.** Replay the populated 2.18.0 database, reproduce the old
   `tasks` schema’s `AutoMigrate` failure, and verify the source rows stay intact.
 - **Administrator handoff.** Document writer ownership and shutdown evidence. Match
@@ -116,6 +118,10 @@ disabled.
   On resume, accept matching keys, fill missing keys, and fail final validation
   on conflicts.
 - **Disposable upgrade tests.** Replay the fixture and verify native API reads.
+  Compare `ListExperiments` before migration and after migration and resume to
+  verify that the captured `Default` experiment retains its ID, display name,
+  and namespace. Verify that `ListRuns` filtered by that experiment ID returns
+  exactly the 11 captured runs.
   Compare clean and resumed results with sparse IDs, metric splits, and missing
   parents. Check interior gaps, conflicting fields, skip reports, fatal errors,
   lock contention, legacy PostgreSQL rejection before writes, and

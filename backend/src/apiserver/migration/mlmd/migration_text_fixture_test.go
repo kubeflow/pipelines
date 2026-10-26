@@ -198,9 +198,28 @@ func TestReleasedSourceContract(t *testing.T) {
 	})
 	t.Run("artifacts and lineage", func(t *testing.T) {
 		assertArtifactMappings(t, fixture)
-		require.True(t, slices.ContainsFunc(fixture.Source["mlmd"]["events"], func(row map[string]any) bool {
-			return row["type"] == float64(3)
-		}), "the released capture must include an artifact input")
+		// Each event has a saved produce.dataset binding and a matching output
+		// in the same DAG. Keep these IDs independent of the generator's skips.
+		for _, input := range []struct {
+			run     string
+			eventID int
+		}{
+			{run: "success-first", eventID: 4},
+			{run: "success-cache", eventID: 9},
+			{run: "success-long", eventID: 14},
+			{run: "success-optional", eventID: 20},
+			{run: "success-sparse", eventID: 1003},
+		} {
+			t.Run(input.run, func(t *testing.T) {
+				source := fmt.Sprintf("mlmd.events[id=%d]", input.eventID)
+				index := slices.IndexFunc(fixture.Expected.ArtifactTasks, func(row fixtureRow) bool {
+					return row.Source == source
+				})
+				require.GreaterOrEqual(t, index, 0, "missing dataset input link for %s", source)
+				require.Equal(t, float64(apiv2.IOType_TASK_OUTPUT_INPUT), fixture.Expected.ArtifactTasks[index].Fields["Type"],
+					"dataset input %s must be a TASK_OUTPUT_INPUT link", source)
+			})
+		}
 	})
 }
 
@@ -628,7 +647,7 @@ func assertArtifactMappings(t *testing.T, fixture migrationFixture) {
 		case utf8.RuneCountInString(key) > 191:
 			wantReason = "artifact key exceeds native width"
 		case eventType == 3 && skipped:
-			// The Python tests independently verify each saved-spec binding.
+			// The release-specific contract separately checks known producer-backed inputs.
 			require.Contains(t, []string{
 				"artifact input has no verified upstream output",
 				"artifact input has no verified parent component input",

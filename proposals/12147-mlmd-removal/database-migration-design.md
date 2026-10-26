@@ -54,7 +54,7 @@ This KEP specifies the migration subsystem that copies historic MLMD records int
 
 ## Goals
 
-1. **Data preservation** — All executions, artifacts, and events recorded in MLMD are migrated into the KFP native schema with full fidelity, as well as supported legacy KFP execution, artifact, and lineage metadata. Native timestamps are stored in seconds. Exact MLMD timestamps, unmapped MLMD metadata, and skipped MLMD records remain available from the retained MLMD store or its backup. See the [field mappings](#mlmd-entity-transformations) and [skip policy](#error-handling).
+1. **Data preservation.** Migrate supported MLMD and legacy KFP execution, artifact, and lineage data according to the [field mappings](#mlmd-entity-transformations) and [skip policy](#error-handling). Native timestamps use second precision. Exact MLMD timestamps, unmapped properties, and skipped records remain in the retained MLMD store or its backup.
 2. **Safe upgrade** — On startup, always migrate when the schema is out of date or a migration is in progress. During migration the API runs in maintenance mode. Normal traffic resumes only after migration completes successfully. Startup fails when migration is required but cannot run (for example, missing MLMD connection info).
 3. **Idempotency** — The migration can be run multiple times. Repeated runs produce no duplicates and leave the database in a consistent state.
 4. **Resumability** — A migration interrupted by a pod crash, SIGTERM, or node failure can resume by  filling gaps in bounded batches. Already-migrated rows are not replayed as new work.
