@@ -1,0 +1,43 @@
+{
+  "capture_commands": [
+    "capture_api.py",
+    "capture_fixture.sh"
+  ],
+  "checksums_sha256": {
+    "api_runs.json": "ccf2df68055d3d3cfca14218b4747d24fe5f8c14075119466748bd44499d7590",
+    "deployment-images.json": "5ec9c9eec9a00832bcc24960b57f79bb0d444c12f106ab126d0205df8d2f21a9",
+    "install-config.json": "a7154f0f3e46bfdf4c303536ca22b0c06e311b33ed7a2bcfb1eb61992ed74e9a",
+    "source.sql": "4e8ebe3581c14b905b90a4e922d5cf4c86edb88a192fe9ffe01b8324decd7ca9",
+    "workflows.json": "b8261c3f385bd4656f36b3d3dcc66f488c73c377cce3d64deb5009f3267fa94c"
+  },
+  "counts": {
+    "source": {
+      "kfp.run_details": 11,
+      "kfp.tasks": 379,
+      "mlmd.artifact_properties": 70,
+      "mlmd.artifacts": 31,
+      "mlmd.associations": 132,
+      "mlmd.attributions": 71,
+      "mlmd.context_properties": 44,
+      "mlmd.contexts": 16,
+      "mlmd.event_paths": 45,
+      "mlmd.events": 45,
+      "mlmd.execution_properties": 477,
+      "mlmd.executions": 66,
+      "mlmd.parent_contexts": 11,
+      "mlmd.types": 17
+    },
+    "target": {
+      "artifact_tasks": 45,
+      "artifacts": 35,
+      "tasks": 66
+    }
+  },
+  "kfp_commit": "555bfa60a70da88c594960bdacfd78fa7c061043",
+  "kfp_release": "2.18.0",
+  "source_databases": [
+    "mlpipeline",
+    "metadb"
+  ],
+  "source_schema_sha256": "5cebf184a4d06e5b0c88655bc492ecae6d896be1a442134e5f5048152d9230a3"
+}
