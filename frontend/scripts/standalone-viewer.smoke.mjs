@@ -122,9 +122,10 @@ def pipeline():
       await edge.waitFor({ state: 'attached' });
       for (const colorScheme of ['dark', 'light']) {
         await offline.emulateMedia({ colorScheme });
-        assert.equal(
-          await edge.evaluate((path) => getComputedStyle(path).stroke),
-          'rgb(177, 177, 183)',
+        const expected = colorScheme === 'dark' ? 'rgb(51, 56, 70)' : 'rgb(211, 214, 223)';
+        await until(
+          async () => (await edge.evaluate((path) => getComputedStyle(path).stroke)) === expected,
+          `Graph edge did not adopt the ${colorScheme} theme border color`,
         );
       }
       assert.equal(await offline.locator('.react-flow__node-EXECUTION').count(), 4);
@@ -181,7 +182,7 @@ def pipeline():
         /(<script id="kfp-data" type="application\/json">)(.*?)(<\/script>)/s,
         (_match, open, data, close) => {
           const payload = JSON.parse(data);
-          // JSON artifact schemas exercise the inspector's read-only code editor.
+          // JSON artifact schemas exercise the inspector's structured-value rendering.
           for (const component of Object.values(payload.state.spec.components)) {
             for (const artifact of Object.values(component.outputDefinitions?.artifacts ?? {})) {
               artifact.artifactType = { instanceSchema: '{"type":"object"}' };
@@ -198,7 +199,7 @@ def pipeline():
       }, artifact);
       const frame = sandboxPage.frameLocator('iframe');
       await frame.getByRole('button', { name: 'Train model', exact: true }).click();
-      await frame.locator('.ace_editor').waitFor();
+      await frame.getByRole('region', { name: 'Output Artifacts' }).locator('pre').waitFor();
       await sandboxPage.waitForTimeout(500);
       assert.deepEqual(sandboxRequests, [], 'Sandboxed inspector must not load external assets');
 

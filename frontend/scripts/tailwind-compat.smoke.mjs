@@ -17,17 +17,17 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { launchBrowser } from './browser-launch.mjs';
 
 test('Tailwind retains graph colors, selection rings, and utility precedence', async () => {
   const css = await readFile(new URL('../src/build/tailwind.output.css', import.meta.url), 'utf8');
-  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
-    // MUI injectFirst places component rules before the application stylesheet.
+    // Shared utilities must override earlier component styles.
     await page.setContent(
-      '<style>.MuiButton-root { color: red; width: 10px; }</style>' +
-        '<button class="MuiButton-root text-mui-grey-600 w-60 ring shrink-0">node</button>',
+      '<style>.component { color: red; width: 10px; --foreground: rgb(23, 25, 31); }</style>' +
+        '<div style="width: 240px"><button class="component text-foreground w-full ring shrink-0">node</button></div>',
     );
     await page.addStyleTag({ content: css });
     const actual = await page.locator('button').evaluate((node) => {
@@ -39,7 +39,7 @@ test('Tailwind retains graph colors, selection rings, and utility precedence', a
         shrink: style.flexShrink,
       };
     });
-    assert.equal(actual.color, 'rgb(117, 117, 117)');
+    assert.equal(actual.color, 'rgb(23, 25, 31)');
     assert.equal(actual.width, '240px');
     assert.equal(actual.shrink, '0');
     assert.match(actual.shadow, /rgba\(59, 130, 246, 0\.5\) 0px 0px 0px 3px/);

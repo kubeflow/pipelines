@@ -56,23 +56,23 @@ test('each profile can compare the metrics recorded before upgrade', async t => 
       await page.getByRole('button', { name: 'Compare runs', exact: true }).click();
       await page.waitForURL(url => url.hash.startsWith('#/compare?'));
       const metric = page.getByRole('row').filter({
-        has: page.getByRole('cell', {
-          name: /^.+ \/ profile_upgrade_score$/,
+        has: page.getByRole('rowheader', {
+          name: /^.+ \/ profile_upgrade_score(?: \(values differ\))?$/,
           exact: true,
         }),
       });
       await metric.waitFor({ timeout: 60000 });
       const comparison = page.getByRole('table').filter({ has: metric });
-      await comparison.getByRole('cell', { name: profile.names[0], exact: true }).waitFor();
-      const headings = await comparison.getByRole('row').first().getByRole('cell').allTextContents();
-      assert.equal(headings[0], '', 'Expected a metric label column');
+      await comparison.getByRole('columnheader', { name: profile.names[0], exact: true }).waitFor();
+      const headings = await comparison.getByRole('row').first().getByRole('columnheader').allTextContents();
+      assert.equal(headings[0], 'Name', 'Expected a metric label column');
       assert.deepEqual(headings.slice(1).sort(), [...profile.names].sort(),
         'Compare must show exactly the selected runs');
       const values = await metric.getByRole('cell').allTextContents();
       for (const [i, name] of profile.names.entries()) {
         const column = headings.indexOf(name);
         assert.ok(column > 0, 'Missing historical run column ' + name);
-        assert.equal(values[column], profile.scores[i]);
+        assert.equal(values[column - 1], profile.scores[i]);
       }
       assert.deepEqual(loadedTaskPaths, taskPaths, 'Compare must load both runs through native task APIs');
       const other = profiles.find(entry => entry !== profile);

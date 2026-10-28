@@ -2,59 +2,35 @@
 
 exports[`Tensorboard > base component snapshot 1`] = `
 <DocumentFragment>
-  <div>
-    <div>
-      <div
-        class="f104cl0n"
+  <div
+    class="kfp-theme"
+    data-theme="light"
+  >
+    <div
+      class="kfp-tensorboard-viewer"
+    >
+      <label
+        class="kfp-tensorboard-image"
+        for="viewer-tb-image-select"
       >
-        <div
-          class="MuiFormControl-root formControl_f59g3c5 css-1iw3t7y-MuiFormControl-root"
+        <span>
+          TF Image
+        </span>
+        <select
+          class="kfp-viewer-select"
+          id="viewer-tb-image-select"
         >
-          <label
-            class="MuiFormLabel-root MuiInputLabel-root MuiInputLabel-formControl MuiInputLabel-animated MuiInputLabel-shrink MuiInputLabel-standard MuiFormLabel-colorPrimary MuiFormLabel-filled MuiInputLabel-root MuiInputLabel-formControl MuiInputLabel-animated MuiInputLabel-shrink MuiInputLabel-standard css-1ew92b2-MuiFormLabel-root-MuiInputLabel-root"
-            data-shrink="true"
-            id="viewer-tb-image-label"
+          <option
+            value="ghcr.io/kubeflow/kfp-tensorboard:master"
           >
-            TF Image
-          </label>
-          <div
-            class="MuiInputBase-root MuiInput-root MuiInput-underline MuiInputBase-colorPrimary MuiInputBase-formControl select_fczmju MuiSelect-root css-1vgb3kf-MuiInputBase-root-MuiInput-root"
-          >
-            <div
-              aria-expanded="false"
-              aria-haspopup="listbox"
-              aria-labelledby="viewer-tb-image-label"
-              class="MuiSelect-select MuiSelect-standard MuiInputBase-input MuiInput-input css-1pur39t-MuiNativeSelect-root-MuiSelect-select-MuiInputBase-input-MuiInput-input"
-              role="combobox"
-              tabindex="0"
-            >
-              KFP TensorBoard (default)
-            </div>
-            <input
-              aria-hidden="true"
-              aria-invalid="false"
-              class="MuiSelect-nativeInput css-j0riat-MuiSelect-nativeInput"
-              id="viewer-tb-image-select"
-              tabindex="-1"
-              value="ghcr.io/kubeflow/kfp-tensorboard:master"
-            />
-            <svg
-              aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium MuiSelect-icon css-1mwl6a5-MuiSvgIcon-root-MuiNativeSelect-root-MuiSelect-icon"
-              data-testid="ArrowDropDownIcon"
-              focusable="false"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M7 10l5 5 5-5z"
-              />
-            </svg>
-          </div>
-        </div>
-      </div>
+            KFP TensorBoard (default)
+          </option>
+        </select>
+      </label>
       <div>
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
+          class="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-control border font-kfp-sans text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-wait [&_svg]:size-[18px] [&_svg]:shrink-0 border-transparent bg-primary text-primary-foreground hover:brightness-95 h-[34px] px-3 kfp-busy-button"
+          data-slot="button"
           tabindex="0"
           type="button"
         >

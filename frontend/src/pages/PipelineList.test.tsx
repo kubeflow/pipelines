@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { ThemeProvider } from 'src/components/shell/ThemeProvider';
 import * as React from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -25,10 +26,17 @@ import TestUtils, { flushPromisesInAct } from 'src/TestUtils';
 import { PageProps } from './Page';
 import PipelineList from './PipelineList';
 import { CommonTestWrapper } from 'src/TestWrapper';
-import { ExpandState } from 'src/components/CustomTable';
 import { vi } from 'vitest';
 
-import { PaginationRestartRequired } from '../lib/Pagination';
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('PipelineList', () => {
   let renderResult: ReturnType<typeof render> | null = null;
@@ -41,7 +49,6 @@ describe('PipelineList', () => {
   let listPipelinesSpy: ReturnType<typeof vi.spyOn>;
   let listPipelineVersionsSpy: ReturnType<typeof vi.spyOn>;
   let deletePipelineSpy: ReturnType<typeof vi.spyOn>;
-  let deletePipelineVersionSpy: ReturnType<typeof vi.spyOn>;
 
   function spyInit() {
     updateBannerSpy = vi.fn();
@@ -57,9 +64,9 @@ describe('PipelineList', () => {
     deletePipelineSpy = vi
       .spyOn(Apis.pipelineServiceApiV2, 'deletePipeline')
       .mockResolvedValue(undefined as any);
-    deletePipelineVersionSpy = vi
-      .spyOn(Apis.pipelineServiceApiV2, 'deletePipelineVersion')
-      .mockResolvedValue(undefined as any);
+    vi.spyOn(Apis.pipelineServiceApiV2, 'deletePipelineVersion').mockResolvedValue(
+      undefined as any,
+    );
   }
 
   function generateProps(): PageProps {
@@ -104,7 +111,10 @@ describe('PipelineList', () => {
   }
 
   function getRowById(id: string): HTMLElement {
-    const rows = screen.getAllByTestId('table-row');
+    const rows = [
+      ...screen.queryAllByTestId('pipeline-card'),
+      ...screen.queryAllByTestId('table-row'),
+    ];
     const row = rows.find((element) => element.getAttribute('data-row-id') === id);
     if (!row) {
       throw new Error(`Row not found: ${id}`);
@@ -130,34 +140,22 @@ describe('PipelineList', () => {
 
   async function selectPipeline(id: string): Promise<void> {
     const row = await waitForRowById(id);
-    await userEvent.click(row);
+    await userEvent.click(within(row).getByRole('checkbox', { name: /^Select pipeline / }));
     await waitForSelectedPipelines([id]);
   }
 
   async function selectPipelines(ids: string[]): Promise<void> {
     for (const id of ids) {
       const row = await waitForRowById(id);
-      await userEvent.click(row);
+      await userEvent.click(within(row).getByRole('checkbox', { name: /^Select pipeline / }));
     }
     await waitForSelectedPipelines(ids);
   }
 
   async function deselectPipeline(id: string): Promise<void> {
     const row = await waitForRowById(id);
-    await userEvent.click(row);
+    await userEvent.click(within(row).getByRole('checkbox', { name: /^Select pipeline / }));
     await waitForSelectedPipelines([]);
-  }
-
-  async function selectPipelineVersion(
-    pipelineId: string,
-    pipelineVersionId: string,
-  ): Promise<void> {
-    const row = await waitForRowById(pipelineVersionId);
-    await userEvent.click(row);
-    await waitFor(() => {
-      expect(getPipelineListState()).toHaveProperty('selectedVersionIds');
-      expect(getPipelineListState()!.selectedVersionIds[pipelineId]).toEqual([pipelineVersionId]);
-    });
   }
 
   async function openDeleteDialog(): Promise<any> {
@@ -179,7 +177,9 @@ describe('PipelineList', () => {
     const props = { ...generateProps(), ...options?.props } as PageProps;
     renderResult = render(
       <CommonTestWrapper>
-        <PipelineList ref={pipelineListRef} {...props} namespace={options?.namespace} />
+        <ThemeProvider>
+          <PipelineList ref={pipelineListRef} {...props} namespace={options?.namespace} />
+        </ThemeProvider>
       </CommonTestWrapper>,
     );
     await flushPromisesInAct();
@@ -215,26 +215,31 @@ describe('PipelineList', () => {
     vi.resetAllMocks();
   });
 
-  it('opens namespace transfer from the accessible More actions menu', async () => {
+  it('applies uploaded dates server-side and preserves the filter across views', async () => {
     await renderPipelineList();
-    const trigger = screen.getByRole('button', { name: 'More actions' });
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
-    await userEvent.click(trigger);
-    expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    const item = screen.getByRole('menuitem', { name: 'Import / export namespace data…' });
-    expect(item).toHaveAttribute('href', RoutePage.METADATA_TRANSFER);
-    await userEvent.click(item);
-    await waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Filter uploaded date' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 30 days' }));
+    await waitFor(() => {
+      const call = listPipelinesSpy.mock.calls.at(-1)!;
+      const predicates = JSON.parse(decodeURIComponent(call[4] as string)).predicates;
+      expect(predicates).toEqual([
+        {
+          key: 'created_at',
+          operation: 'GREATER_THAN_EQUALS',
+          timestamp_value: expect.any(String),
+        },
+      ]);
+      expect(call[1]).toBe('');
+    });
+    const filter = listPipelinesSpy.mock.calls.at(-1)![4];
+    expect(listPipelinesSpy.mock.calls.at(-1)![4]).toBe(filter);
+    await userEvent.click(screen.getByRole('button', { name: 'Clear uploaded date filter' }));
+    await waitFor(() => expect(listPipelinesSpy.mock.calls.at(-1)![4]).toBe(''));
   });
 
-  it('closes More actions with Escape and returns focus to its trigger', async () => {
+  it('does not place workspace actions beside search', async () => {
     await renderPipelineList();
-    const trigger = screen.getByRole('button', { name: 'More actions' });
-    await userEvent.click(trigger);
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
-    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument();
   });
 
   it('renders an empty list with empty state message', async () => {
@@ -316,15 +321,16 @@ describe('PipelineList', () => {
     });
     await renderPipelineList({ namespace: 'test-ns' });
     await waitForPipelinesLoad();
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 10, 'created_at desc', '');
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 20, 'created_at desc', '');
     expect(getPipelineListState()).toHaveProperty('displayPipelines', [
-      { expandState: ExpandState.COLLAPSED, display_name: 'pipeline1', name: 'pipeline1' },
+      { display_name: 'pipeline1', name: 'pipeline1' },
     ]);
   });
 
   it('has a Refresh button, clicking it refreshes the pipeline list', async () => {
     await mountWithNPipelines(1, { namespace: 'test-ns' });
     listPipelinesSpy.mockClear();
+    listPipelineVersionsSpy.mockClear();
     const refreshBtn = getToolbarActionFromInstance(ButtonKeys.REFRESH);
     expect(refreshBtn).toBeDefined();
     await act(async () => {
@@ -333,7 +339,8 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 10, 'created_at desc', '');
+    expect(listPipelineVersionsSpy).toHaveBeenCalled();
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 20, 'created_at desc', '');
     expect(updateBannerSpy).toHaveBeenLastCalledWith({});
   });
 
@@ -352,9 +359,11 @@ describe('PipelineList', () => {
     });
   });
 
-  it('shows error banner and retains pipelines when a refresh fails', async () => {
-    await mountWithNPipelines(1);
+  it('shows error banner when listing pipelines fails after refresh', async () => {
+    await renderPipelineList();
+    await waitForPipelinesLoad();
     listPipelinesSpy.mockClear();
+    listPipelineVersionsSpy.mockClear();
     const refreshBtn = getToolbarActionFromInstance(ButtonKeys.REFRESH);
     expect(refreshBtn).toBeDefined();
     TestUtils.makeErrorResponseOnce(listPipelinesSpy as any, 'bad stuff happened');
@@ -364,8 +373,7 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
-    expect(listPipelinesSpy).toHaveBeenLastCalledWith(undefined, '', 10, 'created_at desc', '');
-    expect(screen.getByText('test pipeline name0')).toBeVisible();
+    expect(listPipelinesSpy).toHaveBeenLastCalledWith(undefined, '', 20, 'created_at desc', '');
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         additionalInfo: 'bad stuff happened',
@@ -373,6 +381,37 @@ describe('PipelineList', () => {
         mode: 'error',
       }),
     );
+  });
+
+  it('retains a list error when an in-flight version load succeeds', async () => {
+    let finishVersions!: (value: { pipeline_versions: [] }) => void;
+    listPipelineVersionsSpy.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishVersions = resolve;
+        }),
+    );
+    await mountWithNPipelines(1);
+    await waitFor(() => expect(listPipelineVersionsSpy).toHaveBeenCalled());
+    listPipelinesSpy.mockRejectedValueOnce(new Error('list failed'));
+    await act(async () => {
+      await getToolbarActionFromInstance(ButtonKeys.REFRESH).action();
+    });
+    const errorBanner = expect.objectContaining({ additionalInfo: 'list failed', mode: 'error' });
+    expect(updateBannerSpy).toHaveBeenLastCalledWith(errorBanner);
+    await act(async () => {
+      finishVersions({ pipeline_versions: [] });
+    });
+    expect(updateBannerSpy).toHaveBeenLastCalledWith(errorBanner);
+  });
+
+  it('keeps latest version errors local and allows retry', async () => {
+    listPipelineVersionsSpy.mockRejectedValue(new Error('versions failed'));
+    await mountWithNPipelines(1);
+    expect(await screen.findByRole('button', { name: 'Retry version lookup' })).toBeInTheDocument();
+    listPipelineVersionsSpy.mockResolvedValue({ pipeline_versions: [] });
+    await userEvent.click(screen.getByRole('button', { name: 'Retry version lookup' }));
+    expect(await screen.findByText('No versions')).toBeInTheDocument();
   });
 
   it('hides error banner when listing pipelines fails then succeeds', async () => {
@@ -605,201 +644,6 @@ describe('PipelineList', () => {
         message: 'Deletion succeeded for 2 pipelines',
         open: true,
       });
-    });
-  });
-
-  it.each([false, true])(
-    'clears nested selections on a pagination restart (retry fails: %s)',
-    async (retryFails) => {
-      listPipelinesSpy.mockResolvedValue({
-        pipelines: [{ pipeline_id: 'pipeline', display_name: 'Pipeline' }],
-        next_page_token: 'old-token',
-      });
-      listPipelineVersionsSpy.mockResolvedValue({
-        pipeline_versions: [
-          { pipeline_id: 'pipeline', pipeline_version_id: 'version', display_name: 'Version' },
-        ],
-      });
-      await renderPipelineList();
-      await waitForPipelinesLoad();
-      await userEvent.click(screen.getByRole('button', { name: /expand/i }));
-      await selectPipeline('pipeline');
-      await selectPipelineVersion('pipeline', 'version');
-      listPipelinesSpy.mockImplementation(async (_namespace, token) => {
-        if (token) throw new PaginationRestartRequired();
-        if (retryFails) throw new Error('Unavailable');
-        return { pipelines: [] };
-      });
-      const nextButtons = screen.getAllByTestId('next-page-btn');
-      await userEvent.click(nextButtons[nextButtons.length - 1]);
-      await waitFor(() => {
-        expect(getPipelineListState()?.selectedIds).toEqual([]);
-        expect(getPipelineListState()?.selectedVersionIds).toEqual({});
-        expect(
-          updateToolbarSpy.mock.calls.at(-1)?.[0].actions[ButtonKeys.DELETE_RUN].disabled,
-        ).toBe(true);
-      });
-      expect(deletePipelineSpy).not.toHaveBeenCalled();
-      expect(deletePipelineVersionSpy).not.toHaveBeenCalled();
-    },
-  );
-
-  it("delete a pipeline and some other pipeline's version together", async () => {
-    deletePipelineSpy.mockResolvedValue(undefined as any);
-    deletePipelineVersionSpy.mockResolvedValue(undefined as any);
-
-    listPipelineVersionsSpy.mockImplementation((pipelineId: string) => {
-      if (pipelineId === 'test-pipeline-id1') {
-        return Promise.resolve({
-          pipeline_versions: [
-            {
-              display_name: 'test-pipeline-id1_name',
-              name: 'test-pipeline-id1_name',
-              pipeline_id: 'test-pipeline-id1',
-              pipeline_version_id: 'test-pipeline-version-id1',
-            },
-          ],
-        });
-      }
-      return Promise.resolve({ pipeline_versions: [] });
-    });
-
-    await mountWithNPipelines(2);
-    const expandButtons = screen.getAllByRole('button', { name: /expand/i });
-    await userEvent.click(expandButtons[1]);
-    await waitFor(() => {
-      expect(listPipelineVersionsSpy).toHaveBeenCalled();
-    });
-
-    await selectPipeline('test-pipeline-id0');
-    await selectPipelineVersion('test-pipeline-id1', 'test-pipeline-version-id1');
-
-    const call = await openDeleteDialog();
-    const confirmBtn = call.buttons.find((b: any) => b.text === 'Delete');
-    await act(async () => {
-      await confirmBtn.onClick();
-    });
-
-    await waitFor(() => {
-      expect(deletePipelineSpy).toHaveBeenCalledTimes(1);
-      expect(deletePipelineSpy).toHaveBeenCalledWith('test-pipeline-id0', false);
-      expect(deletePipelineVersionSpy).toHaveBeenCalledTimes(1);
-      expect(deletePipelineVersionSpy).toHaveBeenCalledWith(
-        'test-pipeline-id1',
-        'test-pipeline-version-id1',
-      );
-    });
-    await waitForSelectedPipelines([]);
-    await waitFor(() => {
-      expect(getPipelineListState()).toHaveProperty('selectedVersionIds', {
-        'test-pipeline-id1': [],
-      });
-    });
-    await waitFor(() => {
-      expect(updateSnackbarSpy).toHaveBeenLastCalledWith({
-        message: 'Deletion succeeded for 1 pipeline and 1 pipeline version',
-        open: true,
-      });
-    });
-  });
-
-  it('waits for all selected version deletions before updating snackbar or selection state', async () => {
-    let resolveSecondDelete!: () => void;
-    const secondDeletePromise = new Promise<void>((resolve) => {
-      resolveSecondDelete = resolve;
-    });
-
-    deletePipelineVersionSpy
-      .mockImplementationOnce(() => {
-        throw {
-          text: () => Promise.resolve('first version failed'),
-        };
-      })
-      .mockImplementationOnce(() => secondDeletePromise as any);
-
-    listPipelineVersionsSpy.mockImplementation((pipelineId: string) => {
-      if (pipelineId === 'test-pipeline-id0') {
-        return Promise.resolve({
-          pipeline_versions: [
-            {
-              display_name: 'test-pipeline-id0_version_1',
-              name: 'test-pipeline-id0_version_1',
-              pipeline_id: 'test-pipeline-id0',
-              pipeline_version_id: 'test-pipeline-version-id1',
-            },
-            {
-              display_name: 'test-pipeline-id0_version_2',
-              name: 'test-pipeline-id0_version_2',
-              pipeline_id: 'test-pipeline-id0',
-              pipeline_version_id: 'test-pipeline-version-id2',
-            },
-          ],
-        });
-      }
-      return Promise.resolve({ pipeline_versions: [] });
-    });
-
-    await mountWithNPipelines(1);
-    const expandButtons = screen.getAllByRole('button', { name: /expand/i });
-    await userEvent.click(expandButtons[0]);
-    await waitFor(() => {
-      expect(listPipelineVersionsSpy).toHaveBeenCalled();
-    });
-
-    await userEvent.click(await waitForRowById('test-pipeline-version-id1'));
-    await userEvent.click(await waitForRowById('test-pipeline-version-id2'));
-    await waitFor(() => {
-      expect(
-        getPipelineListState()!.selectedVersionIds['test-pipeline-id0'].slice().sort(),
-      ).toEqual(['test-pipeline-version-id1', 'test-pipeline-version-id2']);
-    });
-
-    const call = await openDeleteDialog();
-    const confirmBtn = call.buttons.find((b: any) => b.text === 'Delete');
-
-    let confirmPromise!: Promise<void>;
-    await act(async () => {
-      confirmPromise = confirmBtn.onClick();
-      await Promise.resolve();
-    });
-
-    await waitFor(() => {
-      expect(deletePipelineVersionSpy).toHaveBeenCalledTimes(2);
-    });
-    await flushPromisesInAct();
-
-    expect(updateSnackbarSpy).not.toHaveBeenCalled();
-    expect(updateDialogSpy).toHaveBeenCalledTimes(1);
-    expect(getPipelineListState()!.selectedVersionIds['test-pipeline-id0'].slice().sort()).toEqual([
-      'test-pipeline-version-id1',
-      'test-pipeline-version-id2',
-    ]);
-
-    await act(async () => {
-      resolveSecondDelete();
-      await confirmPromise;
-    });
-
-    await waitFor(() => {
-      expect(updateSnackbarSpy).toHaveBeenLastCalledWith({
-        message: 'Deletion succeeded for 1 pipeline version',
-        open: true,
-      });
-    });
-    await waitFor(() => {
-      expect(updateDialogSpy).toHaveBeenCalledTimes(2);
-    });
-    expect(updateDialogSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        content:
-          'Failed to delete pipeline version: test-pipeline-version-id1 with error: "first version failed"',
-        title: 'Failed to delete some pipelines and/or some pipeline versions',
-      }),
-    );
-    await waitFor(() => {
-      expect(getPipelineListState()!.selectedVersionIds['test-pipeline-id0']).toEqual([
-        'test-pipeline-version-id1',
-      ]);
     });
   });
 

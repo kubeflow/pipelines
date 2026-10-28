@@ -4,6 +4,7 @@
 import { Meta, StoryObj } from '@storybook/react-vite';
 import { useMemo, useState } from 'react';
 import '@xyflow/react/dist/style.css';
+import { ThemeProvider } from 'src/components/shell/ThemeProvider';
 import DagCanvas from 'src/pages/v2/DagCanvas';
 import { PipelineSpec } from 'src/generated/pipeline_spec';
 import {
@@ -82,6 +83,13 @@ function GroupedDag({
 const meta: Meta<typeof GroupedDag> = {
   title: 'v2/GroupedDag',
   component: GroupedDag,
+  decorators: [
+    (Story) => (
+      <ThemeProvider>
+        <Story />
+      </ThemeProvider>
+    ),
+  ],
   parameters: { layout: 'fullscreen' },
 };
 export default meta;

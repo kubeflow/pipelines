@@ -26,6 +26,8 @@ const config: StorybookConfig = {
       };
     }
     viteConfig.build = viteConfig.build || {};
+    // Storybook keeps the app's notices plugin but replaces Vite's build options.
+    viteConfig.build.license = { fileName: '.vite/third-party-licenses.json' };
     viteConfig.build.commonjsOptions = {
       ...viteConfig.build.commonjsOptions,
       include: [/node_modules/, /src\/generated/],
