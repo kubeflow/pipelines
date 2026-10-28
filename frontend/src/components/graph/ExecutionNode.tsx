@@ -13,136 +13,117 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
-import ErrorIcon from '@mui/icons-material/Error';
-import ListAltIcon from '@mui/icons-material/ListAlt';
-import PauseCircleIcon from '@mui/icons-material/PauseCircle';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
-import React, { ReactElement } from 'react';
+
+import * as React from 'react';
+import { Tooltip } from '@base-ui/react/tooltip';
+import { useTheme } from 'src/components/shell/ThemeProvider';
+import {
+  Box,
+  Info,
+  CirclePause,
+  CircleCheck,
+  CircleX,
+  LoaderCircle,
+  SkipForward,
+  Database,
+  CircleHelp,
+  TriangleAlert,
+} from 'lucide-react';
 import { PipelineTaskTaskState } from 'src/apisv2/run';
-import { CardTooltip } from 'src/atoms/CardTooltip';
-import StopCircle from 'src/icons/StopCircle';
-import { classes } from 'typestyle';
-import { ExecutionFlowElementData } from './Constants';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import { ExecutionFlowElementData, GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH } from './Constants';
 import { ReadOnlyNodeHandles } from './ReadOnlyNodeHandles';
+import { getTaskStatus } from 'src/lib/StatusUtils';
+import './Graph.css';
 
 export interface ExecutionNodeProps {
   id: string;
-  data: ExecutionFlowElementData;
   selected?: boolean;
-  // status: ExecutionNodeStatus;
+  data: ExecutionFlowElementData;
 }
 
-function ExecutionNode({ id, data, selected }: ExecutionNodeProps) {
-  // A lifecycle message is a status, not a failure: the node only turns red once the task
-  // itself is FAILED, so the failed icon takes precedence over the lifecycle status.
-  //
-  // The pause icon takes precedence over the lifecycle status icon, so while a task is parked there
-  // is no lifecycle tooltip to describe: the message only counts when its icon is rendered.
-  const lifecycleMessage = data.debugPauseBarrier ? undefined : data.lifecycleMessage;
-  const hasLifecycleStatus = !!lifecycleMessage && data.state !== PipelineTaskTaskState.FAILED;
-  const lifecycleTooltip = useLifecycleTooltip(!!lifecycleMessage);
-  // Pause barrier is an overlay on the task's real state (still RUNNING
-  // while parked) - render it instead of the state icon.
-  let icon = data.debugPauseBarrier
-    ? getDebugPauseIcon()
-    : lifecycleMessage
-      ? getLifecycleStatusIcon(
-          lifecycleMessage,
-          data.lifecycleCategory,
-          data.state,
-          lifecycleTooltip,
-        )
-      : getIcon(data.state);
-  let executionIcon = getExecutionIcon(data.state);
+export function TaskStateIndicator({
+  state,
+  warning = false,
+}: {
+  state?: PipelineTaskTaskState;
+  warning?: boolean;
+}) {
+  if (warning) {
+    return (
+      <TriangleAlert
+        className='kfp-graph-state-icon'
+        data-state='WARNING'
+        style={{ color: 'var(--status-warning)' }}
+        size={16}
+        aria-hidden='true'
+      />
+    );
+  }
+  if (state === undefined) return null;
+  const Icon =
+    {
+      SUCCEEDED: CircleCheck,
+      FAILED: CircleX,
+      RUNNING: LoaderCircle,
+      SKIPPED: SkipForward,
+      CACHED: Database,
+      RUNTIME_STATE_UNSPECIFIED: CircleHelp,
+    }[state] || CircleHelp;
+  return <Icon className='kfp-graph-state-icon' data-state={state} size={16} aria-hidden='true' />;
+}
 
-  const fullWidth = icon ? 'w-64' : 'w-56';
-
+/** Focusable status help is shared by task cards and nested group headers. */
+export function TaskStatusTooltip({
+  state,
+  warning = false,
+  className,
+  id,
+  testId,
+}: {
+  state?: PipelineTaskTaskState;
+  warning?: boolean;
+  className: string;
+  id?: string;
+  testId?: string;
+}) {
+  const { themeClassName } = useTheme();
+  const label = warning ? 'Pod lifecycle warning' : getTaskStatus(state).label;
+  if (state === undefined && !warning) {
+    return (
+      <span
+        className={className}
+        id={id}
+        data-testid={testId}
+        data-empty='true'
+        aria-hidden='true'
+      />
+    );
+  }
   return (
-    <>
-      <div className='container'>
-        <button
-          aria-label={
-            hasLifecycleStatus
-              ? getLifecycleStatusLabel(data.label, data.lifecycleCategory)
-              : undefined
-          }
-          {...lifecycleTooltip.focusProps}
-          className={classes(
-            'focus:ring flex items-stretch border-0 transform h-12 hover:scale-105 transition relative overflow:hidden bg-white shadow-lg rounded-lg',
-            fullWidth,
-            selected && 'ring',
-          )}
-        >
-          <div className='flex justify-between flex-row relative w-full h-full'>
-            <div className='w-8 pl-2 h-full flex flex-col justify-center rounded-l-lg'>
-              {executionIcon}
-            </div>
-            <div className='px-3 py-4 w-44 h-full flex justify-center items-center'>
-              <span className='w-44 text-sm truncate' id={id} title={data.label}>
-                {data.label}
-              </span>
-            </div>
-            {icon}
-          </div>
-        </button>
-      </div>
-      <ReadOnlyNodeHandles />
-    </>
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        render={<span />}
+        tabIndex={0}
+        role='img'
+        aria-label={label}
+        className={className}
+        id={id}
+        data-testid={testId}
+        delay={150}
+      >
+        <TaskStateIndicator state={state} warning={warning} />
+      </Tooltip.Trigger>
+      <Tooltip.Portal className={themeClassName}>
+        <Tooltip.Positioner side='top' sideOffset={6}>
+          <Tooltip.Popup role='tooltip' className='kfp-graph-tooltip'>
+            {label}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   );
 }
-export default ExecutionNode;
 
-export function getExecutionIcon(state: PipelineTaskTaskState | undefined) {
-  if (state === undefined) {
-    return <ListAltIcon data-testid='execution-icon-default' className='text-mui-grey-500' />;
-  }
-  return <ListAltIcon data-testid='execution-icon-active' className='text-mui-blue-600' />;
-}
-
-export function getIcon(state: PipelineTaskTaskState | undefined) {
-  if (state === undefined) {
-    return null;
-  }
-  switch (state) {
-    case PipelineTaskTaskState.RUNTIME_STATE_UNSPECIFIED:
-      return getStateIconWrapper(
-        <MoreHorizIcon className='text-mui-grey-600' />,
-        'bg-mui-grey-200',
-      );
-
-    case PipelineTaskTaskState.RUNNING:
-      return getStateIconWrapper(<RefreshIcon className='text-mui-green-600' />, 'bg-mui-green-50');
-    case PipelineTaskTaskState.CACHED:
-      return getStateIconWrapper(
-        <CloudDownloadIcon className='text-mui-green-600' />,
-        'bg-mui-green-50',
-      );
-    case PipelineTaskTaskState.FAILED:
-      return getStateIconWrapper(<ErrorIcon className='text-mui-red-600' />, 'bg-mui-red-50');
-    case PipelineTaskTaskState.SKIPPED:
-      return getStateIconWrapper(
-        <StopCircle colorClass={'text-mui-grey-600'} />,
-        'bg-mui-grey-200',
-      );
-    case PipelineTaskTaskState.SUCCEEDED:
-      return getStateIconWrapper(
-        <CheckCircleIcon className='text-mui-green-600' />,
-        'bg-mui-green-50',
-      );
-    default:
-      console.error('Unknown exeuction state: ' + state);
-      return getStateIconWrapper(<RemoveCircleOutlineIcon className='text-white' />, 'bg-black');
-  }
-}
-
-// The status icon is hidden from screen readers, so the lifecycle status goes into the name
-// of the focusable node instead.
 export function getLifecycleStatusLabel(label: string, category?: string) {
   return `${label}, pod lifecycle ${isUnclassifiedLifecycle(category) ? 'status' : 'warning'}`;
 }
@@ -197,7 +178,7 @@ export function useLifecycleTooltip(enabled = true): LifecycleTooltipState {
     open,
     tooltipId,
     onOpen: () => setHovered(true),
-    // MUI calls onClose on mouse leave; only clear hovered here so the tooltip stays
+    // Only clear hovered here so the tooltip stays
     // open while the button still has keyboard focus. Focus is cleared on blur below.
     onClose: () => setHovered(false),
     focusProps: {
@@ -216,85 +197,125 @@ export function useLifecycleTooltip(enabled = true): LifecycleTooltipState {
   };
 }
 
-// Status icon for a task with a lifecycle message. The tooltip shows the category and the
-// message, clamped so a long message cannot fill the screen. Pass the state from
-// useLifecycleTooltip to open it from keyboard focus as well as hover.
-export function getLifecycleStatusIcon(
-  message: string,
-  category?: string,
-  state?: PipelineTaskTaskState,
-  tooltip?: LifecycleTooltipState,
-) {
-  const failed = state === PipelineTaskTaskState.FAILED;
-  const unclassified = !failed && isUnclassifiedLifecycle(category);
-  const icon = failed ? (
-    <ErrorIcon className='text-mui-red-600' />
-  ) : unclassified ? (
-    <InfoOutlinedIcon className='text-mui-blue-600' />
-  ) : (
-    <WarningAmberIcon className='text-mui-yellow-800' />
-  );
-  const background = failed
-    ? 'bg-mui-red-50'
-    : unclassified
-      ? 'bg-mui-blue-50'
-      : 'bg-mui-yellow-100';
+export function LifecycleMessage({ message, category }: { message: string; category?: string }) {
   return (
-    <CardTooltip
-      open={tooltip?.open}
-      onOpen={tooltip?.onOpen}
-      onClose={tooltip?.onClose}
-      helpText={
-        <div data-testid='lifecycle-tooltip' id={tooltip?.tooltipId}>
-          <strong>{getLifecycleCategoryLabel(category)}</strong>
-          <div style={LIFECYCLE_MESSAGE_STYLE}>{message}</div>
-          <small>Select the node, then Details, to see the full message.</small>
-        </div>
-      }
-    >
+    <>
+      <strong>{getLifecycleCategoryLabel(category)}</strong>
       <div
-        className={classes('px-2 h-full flex flex-col justify-center rounded-r-lg ', background)}
+        style={{
+          display: '-webkit-box',
+          WebkitLineClamp: 6,
+          WebkitBoxOrient: 'vertical',
+          overflow: 'hidden',
+          overflowWrap: 'anywhere',
+          whiteSpace: 'pre-wrap',
+        }}
       >
-        {icon}
+        {message}
       </div>
-    </CardTooltip>
+      <small>Select the node, then Details, to see the full message.</small>
+    </>
   );
 }
-
-const LIFECYCLE_MESSAGE_STYLE: React.CSSProperties = {
-  display: '-webkit-box',
-  WebkitLineClamp: 6,
-  WebkitBoxOrient: 'vertical',
-  overflow: 'hidden',
-  overflowWrap: 'anywhere',
-  whiteSpace: 'pre-wrap',
-};
-
-function getStateIconWrapper(element: ReactElement, backgroundClasses: string) {
+export function LifecycleIndicator({
+  state,
+  category,
+}: {
+  state?: PipelineTaskTaskState;
+  category?: string;
+}) {
+  if (state === PipelineTaskTaskState.FAILED) return <TaskStateIndicator state={state} />;
+  return category === 'unknown' ? (
+    <Info
+      aria-hidden='true'
+      size={16}
+      data-state='INFO'
+      style={{ color: 'var(--status-running)' }}
+    />
+  ) : (
+    <TaskStateIndicator warning />
+  );
+}
+export default function ExecutionNode({ id, data, selected }: ExecutionNodeProps) {
+  const { themeClassName } = useTheme();
+  const message = data.debugPauseBarrier ? undefined : data.lifecycleMessage;
+  const help = useLifecycleTooltip(!!message);
+  const hasStatus = !!message && data.state !== PipelineTaskTaskState.FAILED;
+  const status = getTaskStatus(data.state);
+  const statusLabel = data.debugPauseBarrier ? 'Paused for debugging' : status.label;
   return (
-    <div
-      className={classes(
-        'px-2 h-full flex flex-col justify-center rounded-r-lg ',
-        backgroundClasses,
-      )}
-    >
-      {element}
-    </div>
+    <>
+      <Tooltip.Root open={message ? help.open : undefined}>
+        <Tooltip.Trigger
+          render={<button type='button' />}
+          delay={150}
+          className='kfp-graph-node'
+          data-selected={selected || undefined}
+          style={{ width: GRAPH_NODE_WIDTH, height: GRAPH_NODE_HEIGHT }}
+          data-tone={
+            data.debugPauseBarrier
+              ? 'neutral'
+              : hasStatus
+                ? data.lifecycleCategory === 'unknown'
+                  ? 'running'
+                  : 'warning'
+                : status.tone
+          }
+          title={data.state === undefined ? data.label : undefined}
+          aria-label={
+            hasStatus ? getLifecycleStatusLabel(data.label, data.lifecycleCategory) : data.label
+          }
+          {...(message
+            ? { ...help.focusProps, onMouseEnter: help.onOpen, onMouseLeave: help.onClose }
+            : { 'aria-describedby': `${id}-status` })}
+        >
+          <Box
+            className='kfp-graph-type-icon'
+            data-kind='component'
+            size={16}
+            role='img'
+            aria-label='Task'
+          />
+          <span className='kfp-graph-node-copy'>
+            <span className='kfp-graph-node-name' id={id} title={message ? data.label : undefined}>
+              {data.label}
+            </span>
+          </span>
+          {data.debugPauseBarrier ? (
+            <span className='kfp-graph-node-status'>
+              <CirclePause aria-hidden size={16} data-state='PAUSED' />
+            </span>
+          ) : message ? (
+            <span className='kfp-graph-node-status'>
+              <LifecycleIndicator state={data.state} category={data.lifecycleCategory} />
+            </span>
+          ) : (
+            <TaskStatusTooltip className='kfp-graph-node-status' state={data.state} />
+          )}
+          <span className='sr-only' id={`${id}-status`}>
+            {statusLabel}
+          </span>
+        </Tooltip.Trigger>
+        <Tooltip.Portal className={themeClassName}>
+          <Tooltip.Positioner side='top' sideOffset={6}>
+            <Tooltip.Popup
+              role='tooltip'
+              id={message ? help.tooltipId : undefined}
+              data-testid={message ? 'lifecycle-tooltip' : undefined}
+              className='kfp-graph-tooltip'
+            >
+              {message ? (
+                <LifecycleMessage message={message} category={data.lifecycleCategory} />
+              ) : (
+                <>
+                  {data.label} · {statusLabel}
+                </>
+              )}
+            </Tooltip.Popup>
+          </Tooltip.Positioner>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+      <ReadOnlyNodeHandles />
+    </>
   );
 }
-
-// Grey, distinct from the real state icons - a paused task waits on a person.
-export function getDebugPauseIcon() {
-  return getStateIconWrapper(
-    <PauseCircleIcon data-testid='execution-icon-debug-paused' className='text-mui-grey-600' />,
-    'bg-mui-grey-200',
-  );
-}
-
-// The following code can be used for `canceling state`
-// return (
-//   <div className='px-2 h-full self-stretch flex flex-col justify-center rounded-r-lg bg-mui-lightblue-100'>
-//     <CircularProgress size={24} />
-//     {/* <SyncDisabledIcon className=' text-mui-organge-300' /> */}
-//   </div>
-// );

@@ -14,7 +14,7 @@
 // limitations under the License.
 
 import { readFileSync } from 'node:fs';
-import { satisfies } from 'semver';
+import { minVersion, satisfies } from 'semver';
 import { describe, expect, it } from 'vitest';
 
 it('rejects vulnerable selector parsers if a dependency reintroduces them', () => {
@@ -22,7 +22,9 @@ it('rejects vulnerable selector parsers if a dependency reintroduces them', () =
   const parsers = Object.entries(lock.packages).filter(([path]) =>
     path.endsWith('/postcss-selector-parser'),
   );
-  // Tailwind 4 removes this dependency; any future copies must stay patched.
+  // Tailwind 4 no longer installs this parser; retain the override for future transitive copies.
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  expect(satisfies(minVersion(manifest.overrides['postcss-selector-parser']), '>=7.1.6')).toBe(true);
   for (const [path, dependency] of parsers) {
     expect(satisfies(dependency.version, '>=7.1.6'), `${path}@${dependency.version}`).toBe(true);
   }

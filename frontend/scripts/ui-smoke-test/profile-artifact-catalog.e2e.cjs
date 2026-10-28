@@ -95,7 +95,7 @@ test('native artifact catalog preserves each profile’s historical dataset and 
       await page.goto('/#/runs');
       const runLink = page.getByTestId('run-name-link').filter({ hasText: run.display_name });
       await runLink.click();
-      await page.getByTitle('output_gcs', { exact: true }).getByTestId('artifact-icon-live').waitFor();
+      await page.getByRole('button', { name: 'output_gcs', exact: true }).filter({ hasText: 'Artifact available' }).waitFor();
       await openDataset(page, dataset);
       await page.getByRole('button', { name: 'Show artifact visualization', exact: true }).click();
       const preview = page.getByRole('region', { name: 'Dataset preview' });
@@ -127,12 +127,12 @@ test('native artifact catalog preserves each profile’s historical dataset and 
       assert.equal(failure, null, 'Browser download did not complete');
       assert.deepEqual(await readFile(await download.path()), Buffer.from('value\n' + run.display_name + '\n'));
 
-      await page.getByRole('button', { name: 'Related tasks', exact: true }).click();
+      await page.getByRole('tab', { name: 'Related tasks', exact: true }).click();
       for (const name of ['component1', 'component2']) {
         await page.getByRole('link', { name: run.display_name + ' · ' + name, exact: true }).waitFor();
       }
 
-      await page.getByRole('button', { name: 'Lineage Explorer', exact: true }).click();
+      await page.getByRole('tab', { name: 'Lineage Explorer', exact: true }).click();
       const taskPaths = [];
       const taskLinks = [];
       for (const [direction, name] of [['Producer', 'component1'], ['Consumer', 'component2']]) {

@@ -638,13 +638,17 @@
     {
       "path": ".github/workflows/frontend.yml",
       "name": "Frontend Tests",
-      "header_sha256": "b1b21bdafb2e0693258ee4aab3c82204cd9e26eaf36d5a165a6a61606d8720aa",
+      "header_sha256": "9392ff96ceccb01d049ef481eba8f313c53a44491fb4a2f5f8c05a2855d17ce1",
       "pull_request": {
         "branches": [
           "master",
           "main"
         ],
         "paths": [
+          ".github/actions/download-artifact-with-retry/**",
+          ".github/resources/scripts/artifact-files.sh",
+          ".github/resources/scripts/configure_frontend_apt*",
+          ".github/resources/scripts/ci-image-artifacts.sh",
           "frontend/**",
           "manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/sync.py",
           "api/v2alpha1/*.proto",
