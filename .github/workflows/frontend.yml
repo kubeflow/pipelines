@@ -111,6 +111,14 @@ jobs:
       # Recover the intermittent npm cache race without discarding warm caches.
       run: npm ci || (npm cache clean --force && npm ci)
 
+    - name: Install UI smoke-test dependencies
+      if: matrix.check == 'static' || matrix.check == 'ui'
+      run: npm ci --prefix ./frontend/scripts/ui-smoke-test
+
+    - name: Test UI smoke-test utilities
+      if: matrix.check == 'static'
+      run: npm test --prefix ./frontend/scripts/ui-smoke-test
+
     - name: Verify generated API clients are up to date
       if: matrix.check == 'static'
       run: |

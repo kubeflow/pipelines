@@ -214,7 +214,7 @@
     {
       "path": ".github/workflows/ci-checks.yml",
       "name": "CI Check",
-      "header_sha256": "242a51ecef9497916aa12a6f770c7435437711e0823e31e3a256d216199e9826",
+      "header_sha256": "079d9a2fd508e69f88c4b9605af27fd313c0287a35eaf09dc351f78b097ac804",
       "pull_request": null,
       "merge_group": null
     },
@@ -1388,6 +1388,31 @@
           "manifests/kustomize/third-party/argo/**",
           ".github/resources/scripts/third_party_upgrade_*.py",
           ".github/workflows/third-party-image-upgrades.yml"
+        ]
+      },
+      "merge_group": {
+        "types": [
+          "checks_requested"
+        ],
+        "branches": [
+          "master",
+          "main",
+          "release-2.18"
+        ]
+      }
+    },
+    {
+      "path": ".github/workflows/ui-smoke-full-stack.yml",
+      "name": "UI smoke full-stack qualification",
+      "header_sha256": "4f1bcc5c80aaae457708008fc61e69bccdc22186ab813331d04ca7877786187f",
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          "frontend/scripts/ui-smoke-test/**",
+          ".github/workflows/ui-smoke-full-stack.yml",
+          "!**/*.md"
         ]
       },
       "merge_group": {
