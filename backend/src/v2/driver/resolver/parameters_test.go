@@ -168,6 +168,92 @@ func TestResolveTaskOutputParameter_CollectionBoundary(t *testing.T) {
 	}
 }
 
+func TestResolveParameters_IgnoreUpstreamFailureFallsBackToDefault(t *testing.T) {
+	tests := []struct {
+		name          string
+		triggerPolicy *pipelinespec.PipelineTaskSpec_TriggerPolicy
+		producerState apiv2.PipelineTask_TaskState
+		wantErr       bool
+	}{
+		{
+			name:          "exit task falls back after failed producer",
+			triggerPolicy: exitTaskTriggerPolicy(),
+			producerState: apiv2.PipelineTask_FAILED,
+		},
+		{
+			name:          "exit task falls back after skipped producer",
+			triggerPolicy: exitTaskTriggerPolicy(),
+			producerState: apiv2.PipelineTask_SKIPPED,
+		},
+		{
+			name:          "ordinary consumer errors after failed producer",
+			producerState: apiv2.PipelineTask_FAILED,
+			wantErr:       true,
+		},
+		{
+			name:          "successful producer with missing output errors",
+			triggerPolicy: exitTaskTriggerPolicy(),
+			producerState: apiv2.PipelineTask_SUCCEEDED,
+			wantErr:       true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parentTaskID := "parent-task"
+			parentTask := &apiv2.PipelineTask{TaskId: parentTaskID, Name: "parent"}
+
+			producerTask := &apiv2.PipelineTask{
+				TaskId:       "producer-task",
+				Name:         "produce",
+				ParentTaskId: util.StringPointer(parentTaskID),
+				Type:         apiv2.PipelineTask_RUNTIME,
+				State:        test.producerState,
+			}
+
+			opts := common.Options{
+				ParentTask:     parentTask,
+				Run:            &apiv2.Run{Tasks: []*apiv2.PipelineTask{producerTask}},
+				IterationIndex: -1,
+				Task: &pipelinespec.PipelineTaskSpec{
+					TriggerPolicy: test.triggerPolicy,
+					Inputs: &pipelinespec.TaskInputsSpec{
+						Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+							"message": common.InputParamTaskOutput("produce", "result"),
+						},
+					},
+				},
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{
+						Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+							"message": {
+								ParameterType: pipelinespec.ParameterType_STRING,
+								IsOptional:    true,
+								DefaultValue:  structpb.NewStringValue("default"),
+							},
+						},
+					},
+				},
+			}
+
+			parameters, err := resolveParameters(opts)
+			if test.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, parameters, 1)
+			assert.Equal(t, "default", parameters[0].ParameterIO.GetValue().GetStringValue())
+		})
+	}
+}
+
+func exitTaskTriggerPolicy() *pipelinespec.PipelineTaskSpec_TriggerPolicy {
+	return &pipelinespec.PipelineTaskSpec_TriggerPolicy{
+		Strategy: pipelinespec.PipelineTaskSpec_TriggerPolicy_ALL_UPSTREAM_TASKS_COMPLETED,
+	}
+}
+
 func TestResolveTaskFinalStatus_FindsIterationScopedProducer(t *testing.T) {
 	parentTaskID := "loop-parent"
 	parentTask := &apiv2.PipelineTask{
