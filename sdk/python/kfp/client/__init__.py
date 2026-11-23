@@ -15,12 +15,13 @@
 
 __all__ = [
     'Client',
+    'DeadlineTimeout',
 ]
 
 # The credential classes below are re-exported for backwards compatibility,
 # so they are unused within this module.
 
-from kfp.client.client import Client
+from kfp.client.client import Client, DeadlineTimeout
 from kfp.client.set_volume_credentials import (
     ServiceAccountTokenVolumeCredentials,
 )

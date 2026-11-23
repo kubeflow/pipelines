@@ -20,15 +20,17 @@ import json
 import logging
 import os
 import re
+import socket
 import tarfile
 import tempfile
 import time
 import warnings
 import zipfile
 from types import ModuleType
-from typing import Any, Dict, List, Optional, TextIO
+from typing import Any, Dict, List, Optional, TextIO, Tuple, Union
 from urllib.parse import urlsplit
 
+import urllib3
 import yaml
 from google.protobuf import json_format
 
@@ -61,6 +63,629 @@ KF_PIPELINES_APP_OAUTH2_CLIENT_ID_ENV = 'KF_PIPELINES_APP_OAUTH2_CLIENT_ID'
 KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET_ENV = (
     'KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET'
 )
+
+
+def _min_optional(*values: Optional[float]) -> Optional[float]:
+    present = [float(v) for v in values if v is not None]
+    return min(present) if present else None
+
+
+def _extract_timeout_limits(
+    timeout_val: Any,
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """Extracts (connect_limit, read_limit, total_limit) from timeout
+    values."""
+    if isinstance(timeout_val, DeadlineTimeout):
+        remaining = max(0.0001, timeout_val._deadline - time.monotonic())
+        conn = (
+            min(timeout_val._connect_limit, remaining)
+            if timeout_val._connect_limit is not None
+            else remaining
+        )
+        read = (
+            min(timeout_val._read_limit, remaining)
+            if timeout_val._read_limit is not None
+            else remaining
+        )
+        return conn, read, remaining
+    if isinstance(timeout_val, urllib3.Timeout):
+        conn = (
+            float(timeout_val._connect)
+            if isinstance(timeout_val._connect, (int, float))
+            else None
+        )
+        read = (
+            float(timeout_val._read)
+            if isinstance(timeout_val._read, (int, float))
+            else None
+        )
+        total = (
+            float(timeout_val.total)
+            if isinstance(timeout_val.total, (int, float))
+            else None
+        )
+        if conn is None and total is not None:
+            conn = total
+        if read is None and total is not None:
+            read = total
+        return conn, read, total
+    if isinstance(timeout_val, (int, float)):
+        val = float(timeout_val)
+        return val, val, val
+    if isinstance(timeout_val, tuple) and len(timeout_val) == 2:
+        conn = (
+            float(timeout_val[0])
+            if isinstance(timeout_val[0], (int, float))
+            else None
+        )
+        read = (
+            float(timeout_val[1])
+            if isinstance(timeout_val[1], (int, float))
+            else None
+        )
+        return conn, read, None
+    return None, None, None
+
+
+class DeadlineTimeout(urllib3.Timeout):
+    """A urllib3.Timeout that bounds connection, read, and retries by a
+    monotonic deadline while preserving stricter caller connect/read limits."""
+
+    def __init__(
+        self,
+        deadline: float,
+        connect: Optional[float] = None,
+        read: Optional[float] = None,
+    ):
+        self._deadline = deadline
+        self._connect_limit = connect
+        self._read_limit = read
+        super().__init__()
+
+    def clone(self) -> 'DeadlineTimeout':
+        return DeadlineTimeout(
+            self._deadline,
+            connect=self._connect_limit,
+            read=self._read_limit,
+        )
+
+    @property
+    def total(self) -> float:
+        return max(0.0001, self._deadline - time.monotonic())
+
+    @total.setter
+    def total(self, val: Any) -> None:
+        pass
+
+    @property
+    def connect_timeout(self) -> float:
+        remaining = max(0.0001, self._deadline - time.monotonic())
+        if self._connect_limit is not None:
+            return max(0.0001, min(self._connect_limit, remaining))
+        return remaining
+
+    @connect_timeout.setter
+    def connect_timeout(self, val: Any) -> None:
+        pass
+
+    @property
+    def read_timeout(self) -> float:
+        remaining = max(0.0001, self._deadline - time.monotonic())
+        if self._read_limit is not None:
+            return max(0.0001, min(self._read_limit, remaining))
+        return remaining
+
+    @read_timeout.setter
+    def read_timeout(self, val: Any) -> None:
+        pass
+
+
+class _DeadlineSocketProxy:
+    """Socket wrapper enforcing an absolute monotonic deadline on every wire
+    read, including HTTP CONNECT negotiation, header parsing, and chunk
+    framing."""
+
+    def __init__(
+        self,
+        sock: Any,
+        deadline_timeout: DeadlineTimeout,
+        limit_attr: str = 'read_timeout',
+    ):
+        self._sock = sock
+        try:
+            self._orig_timeout = sock.gettimeout()
+        except OSError:
+            self._orig_timeout = None
+        self._deadline_timeout = deadline_timeout
+        self._limit_attr = limit_attr
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+    @property
+    def _io_refs(self) -> int:
+        return self._sock._io_refs
+
+    @_io_refs.setter
+    def _io_refs(self, value: int) -> None:
+        self._sock._io_refs = value
+
+    def _decref_socketios(self) -> None:
+        self._sock._decref_socketios()
+
+    def _apply_deadline_timeout(self) -> None:
+        if time.monotonic() >= self._deadline_timeout._deadline:
+            raise socket.timeout('timed out')
+        self._sock.settimeout(getattr(self._deadline_timeout, self._limit_attr))
+
+    def recv(self, *args: Any, **kwargs: Any) -> bytes:
+        self._apply_deadline_timeout()
+        return self._sock.recv(*args, **kwargs)
+
+    def recv_into(self, *args: Any, **kwargs: Any) -> int:
+        self._apply_deadline_timeout()
+        return self._sock.recv_into(*args, **kwargs)
+
+    def makefile(
+        self, mode: str = 'r', buffering: Optional[int] = None, **kwargs: Any
+    ) -> Any:
+        return socket.socket.makefile(self, mode, buffering, **kwargs)
+
+    def close(self) -> None:
+        self._sock.close()
+
+    def unwrap_socket(self) -> Any:
+        try:
+            self._sock.settimeout(self._orig_timeout)
+        except OSError:
+            pass
+        return self._sock
+
+
+def _wrap_pool_with_deadline(
+    orig_pool: Any,
+    deadline_timeout: DeadlineTimeout,
+    checkout_timed_out: Optional[List[bool]] = None,
+) -> Any:
+    """Returns a shallow request-scoped pool proxy that bounds pool checkout,
+    HTTPS proxy CONNECT negotiation, and checked-out sockets by
+    ``deadline_timeout`` without mutating the shared pool."""
+    if not isinstance(orig_pool, urllib3.HTTPConnectionPool):
+        return orig_pool
+
+    scoped_pool = copy.copy(orig_pool)
+    orig_get_conn = orig_pool._get_conn
+    orig_make_request = orig_pool._make_request
+    orig_put_conn = orig_pool._put_conn
+    orig_prepare_proxy = getattr(orig_pool, '_prepare_proxy', None)
+
+    def _scoped_get_conn(timeout: Optional[float] = None) -> Any:
+        remaining = deadline_timeout._deadline - time.monotonic()
+        if remaining <= 0:
+            if checkout_timed_out is not None:
+                checkout_timed_out[0] = True
+            raise urllib3.exceptions.EmptyPoolError(
+                orig_pool,
+                'Pool is empty and deadline exceeded before checkout.',
+            )
+        effective_wait = (
+            remaining
+            if timeout is None
+            else max(0.0, min(float(timeout), remaining))
+        )
+        try:
+            return orig_get_conn(timeout=effective_wait)
+        except urllib3.exceptions.EmptyPoolError:
+            if checkout_timed_out is not None and (
+                timeout is None or remaining <= float(timeout)
+            ):
+                checkout_timed_out[0] = True
+            raise
+
+    def _scoped_put_conn(conn: Any) -> Any:
+        if conn is not None and isinstance(
+            getattr(conn, 'sock', None), _DeadlineSocketProxy
+        ):
+            conn.sock = conn.sock.unwrap_socket()
+        return orig_put_conn(conn)
+
+    if orig_prepare_proxy is not None:
+
+        def _scoped_prepare_proxy(conn: Any) -> Any:
+            orig_tunnel = conn._tunnel
+
+            def _wrapped_tunnel() -> Any:
+                if time.monotonic() >= deadline_timeout._deadline:
+                    raise socket.timeout('timed out')
+                if getattr(conn, 'sock', None) is not None and not isinstance(
+                    conn.sock, _DeadlineSocketProxy
+                ):
+                    conn.sock = _DeadlineSocketProxy(
+                        conn.sock,
+                        deadline_timeout,
+                        limit_attr='connect_timeout',
+                    )
+                try:
+                    return orig_tunnel()
+                finally:
+                    if isinstance(
+                        getattr(conn, 'sock', None), _DeadlineSocketProxy
+                    ):
+                        conn.sock = conn.sock.unwrap_socket()
+
+            conn._tunnel = _wrapped_tunnel
+            try:
+                return orig_prepare_proxy(conn)
+            finally:
+                if '_tunnel' in getattr(conn, '__dict__', {}):
+                    del conn.__dict__['_tunnel']
+
+        scoped_pool._prepare_proxy = _scoped_prepare_proxy
+
+    def _scoped_make_request(
+        conn: Any, method: str, url: str, **kw: Any
+    ) -> Any:
+        orig_getresponse = conn.getresponse
+
+        def _wrapped_getresponse() -> Any:
+            try:
+                if getattr(conn, 'sock', None) is not None and not isinstance(
+                    conn.sock, _DeadlineSocketProxy
+                ):
+                    conn.sock = _DeadlineSocketProxy(
+                        conn.sock, deadline_timeout
+                    )
+                return orig_getresponse()
+            finally:
+                if 'getresponse' in getattr(conn, '__dict__', {}):
+                    del conn.__dict__['getresponse']
+
+        conn.getresponse = _wrapped_getresponse
+        try:
+            response = orig_make_request(conn, method, url, **kw)
+        except Exception:
+            if isinstance(getattr(conn, 'sock', None), _DeadlineSocketProxy):
+                conn.sock = conn.sock.unwrap_socket()
+            raise
+        if (
+            isinstance(response, urllib3.response.BaseHTTPResponse)
+            and getattr(response, '_pool', None) is orig_pool
+        ):
+            response._pool = scoped_pool
+        return response
+
+    scoped_pool._get_conn = _scoped_get_conn
+    scoped_pool._put_conn = _scoped_put_conn
+    scoped_pool._make_request = _scoped_make_request
+    return scoped_pool
+
+
+class DeadlinePoolManager(urllib3.PoolManager):
+    """A request-scoped proxy around urllib3.PoolManager that binds requests
+    (including header parsing, chunk framing, and response body reads) to a
+    monotonic deadline while preserving caller retry and stricter timeout
+    settings without mutating the shared PoolManager."""
+
+    def __init__(
+        self,
+        pool_manager: urllib3.PoolManager,
+        deadline: float,
+        connect_limit: Optional[float] = None,
+        read_limit: Optional[float] = None,
+    ):
+        self._pool_manager = pool_manager
+        self._deadline = deadline
+        self._connect_limit = connect_limit
+        self._read_limit = read_limit
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool_manager, name)
+
+    def _resolve_retries(
+        self,
+        url: str,
+        kwargs: Dict[str, Any],
+        deadline: Optional[float] = None,
+    ) -> 'DeadlineRetry':
+        if 'retries' in kwargs and kwargs['retries'] is not None:
+            base_retries = kwargs['retries']
+        elif 'retries' in self._pool_manager.connection_pool_kw:
+            base_retries = self._pool_manager.connection_pool_kw['retries']
+        else:
+            try:
+                pool = self._pool_manager.connection_from_url(url)
+                base_retries = getattr(pool, 'retries', None)
+            except Exception:
+                base_retries = None
+        return DeadlineRetry.from_retry(
+            base_retries,
+            deadline=self._deadline if deadline is None else deadline,
+        )
+
+    def _resolve_timeout(
+        self, url: str, kwargs: Dict[str, Any]
+    ) -> DeadlineTimeout:
+        req_conn, req_read, req_total = _extract_timeout_limits(
+            kwargs.get('timeout')
+        )
+        kw_conn, kw_read, kw_total = _extract_timeout_limits(
+            self._pool_manager.connection_pool_kw.get('timeout')
+        )
+        pool_obj_timeout = None
+        try:
+            pool = self._pool_manager.connection_from_url(url)
+            pool_obj_timeout = getattr(pool, 'timeout', None)
+        except Exception:
+            pool_obj_timeout = None
+        pool_conn, pool_read, pool_total = _extract_timeout_limits(
+            pool_obj_timeout
+        )
+
+        now = time.monotonic()
+        effective_deadline = _min_optional(
+            self._deadline,
+            now + req_total if req_total is not None else None,
+            now + kw_total if kw_total is not None else None,
+            now + pool_total if pool_total is not None else None,
+        )
+        if effective_deadline is None:
+            effective_deadline = self._deadline
+        connect_limit = _min_optional(
+            self._connect_limit, req_conn, kw_conn, pool_conn
+        )
+        read_limit = _min_optional(
+            self._read_limit, req_read, kw_read, pool_read
+        )
+        return DeadlineTimeout(
+            deadline=effective_deadline,
+            connect=connect_limit,
+            read=read_limit,
+        )
+
+    def _perform_request(
+        self,
+        method: str,
+        url: str,
+        req_kwargs: Dict[str, Any],
+        deadline_timeout: DeadlineTimeout,
+    ) -> Any:
+        if hasattr(
+            self._pool_manager, 'connection_from_host'
+        ) and 'request' not in getattr(self._pool_manager, '__dict__', {}):
+            scoped_pm = copy.copy(self._pool_manager)
+            orig_conn_from_host = self._pool_manager.connection_from_host
+            checkout_timed_out = [False]
+
+            def _scoped_conn_from_host(*args: Any, **kw: Any) -> Any:
+                orig_pool = orig_conn_from_host(*args, **kw)
+                return _wrap_pool_with_deadline(
+                    orig_pool, deadline_timeout, checkout_timed_out
+                )
+
+            scoped_pm.connection_from_host = _scoped_conn_from_host
+            try:
+                return scoped_pm.request(method, url, **req_kwargs)
+            except urllib3.exceptions.EmptyPoolError as exc:
+                if checkout_timed_out[0]:
+                    raise urllib3.exceptions.ReadTimeoutError(
+                        exc.pool,
+                        url,
+                        'Pool checkout timed out (deadline exceeded)',
+                    ) from exc
+                raise
+        return self._pool_manager.request(method, url, **req_kwargs)
+
+    @staticmethod
+    def _get_response_socket(response: Any) -> Any:
+        fp = getattr(response, '_fp', None)
+        raw_sock = getattr(
+            getattr(getattr(fp, 'fp', None), 'raw', None), '_sock', None
+        )
+        if raw_sock is not None:
+            return raw_sock
+        conn = getattr(response, '_connection', None)
+        return getattr(conn, 'sock', None)
+
+    def _read_body_with_deadline(
+        self,
+        response: urllib3.response.BaseHTTPResponse,
+        url: str,
+        deadline_timeout: DeadlineTimeout,
+    ) -> None:
+        if getattr(response, '_body', None):
+            return
+        sock = self._get_response_socket(response)
+        orig_sock_timeout = (
+            sock.gettimeout()
+            if sock is not None and not isinstance(sock, _DeadlineSocketProxy)
+            else None
+        )
+        pool = getattr(response, '_pool', None)
+        effective_deadline = deadline_timeout._deadline
+        chunks: List[bytes] = []
+        if response.chunked and response.supports_chunked_reads():
+            iterator = response.read_chunked(amt=1, decode_content=False)
+            while True:
+                if time.monotonic() >= effective_deadline:
+                    raise urllib3.exceptions.ReadTimeoutError(
+                        pool, url, 'Read timed out (deadline exceeded)'
+                    )
+                if sock is not None and not isinstance(
+                    sock, _DeadlineSocketProxy
+                ):
+                    sock.settimeout(deadline_timeout.read_timeout)
+                try:
+                    chunk = next(iterator)
+                except StopIteration:
+                    break
+                chunks.append(chunk)
+        else:
+            while True:
+                if time.monotonic() >= effective_deadline:
+                    raise urllib3.exceptions.ReadTimeoutError(
+                        pool, url, 'Read timed out (deadline exceeded)'
+                    )
+                if sock is not None and not isinstance(
+                    sock, _DeadlineSocketProxy
+                ):
+                    sock.settimeout(deadline_timeout.read_timeout)
+                chunk = response.read1(8192, decode_content=False)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+
+        if time.monotonic() >= effective_deadline:
+            raise urllib3.exceptions.ReadTimeoutError(
+                pool, url, 'Read timed out (deadline exceeded)'
+            )
+        raw_body = b''.join(chunks)
+        response._init_decoder()
+        decoded = response._decode(
+            raw_body, decode_content=True, flush_decoder=True
+        )
+        if len(response._decoded_buffer) > 0:
+            response._decoded_buffer.put(decoded)
+            decoded = response._decoded_buffer.get_all()
+        response._body = decoded
+        if sock is not None and not isinstance(sock, _DeadlineSocketProxy):
+            try:
+                sock.settimeout(orig_sock_timeout)
+            except OSError:
+                pass
+        response.release_conn()
+
+    def request(self, method: str, url: str, **kwargs) -> Any:
+        deadline_timeout = self._resolve_timeout(url, kwargs)
+        effective_deadline = deadline_timeout._deadline
+        if time.monotonic() >= effective_deadline:
+            raise urllib3.exceptions.ReadTimeoutError(
+                None, url, 'Read timed out (deadline exceeded)'
+            )
+
+        active_retries = self._resolve_retries(
+            url, kwargs, deadline=effective_deadline
+        )
+        caller_preload = kwargs.get('preload_content', True)
+
+        if not caller_preload:
+            req_kwargs = dict(kwargs)
+            req_kwargs['retries'] = active_retries
+            req_kwargs['timeout'] = deadline_timeout
+            return self._perform_request(
+                method, url, req_kwargs, deadline_timeout
+            )
+
+        req_kwargs = dict(kwargs)
+        req_kwargs['preload_content'] = False
+        while True:
+            req_kwargs['retries'] = active_retries
+            req_kwargs['timeout'] = deadline_timeout.clone()
+            response = self._perform_request(
+                method, url, req_kwargs, deadline_timeout
+            )
+            if not isinstance(response, urllib3.response.BaseHTTPResponse):
+                return response
+            if isinstance(getattr(response, 'retries', None), DeadlineRetry):
+                active_retries = response.retries
+            try:
+                self._read_body_with_deadline(response, url, deadline_timeout)
+                return response
+            except (
+                urllib3.exceptions.ReadTimeoutError,
+                urllib3.exceptions.ProtocolError,
+            ) as exc:
+                response.close()
+                response.release_conn()
+                if (
+                    isinstance(exc, urllib3.exceptions.ReadTimeoutError)
+                    and time.monotonic() >= effective_deadline
+                ):
+                    raise
+                pool = getattr(response, '_pool', None)
+                active_retries = active_retries.increment(
+                    method, url, error=exc, _pool=pool
+                )
+                active_retries.sleep()
+            except Exception:
+                response.close()
+                response.release_conn()
+                raise
+
+
+class DeadlineRetry(urllib3.util.Retry):
+    """A urllib3.util.Retry subclass that halts retries once a monotonic
+    deadline has passed."""
+
+    def __init__(self, deadline: Optional[float] = None, **kwargs):
+        self.deadline = deadline
+        super().__init__(**kwargs)
+
+    @classmethod
+    def from_retry(
+        cls,
+        retry: Union[urllib3.util.Retry, int, bool, None],
+        deadline: float,
+    ) -> 'DeadlineRetry':
+        if not isinstance(retry, urllib3.util.Retry):
+            retry = urllib3.util.Retry.from_int(
+                retry, default=urllib3.util.Retry.DEFAULT
+            )
+        cloned = cls(deadline=deadline)
+        cloned.__dict__.update(retry.__dict__)
+        cloned.deadline = deadline
+        return cloned
+
+    def new(self, **kwargs):
+        params = dict(deadline=self.deadline)
+        params.update(kwargs)
+        return super().new(**params)
+
+    def increment(self, *args, **kwargs):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise urllib3.exceptions.MaxRetryError(
+                kwargs.get('_pool'),
+                kwargs.get('url', ''),
+                urllib3.exceptions.ReadTimeoutError(
+                    kwargs.get('_pool'),
+                    kwargs.get('url', ''),
+                    'Read timed out (deadline exceeded)',
+                ),
+            )
+        return super().increment(*args, **kwargs)
+
+    def sleep(self, response: Any = None) -> None:
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise urllib3.exceptions.MaxRetryError(
+                    None,
+                    '',
+                    urllib3.exceptions.ReadTimeoutError(
+                        None, '', 'Read timed out (deadline exceeded)'
+                    ),
+                )
+            retry_after = None
+            if response is not None:
+                try:
+                    retry_after = self.get_retry_after(response)
+                except Exception:
+                    retry_after = None
+            delay = (
+                retry_after
+                if retry_after is not None
+                else getattr(self, 'get_backoff_time', lambda: 0)()
+            )
+            if delay is not None and delay > remaining:
+                raise urllib3.exceptions.MaxRetryError(
+                    None,
+                    '',
+                    urllib3.exceptions.ReadTimeoutError(
+                        None,
+                        '',
+                        f'Retry delay ({delay}s) exceeds remaining deadline ({remaining:.2f}s)',
+                    ),
+                )
+        return super().sleep(response=response)
 
 
 @dataclasses.dataclass
@@ -1579,12 +2204,19 @@ class Client:
         self,
         recurring_run_id: str,
         job_id: Optional[str] = None,
+        _request_timeout: Optional[
+            Union[float, int, Tuple[float, float], urllib3.Timeout]
+        ] = None,
     ) -> kfp.server_api.V2RecurringRun:
         """Gets recurring run details.
 
         Args:
             recurring_run_id: ID of the recurring run.
             job_id: Deprecated. Use `recurring_run_id` instead.
+            _request_timeout: Optional timeout setting for this request. Can be
+              a timeout in seconds, a (connect, read) tuple, or a deadline-aware
+              Timeout instance. When a numeric timeout is given, it is bounded
+              by a monotonic deadline across transport retries.
 
         Returns:
             ``V2RecurringRun`` object.
@@ -1597,8 +2229,86 @@ class Client:
             )
             recurring_run_id = recurring_run_id or job_id
 
-        return self._recurring_run_api.recurring_run_service_get_recurring_run(
-            recurring_run_id=recurring_run_id
+        kwargs = {}
+        deadline: Optional[float] = None
+        connect_limit: Optional[float] = None
+        read_limit: Optional[float] = None
+
+        if _request_timeout is not None:
+            if isinstance(_request_timeout, DeadlineTimeout):
+                deadline = _request_timeout._deadline
+                connect_limit = _request_timeout._connect_limit
+                read_limit = _request_timeout._read_limit
+                kwargs['_request_timeout'] = (
+                    _request_timeout.connect_timeout,
+                    _request_timeout.read_timeout,
+                )
+            elif isinstance(_request_timeout, urllib3.Timeout):
+                connect_limit, read_limit, total_limit = (
+                    _extract_timeout_limits(_request_timeout)
+                )
+                if total_limit is None and (
+                    connect_limit is not None or read_limit is not None
+                ):
+                    total_limit = (connect_limit or 0.0) + (read_limit or 0.0)
+                deadline = (
+                    time.monotonic() + total_limit
+                    if total_limit is not None
+                    else None
+                )
+                kwargs['_request_timeout'] = (connect_limit, read_limit)
+            elif isinstance(_request_timeout, (int, float)):
+                connect_limit = float(_request_timeout)
+                read_limit = float(_request_timeout)
+                deadline = time.monotonic() + float(_request_timeout)
+                if isinstance(_request_timeout, int):
+                    kwargs['_request_timeout'] = _request_timeout
+                else:
+                    kwargs['_request_timeout'] = (
+                        float(_request_timeout),
+                        float(_request_timeout),
+                    )
+            elif (
+                isinstance(_request_timeout, tuple)
+                and len(_request_timeout) == 2
+            ):
+                connect_limit, read_limit, total_limit = (
+                    _extract_timeout_limits(_request_timeout)
+                )
+                if total_limit is None and (
+                    connect_limit is not None or read_limit is not None
+                ):
+                    total_limit = (connect_limit or 0.0) + (read_limit or 0.0)
+                deadline = (
+                    time.monotonic() + total_limit
+                    if total_limit is not None
+                    else None
+                )
+                kwargs['_request_timeout'] = _request_timeout
+            else:
+                deadline = None
+                kwargs['_request_timeout'] = _request_timeout
+
+        rr_api = self._recurring_run_api
+        orig_api_client = getattr(rr_api, 'api_client', None)
+        orig_rest_client = getattr(orig_api_client, 'rest_client', None)
+        orig_pm = getattr(orig_rest_client, 'pool_manager', None)
+
+        if deadline is not None and isinstance(orig_pm, urllib3.PoolManager):
+            scoped_api_client = copy.copy(orig_api_client)
+            scoped_rest_client = copy.copy(orig_rest_client)
+            scoped_rest_client.pool_manager = DeadlinePoolManager(
+                pool_manager=orig_pm,
+                deadline=deadline,
+                connect_limit=connect_limit,
+                read_limit=read_limit,
+            )
+            scoped_api_client.rest_client = scoped_rest_client
+            rr_api = kfp.server_api.RecurringRunServiceApi(scoped_api_client)
+
+        return rr_api.recurring_run_service_get_recurring_run(
+            recurring_run_id=recurring_run_id,
+            **kwargs,
         )
 
     def get_run(self, run_id: str) -> kfp.server_api.V2Run:
