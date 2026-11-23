@@ -14,14 +14,18 @@
 
 import json
 import os
+import socket
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from logging import WARNING
 from unittest.mock import MagicMock, Mock, patch
 
 import kubernetes as k8s
+import urllib3
 import yaml
 from absl.testing import parameterized
 from google.protobuf import json_format
@@ -59,6 +63,526 @@ class TestRecurringRunAliases(parameterized.TestCase):
         sdk_client._recurring_run_api.recurring_run_service_get_recurring_run.assert_called_once_with(
             recurring_run_id='run-id'
         )
+
+    def test_get_recurring_run_with_request_timeout(self):
+        sdk_client = client.Client.__new__(client.Client)
+        sdk_client._recurring_run_api = Mock(
+            spec=kfp.server_api.RecurringRunServiceApi
+        )
+        sdk_client.get_recurring_run(
+            recurring_run_id='run-id',
+            _request_timeout=5,
+        )
+        call_kwargs = sdk_client._recurring_run_api.recurring_run_service_get_recurring_run.call_args[
+            1
+        ]
+        self.assertEqual(call_kwargs['recurring_run_id'], 'run-id')
+        self.assertEqual(call_kwargs['_request_timeout'], 5)
+
+        sdk_client._recurring_run_api.reset_mock()
+        sdk_client.get_recurring_run(
+            recurring_run_id='run-id',
+            _request_timeout=5.0,
+        )
+        call_kwargs = sdk_client._recurring_run_api.recurring_run_service_get_recurring_run.call_args[
+            1
+        ]
+        self.assertEqual(call_kwargs['recurring_run_id'], 'run-id')
+        self.assertEqual(call_kwargs['_request_timeout'], (5.0, 5.0))
+
+        sdk_client._recurring_run_api.reset_mock()
+        sdk_client.get_recurring_run(
+            recurring_run_id='run-id',
+            _request_timeout=client.DeadlineTimeout(
+                deadline=time.monotonic() + 10.0
+            ),
+        )
+        call_kwargs = sdk_client._recurring_run_api.recurring_run_service_get_recurring_run.call_args[
+            1
+        ]
+        self.assertEqual(call_kwargs['recurring_run_id'], 'run-id')
+        self.assertIsInstance(call_kwargs['_request_timeout'], tuple)
+        self.assertEqual(len(call_kwargs['_request_timeout']), 2)
+        self.assertAlmostEqual(
+            call_kwargs['_request_timeout'][0], 10.0, delta=1.0
+        )
+
+        sdk_client._recurring_run_api.reset_mock()
+        sdk_client.get_recurring_run(
+            recurring_run_id='run-id',
+            _request_timeout=(2.0, 8.0),
+        )
+        sdk_client._recurring_run_api.recurring_run_service_get_recurring_run.assert_called_once_with(
+            recurring_run_id='run-id',
+            _request_timeout=(2.0, 8.0),
+        )
+
+    def test_get_recurring_run_stalled_endpoint_elapsed_time(self):
+        """Verify that get_recurring_run against a stalled endpoint bounds
+        transport retries."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+        accepted = threading.Event()
+
+        def accept_and_stall():
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                    accepted.set()
+                except OSError:
+                    break
+
+        t = threading.Thread(target=accept_and_stall, daemon=True)
+        t.start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ) as ctx:
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=1,
+                )
+            elapsed = time.monotonic() - start
+            self.assertTrue(
+                accepted.is_set(), 'Expected socket connection to be accepted'
+            )
+            self.assertIn('Read timed out', str(ctx.exception))
+            self.assertLess(
+                elapsed,
+                2.0,
+                f'Expected timeout within deadline budget (< 2.0s), got {elapsed:.2f}s',
+            )
+        finally:
+            server_sock.close()
+
+    def test_deadline_retry_sleep_exceeding_deadline_raises(self):
+        """Verify that DeadlineRetry.sleep aborts immediately when retry delay
+        exceeds deadline."""
+        retry_policy = client.DeadlineRetry(deadline=time.monotonic() + 1.0)
+        fake_response = MagicMock()
+        fake_response.headers = {'Retry-After': '30'}
+
+        with self.assertRaises(urllib3.exceptions.MaxRetryError) as ctx:
+            retry_policy.sleep(response=fake_response)
+
+        self.assertIn('exceeds remaining deadline', str(ctx.exception))
+
+    def test_get_recurring_run_connection_pool_isolation(self):
+        """Verify that overlapping timed get_recurring_run calls do not leak
+        deadline retry policies or mutate pool_manager.connection_pool_kw."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+
+        call_a_entered = threading.Event()
+        call_b_entered = threading.Event()
+        release_b = threading.Event()
+        release_a = threading.Event()
+
+        def handle_conn(conn):
+            try:
+                req = conn.recv(4096)
+                if b'/job-a' in req:
+                    call_a_entered.set()
+                    release_a.wait(timeout=2.0)
+                    body = b'{"recurring_run_id": "job-a", "status": "ENABLED"}'
+                else:
+                    call_b_entered.set()
+                    release_b.wait(timeout=2.0)
+                    body = b'{"recurring_run_id": "job-b", "status": "ENABLED"}'
+                conn.sendall(
+                    f'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
+                    + body
+                )
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                    threading.Thread(
+                        target=handle_conn, args=(conn,), daemon=True
+                    ).start()
+                except OSError:
+                    break
+
+        threading.Thread(target=serve, daemon=True).start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            orig_pm = sdk_client._recurring_run_api.api_client.rest_client.pool_manager
+            orig_retries = orig_pm.connection_pool_kw.get('retries')
+            self.assertIsNone(orig_retries)
+            orig_pools_id = id(orig_pm.pools)
+
+            results = {}
+            errors = {}
+
+            def run_a():
+                try:
+                    results['a'] = sdk_client.get_recurring_run(
+                        recurring_run_id='job-a', _request_timeout=2.0
+                    )
+                except Exception as exc:
+                    errors['a'] = exc
+
+            def run_b():
+                try:
+                    results['b'] = sdk_client.get_recurring_run(
+                        recurring_run_id='job-b', _request_timeout=3.0
+                    )
+                except Exception as exc:
+                    errors['b'] = exc
+
+            ta = threading.Thread(target=run_a, daemon=True)
+            tb = threading.Thread(target=run_b, daemon=True)
+            ta.start()
+            self.assertTrue(call_a_entered.wait(timeout=2.0))
+            # While A is in flight, shared connection_pool_kw must still be untouched.
+            self.assertNotIn('retries', orig_pm.connection_pool_kw)
+
+            tb.start()
+            self.assertTrue(call_b_entered.wait(timeout=2.0))
+            # While both A and B are in flight, shared connection_pool_kw must still be untouched.
+            self.assertNotIn('retries', orig_pm.connection_pool_kw)
+
+            release_a.set()
+            ta.join(timeout=2.0)
+            self.assertNotIn('retries', orig_pm.connection_pool_kw)
+
+            release_b.set()
+            tb.join(timeout=2.0)
+
+            self.assertEqual(errors, {})
+            self.assertEqual(results['a'].recurring_run_id, 'job-a')
+            self.assertEqual(results['b'].recurring_run_id, 'job-b')
+            self.assertEqual(
+                orig_pm.connection_pool_kw.get('retries'), orig_retries
+            )
+            self.assertEqual(id(orig_pm.pools), orig_pools_id)
+        finally:
+            release_a.set()
+            release_b.set()
+            server_sock.close()
+
+    def test_get_recurring_run_retry_bounded_by_dynamic_deadline(self):
+        """Verify that a multi-attempt retry sequence dynamically shrinks
+        subsequent attempt timeouts to remain within the total deadline."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+
+        def accept_and_retry_sequence():
+            try:
+                conn1, _ = server_sock.accept()
+                conn1.recv(1024)
+                time.sleep(0.7)
+                conn1.close()
+
+                conn2, _ = server_sock.accept()
+                conn2.recv(1024)
+                time.sleep(5.0)
+                conn2.close()
+            except Exception:
+                pass
+
+        t = threading.Thread(target=accept_and_retry_sequence, daemon=True)
+        t.start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=1,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                1.3,
+                f'Expected multi-attempt retry to terminate within deadline budget (< 1.3s), got {elapsed:.2f}s',
+            )
+        finally:
+            server_sock.close()
+
+    def test_get_recurring_run_slow_streamed_body_bounded_by_deadline(self):
+        """Verify that streaming a valid response body in small slow chunks is
+        bounded by the overall deadline."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+
+        def stream_slow_body():
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                except OSError:
+                    break
+                try:
+                    conn.recv(1024)
+                    body = (
+                        b'{"recurring_run_id": "test-job", "status": "ENABLED"}'
+                    )
+                    conn.sendall(
+                        f'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
+                    )
+                    for i in range(0, len(body), 4):
+                        time.sleep(0.65)
+                        conn.sendall(body[i : i + 4])
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        t = threading.Thread(target=stream_slow_body, daemon=True)
+        t.start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=1,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                1.4,
+                f'Expected slow streamed body to abort at deadline (< 1.4s), got {elapsed:.2f}s',
+            )
+        finally:
+            server_sock.close()
+
+    def test_get_recurring_run_slow_chunked_body_bounded_by_deadline(self):
+        """Verify that chunked transfer-encoding responses streamed in small
+        slow chunks are bounded by the overall deadline."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+
+        def stream_slow_chunked():
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                except OSError:
+                    break
+                try:
+                    conn.recv(1024)
+                    body = (
+                        b'{"recurring_run_id": "test-job", "status": "ENABLED"}'
+                    )
+                    conn.sendall(
+                        b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n'
+                    )
+                    for i in range(0, len(body), 4):
+                        time.sleep(0.65)
+                        piece = body[i : i + 4]
+                        conn.sendall(
+                            f'{len(piece):x}\r\n'.encode() + piece + b'\r\n'
+                        )
+                    conn.sendall(b'0\r\n\r\n')
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        t = threading.Thread(target=stream_slow_chunked, daemon=True)
+        t.start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=1,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                1.4,
+                f'Expected slow chunked body to abort at deadline (< 1.4s), got {elapsed:.2f}s',
+            )
+        finally:
+            server_sock.close()
+
+    def test_get_recurring_run_preserves_shorter_caller_read_timeout(self):
+        """Verify that a stricter caller read timeout like (2, 0.1) is enforced
+        even when the overall deadline is longer."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+
+        def handle_delayed(conn, delay):
+            try:
+                conn.recv(1024)
+                time.sleep(delay)
+                body = b'{"recurring_run_id": "test-job", "status": "ENABLED"}'
+                conn.sendall(
+                    f'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
+                    + body
+                )
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+        delay_holder = [1.2]
+
+        def delayed_response():
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                    threading.Thread(
+                        target=handle_delayed,
+                        args=(conn, delay_holder[0]),
+                        daemon=True,
+                    ).start()
+                except OSError:
+                    break
+
+        t = threading.Thread(target=delayed_response, daemon=True)
+        t.start()
+
+        try:
+            # With default retries, 4 attempts * 0.1s read timeout fails well before 1.2s delay.
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=(2, 0.1),
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                0.95,
+                f'Expected shorter caller read timeout to reject 1.2s response (< 0.95s), got {elapsed:.2f}s',
+            )
+
+            # With retries disabled, a single 0.1s read timeout fails well before 0.6s delay.
+            delay_holder[0] = 0.6
+            sdk_client._recurring_run_api.api_client.rest_client.pool_manager.connection_pool_kw[
+                'retries'
+            ] = urllib3.Retry(total=0)
+            start = time.monotonic()
+            with self.assertRaises(
+                (
+                    urllib3.exceptions.MaxRetryError,
+                    urllib3.exceptions.TimeoutError,
+                )
+            ):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=(2, 0.1),
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(
+                elapsed,
+                0.4,
+                f'Expected single-attempt read timeout to reject 600ms response (< 0.40s), got {elapsed:.2f}s',
+            )
+        finally:
+            server_sock.close()
+
+    def test_get_recurring_run_preserves_pool_retries_disabled(self):
+        """Verify that Retry(total=0) configured on the pool manager prevents
+        retries on timed get_recurring_run calls."""
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(('127.0.0.1', 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+        request_count = 0
+
+        def disconnect_first_then_succeed():
+            nonlocal request_count
+            while True:
+                try:
+                    conn, _ = server_sock.accept()
+                except OSError:
+                    break
+                try:
+                    conn.recv(1024)
+                    request_count += 1
+                    if request_count > 1:
+                        body = b'{"recurring_run_id": "test-job", "status": "ENABLED"}'
+                        conn.sendall(
+                            f'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
+                            + body
+                        )
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        t = threading.Thread(target=disconnect_first_then_succeed, daemon=True)
+        t.start()
+
+        try:
+            sdk_client = client.Client(
+                host=f'http://127.0.0.1:{port}', namespace='test-ns'
+            )
+            pm = sdk_client._recurring_run_api.api_client.rest_client.pool_manager
+            pm.connection_pool_kw['retries'] = urllib3.Retry(total=0)
+
+            with self.assertRaises(urllib3.exceptions.MaxRetryError):
+                sdk_client.get_recurring_run(
+                    recurring_run_id='test-job',
+                    _request_timeout=2,
+                )
+            self.assertEqual(request_count, 1)
+        finally:
+            server_sock.close()
 
 
 class TestValidatePipelineName(parameterized.TestCase):
