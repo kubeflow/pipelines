@@ -88,6 +88,8 @@ spec:
     metadata: {}
     name: system-container-executor
     outputs: {}
+    retryStrategy:
+      limit: 0
   - container:
       command:
       - should-be-overridden-during-runtime
@@ -231,6 +233,8 @@ spec:
     metadata: {}
     name: comp-condition-1
     outputs: {}
+    retryStrategy:
+      limit: 0
   - inputs:
       parameters:
       - default: ""
@@ -327,6 +331,8 @@ spec:
     metadata: {}
     name: comp-conditional-notification
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -371,6 +377,8 @@ spec:
     metadata: {}
     name: comp-exit-handler-1
     outputs: {}
+    retryStrategy:
+      limit: 0
   - inputs:
       parameters:
       - default: ""
@@ -463,6 +471,8 @@ spec:
     metadata: {}
     name: exit-hook-root-conditional-notification
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -501,6 +511,8 @@ spec:
     metadata: {}
     name: root
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -524,6 +536,8 @@ spec:
     metadata: {}
     name: entrypoint
     outputs: {}
+    retryStrategy:
+      limit: 0
 status:
   finishedAt: null
   startedAt: null

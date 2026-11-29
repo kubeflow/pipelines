@@ -88,6 +88,8 @@ spec:
     metadata: {}
     name: system-container-executor
     outputs: {}
+    retryStrategy:
+      limit: 0
   - container:
       command:
       - should-be-overridden-during-runtime
@@ -237,6 +239,8 @@ spec:
     metadata: {}
     name: comp-for-loop-4
     outputs: {}
+    retryStrategy:
+      limit: 0
   - inputs:
       parameters:
       - default: ""
@@ -319,6 +323,8 @@ spec:
     metadata: {}
     name: comp-for-loop-4-for-loop-4-iterator
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -382,6 +388,8 @@ spec:
     metadata: {}
     name: comp-for-loop-2
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -436,6 +444,8 @@ spec:
     metadata: {}
     name: comp-for-loop-6
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -463,6 +473,8 @@ spec:
     metadata: {}
     name: comp-for-loop-2-for-loop-2-iterator
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -490,6 +502,8 @@ spec:
     metadata: {}
     name: comp-for-loop-6-for-loop-6-iterator
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -549,6 +563,8 @@ spec:
     metadata: {}
     name: root
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -572,6 +588,8 @@ spec:
     metadata: {}
     name: entrypoint
     outputs: {}
+    retryStrategy:
+      limit: 0
 status:
   finishedAt: null
   startedAt: null

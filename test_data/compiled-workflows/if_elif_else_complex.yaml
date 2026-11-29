@@ -88,6 +88,8 @@ spec:
     metadata: {}
     name: system-container-executor
     outputs: {}
+    retryStrategy:
+      limit: 0
   - container:
       command:
       - should-be-overridden-during-runtime
@@ -237,6 +239,8 @@ spec:
     metadata: {}
     name: comp-condition-3
     outputs: {}
+    retryStrategy:
+      limit: 0
   - inputs:
       parameters:
       - default: ""
@@ -320,6 +324,8 @@ spec:
     metadata: {}
     name: comp-condition-2
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -352,6 +358,8 @@ spec:
     metadata: {}
     name: comp-for-loop-16
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -383,6 +391,8 @@ spec:
     metadata: {}
     name: comp-for-loop-16-for-loop-16-iterator
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -401,6 +411,8 @@ spec:
     metadata: {}
     name: comp-condition-14
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -455,6 +467,8 @@ spec:
     metadata: {}
     name: comp-condition-13
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -487,6 +501,8 @@ spec:
     metadata: {}
     name: comp-condition-6
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -519,6 +535,8 @@ spec:
     metadata: {}
     name: comp-condition-7
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -573,6 +591,8 @@ spec:
     metadata: {}
     name: comp-condition-branches-5
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -650,6 +670,8 @@ spec:
     metadata: {}
     name: comp-condition-8
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -682,6 +704,8 @@ spec:
     metadata: {}
     name: comp-condition-11
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -714,6 +738,8 @@ spec:
     metadata: {}
     name: comp-condition-12
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -768,6 +794,8 @@ spec:
     metadata: {}
     name: comp-condition-branches-10
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -845,6 +873,8 @@ spec:
     metadata: {}
     name: comp-condition-9
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -921,6 +951,8 @@ spec:
     metadata: {}
     name: comp-condition-branches-4
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -997,6 +1029,8 @@ spec:
     metadata: {}
     name: comp-for-loop-1
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -1024,6 +1058,8 @@ spec:
     metadata: {}
     name: comp-for-loop-1-for-loop-1-iterator
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -1057,6 +1093,8 @@ spec:
     metadata: {}
     name: root
     outputs: {}
+    retryStrategy:
+      limit: 0
   - dag:
       tasks:
       - arguments:
@@ -1080,6 +1118,8 @@ spec:
     metadata: {}
     name: entrypoint
     outputs: {}
+    retryStrategy:
+      limit: 0
 status:
   finishedAt: null
   startedAt: null
