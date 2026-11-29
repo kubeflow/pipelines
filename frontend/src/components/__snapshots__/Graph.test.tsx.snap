@@ -68,11 +68,11 @@ exports[`Graph > gracefully renders a graph with a selected node id that does no
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.292526819072776px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2925px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -275,11 +275,11 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 53.599705252806814px; top: 65px; transform: rotate(-162.53607310815718deg); transition: left 0.5s, top 0.5s; width: 93.80058949438637px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 53.5997px; top: 65px; transform: rotate(-162.536deg); transition: left 0.5s, top 0.5s; width: 93.8006px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 25.707473180927224px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 25.7075px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -293,11 +293,11 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 54.44597636009023px; top: 65px; transform: rotate(-169.35712925529643deg); transition: left 0.5s, top 0.5s; width: 152.10804727981954px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 54.446px; top: 65px; transform: rotate(-169.357deg); transition: left 0.5s, top 0.5s; width: 152.108px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 85.70747318092722px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 85.7075px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -311,11 +311,11 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.12512781199456px; top: 125px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.1251px; top: 125px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 25.707473180927224px; top: 136.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 25.7075px; top: 136.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -329,7 +329,7 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 23.342363464399483px; top: 125px; transform: rotate(-160.48412699041728deg); transition: left 0.5s, top 0.5s; width: 84.31527307120105px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 23.3424px; top: 125px; transform: rotate(-160.484deg); transition: left 0.5s, top 0.5s; width: 84.3153px;"
       />
       <div
         class="line_fhwmucx"
@@ -341,7 +341,7 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.292526819072776px; top: 196.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2925px; top: 196.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -355,7 +355,7 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.52670720293925px; top: 125px; transform: rotate(-170.01257842498643deg); transition: left 0.5s, top 0.5s; width: 161.9465855941215px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.5267px; top: 125px; transform: rotate(-170.013deg); transition: left 0.5s, top 0.5s; width: 161.947px;"
       />
       <div
         class="line_fhwmucx"
@@ -367,7 +367,7 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 65.70747318092722px; top: 196.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 65.7075px; top: 196.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -381,11 +381,11 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.12512781199456px; top: 185px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.1251px; top: 185px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.281833249334824px; top: 196.75px; transform: rotate(1.6211459136534117deg); transition: left 0.5s, top 0.5s; width: 159.56366649866965px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2818px; top: 196.75px; transform: rotate(1.62115deg); transition: left 0.5s, top 0.5s; width: 159.564px;"
       />
       <div
         class="line_fhwmucx"
@@ -399,11 +399,11 @@ exports[`Graph > renders a complex graph with six nodes and seven edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.661645340032806px; top: 185px; transform: rotate(-171.10957674263614deg); transition: left 0.5s, top 0.5s; width: 181.6767093199344px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 24.6616px; top: 185px; transform: rotate(-171.11deg); transition: left 0.5s, top 0.5s; width: 181.677px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: 65.71358867470941px; top: 196.75px; transform: rotate(1.8542517148477853deg); transition: left 0.5s, top 0.5s; width: 139.57282265058117px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: 65.7136px; top: 196.75px; transform: rotate(1.85425deg); transition: left 0.5s, top 0.5s; width: 139.573px;"
       />
       <div
         class="line_fhwmucx"
@@ -479,7 +479,7 @@ exports[`Graph > renders a graph with a placeholder node and edge 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(154, 160, 166); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(154, 160, 166); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
@@ -558,11 +558,11 @@ exports[`Graph > renders a graph with a selected node 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(26, 115, 232); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(26, 115, 232); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(26, 115, 232); height: 2px; left: -14.292526819072776px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(26, 115, 232); height: 2px; left: -14.2925px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -645,11 +645,11 @@ exports[`Graph > renders a graph with colored edges 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.292526819072776px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2925px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -840,11 +840,11 @@ exports[`Graph > renders a graph with two connectd nodes 1`] = `
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.292526819072776px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2925px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"
@@ -927,11 +927,11 @@ exports[`Graph > renders a graph with two connectd nodes in reverse order 1`] = 
     <div>
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.87487218800544px; top: 65px; transform: rotate(-166.75948008481282deg); transition: left 0.5s, top 0.5s; width: 122.74974437601087px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -15.8749px; top: 65px; transform: rotate(-166.759deg); transition: left 0.5s, top 0.5s; width: 122.75px;"
       />
       <div
         class="line_fhwmucx"
-        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.292526819072776px; top: 76.75px; transform: rotate(2.165615252902859deg); transition: left 0.5s, top 0.5s; width: 119.58505363814554px;"
+        style="background-color: rgb(95, 99, 104); height: 2px; left: -14.2925px; top: 76.75px; transform: rotate(2.16562deg); transition: left 0.5s, top 0.5s; width: 119.585px;"
       />
       <div
         class="line_fhwmucx"

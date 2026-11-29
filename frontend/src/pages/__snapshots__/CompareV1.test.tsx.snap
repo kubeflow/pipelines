@@ -295,7 +295,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -310,7 +310,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -325,7 +325,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -340,7 +340,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -355,7 +355,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -370,7 +370,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -457,7 +457,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -479,13 +479,13 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -493,7 +493,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -505,7 +505,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -513,7 +513,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -557,7 +557,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -591,7 +591,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -642,7 +642,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -743,7 +743,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -794,7 +794,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -991,7 +991,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -1151,7 +1151,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -1166,7 +1166,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -1181,7 +1181,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -1196,7 +1196,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -1211,7 +1211,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -1226,7 +1226,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -1313,7 +1313,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -1335,13 +1335,13 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -1349,7 +1349,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -1361,7 +1361,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -1369,7 +1369,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -1433,7 +1433,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -1455,13 +1455,13 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -1469,7 +1469,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -1481,7 +1481,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -1489,7 +1489,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -1533,7 +1533,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -1567,7 +1567,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -1618,7 +1618,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -1731,7 +1731,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -1844,7 +1844,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -1945,7 +1945,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -1996,7 +1996,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -2295,7 +2295,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -2563,7 +2563,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -2819,7 +2819,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -2979,7 +2979,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -2994,7 +2994,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -3009,7 +3009,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -3024,7 +3024,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -3039,7 +3039,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -3054,7 +3054,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -3141,7 +3141,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -3163,13 +3163,13 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -3177,7 +3177,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -3189,7 +3189,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -3197,7 +3197,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -3241,7 +3241,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -3326,7 +3326,7 @@ exports[`CompareV1 > displays a run's metrics if the run has any 1`] = `
         </tbody>
       </table>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -3486,7 +3486,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -3501,7 +3501,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -3516,7 +3516,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -3531,7 +3531,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -3546,7 +3546,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -3561,7 +3561,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -3648,7 +3648,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -3670,13 +3670,13 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -3684,7 +3684,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -3696,7 +3696,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -3704,7 +3704,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -3768,7 +3768,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -3790,13 +3790,13 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -3804,7 +3804,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -3816,7 +3816,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -3824,7 +3824,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -3868,7 +3868,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -3969,7 +3969,7 @@ exports[`CompareV1 > displays metrics from multiple runs 1`] = `
         </tbody>
       </table>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -4129,7 +4129,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -4144,7 +4144,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -4159,7 +4159,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -4174,7 +4174,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -4189,7 +4189,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -4204,7 +4204,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -4291,7 +4291,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -4313,13 +4313,13 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -4327,7 +4327,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -4339,7 +4339,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -4347,7 +4347,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -4411,7 +4411,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -4433,13 +4433,13 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -4447,7 +4447,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -4459,7 +4459,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -4467,7 +4467,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -4598,7 +4598,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
         </tbody>
       </table>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -4632,7 +4632,7 @@ exports[`CompareV1 > displays parameters from multiple runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -4792,7 +4792,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -4807,7 +4807,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -4822,7 +4822,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -4837,7 +4837,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -4852,7 +4852,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -4867,7 +4867,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -4954,7 +4954,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -4976,13 +4976,13 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -4990,7 +4990,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -5002,7 +5002,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -5010,7 +5010,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -5105,7 +5105,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
         </tbody>
       </table>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -5139,7 +5139,7 @@ exports[`CompareV1 > displays run's parameters if the run has any 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -5299,7 +5299,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -5314,7 +5314,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -5329,7 +5329,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -5344,7 +5344,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -5359,7 +5359,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -5374,7 +5374,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -5461,7 +5461,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -5483,13 +5483,13 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -5497,7 +5497,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -5509,7 +5509,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -5517,7 +5517,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -5581,7 +5581,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -5603,13 +5603,13 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -5617,7 +5617,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -5629,7 +5629,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -5637,7 +5637,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -5681,7 +5681,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -5715,7 +5715,7 @@ exports[`CompareV1 > does not show viewers for deselected runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -5875,7 +5875,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -5890,7 +5890,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -5905,7 +5905,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -5920,7 +5920,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -5935,7 +5935,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -5950,7 +5950,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -6037,7 +6037,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -6059,13 +6059,13 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -6073,7 +6073,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -6085,7 +6085,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -6093,7 +6093,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -6157,7 +6157,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -6179,13 +6179,13 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -6193,7 +6193,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -6205,7 +6205,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -6213,7 +6213,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -6257,7 +6257,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -6291,7 +6291,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -6342,7 +6342,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -6455,7 +6455,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -6568,7 +6568,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -6669,7 +6669,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -6720,7 +6720,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -6923,7 +6923,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                 <button
                   class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary MuiButton-root MuiButton-text MuiButton-textPrimary MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorPrimary popOutButton css-1e6y48t-MuiButtonBase-root-MuiButton-root"
                   data-testid="pop-out-button"
-                  style="padding: 4px; min-height: 0; min-width: 0;"
+                  style="padding: 4px; min-size: 0px;"
                   tabindex="0"
                   type="button"
                 >
@@ -7114,7 +7114,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
         />
       </div>
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
       <span
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
@@ -7274,7 +7274,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -7289,7 +7289,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -7304,7 +7304,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -7319,7 +7319,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -7334,7 +7334,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -7349,7 +7349,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -7436,7 +7436,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -7458,13 +7458,13 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -7472,7 +7472,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -7484,7 +7484,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -7492,7 +7492,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -7556,7 +7556,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -7578,13 +7578,13 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -7592,7 +7592,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -7604,7 +7604,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -7612,7 +7612,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -7676,7 +7676,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div
                     class=""
@@ -7698,13 +7698,13 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   -
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <div>
                     -
@@ -7712,7 +7712,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   <a
                     class="link_f3dwag7"
@@ -7724,7 +7724,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 8.333333333333332%;"
+                  style="width: 8.33333%;"
                 >
                   <div>
                     -
@@ -7732,7 +7732,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
                 </div>
                 <div
                   class="cell_fy8nr2z"
-                  style="width: 16.666666666666664%;"
+                  style="width: 16.6667%;"
                 >
                   1/2/2019, 12:34:56 PM
                 </div>
@@ -7776,7 +7776,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -7810,7 +7810,7 @@ exports[`CompareV1 > renders a page with multiple runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
@@ -7970,7 +7970,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Status"
             >
               <span
@@ -7985,7 +7985,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Duration"
             >
               <span
@@ -8000,7 +8000,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Experiment"
             >
               <span
@@ -8015,7 +8015,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Pipeline Version"
             >
               <span
@@ -8030,7 +8030,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 8.333333333333332%;"
+              style="width: 8.33333%;"
               title="Recurring Run"
             >
               <span
@@ -8045,7 +8045,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 16.666666666666664%;"
+              style="width: 16.6667%;"
               title="Start time"
             >
               <span
@@ -8117,7 +8117,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <div>
@@ -8151,7 +8151,7 @@ exports[`CompareV1 > renders a page with no runs 1`] = `
         style="display: block; flex-shrink: 0; height: 10px; min-height: 10px;"
       />
       <hr
-        style="border: 0px transparent; border-top: 1px solid rgb(224, 224, 224); margin: 24px 0px;"
+        style="border-width: 1px 0px 0px; border-style: solid none none; border-color: rgb(224, 224, 224) transparent transparent; border-image: none; margin: 24px 0px;"
       />
     </div>
     <span
