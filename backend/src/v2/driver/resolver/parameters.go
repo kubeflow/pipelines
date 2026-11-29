@@ -309,17 +309,6 @@ func ResolveInputParameter(
 			val := runtimeValue.GetConstant()
 			valStr := val.GetStringValue()
 			var v *structpb.Value
-			if strings.Contains(valStr, "{{$.workspace_path}}") {
-				v = structpb.NewStringValue(strings.ReplaceAll(valStr, "{{$.workspace_path}}", component.WorkspaceMountPath))
-				ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{
-					ParameterKey: "",
-					Value:        v,
-					Producer: &apiv2.IOProducer{
-						TaskName: opts.ParentTask.GetName(),
-					},
-				}
-				return ioParameter, apiv2.IOType_RUNTIME_VALUE_INPUT, nil
-			}
 			switch valStr {
 			case "{{$.pipeline_job_name}}":
 				v = structpb.NewStringValue(opts.RunDisplayName)
@@ -340,6 +329,9 @@ func ResolveInputParameter(
 				v = structpb.NewStringValue(opts.ParentTask.GetTaskId())
 			default:
 				v = val
+				if strings.Contains(valStr, "{{$.workspace_path}}") {
+					v = structpb.NewStringValue(strings.ReplaceAll(valStr, "{{$.workspace_path}}", component.WorkspaceMountPath))
+				}
 			}
 			// When a constant runtime value is a pipeline channel, then we expect the source value to be found
 			// via the pipeline channel's key within this task's inputs.

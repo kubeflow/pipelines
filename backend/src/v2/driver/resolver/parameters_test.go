@@ -21,6 +21,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,6 +106,7 @@ func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T
 		{"non-channel placeholder kept", "{{$.inputs.parameters['x']}} " + channel("name"), structpb.NewStringValue("{{$.inputs.parameters['x']}} world")},
 		{"single channel", channel("name"), structpb.NewStringValue("world")},
 		{"single channel keeps type", channel("num"), structpb.NewNumberValue(3)},
+		{"workspace path and channel", "{{$.workspace_path}}/" + channel("name"), structpb.NewStringValue(component.WorkspaceMountPath + "/world")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
