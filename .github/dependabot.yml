@@ -269,6 +269,9 @@ updates:
     # directory, including custom-named Dockerfiles.
     directories:
       - "**/*"
+    # The standalone ML Metadata database and its Kustomize override stay frozen.
+    exclude-paths:
+      - "manifests/kustomize/base/metadata/overlays/db/**"
     schedule:
       interval: weekly
     open-pull-requests-limit: 10

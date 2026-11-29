@@ -416,9 +416,12 @@ class DependabotConfigTest(unittest.TestCase):
             )
         )
 
-    def test_release_docker_groups_all_image_paths(self):
+    def test_release_docker_excludes_only_the_legacy_mlmd_database(self):
         docker = self.release_update('docker')
-        self.assertNotIn('exclude-paths', docker)
+        self.assertEqual(
+            docker.get('exclude-paths', []),
+            ['manifests/kustomize/base/metadata/overlays/db/**'],
+        )
         self.assertEqual(
             docker['groups']['docker-images'], {'group-by': 'dependency-name'}
         )
