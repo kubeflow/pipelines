@@ -144,7 +144,8 @@ mkdir -p /tmp/kfp-npm-smoke
 printf '%s\n' '{"name":"kfp-tooling-smoke","version":"1.0.0"}' > /tmp/kfp-npm-smoke/package.json
 npm pack /tmp/kfp-npm-smoke --pack-destination /tmp
 test -s /tmp/kfp-tooling-smoke-1.0.0.tgz
-yq --version | grep -F 'v4.54.1'
+yq_version=$(cd /tmp/api-generator-tools && go mod edit -json | jq -er '.Require[] | select(.Path == "github.com/mikefarah/yq/v4") | .Version')
+yq --version | grep -Fx "yq (https://github.com/mikefarah/yq/) version ${yq_version}"
 python3 manifests/kustomize/hack/yq_release_test.py
 manifests/kustomize/hack/release.sh 3.0.0-smoke
 test "$(yq eval '.data.appVersion' manifests/kustomize/base/installs/generic/pipeline-install-config.yaml)" = 3.0.0-smoke

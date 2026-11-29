@@ -281,6 +281,12 @@ class ScriptContractTests(unittest.TestCase):
     def test_shell_syntax(self):
         subprocess.run(['bash', '-n', str(SCRIPT)], check=True)
 
+    def test_checks_release_yq_against_its_module_pin(self):
+        script = SCRIPT.read_text()
+        self.assertIn('select(.Path == "github.com/mikefarah/yq/v4")', script)
+        self.assertIn('yq --version | grep -Fx', script)
+        self.assertIn('version ${yq_version}"', script)
+
     def test_builds_unified_sdk_instead_of_standalone_client(self) -> None:
         """Both tooling images must check the new client and SDK artifact."""
         script = SCRIPT.read_text()
