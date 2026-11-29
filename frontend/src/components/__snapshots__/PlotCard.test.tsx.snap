@@ -20,7 +20,7 @@ exports[`PlotCard > renders a confusion matrix plot card 1`] = `
           <button
             class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorPrimary popOutButton css-1259lrg-MuiButtonBase-root-MuiButton-root"
             data-testid="pop-out-button"
-            style="padding: 4px; min-height: 0; min-width: 0;"
+            style="padding: 4px; min-size: 0px;"
             tabindex="0"
             type="button"
           >

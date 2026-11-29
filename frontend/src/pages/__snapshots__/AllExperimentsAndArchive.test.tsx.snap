@@ -111,7 +111,7 @@ exports[`ExperimentsAndArchive > renders archive page 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 33.33333333333333%;"
+              style="width: 33.3333%;"
               title="Experiment name"
             >
               <span
@@ -137,7 +137,7 @@ exports[`ExperimentsAndArchive > renders archive page 1`] = `
             </div>
             <div
               class="columnName_f1kdqshe"
-              style="width: 66.66666666666666%;"
+              style="width: 66.6667%;"
               title="Description"
             >
               <span
