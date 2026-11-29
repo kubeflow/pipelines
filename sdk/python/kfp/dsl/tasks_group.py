@@ -108,6 +108,10 @@ class ExitHandler(TasksGroup):
         exit_task: The task that is invoked after exiting a group of other tasks.
         name: The name of the exit handler group.
 
+    Raises:
+        TypeError: If exit_task is not a PipelineTask.
+        ValueError: If exit_task depends on other tasks.
+
     Example:
       ::
 
@@ -123,6 +127,13 @@ class ExitHandler(TasksGroup):
         name: Optional[str] = None,
     ) -> None:
         """Initializes a Condition task group."""
+        if not isinstance(exit_task, pipeline_task.PipelineTask):
+            raise TypeError(
+                'exit_task must be a PipelineTask, got '
+                f'{type(exit_task).__name__}. Did you forget to call the '
+                'component? For example: dsl.ExitHandler(my_component()).'
+            )
+
         super().__init__(
             group_type=TasksGroupType.EXIT_HANDLER,
             name=name,
