@@ -887,6 +887,11 @@ class PipelineTask:
         from kfp.dsl import tasks_group
 
         for task in tasks:
+            if task is self:
+                raise ValueError(
+                    f"Task '{self.name}' cannot depend on itself. "
+                    'Remove it from its own ".after()" call.'
+                )
             if isinstance(task, (PipelineTask, tasks_group.ExitHandler)):
                 dependency_name = task.name
             elif isinstance(task, tasks_group.TasksGroup):

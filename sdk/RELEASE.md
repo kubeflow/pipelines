@@ -97,6 +97,10 @@
   instead of passing it through to Kubernetes. `Gt` and `Lt` are accepted as
   operators, and `None` or an empty string still means the field is omitted.
 
+* `PipelineTask.after()` raises a `ValueError` when a task is passed as a
+  dependency of itself (`task.after(task)`), instead of failing later during
+  compilation with `ValueError: list.remove(x): x not in list`.
+
 # 2.15.2
 
 ## Bug fixes and other changes
