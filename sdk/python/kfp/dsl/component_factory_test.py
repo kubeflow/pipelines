@@ -64,7 +64,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
 
         command = component_factory._get_packages_to_install_command(
             packages_to_install=packages_to_install,
-            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@master#subdirectory=sdk/python',
+            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@main#subdirectory=sdk/python',
         )
 
         self.assertEqual(
@@ -73,7 +73,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
                 [
                     'sh',
                     '-c',
-                    '\nif ! [ -x "$(command -v pip)" ]; then\n    python3 -m ensurepip || python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1 python3 -m pip install --quiet --no-warn-script-location \'git+https://github.com/kubeflow/pipelines.git@master#subdirectory=sdk/python\' && "$0" "$@"\n',
+                    '\nif ! [ -x "$(command -v pip)" ]; then\n    python3 -m ensurepip || python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1 python3 -m pip install --quiet --no-warn-script-location \'git+https://github.com/kubeflow/pipelines.git@main#subdirectory=sdk/python\' && "$0" "$@"\n',
                 ]
             ),
         )
@@ -85,7 +85,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
 
         command = component_factory._get_packages_to_install_command(
             packages_to_install=packages_to_install,
-            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@master#subdirectory=sdk/python',
+            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@main#subdirectory=sdk/python',
             install_kfp_package=False,
         )
         self.assertEqual(command, [])
@@ -116,7 +116,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
 
         command = component_factory._get_packages_to_install_command(
             packages_to_install=packages_to_install,
-            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@master#subdirectory=sdk/python',
+            kfp_package_path='git+https://github.com/kubeflow/pipelines.git@main#subdirectory=sdk/python',
             install_kfp_package=False,
         )
 
@@ -216,6 +216,37 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
                 ]
             ),
         )
+
+    def test_make_index_url_options_shell_quotes_values(self):
+        index_url = 'https://packages.example.com/simple?token=abc&region=us'
+        extra_index_url = (
+            'https://mirror.example.com/simple?token=xyz&region=eu'
+        )
+        trusted_host = 'packages.example.com&mirror'
+
+        result = component_factory.make_index_url_options(
+            [index_url, extra_index_url],
+            [trusted_host],
+        )
+
+        expected = (
+            f"--index-url '{index_url}' "
+            f"--extra-index-url '{extra_index_url}' "
+            f"--trusted-host '{trusted_host}' "
+        )
+        self.assertEqual(result, expected)
+
+    def test_shell_quoted_index_url_survives_sh_c_wrapping(self):
+        url = 'https://packages.example.com/simple?token=abc&region=us'
+
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['package1'],
+            pip_index_urls=[url],
+        )
+
+        self.assertEqual(command[0], 'sh')
+        self.assertEqual(command[1], '-c')
+        self.assertIn(f"--index-url '{url}'", command[2])
 
     def test_with_packages_to_install_with_pip_index_url_and_trusted_host(self):
         packages_to_install = ['package1', 'package2']
