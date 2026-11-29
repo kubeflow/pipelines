@@ -40,7 +40,7 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-it('preserves the light DAG palette for either OS color preference', () => {
+it('sets an explicit light palette on the DAG canvas', () => {
   render(
     <CommonTestWrapper>
       <DagCanvas {...props()} />
