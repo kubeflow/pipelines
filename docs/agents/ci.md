@@ -365,9 +365,10 @@ To delete candidates:
    Keep any branch whose owner objects or whose status is uncertain.
 2. Back up the approved tips, for example as a Git bundle with a branch and SHA
    manifest, and verify that they restore.
-3. Immediately before deleting, recheck that each branch still matches none of
-   the keep rules above, and delete only branches whose tip still matches the
-   approved SHA.
+3. Recheck all retention rules immediately before deletion. Make each deletion
+   conditional on the remote tip still matching the approved SHA, for example
+   with an explicit Git `--force-with-lease=<ref>:<approved-sha>`. If the lease
+   fails, skip the branch and return it to review.
 4. Record the deleted branches and their tip SHAs where the audit was approved.
 
 ## Python dependency artifacts
