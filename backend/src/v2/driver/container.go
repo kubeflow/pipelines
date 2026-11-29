@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -240,7 +241,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 
 	// Handle Kubernetes-specific tasks such as pvc-creation or pvc-deletion
 	if isKubernetesPlatformOp {
-		return execution, kubernetesPlatformOps(ctx, clientManager, execution, taskToCreate, &opts)
+		return execution, kubernetesPlatformOps(ctx, clientManager, execution, taskToCreate, &opts, defaultInjectedParams(inputs))
 	}
 
 	// Determine the pipeline root and provision outputs before generating the
@@ -281,15 +282,29 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 		// Start by getting the names of the PVCs that need to be mounted.
 		var pvcNames []string
 		if opts.KubernetesExecutorConfig != nil && opts.KubernetesExecutorConfig.GetPvcMount() != nil {
-			_, volumes, err := makeVolumeMountPatch(
+			volumeMounts, _, err := makeVolumeMountPatch(
 				opts, opts.KubernetesExecutorConfig.GetPvcMount(),
 				inputParams)
 			if err != nil {
 				return nil, fmt.Errorf("failed to extract volume mount info while generating fingerprint: %w", err)
 			}
 
-			for _, volume := range volumes {
-				pvcNames = append(pvcNames, volume.Name)
+			for _, volumeMount := range volumeMounts {
+				// A subPath selects different data on the same PVC, so it is part
+				// of the cache identity. Volume names must be DNS labels, so a PVC
+				// name containing "/" can never run; rejecting it keeps
+				// "<name>/<subPath>" unambiguous. A mount without subPath keeps
+				// its existing fingerprint.
+				if strings.Contains(volumeMount.Name, "/") {
+					return execution, fmt.Errorf(
+						"failed to generate fingerprint: invalid PVC name %q: use a Kubernetes PVC name without \"/\"",
+						volumeMount.Name)
+				}
+				pvcIdentity := volumeMount.Name
+				if volumeMount.SubPath != "" {
+					pvcIdentity += "/" + volumeMount.SubPath
+				}
+				pvcNames = append(pvcNames, pvcIdentity)
 			}
 		}
 
@@ -614,6 +629,21 @@ func cloneCachedOutputsForTask(
 		}
 	}
 	return clonedOutputs, nil
+}
+
+// defaultInjectedParams returns the keys of parameters that the parameter
+// resolver filled from a component's input default rather than a task input.
+func defaultInjectedParams(inputs *resolver.InputMetadata) map[string]bool {
+	keys := make(map[string]bool)
+	if inputs == nil {
+		return keys
+	}
+	for _, p := range inputs.Parameters {
+		if p.ParameterIO.GetType() == apiV2.IOType_COMPONENT_DEFAULT_INPUT {
+			keys[p.Key] = true
+		}
+	}
+	return keys
 }
 
 func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (*pipelinespec.ExecutorInput, error) {

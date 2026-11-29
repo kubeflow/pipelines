@@ -2,6 +2,9 @@ name: "Set up KFP on KinD"
 description: "Step to start and configure KFP on Kind"
 
 inputs:
+  image_ready_state:
+    description: Validated state from this workflow's shared image readiness job
+    default: ''
   cluster_name:
     description: "Kind cluster name"
     default: 'kfp'
@@ -50,6 +53,10 @@ inputs:
     description: "If KFP should be deployed with TLS pod-to-pod communication."
     required: false
     default: 'false'
+  load_tensorboard_image:
+    description: "Wait for and load the candidate TensorBoard image for viewer tests."
+    required: false
+    default: 'false'
   load_modelcar_fixture:
     description: "Load the prebuilt Modelcar test fixture image into Kind."
     required: false
@@ -62,53 +69,70 @@ runs:
       shell: bash
       run: bash .github/resources/scripts/setup-github-cli.sh
 
-    - name: Wait for branch image artifacts
-      id: image-artifacts
+    - name: Configure runtime base image cache
+      id: runtime-image-cache-key
+      shell: bash
+      run: |
+        python3 .github/resources/scripts/runtime_base_image_artifacts.py identity >> "$GITHUB_OUTPUT"
+
+    - name: Restore runtime base image cache
+      id: runtime-image-cache
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          runtime-base-images-cache/runtime-base-images.tar
+          runtime-base-images-cache/modelcar.tar
+        key: ${{ steps.runtime-image-cache-key.outputs.cache-key }}
+
+    - name: Validate and stage runtime image cache
+      id: runtime-image-cache-files
+      shell: bash
+      env:
+        CACHE_OUTCOME: ${{ steps.runtime-image-cache.outcome }}
+        CACHE_HIT: ${{ steps.runtime-image-cache.outputs.cache-hit }}
+        CACHE_DIRECTORY: runtime-base-images-cache
+        IMAGE_DIRECTORY: ${{ inputs.image_path }}/runtime-base-images
+      run: bash .github/resources/scripts/stage-runtime-image-cache.sh
+
+    # Validate both sets against one fresh producer snapshot before any image load.
+    - name: Download and verify shared images
+      id: shared-images
+      uses: ./.github/actions/shared-ci-images
+      with:
+        ready-state: ${{ inputs.image_ready_state }}
+        kind: ${{ steps.runtime-image-cache-files.outputs.ready == 'true' && 'images' || 'all' }}
+        architecture: amd64
+        layout: nested
+        path: "${{ inputs.image_path }}"
+
+    - name: Download pinned Argo manifests
+      uses: ./.github/actions/download-artifact-with-retry
+      with:
+        name: argo-manifests-attempt-${{ steps.shared-images.outputs.run-attempt }}
+        repository: ${{ steps.shared-images.outputs.repository }}
+        run-id: ${{ steps.shared-images.outputs.run-id }}
+        github-token: ${{ github.token }}
+        path: ${{ inputs.image_path }}/argo-manifests
+        required-files: |
+          argo-manifests.tar
+          argo-manifests.json
+
+    - name: Verify pinned Argo manifests
+      id: argo-manifests
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        LOAD_MODELCAR_FIXTURE: ${{ inputs.load_modelcar_fixture }}
+        ARGO_MANIFESTS_DIRECTORY: ${{ inputs.image_path }}/argo-manifests
+        PRODUCER_STATE: ${{ steps.shared-images.outputs.state }}
       run: |
-        ./.github/resources/scripts/wait-for-image-artifacts.sh
-        bash .github/resources/scripts/ci-image-artifacts.sh --github-output deploy-image-files "$LOAD_MODELCAR_FIXTURE"
-
-    - name: Download Docker Images
-      uses: ./.github/actions/download-artifact-with-retry
-      with:
-        path: "images_${{ github.run_id }}"
-        pattern: "!*.dockerbuild"
-        required-files: ${{ steps.image-artifacts.outputs.required-files }}
-
-    - name: Load Control Plane Images Into Kind
-      shell: bash
-      run: |
-        # These images are deployed directly by the CI manifests and use
-        # IfNotPresent in the CI install path, so loading the image archive
-        # into the Kind node is sufficient. Import two at a time: this overlaps
-        # decompression without flooding the single Kind node's containerd.
-        source .github/resources/scripts/ci-image-artifacts.sh
-        ARCHIVES=()
-        for app in "${CONTROL_PLANE_IMAGE_ARTIFACTS[@]}"; do
-          ARCHIVES+=("${{ inputs.image_path }}/$app/$app.tar")
-        done
-        ./.github/resources/scripts/load-kind-image-archives.sh \
-          "${{ inputs.cluster_name }}" 2 "${ARCHIVES[@]}"
-
-    - name: Load Driver and Launcher Images Into Kind
-      shell: bash
-      run: |
-        # Runtime-generated workflow pods inherit these refs from the API server
-        # environment. Tagging them away from `latest` makes Kubernetes default
-        # them to IfNotPresent, so they can also be loaded directly into Kind.
-        source .github/resources/scripts/ci-image-artifacts.sh
-        for app in "${RUNTIME_IMAGE_ARTIFACTS[@]}"; do
-          docker image load -i "${{ inputs.image_path }}/$app/$app.tar"
-          docker tag "${{ inputs.image_registry }}/$app:${{ inputs.image_tag }}" "${{ inputs.image_registry }}/$app:ci"
-          kind --name "${{ inputs.cluster_name }}" load docker-image "${{ inputs.image_registry }}/$app:ci"
-          rm "${{ inputs.image_path }}/$app/$app.tar"
-          docker image rm "${{ inputs.image_registry }}/$app:${{ inputs.image_tag }}"
-          docker image rm "${{ inputs.image_registry }}/$app:ci"
-        done
+        python3 .github/resources/scripts/argo_manifest_artifacts.py verify \
+          --directory "$ARGO_MANIFESTS_DIRECTORY" --state "$PRODUCER_STATE"
+        python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+        import os
+        from pathlib import Path
+        print(f"directory={Path(os.environ['ARGO_MANIFESTS_DIRECTORY']).resolve()}")
+        PYTHON
 
     - name: Load Runtime Base Images Into Kind
       shell: bash
@@ -141,6 +165,56 @@ runs:
         retry 3 10 kind --name "${{ inputs.cluster_name }}" \
           load image-archive "${MODELCAR_IMAGE_ARCHIVE}"
         rm "${MODELCAR_IMAGE_ARCHIVE}"
+
+    - name: Load Control Plane Images Into Kind
+      shell: bash
+      run: |
+        # These images are deployed directly by the CI manifests and use
+        # IfNotPresent in the CI install path, so loading the image archive
+        # into the Kind node is sufficient. Import two at a time: this overlaps
+        # decompression without flooding the single Kind node's containerd.
+        source .github/resources/scripts/ci-image-artifacts.sh
+        ARCHIVES=()
+        for app in "${CONTROL_PLANE_IMAGE_ARTIFACTS[@]}"; do
+          ARCHIVES+=("${{ inputs.image_path }}/$app/$app.tar")
+        done
+        ./.github/resources/scripts/load-kind-image-archives.sh \
+          "${{ inputs.cluster_name }}" 2 "${ARCHIVES[@]}"
+
+    - name: Load Driver and Launcher Images Into Kind
+      shell: bash
+      run: |
+        # Runtime-generated workflow pods inherit these refs from the API server
+        # environment. Tagging them away from `latest` makes Kubernetes default
+        # them to IfNotPresent, so they can also be loaded directly into Kind.
+        source .github/resources/scripts/ci-image-artifacts.sh
+        for app in "${RUNTIME_IMAGE_ARTIFACTS[@]}"; do
+          docker image load -i "${{ inputs.image_path }}/$app/$app.tar"
+          docker tag "${{ inputs.image_registry }}/$app:${{ inputs.image_tag }}" "${{ inputs.image_registry }}/$app:ci"
+          kind --name "${{ inputs.cluster_name }}" load docker-image "${{ inputs.image_registry }}/$app:ci"
+          rm "${{ inputs.image_path }}/$app/$app.tar"
+          docker image rm "${{ inputs.image_registry }}/$app:${{ inputs.image_tag }}"
+          docker image rm "${{ inputs.image_registry }}/$app:ci"
+        done
+
+    - name: Download shared TensorBoard image
+      if: ${{ inputs.load_tensorboard_image == 'true' }}
+      uses: ./.github/actions/shared-ci-images
+      with:
+        kind: tensorboard
+        ready-state: ${{ inputs.image_ready_state }}
+        architecture: amd64
+        path: "${{ inputs.image_path }}/tensorboard"
+        layout: flat
+
+    - name: Load TensorBoard Default Image Into Kind
+      if: ${{ inputs.load_tensorboard_image == 'true' }}
+      shell: bash
+      run: |
+        ./.github/resources/scripts/load-tensorboard-image.sh \
+          "${{ inputs.image_path }}/tensorboard/tensorboard.tar" \
+          "${{ inputs.image_registry }}/tensorboard:${{ inputs.image_tag }}" \
+          "${{ inputs.cluster_name }}" "$(python3 hack/update_tensorboard_image.py --print-default)"
 
     - name: Deploy Tinyproxy
       id: deploy-tinyproxy
@@ -201,6 +275,8 @@ runs:
       id: deploy-kfp
       if: ${{ steps.configure.outcome == 'success' }}
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
+      env:
+        KFP_ARGO_MANIFESTS_DIRECTORY: ${{ steps.argo-manifests.outputs.directory }}
       with:
         max_attempts: 2
         timeout_minutes: 15

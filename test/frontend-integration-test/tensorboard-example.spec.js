@@ -13,6 +13,7 @@
 // limitations under the License.
 
 const assert = require('assert');
+const path = require('path');
 const {
   buildTableRowSelector,
   clearDefaultInput,
@@ -24,6 +25,7 @@ const {
   waitForCondition,
   waitForGraphNodeCount,
   waitForHashPrefix,
+  waitForPipelineListReady,
   waitForRunPageReady,
 } = require('./test-helpers');
 
@@ -120,7 +122,7 @@ async function openTensorboardApp() {
   try {
     await waitForCondition(
       async () => {
-        const topBar = await $('#topBar');
+        const topBar = await $('app-header');
         if ((await topBar.isExisting()) && (await topBar.isDisplayed())) {
           return true;
         }
@@ -130,7 +132,7 @@ async function openTensorboardApp() {
       {
         timeout: tensorboardAppTimeout,
         interval: 2000,
-        timeoutMsg: 'timed out waiting for Tensorboard top bar to become visible',
+        timeoutMsg: 'timed out waiting for TensorBoard header to become visible',
       },
     );
   } catch (error) {
@@ -186,9 +188,7 @@ async function deleteUploadedPipeline() {
   try {
     await $('#pipelinesBtn').waitForDisplayed({ timeout: uiTimeout });
     await $('#pipelinesBtn').click();
-    await waitForHashPrefix('#/pipelines', { timeout: uiTimeout });
-
-    await $('#tableFilterBox').waitForDisplayed({ timeout: uiTimeout });
+    await waitForPipelineListReady({ timeout: uiTimeout });
     await $('#tableFilterBox').click();
     await clearDefaultInput();
     await browser.keys(pipelineName);
@@ -238,8 +238,7 @@ describe('deploy tensorboard example run', () => {
 
       await $('#localPackageBtn').waitForDisplayed({ timeout: uiTimeout });
       await $('#localPackageBtn').click();
-      const remoteFilePath = await browser.uploadFile('./tensorboard-example.yaml');
-      await $('#dropZone input[type="file"]').addValue(remoteFilePath);
+      await $('#dropZone input[type="file"]').setFiles(path.resolve('./tensorboard-example.yaml'));
 
       await $('#newPipelineName').waitForDisplayed({ timeout: uiTimeout });
       await $('#newPipelineName').click();
@@ -299,7 +298,7 @@ describe('deploy tensorboard example run', () => {
 
     await runPhase('open tensorboard app', async () => {
       await openTensorboardApp();
-      assert(await $('#topBar').isDisplayed(), 'tensorboard top bar should be visible');
+      assert(await $('app-header').isDisplayed(), 'TensorBoard header should be visible');
     });
   });
 });

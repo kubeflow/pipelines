@@ -14,27 +14,45 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import qualification, rtd
-from .core import (
-    REPO,
-    ReleaseContext,
-    ReleaseMetadata,
-    confirm,
-    emphasize_prompt,
+from .commands import (
     image_workflow_command,
     kfp_kubernetes_docs_build_command,
     kfp_requirements_command,
     kubernetes_requirements_command,
-    parse_github_owner,
-    prompt_choice,
-    prompt_required,
     release_version_bump_command,
     sdk_workflow_command,
-    underline_links,
+)
+from .context import ReleaseContext
+from .dependency_pins import preserve_dependency_pins
+from .editorial import editorial_scaffold, validate_notes
+from .generated import restore_generated_sections
+from .github_api import (
+    REPO,
+    has_successful_ci_passed,
+    is_pending_merge_queue_check,
+    upstream_default_branch,
     wait_for_pr_merge,
     watch_latest_workflow_run,
     watch_pr_ci,
 )
+from .inventory import build_inventory, release_scaffolding
+from .landed_attestation import (
+    superseded_ci_bookkeeping,
+    verify_landed_attestation,
+)
+from .metadata import ReleaseMetadata
+from .notes import render_notes
 from .packages import clean_legacy_distributions, validate_legacy_wheels
+from .previews import _write_atomic, has_conflicts, regenerate_preview
+from .prompts import (
+    confirm,
+    emphasize_prompt,
+    prompt_choice,
+    prompt_required,
+    underline_links,
+)
+from .ranges import ReleaseRange, commit_date, read_commits, resolve_range
+from .validation import parse_github_owner
 
 
 @dataclass(frozen=True)
@@ -61,6 +79,13 @@ def manual_checklist(
 3. Review the architecture support policy before publishing the backend GitHub release:
    https://github.com/kubeflow/pipelines/blob/{metadata.release_branch}/docs/operator-guides/supported-platforms.md"""
         )
+    if step_id == 'publish-backend-docs':
+        return underline_links(f"""Backend documentation checkpoint:
+1. Activate the bare {metadata.tag} tag and build it in the kubeflow-pipelines project:
+   https://app.readthedocs.org/projects/kubeflow-pipelines/
+2. Run kfpr run publish-backend-docs to verify the successful build at the qualified
+   release commit and https://kubeflow-pipelines.readthedocs.io/en/{metadata.tag}/.
+   With RTD_TOKEN set, kfpr activates and builds the tag before verifying it.""")
     if step_id == 'confirm-rtd':
         checklist = f"""ReadTheDocs manual checkpoint:
 1. Open https://app.readthedocs.org/projects/kubeflow-pipelines/
@@ -103,14 +128,12 @@ sdk/python/kfp/server_api):"""
    pipeline component images.
    https://github.com/kubeflow/pipelines/blob/{metadata.tag}/docs/operator-guides/supported-platforms.md"""
             slack_step += 1
-        website_steps = f"""1. Open https://github.com/kubeflow/website/edit/master/layouts/shortcodes/pipelines/latest-version.html
-2. Write the version without a trailing newline:
-   echo -n {metadata.tag} > layouts/shortcodes/pipelines/latest-version.html
-3. Open a PR titled: pipelines: release kfp {metadata.tag}"""
-        if metadata.release_type == 'patch':
-            website_steps = f"""1. Preserve layouts/shortcodes/pipelines/latest-version.html; do not change the latest release pointer.
-2. Review any documentation updates needed for KFP {metadata.tag}.
-3. If documentation changes are needed, open a PR titled: pipelines: release kfp {metadata.tag}"""
+        website_steps = f"""1. Check the published Latest backend release in kubeflow/pipelines.
+2. In the website checkout, update the installation version only if {metadata.tag} is Latest:
+   latest_tag=$(gh api repos/kubeflow/pipelines/releases/latest --jq .tag_name) && if [ "$latest_tag" = "{metadata.tag}" ]; then printf '%s' '{metadata.tag}' > layouts/shortcodes/pipelines/latest-version.html; fi
+   https://github.com/kubeflow/website/edit/master/layouts/shortcodes/pipelines/latest-version.html
+3. Review the website diff. For the Latest release, verify the shortcode contains {metadata.tag}.
+   Include the version bump and any guide changes in a PR titled: pipelines: release kfp {metadata.tag}"""
         return underline_links(f"""Manual final checkpoint:
 {website_steps}{compatibility_steps}
 {slack_step}. After the website PR merges, announce in #kubeflow-pipelines:
@@ -168,7 +191,8 @@ def step_prepare_release_branch(context: ReleaseContext) -> None:
     """
     branch = context.metadata.release_branch
     source_branch = str(
-        context.state.answers.get('release_source_branch', 'master')
+        context.state.answers.get('release_source_branch')
+        or upstream_default_branch(context.runner, context.root)
     )
     context.runner.run(['git', 'checkout', source_branch], cwd=context.root)
     pull_if_upstream(context)
@@ -314,7 +338,15 @@ def step_update_version_tags(context: ReleaseContext) -> None:
                 ['git', 'checkout', '-b', version_branch], cwd=root
             )
 
+    backend_range = sdk_range = None
+    if not context.runner.dry_run:
+        if context.include_backend:
+            backend_range = _preparation_range(context, 'backend')
+        if context.include_sdk:
+            sdk_range = _preparation_range(context, 'sdk')
+
     if context.include_backend:
+        _update_changelog(context, backend_range)
         context.runner.run(
             [
                 'sed',
@@ -328,7 +360,7 @@ def step_update_version_tags(context: ReleaseContext) -> None:
         if context.runner.dry_run:
             print(f'[dry-run] would write VERSION: {metadata.tag}')
         else:
-            (root / 'VERSION').write_text(metadata.tag)
+            (root / 'VERSION').write_text(metadata.tag + '\n')
         release_image_tag = (
             'master'
             if metadata.release_type in ('major', 'minor')
@@ -336,17 +368,10 @@ def step_update_version_tags(context: ReleaseContext) -> None:
         )
         context.runner.run(
             release_version_bump_command(
-                root,
-                metadata.release_branch,
-                context.previous_release,
-                release_image_tag,
+                root, metadata.release_branch, release_image_tag
             ),
             cwd=root,
         )
-        if not context.runner.dry_run:
-            _fill_empty_backend_changelog(
-                root, metadata.tag, context.previous_release
-            )
         for path, expression in [
             (
                 'backend/api/Makefile',
@@ -392,7 +417,7 @@ def step_update_version_tags(context: ReleaseContext) -> None:
     ]:
         context.runner.run(['sed', '-i.bak', '-E', expression, path], cwd=root)
     if context.include_sdk:
-        _update_sdk_version_files(context)
+        _update_sdk_version_files(context, sdk_range)
 
     # Commit preparation; tags are created only after merged-source qualification.
     context.runner.run(['git', 'add', '--all'], cwd=root)
@@ -415,6 +440,14 @@ def step_merge_version_pr(context: ReleaseContext) -> None:
     Args:
       context: Release context with runner, metadata, and fork_remote.
     """
+    recorded_pr = str(context.state.answers.get('version_pr_url', ''))
+    if recorded_pr:
+        _wait_for_version_pr(context, recorded_pr)
+        return
+    if context.state.answers.get('landed_ci_run') is not None:
+        raise ValueError(
+            'Record the merged version PR before selecting landed CI'
+        )
     metadata = context.metadata
     version_branch = f'{metadata.tag}-update-version-tags'
     upstream_remote = f'https://github.com/{REPO}.git'
@@ -467,7 +500,13 @@ def step_merge_version_pr(context: ReleaseContext) -> None:
                 ['u', 'r'],
                 default='u',
             )
-            if choice == 'r':
+            if choice == 'u':
+                # A normal push uploads local fixes but rejects divergent history.
+                context.runner.run(
+                    ['git', 'push', context.fork_remote, version_branch],
+                    cwd=context.root,
+                )
+            else:
                 context.runner.run(
                     [
                         'git',
@@ -551,9 +590,25 @@ def step_merge_version_pr(context: ReleaseContext) -> None:
         )
     context.state.answers['version_pr_url'] = pr_url.strip()
     context.state.save()
+    _wait_for_version_pr(context, pr_url)
+
+
+def _wait_for_version_pr(context: ReleaseContext, pr_url: str) -> None:
+    if not re.fullmatch(
+        r'https://github[.]com/kubeflow/pipelines/pull/[0-9]+', pr_url
+    ):
+        raise ValueError(
+            'Record an upstream kubeflow/pipelines version_pr_url before resuming.'
+        )
+    if context.runner.dry_run:
+        print(
+            f'[dry-run] would verify CI and merge for recorded version PR: {pr_url}'
+        )
+        return
     print(underline_links(f'Version PR: {pr_url}'))
-    watch_pr_ci(context.runner, pr_url)
-    wait_for_pr_merge(context.runner, pr_url)
+    if context.state.answers.get('landed_ci_run') is None:
+        watch_pr_ci(context.runner, pr_url)
+        wait_for_pr_merge(context.runner, pr_url)
     validate_release_pr(context)
     context.state.save()
 
@@ -577,7 +632,7 @@ def validate_release_pr(context: ReleaseContext) -> str:
                 '--repo',
                 REPO,
                 '--json',
-                'state,baseRefName,headRefName,headRefOid,mergeCommit,statusCheckRollup',
+                'state,url,baseRefName,headRefName,headRefOid,mergeCommit,statusCheckRollup',
             ],
             cwd=context.root,
         )
@@ -599,16 +654,28 @@ def validate_release_pr(context: ReleaseContext) -> str:
         raise RuntimeError(
             'Version PR has no valid merged commit or tested head.'
         )
+    landed_run = context.state.answers.get('landed_ci_run')
+    if landed_run is not None:
+        verify_landed_attestation(
+            context,
+            landed_run,
+            int(url.rsplit('/', 1)[1]),
+            context.metadata.release_branch,
+            sha,
+        )
     checks = pr.get('statusCheckRollup') or []
-    passed = False
     for check in checks:
         # Tide reports merge-queue eligibility, not a CI result. Its pending
         # status can remain on the tested head after the PR has been merged.
-        if (
-            check.get('__typename') == 'StatusContext'
-            and check.get('context') == 'tide'
-            and check.get('targetUrl') == 'https://oss.gprow.dev/tide'
-            and check.get('state') == 'PENDING'
+        if is_pending_merge_queue_check(check, merged_pr_url=pr.get('url')):
+            continue
+        if landed_run is not None and (
+            (
+                check.get('__typename') == 'StatusContext'
+                and check.get('context') == 'ci-passed'
+                and check.get('state') == 'PENDING'
+            )
+            or superseded_ci_bookkeeping(context, check, checks, head)
         ):
             continue
         status = check.get('status') or check.get('state')
@@ -617,10 +684,9 @@ def validate_release_pr(context: ReleaseContext) -> str:
             raise RuntimeError(
                 f'Latest version PR CI is not green: {check.get("name") or check.get("context")}'
             )
-        passed = passed or result == 'SUCCESS'
-    if not passed:
+    if landed_run is None and not has_successful_ci_passed(checks):
         raise RuntimeError(
-            'Version PR requires successful CI on its latest head.'
+            'Version PR requires successful ci-passed status on its latest head.'
         )
     for key, value in (('version_pr_head_sha', head), ('release_sha', sha)):
         previous = context.state.answers.get(key)
@@ -858,135 +924,183 @@ def _update_kfp_kubernetes_docs_versions(path: Path, version: str) -> None:
     )
 
 
-def _sdk_release_note_section(title: str, items: list[str]) -> str:
-    body = '\n'.join(f'* {item}' for item in items)
-    return f'## {title}\n\n{body}'.rstrip()
+def _notes_range(
+    context: ReleaseContext, product: str, publishing: bool = False
+) -> ReleaseRange:
+    key = 'previous_sdk_release' if product == 'sdk' else 'previous_release'
+    base = getattr(context, key)
+    if not base:
+        base = prompt_required(f'Previous {product} release tag')
+        setattr(context, key, base)
+        context.state.answers[key] = base
+    target = context.release_target
+    tag = context.metadata.sdk_tag if product == 'sdk' else context.metadata.tag
+    if not target:
+        tag_ref = f'refs/tags/{tag}'
+        tag_exists = (
+            publishing
+            and subprocess.run(
+                ['git', 'show-ref', '--verify', '--quiet', tag_ref],
+                cwd=context.root,
+                check=False,
+            ).returncode
+            == 0
+        )
+        if publishing:
+            target = (
+                tag_ref
+                if tag_exists
+                else (
+                    f'refs/remotes/upstream/{context.metadata.release_branch}'
+                )
+            )
+        else:
+            target = f'refs/heads/{context.metadata.tag}-update-version-tags'
+    selected = resolve_range(context.root, base, target)
+    qualified_sha = context.state.answers.get('release_sha')
+    if publishing and qualified_sha and selected.target_sha != qualified_sha:
+        raise ValueError(
+            'Release notes target differs from the qualified release commit.'
+        )
+    print(
+        f'{product} release range: {base} ({selected.base_sha}) '
+        f'.. {target} ({selected.target_sha})'
+    )
+    return selected
 
 
-def _generate_conventional_release_notes(
-    root: Path,
-    tag_pattern: str,
-    include_commit: Callable[[str, str], bool],
-    base_ref: str = '',
-    end_ref: str = 'HEAD',
-) -> tuple[str, str]:
-    if base_ref:
-        last_tag = base_ref
-    else:
-        try:
-            tags = subprocess.check_output(
-                [
-                    'git',
-                    'tag',
-                    '--list',
-                    tag_pattern,
-                    '--sort=-version:refname',
-                ],
-                cwd=root,
-                text=True,
-            ).splitlines()
-        except subprocess.CalledProcessError:
-            return '', ''
-        if not tags:
-            return '', ''
-        last_tag = tags[0]
+def _preparation_range(context: ReleaseContext, product: str) -> ReleaseRange:
+    selected = _notes_range(context, product)
+    checkout = resolve_range(context.root, selected.target_sha, 'HEAD')
+    if checkout.target_sha != selected.target_sha:
+        raise ValueError(
+            'Release preparation target differs from the checked-out version branch. '
+            'Select its current commit with --release-target before preparing notes.'
+        )
+    return selected
 
+
+def _remote_release_sha(root: Path, tag: str) -> str:
+    ref = f'refs/tags/{tag}'
     try:
-        subjects = subprocess.check_output(
-            ['git', 'log', f'{last_tag}..{end_ref}', '--pretty=%s'],
+        output = subprocess.check_output(
+            [
+                'git',
+                'ls-remote',
+                '--tags',
+                f'https://github.com/{REPO}.git',
+                ref,
+                ref + '^{}',
+            ],
             cwd=root,
             text=True,
-        ).splitlines()
-    except subprocess.CalledProcessError:
-        return last_tag, ''
-    groups: dict[str, list[str]] = {
-        'Features': [],
-        'Breaking changes': [],
-        'Deprecations': [],
-        'Bug fixes and other changes': [],
-    }
-    pattern = re.compile(
-        r'^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s*(?P<description>.+)$'
-    )
-    for subject in subjects:
-        match = pattern.match(subject)
-        if not match:
-            continue
-        commit_type = match.group('type').lower()
-        if not include_commit(
-            (match.group('scope') or '').lower(), commit_type
-        ):
-            continue
-        description = match.group('description')
-        if match.group('breaking') or commit_type in {'break', 'breaking'}:
-            groups['Breaking changes'].append(description)
-        elif commit_type == 'feat':
-            groups['Features'].append(description)
-        elif commit_type.startswith('deprecat'):
-            groups['Deprecations'].append(description)
-        else:
-            groups['Bug fixes and other changes'].append(description)
-
-    if not any(groups.values()):
-        return last_tag, ''
-    return last_tag, '\n\n'.join(
-        _sdk_release_note_section(title, groups[title]) for title in groups
-    )
-
-
-def _generate_sdk_release_notes(root: Path) -> str:
-    _, notes = _generate_conventional_release_notes(
-        root, 'sdk-*', lambda scope, commit_type: 'sdk' in scope
-    )
-    return notes
-
-
-def _generate_backend_release_notes(
-    root: Path, last_release: str, end_ref: str = 'HEAD'
-) -> str:
-    _, notes = _generate_conventional_release_notes(
-        root,
-        '[0-9]*',
-        lambda scope, commit_type: (
-            'sdk' not in scope
-            and not (scope == 'release' and commit_type == 'chore')
-        ),
-        base_ref=last_release,
-        end_ref=end_ref,
-    )
-    return notes
-
-
-def _fill_empty_backend_changelog(
-    root: Path, version: str, previous_release: str
-) -> None:
-    """Retain commit subjects when git-cliff filters out every release
-    change."""
-    path = root / 'CHANGELOG.md'
-    if not path.exists():
-        return
-    text = path.read_text()
-    section = re.search(
-        rf'(?m)^(## {re.escape(version)}(?: [^\n]*)?\n)([\s\S]*?)(?=^## \d|\Z)',
-        text,
-    )
-    if not section or section.group(2).strip():
-        return
-    subjects = subprocess.check_output(
-        ['git', 'log', f'{previous_release}..HEAD', '--pretty=%s'],
-        cwd=root,
-        text=True,
-    ).splitlines()
-    if not subjects:
-        raise ValueError(
-            'No release changes found; check the previous release reference'
         )
-    body = (
-        '\n### Changes\n\n'
-        + '\n'.join(f'- {subject}' for subject in subjects)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(
+            'Cannot verify the published release tag. Check GitHub '
+            'access and retry before publishing.'
+        ) from error
+    refs = dict(line.split()[::-1] for line in output.splitlines())
+    sha = refs.get(ref + '^{}', refs.get(ref, ''))
+    if sha and not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', sha):
+        raise ValueError('GitHub returned an invalid release tag commit.')
+    return sha
+
+
+def _verify_release_target(
+    context: ReleaseContext, tag: str, selected: ReleaseRange
+) -> None:
+    remote_sha = _remote_release_sha(context.root, tag)
+    if remote_sha and remote_sha != selected.target_sha:
+        raise ValueError(
+            f'Published tag {tag} differs from the reviewed release target. '
+            'Fetch the tag and regenerate notes for its commit before publishing.'
+        )
+    if not remote_sha and tag.startswith('sdk-'):
+        raise ValueError(
+            f'SDK tag {tag} is not published. Complete create-sdk-tag first.'
+        )
+
+
+def _generate_sdk_release_notes(root: Path, selected: ReleaseRange) -> str:
+    return render_notes(read_commits(root, selected), product='sdk')
+
+
+def _generate_backend_release_notes(root: Path, selected: ReleaseRange) -> str:
+    return render_notes(read_commits(root, selected), product='backend')
+
+
+def _update_changelog(
+    context: ReleaseContext, selected: ReleaseRange | None = None
+) -> None:
+    if context.runner.dry_run:
+        print(
+            '[dry-run] would update CHANGELOG.md from the explicit backend range'
+        )
+        return
+    selected = selected or _preparation_range(context, 'backend')
+    body = render_notes(read_commits(context.root, selected))
+    if not body:
+        raise ValueError(
+            'No user-facing changelog entries in the release range. '
+            'Check the base and target before preparing the release.'
+        )
+    path = context.root / 'CHANGELOG.md'
+    text = path.read_text() if path.exists() else 'Changelog\n'
+    version = context.metadata.tag
+    heading = f'## {version} ({commit_date(context.root, selected.target_sha)})'
+    entry = (
+        heading
         + '\n\n'
+        + re.sub(r'(?m)^## ', '### ', body)
+        + f'\n\n**Full changelog:** {selected.compare_url}\n'
     )
-    path.write_text(text[: section.start(2)] + body + text[section.end(2) :])
+    identity = {
+        'version': version,
+        'base_sha': selected.base_sha,
+        'target_sha': selected.target_sha,
+    }
+    prepared = context.state.answers.get('prepared_changelog')
+    if prepared and any(
+        prepared.get(key) != value for key, value in identity.items()
+    ):
+        raise ValueError(
+            'Changelog preparation range changed. Review the existing notes and '
+            'use a fresh release state before preparing a different candidate.'
+        )
+    existing = re.search(rf'(?m)^## {re.escape(version)}(?:[ \n]|$)', text)
+    if existing:
+        end = re.search(r'(?m)^## ', text[existing.end() :])
+        stop = existing.end() + end.start() if end else len(text)
+        expected = prepared['entry'] if prepared else entry
+        if text[existing.start() : stop].strip() != expected.strip():
+            raise ValueError(
+                f'CHANGELOG.md already contains reviewed or edited notes for {version}. '
+                'Review that section manually; release preparation will not overwrite it.'
+            )
+        return
+    unreleased = re.search(r'(?m)^## Unreleased[ \t]*$', text)
+    if unreleased:
+        end = re.search(r'(?m)^## ', text[unreleased.end() :])
+        stop = unreleased.end() + end.start() if end else len(text)
+        authored = text[unreleased.end() : stop].strip()
+        if authored:
+            entry = (
+                heading
+                + '\n\n'
+                + authored
+                + '\n\n'
+                + entry[len(heading) :].lstrip('\n')
+            )
+        text = text[: unreleased.end()] + '\n\n' + entry + '\n' + text[stop:]
+    else:
+        header, separator, history = text.partition('\n')
+        text = header + '\n\n' + entry + '\n' + history.lstrip('\n')
+    # Persist before writing: a failure after writing the changelog must be
+    # resumable without duplicating authored guidance or accepting a new range.
+    context.state.answers['prepared_changelog'] = {**identity, 'entry': entry}
+    context.state.save()
+    _write_atomic(path, text.encode('utf-8'))
 
 
 def _update_sdk_release_notes(
@@ -1007,7 +1121,19 @@ def _update_sdk_release_notes(
     )
     if not match:
         return
-    release_body = release_body or match.group(2).strip() or default_body
+    authored_body = match.group(2).strip()
+    template_headings = set(default_body.splitlines())
+    has_authored_notes = any(
+        line.strip() and line.strip() not in template_headings
+        for line in authored_body.splitlines()
+    )
+    if release_body and has_authored_notes:
+        generated_body = re.sub(r'(?m)^## ', '### ', release_body.strip())
+        release_body = (
+            f'{authored_body}\n\n## Generated changes\n\n{generated_body}'
+        )
+    else:
+        release_body = release_body or authored_body or default_body
     path.write_text(
         f'{match.group(1)}{default_body}\n\n# {version}\n\n{release_body}\n{match.group(3)}{text[match.end() :]}'
     )
@@ -1039,7 +1165,9 @@ def _update_uv_package_versions(root: Path, sdk_version: str) -> None:
     )
 
 
-def _refresh_uv_release_packages(context: ReleaseContext) -> None:
+def _refresh_uv_release_packages(
+    context: ReleaseContext, verify_pins: Callable[[], None] | None = None
+) -> None:
     """Regenerate the workspace lock and release dists, preserving legacy
     exports."""
     if (context.root / 'sdk/python/kfp/server_api/__init__.py').is_file():
@@ -1047,6 +1175,8 @@ def _refresh_uv_release_packages(context: ReleaseContext) -> None:
             ['make', '-C', 'sdk', 'generate-python'], cwd=context.root
         )
         context.runner.run(['uv', 'lock'], cwd=context.root)
+        if verify_pins:
+            verify_pins()
         if (context.root / 'requirements.txt').is_file():
             # Older consolidated checkouts still commit both requirements exports.
             # Current checkouts build from metadata and the lock without exports.
@@ -1084,6 +1214,8 @@ def _refresh_uv_release_packages(context: ReleaseContext) -> None:
         cwd=context.root / 'backend/api',
     )
     context.runner.run(['uv', 'lock'], cwd=context.root)
+    if verify_pins:
+        verify_pins()
     export_command = ['uv', 'export', '--frozen', '--no-dev', '--no-hashes']
     context.runner.run(
         export_command
@@ -1115,13 +1247,20 @@ def _refresh_uv_release_packages(context: ReleaseContext) -> None:
         )
 
 
-def _update_sdk_version_files(context: ReleaseContext) -> None:
+def _update_sdk_version_files(
+    context: ReleaseContext, selected: ReleaseRange | None = None
+) -> None:
     """Update SDK release metadata and regenerate the matching package
     artifacts."""
     metadata = context.metadata
     root = context.root
     uses_uv = (root / 'uv.lock').exists()
     consolidated = (root / 'sdk/python/kfp/server_api/__init__.py').is_file()
+    generated_notes = ''
+    if not context.runner.dry_run and (root / 'sdk/RELEASE.md').exists():
+        generated_notes = _generate_sdk_release_notes(
+            root, selected or _preparation_range(context, 'sdk')
+        )
 
     # Update SDK version files
     if context.runner.dry_run:
@@ -1181,47 +1320,53 @@ def _update_sdk_version_files(context: ReleaseContext) -> None:
         _update_sdk_release_notes(
             root / 'sdk/RELEASE.md',
             metadata.tag,
-            _generate_sdk_release_notes(root),
+            generated_notes,
         )
 
-    if uses_uv:
-        _refresh_uv_release_packages(context)
-        return
+    with preserve_dependency_pins(
+        root, dry_run=context.runner.dry_run
+    ) as verify_pins:
+        if uses_uv:
+            _refresh_uv_release_packages(context, verify_pins)
+            return
 
-    # Retain imported helpers: release checkout may remove their source files.
-    if context.runner.dry_run:
-        print('[dry-run] would clean legacy release distributions')
-    else:
-        clean_legacy_distributions(root)
-    # Legacy wheels need generated sources before resolving unpublished dists.
-    context.runner.run(['make', 'python'], cwd=root / 'api')
-    context.runner.run(
-        [sys.executable, '-m', 'build', '.'], cwd=root / 'api/v2alpha1/python'
-    )
-    context.runner.run(
-        [sys.executable, '-m', 'build', '.'],
-        cwd=root / 'backend/api/v2beta1/python_http_client',
-    )
-    context.runner.run(kfp_requirements_command(), cwd=root / 'sdk/python')
-    context.runner.run(
-        [sys.executable, '-m', 'build', '.'], cwd=root / 'sdk/python'
-    )
-    context.runner.run(
-        kubernetes_requirements_command(),
-        cwd=root / 'kubernetes_platform/python',
-    )
-    context.runner.run(
-        ['make', 'python', 'USE_FIND_LINKS=true'],
-        cwd=root / 'kubernetes_platform',
-    )
-    context.runner.run(
-        [sys.executable, '-m', 'build', '.'],
-        cwd=root / 'kubernetes_platform/python',
-    )
-    if context.runner.dry_run:
-        print('[dry-run] would validate legacy release wheels')
-    else:
-        validate_legacy_wheels(root, metadata.tag)
+        # Retain imported helpers: release checkout may remove their source files.
+        if context.runner.dry_run:
+            print('[dry-run] would clean legacy release distributions')
+        else:
+            clean_legacy_distributions(root)
+        # Legacy wheels need generated sources before resolving unpublished dists.
+        context.runner.run(['make', 'python'], cwd=root / 'api')
+        context.runner.run(
+            [sys.executable, '-m', 'build', '.'],
+            cwd=root / 'api/v2alpha1/python',
+        )
+        context.runner.run(
+            [sys.executable, '-m', 'build', '.'],
+            cwd=root / 'backend/api/v2beta1/python_http_client',
+        )
+        context.runner.run(kfp_requirements_command(), cwd=root / 'sdk/python')
+        verify_pins()
+        context.runner.run(
+            [sys.executable, '-m', 'build', '.'], cwd=root / 'sdk/python'
+        )
+        context.runner.run(
+            kubernetes_requirements_command(),
+            cwd=root / 'kubernetes_platform/python',
+        )
+        verify_pins()
+        context.runner.run(
+            ['make', 'python', 'USE_FIND_LINKS=true'],
+            cwd=root / 'kubernetes_platform',
+        )
+        context.runner.run(
+            [sys.executable, '-m', 'build', '.'],
+            cwd=root / 'kubernetes_platform/python',
+        )
+        if context.runner.dry_run:
+            print('[dry-run] would validate legacy release wheels')
+        else:
+            validate_legacy_wheels(root, metadata.tag)
 
 
 def step_create_sdk_tag(context: ReleaseContext) -> None:
@@ -1250,18 +1395,227 @@ def _sdk_release_is_consolidated(context: ReleaseContext) -> bool:
     return 'server_api' in contents
 
 
-def step_create_sdk_release(context: ReleaseContext) -> None:
-    """Create SDK release notes for the target tag's packaging layout."""
-    qualification.require_qualification(context)
-    _ensure_release_tag(context, context.metadata.sdk_tag)
-    metadata = context.metadata
-    if context.runner.dry_run:
-        print(f'[dry-run] would create SDK GitHub release: {metadata.sdk_tag}')
-        print(
-            '[dry-run] installation instructions will follow the SDK tag layout'
+def _release_preview_path(context: ReleaseContext, tag: str) -> Path:
+    state_path = context.state.path.resolve()
+    return state_path.parent / f'{state_path.stem}-notes' / f'{tag}.md'
+
+
+def _editorial_evidence(
+    context: ReleaseContext, selected: ReleaseRange, product: str
+) -> str:
+    """Keep complete evidence beside each range-bound preview, outside
+    prose."""
+    inventory = build_inventory(context.root, selected, context.metadata.tag)
+    tag = context.metadata.sdk_tag if product == 'sdk' else context.metadata.tag
+    directory = _release_preview_path(context, tag).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    path = (
+        directory
+        / f'{tag}.{selected.base_sha[:12]}.{selected.target_sha[:12]}.inventory.json'
+    )
+    if not path.exists():
+        path.write_text(json.dumps(inventory, indent=2) + '\n')
+    print(f'Complete release inventory: {path}')
+    return release_scaffolding(inventory, product)
+
+
+def regenerate_release_notes(context: ReleaseContext, product: str) -> bool:
+    """Refresh an existing preview without publishing or changing
+    checkpoints."""
+    if product not in ('backend', 'sdk'):
+        raise ValueError('Choose backend or sdk for preview regeneration.')
+    selected = _notes_range(context, product, publishing=True)
+    tag = context.metadata.sdk_tag if product == 'sdk' else context.metadata.tag
+    render = _sdk_release_body if product == 'sdk' else _backend_release_body
+    path = _release_preview_path(context, tag)
+    clean = regenerate_preview(path, selected, render(context, selected))
+    print(f'Release notes preview: {path}')
+    if clean:
+        _print_notes_warnings(path.read_text())
+    return clean
+
+
+def _print_notes_warnings(notes: str) -> None:
+    for warning in validate_notes(notes):
+        print(f'Release notes warning: {warning}')
+
+
+def _prepare_release_notes_preview(
+    context: ReleaseContext,
+    tag: str,
+    render: Callable[[], str],
+    selected: ReleaseRange,
+) -> Path:
+    """Create or reuse editable notes bound to the selected release range."""
+    path = _release_preview_path(context, tag)
+    provenance_path = path.with_suffix('.json')
+    if path.exists():
+        try:
+            provenance = json.loads(provenance_path.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(
+                f'Preview provenance is missing or invalid: {provenance_path}. '
+                'Move the preview and sidecar aside, regenerate, and reapply reviewed edits.'
+            ) from error
+        if not isinstance(provenance, dict) or any(
+            provenance.get(key) != selected.as_dict()[key]
+            for key in ('base_sha', 'target_sha')
+        ):
+            raise ValueError(
+                f'Release range changed for {path}. Run kfpr regenerate-notes '
+                'with the selected range, then review the merged preview before publishing.'
+            )
+    else:
+        notes = render()
+        if not notes.strip():
+            raise ValueError(f'Release notes for {tag} are empty.')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        notes = notes.rstrip() + '\n'
+        path.write_text(notes)
+        provenance_path.write_text(
+            json.dumps(
+                {**selected.as_dict(), 'generated_notes': notes}, indent=2
+            )
+            + '\n'
         )
-        return
-    if _sdk_release_is_consolidated(context):
+    return path
+
+
+def review_release_notes(
+    context: ReleaseContext,
+    *,
+    publishing_product: str | None = None,
+    reuse_published: bool = False,
+    display: bool = True,
+) -> list[str]:
+    """Show all selected, range-bound drafts and current public advisories."""
+    # Workflow-only imports of steps do not install the CLI rendering stack.
+    from .joint_review import show_review
+
+    paths = {}
+    for product, enabled, tag, render in (
+        (
+            'backend',
+            context.include_backend,
+            context.metadata.tag,
+            _backend_release_body,
+        ),
+        (
+            'sdk',
+            context.include_sdk,
+            context.metadata.sdk_tag,
+            _sdk_release_body,
+        ),
+    ):
+        active = product == publishing_product
+        if not enabled and not active:
+            continue
+        published = (
+            reuse_published
+            if active
+            else context.state.is_done(f'create-{product}-release')
+        )
+        if published:
+            paths[product] = None
+        else:
+            selected = _notes_range(context, product, publishing=True)
+            paths[product] = _prepare_release_notes_preview(
+                context, tag, lambda: render(context, selected), selected
+            )
+    return show_review(context, paths, display=display)
+
+
+def _require_release_notes_review(
+    context: ReleaseContext,
+    product: str,
+    *,
+    display: bool = True,
+    reuse_published: bool = False,
+) -> None:
+    issues = review_release_notes(
+        context,
+        publishing_product=product,
+        display=display,
+        reuse_published=reuse_published,
+    )
+    if issues:
+        raise ValueError('Release notes need review:\n' + '\n'.join(issues))
+
+
+def _release_notes_preview(
+    context: ReleaseContext,
+    tag: str,
+    render: Callable[[], str],
+    selected: ReleaseRange,
+    *,
+    publishing_product: str | None = None,
+) -> Path:
+    """Review editable notes before publication and restore generated
+    sections."""
+    path = _prepare_release_notes_preview(context, tag, render, selected)
+    provenance_path = path.with_suffix('.json')
+    print(f'Release notes preview: {path}')
+    reviewed_text = path.read_text()
+    if publishing_product and not context.runner.dry_run:
+        for issue in review_release_notes(
+            context, publishing_product=publishing_product
+        ):
+            print(f'Release notes warning: {issue}')
+    else:
+        print(reviewed_text)
+    _print_notes_warnings(reviewed_text)
+    if has_conflicts(reviewed_text):
+        raise ValueError(
+            f'Resolve merge conflict markers in {path} before publishing.'
+        )
+    if not context.runner.dry_run:
+        confirm(f'Review and edit {path}, then publish these release notes?')
+        if path.read_text() != reviewed_text:
+            _print_notes_warnings(path.read_text())
+    if has_conflicts(path.read_text()):
+        raise ValueError(
+            f'Resolve merge conflict markers in {path} before publishing.'
+        )
+    if not path.read_text().strip():
+        raise ValueError(
+            f'Release notes are empty: {path}. Edit them before retrying.'
+        )
+    baseline = json.loads(provenance_path.read_text()).get(
+        'generated_notes', ''
+    )
+    restored = restore_generated_sections(path.read_text(), baseline)
+    if restored != path.read_text():
+        if context.runner.dry_run:
+            print(
+                '[dry-run] generated contributor and asset sections would be restored before publication.'
+            )
+        else:
+            _write_atomic(path, restored.encode('utf-8'))
+            print(
+                'Restored generated contributor and asset sections; editorial prose is unchanged.'
+            )
+    return path
+
+
+def _sdk_release_body(
+    context: ReleaseContext,
+    selected: ReleaseRange,
+    consolidated: bool | None = None,
+) -> str:
+    metadata = context.metadata
+    if consolidated is None:
+        contents = subprocess.check_output(
+            [
+                'git',
+                'ls-tree',
+                '--name-only',
+                selected.target_sha + ':sdk/python/kfp',
+            ],
+            cwd=context.root,
+            text=True,
+        ).splitlines()
+        consolidated = 'server_api' in contents
+    if consolidated:
         notes = f"""Release of the unified KFP SDK, including Kubernetes configuration,
 the server API client, and pipeline-spec bindings.
 
@@ -1299,6 +1653,38 @@ pip install kfp-kubernetes=={metadata.tag}
     notes += f"""
 For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}/sdk/RELEASE.md.
 """
+    changes = _generate_sdk_release_notes(context.root, selected)
+    if changes:
+        notes += f'\n<details>\n<summary>Commit reference for editors</summary>\n\n{changes}\n</details>\n'
+    return (
+        re.sub(
+            r'(?ms)^## Installation\n.*?(?=^## |\Z)',
+            '',
+            editorial_scaffold('sdk'),
+        )
+        + '## Installation\n\n'
+        + notes
+        + f'\n**Full changelog:** {selected.compare_url}\n\n'
+        + _editorial_evidence(context, selected, 'sdk')
+    )
+
+
+def step_create_sdk_release(context: ReleaseContext) -> None:
+    """Create the SDK GitHub release after packages are published."""
+    qualification.require_qualification(context)
+    _ensure_release_tag(context, context.metadata.sdk_tag)
+    metadata = context.metadata
+    if context.runner.dry_run:
+        selected = _notes_range(context, 'sdk', publishing=True)
+        _release_notes_preview(
+            context,
+            metadata.sdk_tag,
+            lambda: _sdk_release_body(context, selected),
+            selected,
+        )
+        print(f'[dry-run] would create SDK GitHub release: {metadata.sdk_tag}')
+        return
+    consolidated = _sdk_release_is_consolidated(context)
     existing_release = context.runner.run(
         ['gh', 'release', 'view', metadata.sdk_tag, '--repo', REPO], check=False
     )
@@ -1309,7 +1695,20 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
             default='u',
         )
         if choice == 'u':
+            _require_release_notes_review(context, 'sdk', reuse_published=True)
             return
+    selected = _notes_range(context, 'sdk', publishing=True)
+    _verify_release_target(context, metadata.sdk_tag, selected)
+    notes_path = _release_notes_preview(
+        context,
+        metadata.sdk_tag,
+        lambda: _sdk_release_body(context, selected, consolidated),
+        selected,
+        publishing_product='sdk',
+    )
+    _verify_release_target(context, metadata.sdk_tag, selected)
+    _require_release_notes_review(context, 'sdk', display=False)
+    if existing_release.returncode == 0:
         context.runner.run(
             [
                 'gh',
@@ -1329,13 +1728,12 @@ For changelog, see https://github.com/kubeflow/pipelines/blob/{metadata.sdk_tag}
         '--repo',
         REPO,
         '--target',
-        str(context.state.answers.get('release_sha', '')),
+        selected.target_sha,
         '--title',
         f'KFP SDK v{metadata.tag}',
-        '--notes',
-        notes,
+        '--notes-file',
+        str(notes_path),
     ]
-    # GitHub's latest release is shared with backend releases, including SDK-only runs.
     create_command.append('--latest=false')
     create_command.append('--verify-tag')
     context.runner.run(create_command)
@@ -1577,44 +1975,41 @@ def step_confirm_rtd(context: ReleaseContext) -> None:
         )
 
 
-def step_create_backend_release(context: ReleaseContext) -> None:
-    """Create backend GitHub release.
-
-    Args:
-      context: Release context with runner, metadata, and state.
-    """
-    qualification.require_qualification(context)
-    set_latest = _should_set_backend_latest(context)
-    _ensure_release_tag(context, context.metadata.tag)
-    metadata = context.metadata
-    checklist = manual_checklist('create-backend-release', metadata)
-    if checklist:
-        print(checklist)
-
+def step_publish_backend_docs(context: ReleaseContext) -> None:
+    """Publish and verify the version-pinned backend documentation."""
+    checklist = manual_checklist('publish-backend-docs', context.metadata)
     if context.runner.dry_run:
-        print(f'[dry-run] would create backend GitHub release: {metadata.tag}')
+        print(checklist)
         return
-
-    if checklist:
-        confirm(
-            'Have the release-image architecture checks succeeded and their evidence been reviewed?'
+    sha = str(context.state.answers.get('release_sha', ''))
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise RuntimeError('No qualified merged release commit is recorded.')
+    try:
+        rtd.publish_backend_docs(
+            context.metadata.tag, sha, os.environ.get('RTD_TOKEN', '').strip()
         )
+    except rtd.ReadTheDocsError:
+        print(checklist)
+        raise
 
-    last_release = prompt_required(
-        'Last backend release tag for changelog comparison'
-    )
-    changed = _generate_backend_release_notes(
-        context.root,
-        last_release,
-        end_ref=str(context.state.answers.get('release_sha', 'HEAD')),
-    )
-    print(f'Last backend release tag for changelog comparison: {last_release}')
-    print(f'Backend release notes body after "What Changed": {changed}')
 
-    notes = f"""## What's Changed
+def _backend_release_body(
+    context: ReleaseContext, selected: ReleaseRange
+) -> str:
+    metadata = context.metadata
+    changed = _generate_backend_release_notes(context.root, selected)
+    if not changed.strip():
+        raise ValueError(
+            f'No backend release notes found after {selected.base_ref}. '
+            'Check the previous release tag and commit history before retrying.'
+        )
+    notes = f"""<details>
+<summary>Commit reference for editors</summary>
+
 {changed}
+</details>
 
-**Full Changelog**: https://github.com/kubeflow/pipelines/compare/{last_release}...{metadata.tag}
+**Full Changelog**: {selected.compare_url}
 """
     if metadata.major >= 3:
         notes += f"""
@@ -1624,7 +2019,46 @@ Linux AMD64 and ARM64 are supported starting with KFP 3.0. Standard manifests us
 the container runtime selects the matching architecture. Pipeline component images must support
 the architecture of their execution nodes. See the [supported-platforms policy](https://github.com/kubeflow/pipelines/blob/{metadata.tag}/docs/operator-guides/supported-platforms.md).
 """
+    return (
+        editorial_scaffold('backend')
+        + notes
+        + '\n'
+        + _editorial_evidence(context, selected, 'backend')
+    )
 
+
+def step_create_backend_release(context: ReleaseContext) -> None:
+    """Review Markdown notes and create the backend GitHub release."""
+    qualification.require_qualification(context)
+    set_latest = _should_set_backend_latest(context)
+    _ensure_release_tag(context, context.metadata.tag)
+    metadata = context.metadata
+    checklist = manual_checklist('create-backend-release', metadata)
+    if checklist:
+        print(checklist)
+        if not context.runner.dry_run:
+            confirm(
+                'Have the release-image architecture checks succeeded and their evidence been reviewed?'
+            )
+
+    selected = _notes_range(context, 'backend', publishing=True)
+    if not context.runner.dry_run:
+        _verify_release_target(context, metadata.tag, selected)
+    notes_path = _release_notes_preview(
+        context,
+        metadata.tag,
+        lambda: _backend_release_body(context, selected),
+        selected,
+        publishing_product='backend',
+    )
+    if context.runner.dry_run:
+        print(f'[dry-run] would create backend GitHub release: {metadata.tag}')
+        return
+
+    _verify_release_target(context, metadata.tag, selected)
+    _require_release_notes_review(context, 'backend', display=False)
+    # An empty token selects read-only verification, including for standalone runs.
+    rtd.publish_backend_docs(metadata.tag, selected.target_sha, token='')
     context.runner.run(
         [
             'gh',
@@ -1634,18 +2068,19 @@ the architecture of their execution nodes. See the [supported-platforms policy](
             '--repo',
             REPO,
             '--target',
-            str(context.state.answers.get('release_sha', '')),
+            selected.target_sha,
             '--title',
             f'Version {metadata.tag}',
-            '--notes',
-            notes,
+            '--notes-file',
+            str(notes_path),
+            f'--latest={str(set_latest).lower()}',
+            '--verify-tag',
         ]
-        + [f'--latest={str(set_latest).lower()}']
     )
 
 
 def step_sync_master(context: ReleaseContext) -> None:
-    """Sync release version to master branch.
+    """Sync release version to the upstream default branch.
 
     Args:
       context: Release context with runner, metadata, and root path.
@@ -1653,23 +2088,24 @@ def step_sync_master(context: ReleaseContext) -> None:
     qualification.require_qualification(context)
     if context.metadata.release_type == 'patch':
         print(
-            'Patch release: preserving master version and changelog; no sync required.'
+            'Patch release: preserving development version and changelog; no sync required.'
         )
         return
     _ensure_release_tag(context, context.metadata.tag)
     metadata = context.metadata
     root = context.root
-    branch = f'chore-release-{metadata.tag}-master'
+    development_branch = upstream_default_branch(context.runner, root)
+    branch = f'chore-release-{metadata.tag}-{development_branch}'
 
-    context.runner.run(['git', 'checkout', 'master'], cwd=root)
+    context.runner.run(['git', 'checkout', development_branch], cwd=root)
     context.runner.run(['git', 'pull', '--ff-only'], cwd=root)
     context.runner.run(['git', 'checkout', '-b', branch], cwd=root)
 
-    # Write VERSION file without trailing newline - guarded in dry-run
+    # Keep VERSION compatible with the repository end-of-file formatting hook.
     if context.runner.dry_run:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
-        (root / 'VERSION').write_text(metadata.tag)
+        (root / 'VERSION').write_text(metadata.tag + '\n')
 
     release_image_tag = (
         'master'
@@ -1678,10 +2114,7 @@ def step_sync_master(context: ReleaseContext) -> None:
     )
     context.runner.run(
         release_version_bump_command(
-            root,
-            metadata.release_branch,
-            context.previous_release,
-            release_image_tag,
+            root, metadata.release_branch, release_image_tag
         ),
         cwd=root,
     )
@@ -1696,7 +2129,7 @@ def step_sync_master(context: ReleaseContext) -> None:
             'commit',
             '-s',
             '-m',
-            f'chore(release): bump version to {metadata.tag} on master branch',
+            f'chore(release): bump version to {metadata.tag} on {development_branch} branch',
         ],
         cwd=root,
     )
@@ -1712,16 +2145,16 @@ def step_sync_master(context: ReleaseContext) -> None:
             '--repo',
             REPO,
             '--base',
-            'master',
+            development_branch,
             '--head',
             f'{owner}:{branch}',
             '--title',
-            f'chore(release): sync {metadata.tag} to master',
+            f'chore(release): sync {metadata.tag} to {development_branch}',
             '--body',
-            f'Syncs KFP {metadata.tag} release version files back to master.',
+            f'Syncs KFP {metadata.tag} release version files back to {development_branch}.',
         ]
     )
-    print(underline_links(f'Master sync PR: {pr_url}'))
+    print(underline_links(f'Development branch sync PR: {pr_url}'))
     watch_pr_ci(context.runner, pr_url)
     wait_for_pr_merge(context.runner, pr_url)
 
@@ -1783,7 +2216,7 @@ def build_steps(
         steps.append(
             Step(
                 'prepare-release-branch',
-                'Create release branch from master',
+                'Create release branch from the selected source',
                 'step_prepare_release_branch',
             )
         )
@@ -1846,13 +2279,18 @@ def build_steps(
         steps.extend(
             [
                 Step(
+                    'publish-backend-docs',
+                    'Publish and verify the backend tag documentation',
+                    'step_publish_backend_docs',
+                ),
+                Step(
                     'create-backend-release',
                     'Create backend GitHub release',
                     'step_create_backend_release',
                 ),
                 Step(
                     'sync-master',
-                    'Sync release version to master',
+                    'Sync release version to the default branch',
                     'step_sync_master',
                 ),
                 Step(
@@ -1886,6 +2324,17 @@ def run_steps(context: ReleaseContext) -> None:
             print(f'Skipping completed step: {step.step_id}')
             continue
         print(f'Running step: {step.description}')
+        if context.runner.dry_run and step.step_id in (
+            'create-sdk-release',
+            'create-backend-release',
+        ):
+            # Earlier simulated steps do not create the release refs or contents.
+            print(
+                '[dry-run] release notes preview deferred until release refs '
+                'and contents exist. Then run '
+                f'kfpr run {step.step_id} --dry-run to review the notes.'
+            )
+            continue
         handlers[step.handler](context)
         if not context.runner.dry_run:
             context.state.mark_done(step.step_id)

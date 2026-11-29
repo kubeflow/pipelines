@@ -13,6 +13,7 @@
 // limitations under the License.
 
 const assert = require('assert');
+const path = require('path');
 const URL = require('url').URL;
 const {
   buildTableRowSelector,
@@ -24,6 +25,7 @@ const {
   waitForCondition,
   waitForGraphNodeCount,
   waitForHashPrefix,
+  waitForPipelineListReady,
   waitForLogViewerText,
   waitForRunPageReady,
   waitForSelectorDisplayed,
@@ -112,8 +114,7 @@ describe('deploy helloworld sample run', () => {
 
   it('uploads the sample pipeline', async () => {
     await $('#localPackageBtn').click();
-    const remoteFilePath = await browser.uploadFile('./helloworld.yaml');
-    await $('#dropZone input[type="file"]').addValue(remoteFilePath);
+    await $('#dropZone input[type="file"]').setFiles(path.resolve('./helloworld.yaml'));
     await $('#newPipelineName').click();
     await clearDefaultInput();
     await browser.keys(pipelineName);
@@ -305,10 +306,10 @@ describe('deploy helloworld sample run', () => {
   });
 
   it('displays both experiments in the list', async () => {
-    await $('[data-testid="experiment-name-link"]').waitForDisplayed({ timeout: uiTimeout });
-    const rows = (await $$('[data-testid="experiment-name-link"]')).length;
     const experimentLinkSelector =
       `[data-testid="experiment-name-link"][data-experiment-name="${experimentName}"]`;
+    await $(experimentLinkSelector).waitForDisplayed({ timeout: uiTimeout });
+    const rows = (await $$('[data-testid="experiment-name-link"]')).length;
     assert(rows >= 2, `expected at least two experiments, got: ${rows}`);
     assert(
       await $(experimentLinkSelector).isExisting(),
@@ -344,20 +345,7 @@ describe('deploy helloworld sample run', () => {
   it('deletes the uploaded pipeline', async () => {
     await runPhase('open pipelines list for cleanup', async () => {
       await $('#pipelinesBtn').click();
-      await waitForHashPrefix('#/pipelines', { timeout: pageReadyTimeout });
-      await waitForCondition(
-        async () =>
-          browser.execute(
-            () =>
-              document.querySelector('label[for="tableFilterBox"]')?.textContent?.trim() ===
-              'Filter pipelines',
-          ),
-        {
-          timeout: pageReadyTimeout,
-          timeoutMsg: 'expected the Pipelines list filter to load after navigation',
-        },
-      );
-      await waitForSelectorDisplayed('#tableFilterBox', { timeout: pageReadyTimeout });
+      await waitForPipelineListReady({ timeout: pageReadyTimeout });
     });
 
     await $('#tableFilterBox').click();

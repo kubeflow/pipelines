@@ -155,7 +155,8 @@ def evaluate_policy(
     exceptions: dict | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Recompute dispositions and revalidate all explicit exception expiry."""
+    """Recompute dispositions and revalidate calendar or exact release
+    bounds."""
     if policy not in (
         'zero-fixable',
         '2.17.3-approved-exceptions-v1',
@@ -165,6 +166,14 @@ def evaluate_policy(
     approved = {}
     if policy == 'approved-exceptions':
         document = validate_exceptions(exceptions, now=now)
+        if (
+            document['schema'] == 2
+            and release_version != document['release_version']
+        ):
+            raise ValueError(
+                f'These security exceptions apply only to release {document["release_version"]}; '
+                'select the matching release or provide a separately approved document'
+            )
         approved = {
             (
                 entry['scope'],
@@ -172,7 +181,14 @@ def evaluate_policy(
                 entry['package'],
                 entry['vulnerability'],
                 entry['installed_version'],
-            ): {'reason': entry['justification'], 'expires': entry['expires']}
+            ): {
+                'reason': entry['justification'],
+                **(
+                    {'release_version': document['release_version']}
+                    if document['schema'] == 2
+                    else {'expires': entry['expires']}
+                ),
+            }
             for entry in document['exceptions']
         }
     else:
@@ -219,18 +235,26 @@ def evaluate_policy(
                 if scope == 'python'
                 else scan.get('target')
             )
-            key = (
-                scope,
-                target,
-                finding.get('package'),
-                finding.get('id'),
-                finding.get('installed_version'),
-            )
-            approval = (
-                approved.get(key)
-                if scope != 'image' or policy == 'approved-exceptions'
-                else None
-            )
+            aliases = _list(finding.get('aliases', []), 'security aliases')
+            for alias in aliases:
+                _text(alias, 'security alias')
+            identifiers = [
+                _text(finding.get('id'), 'security vulnerability ID'),
+                *aliases,
+            ]
+            approval = None
+            if scope != 'image' or policy == 'approved-exceptions':
+                for identifier in identifiers:
+                    key = (
+                        scope,
+                        target,
+                        finding.get('package'),
+                        identifier,
+                        finding.get('installed_version'),
+                    )
+                    if key in approved:
+                        approval = approved[key]
+                        break
             entry = {
                 **finding,
                 'scan': name,

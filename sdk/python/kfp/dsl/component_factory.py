@@ -32,6 +32,7 @@ import docstring_parser
 import kfp
 from kfp import dsl
 from kfp.dsl import (
+    constants,
     container_component_artifact_channel,
     container_component_class,
     graph_component,
@@ -862,6 +863,8 @@ def create_component_from_func(
     additional_funcs: Optional[List[Callable]] = None,
     task_config_passthroughs: Optional[List[TaskConfigPassthrough]] = None,
     _helper_source_template: Optional[str] = None,
+    artifact_previews: bool = True,
+    artifact_preview_rows: bool = True,
 ) -> python_component.PythonComponent:
     """Implementation for the @component decorator.
 
@@ -869,6 +872,12 @@ def create_component_from_func(
     decorator for the canonical documentation for this function.
     """
 
+    if not isinstance(artifact_previews, bool) or not isinstance(
+        artifact_preview_rows, bool
+    ):
+        raise TypeError(
+            'artifact_previews and artifact_preview_rows must be booleans.'
+        )
     packages_to_install_command = _get_packages_to_install_command(
         install_kfp_package=install_kfp_package,
         target_image=target_image,
@@ -906,6 +915,11 @@ def create_component_from_func(
             _helper_source_template=_helper_source_template,
         )
 
+    if not artifact_previews:
+        args.append(constants.DISABLE_ARTIFACT_PREVIEWS_FLAG)
+    elif not artifact_preview_rows:
+        args.append(constants.ARTIFACT_PREVIEW_SCHEMA_ONLY_FLAG)
+
     component_spec = extract_component_interface(func)
     # Attach task_config_passthroughs to the ComponentSpec structure if provided.
     if task_config_passthroughs:
@@ -940,7 +954,8 @@ def create_component_from_func(
     if REGISTERED_MODULES is not None:
         REGISTERED_MODULES[component_name] = component_info
 
-    if output_component_file:
+    # The component build CLI writes this after validating dependency URLs.
+    if output_component_file and REGISTERED_MODULES is None:
         component_spec.save_to_component_yaml(output_component_file)
 
     return python_component.PythonComponent(
