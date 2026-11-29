@@ -127,7 +127,6 @@
     "@types/dagre": "^0.7.54",
     "@types/express": "^5.0.6",
     "@types/google-protobuf": "^3.15.12",
-    "@types/history": "^5.0.0",
     "@types/js-yaml": "^4.0.9",
     "@types/lodash": ">=4.17.27",
     "@types/node": "^26.6.6",
