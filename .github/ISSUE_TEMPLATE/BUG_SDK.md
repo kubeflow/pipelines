@@ -9,7 +9,7 @@ labels: kind/bug, area/sdk
 
 *  KFP version:
 <!-- For more information, see an overview of KFP installation options: https://www.kubeflow.org/docs/pipelines/installation/overview/. -->
-*  KFP SDK version: 
+*  KFP SDK version:
 <!-- Specify the version of Kubeflow Pipelines that you are using. The version number appears in the left side navigation of user interface.
 To find the version number, See version number shows on bottom of KFP UI left sidenav. -->
 *  All dependencies version:
@@ -35,4 +35,4 @@ This may include information such as: a description of the process, code snippet
 ---
 
 <!-- Don't delete message below to encourage users to support your issue! -->
-Impacted by this bug? Give it a 👍. 
+Impacted by this bug? Give it a 👍.
