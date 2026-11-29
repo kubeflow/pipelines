@@ -97,6 +97,11 @@
   instead of passing it through to Kubernetes. `Gt` and `Lt` are accepted as
   operators, and `None` or an empty string still means the field is omitted.
 
+* `dsl.OneOf` raises a `ValueError` when it is called with no channels or with
+  outputs of tasks that are not inside the branches of a `dsl.If` / `dsl.Elif` /
+  `dsl.Else` group, instead of failing with an `IndexError` or an
+  `AttributeError`.
+
 # 2.15.2
 
 ## Bug fixes and other changes

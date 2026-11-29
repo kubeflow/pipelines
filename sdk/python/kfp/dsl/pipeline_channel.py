@@ -342,9 +342,20 @@ class OneOfMixin(PipelineChannel):
         # condition_branches_group, it aids understanding to reference this
         # attribute name. When the code is trying to treat the OneOfMixin like
         # a typical PipelineChannel, it aids to reference task.
-        self.condition_branches_group: tasks_group.ConditionBranches = channels[
-            0
-        ].task.parent_task_group.parent_task_group
+        task_group = channels[0].task.parent_task_group
+        condition_branches_group = (
+            task_group.parent_task_group if task_group is not None else None
+        )
+        if not isinstance(
+            condition_branches_group, tasks_group.ConditionBranches
+        ):
+            raise ValueError(
+                f'dsl.{OneOf.__name__} must be given outputs of tasks that are '
+                'inside the branches of a dsl.If / dsl.Elif / dsl.Else group.'
+            )
+        self.condition_branches_group: tasks_group.ConditionBranches = (
+            condition_branches_group
+        )
 
     def _make_oneof_name(self) -> str:
         # avoid circular imports
@@ -554,6 +565,11 @@ class OneOf:
     def __new__(
         cls, *channels: Union[PipelineParameterChannel, PipelineArtifactChannel]
     ) -> Union[OneOfParameter, OneOfArtifact]:
+        if not channels:
+            raise ValueError(
+                f'dsl.{OneOf.__name__} requires at least one channel, but none '
+                'were provided.'
+            )
         first_channel = channels[0]
         if isinstance(first_channel, PipelineParameterChannel):
             return OneOfParameter(channels=list(channels))

@@ -459,5 +459,53 @@ class TestOneOfRequiresSameType(unittest.TestCase):
                 print_and_return(text=dsl.OneOf(t1.output, t2.output))
 
 
+class TestOneOfInputValidation(unittest.TestCase):
+    def test_no_channels_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf requires at least one channel',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline() -> str:
+                return dsl.OneOf()
+
+    def test_channels_outside_condition_branches_raise(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline() -> str:
+                t1 = print_and_return(text='a')
+                t2 = print_and_return(text='b')
+                return dsl.OneOf(t1.output, t2.output)
+
+    def test_channel_from_lone_if_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(x: str) -> str:
+                with dsl.If(x == 'foo'):
+                    t1 = print_and_return(text='a')
+                return dsl.OneOf(t1.output)
+
+    def test_valid_oneof_still_works(self):
+
+        @dsl.pipeline
+        def my_pipeline(x: str) -> str:
+            with dsl.If(x == 'foo'):
+                t1 = print_and_return(text='a')
+            with dsl.Else():
+                t2 = print_and_return(text='b')
+            return dsl.OneOf(t1.output, t2.output)
+
+        self.assertIsNotNone(my_pipeline.pipeline_spec)
+
+
 if __name__ == '__main__':
     unittest.main()
