@@ -40,7 +40,7 @@ kustomization_yamls=(
 )
 for path in "${kustomization_yamls[@]}"
 do
-  kubectl kustomize "${MANIFESTS_DIR}/${path}" | yq read --tojson --doc '*' - | \
+  kubectl kustomize "${MANIFESTS_DIR}/${path}" | yq eval -o=json '.' - | \
     python3 "${DIR}/schedule_writer_rbac_test.py" standalone
 done
 
@@ -61,7 +61,7 @@ do
         yq eval -o=json '.' - || exit 1
     fi
   } | python3 "${DIR}/profile_controller_networkpolicy_test.py"
-  kustomize build "${MANIFESTS_DIR}/${path}" | yq read --tojson --doc '*' - | \
+  kustomize build "${MANIFESTS_DIR}/${path}" | yq eval -o=json '.' - | \
     python3 "${DIR}/schedule_writer_rbac_test.py" multi-user
 done
 
