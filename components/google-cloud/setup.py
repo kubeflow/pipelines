@@ -63,7 +63,7 @@ setuptools.setup(
         # second list of deps are true dependencies for building the site
         "docs": ([
             "protobuf>=4.21.1,<7",
-            "grpcio-status<=1.85.3",
+            "grpcio-status<=1.85.4",
         ] + [
             "commonmark==0.9.2",
             "autodocsumm==0.2.15",
