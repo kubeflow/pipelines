@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
 import io
 import json
 import subprocess
@@ -179,6 +180,7 @@ class CompatibilityTest(unittest.TestCase):
                 return_value=nullcontext('http://localhost'),
             ),
             patch.object(compatibility, 'client') as client,
+            patch.object(compatibility, 'migrate_retained_policy') as migrate,
             patch.object(compatibility, 'upgrade_store') as upgrade,
             patch.object(compatibility, 'exercise_profile', return_value={}),
             patch.object(compatibility, 'verify_after_restart'),
@@ -196,13 +198,73 @@ class CompatibilityTest(unittest.TestCase):
             / compatibility.PROFILE.relative_to(compatibility.ROOT),
             Path('evidence'),
         )
-        client.return_value.get_bucket_policy.assert_called_once_with(
-            Bucket=compatibility.BUCKET
-        )
+        migrate.assert_called_once_with(client.return_value)
         upgrade.assert_called_once_with('candidate:4.50')
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
         )
+
+    def test_administrator_migration_preserves_extra_rules_and_metadata(self):
+        policy = self.legacy_policy()
+        deny = {
+            'Effect': 'Deny',
+            'Principal': '*',
+            'Action': 's3:*',
+            'Resource': 'arn:aws:s3:::mlpipeline/blocked/*',
+        }
+        policy['Id'] = 'customized-bucket'
+        policy['Statement'].insert(0, deny)
+        client = Mock()
+        client.get_bucket_policy.return_value = {'Policy': json.dumps(policy)}
+        compatibility.migrate_retained_policy(client)
+        client.put_bucket_policy.assert_called_once()
+        args = client.put_bucket_policy.call_args.kwargs
+        self.assertEqual(args['Bucket'], compatibility.BUCKET)
+        expected = copy.deepcopy(policy)
+        root = next(
+            rule
+            for rule in expected['Statement']
+            if rule.get('Sid') == 'AllowTopLevelDelimitedBrowse'
+        )
+        root.update(
+            Sid='AllowEmptyPrefixDelimitedBrowse',
+            Condition={'StringEquals': {'s3:prefix': '', 's3:delimiter': '/'}},
+        )
+        self.assertEqual(json.loads(args['Policy']), expected)
+
+        client.get_bucket_policy.return_value = {'Policy': args['Policy']}
+        compatibility.migrate_retained_policy(client)
+        client.put_bucket_policy.assert_called_once()
+
+    def test_administrator_migration_refuses_unrecognized_policies(self):
+        for change in ('customized', 'collision', 'missing'):
+            with self.subTest(change=change):
+                policy = self.legacy_policy()
+                if change == 'customized':
+                    policy['Statement'][0]['Principal'] = {'AWS': 'restricted'}
+                elif change == 'collision':
+                    policy['Statement'].append(
+                        {
+                            'Sid': 'AllowEmptyPrefixDelimitedBrowse',
+                            'Effect': 'Deny',
+                        }
+                    )
+                else:
+                    policy['Statement'] = []
+                client = Mock()
+                client.get_bucket_policy.return_value = {
+                    'Policy': json.dumps(policy)
+                }
+                with self.assertRaises(subprocess.CalledProcessError):
+                    compatibility.migrate_retained_policy(client)
+                client.put_bucket_policy.assert_not_called()
+
+    @staticmethod
+    def legacy_policy():
+        baseline = (
+            compatibility.SEAWEED.parent / 'migrations/4.54-bucket-policy.json'
+        )
+        return json.loads(baseline.read_text())
 
     def test_ambiguous_baseline_image_fails(self):
         with self.assertRaisesRegex(ValueError, 'Expected one'):

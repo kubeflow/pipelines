@@ -72,6 +72,10 @@ def test_botocore_import_initializes_clients(bundled):
     assert awscli_imported is bundled
     assert loaded['s3'] is mock.sentinel.s3
     assert loaded['iam'] is mock.sentinel.iam
+    policy_config = session.create_client.call_args_list[1].kwargs['config']
+    assert policy_config.connect_timeout == 1
+    assert policy_config.read_timeout == 2
+    assert policy_config.retries == {'total_max_attempts': 1}
     assert [call.args[0] for call in session.create_client.call_args_list] == [
         's3',
         's3',
@@ -170,16 +174,6 @@ def post_sync(server, parent, attachments):
     return response.json()
 
 
-@pytest.fixture
-def legacy_bucket_policy():
-    # Captured from the controller shipped with SeaweedFS 4.54.
-    return json.loads(
-        (
-            Path(__file__).parent / 'testdata/legacy-bucket-policy.json'
-        ).read_text()
-    )
-
-
 def sync_profile_with_credentials(server, existing_secret):
     attachments = observed_attachments()
     if not existing_secret:
@@ -208,130 +202,43 @@ def assert_root_browse_statement(statement):
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('with_admin_policy', [False, True])
-def test_existing_profile_reconciles_bucket_policy(
-    sync_server, bucket_client, legacy_bucket_policy, with_admin_policy
+def test_existing_profile_never_contacts_bucket_policy_api(
+    sync_server, bucket_client
 ):
-    if with_admin_policy:
-        legacy_bucket_policy['Id'] = 'tenant-storage'
-        legacy_bucket_policy['Statement'].insert(
-            1,
-            {
-                'Sid': 'RequireTLS',
-                'Effect': 'Deny',
-                'Principal': '*',
-                'Action': 's3:*',
-                'Resource': 'arn:aws:s3:::mlpipeline/*',
-                'Condition': {'Bool': {'aws:SecureTransport': 'false'}},
-            },
-        )
-
-    bucket_client.get_bucket_policy.return_value = {
-        'Policy': json.dumps(legacy_bucket_policy)
-    }
-    sync_profile_with_credentials(sync_server, existing_secret=True)
-    bucket_client.put_bucket_policy.assert_called_once()
-    written = bucket_client.put_bucket_policy.call_args.kwargs
-    assert written['Bucket'] == sync.S3_BUCKET_NAME
-    migrated = json.loads(written['Policy'])
-    new_statement = next(
-        statement
-        for statement in migrated['Statement']
-        if statement.get('Sid') == 'AllowEmptyPrefixDelimitedBrowse'
-    )
-    assert_root_browse_statement(new_statement)
-    index = migrated['Statement'].index(new_statement)
-    migrated['Statement'][index] = next(
-        rule
-        for rule in legacy_bucket_policy['Statement']
-        if rule['Sid'] == 'AllowTopLevelDelimitedBrowse'
-    )
-    assert migrated == legacy_bucket_policy
-
-    bucket_client.get_bucket_policy.return_value = {'Policy': written['Policy']}
-    sync_profile_with_credentials(sync_server, existing_secret=True)
-    bucket_client.put_bucket_policy.assert_called_once()
+    result = sync_profile_with_credentials(sync_server, existing_secret=True)
+    assert EXISTING_SECRET in result['attachments']
+    bucket_client.get_bucket_policy.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('existing_secret', [False, True])
-@pytest.mark.parametrize('code', ['NoSuchBucketPolicy', 'AccessDenied'])
-def test_bucket_policy_read_error(
-    sync_server, bucket_client, existing_secret, code, legacy_bucket_policy
-):
-    bucket_client.get_bucket_policy.side_effect = ClientError(
-        {'Error': {'Code': code}}, 'GetBucketPolicy'
+def test_new_profile_preserves_existing_policy(sync_server, bucket_client):
+    sync_profile_with_credentials(sync_server, existing_secret=False)
+    bucket_client.get_bucket_policy.assert_called_once_with(
+        Bucket=sync.S3_BUCKET_NAME
     )
-    if not existing_secret and code == 'AccessDenied':
-        with pytest.raises(requests.HTTPError, match='503'):
-            sync_profile_with_credentials(sync_server, existing_secret)
-        bucket_client.put_bucket_policy.assert_not_called()
-        return
-    sync_profile_with_credentials(sync_server, existing_secret)
-    if existing_secret or code != 'NoSuchBucketPolicy':
-        bucket_client.put_bucket_policy.assert_not_called()
-        return
+    bucket_client.put_bucket_policy.assert_not_called()
 
+
+@pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
+def test_new_bucket_gets_delimited_root_policy(sync_server, bucket_client):
+    bucket_client.get_bucket_policy.side_effect = ClientError(
+        {'Error': {'Code': 'NoSuchBucketPolicy'}}, 'GetBucketPolicy'
+    )
+    sync_profile_with_credentials(sync_server, existing_secret=False)
     bucket_client.put_bucket_policy.assert_called_once()
-    installed = json.loads(
+    policy = json.loads(
         bucket_client.put_bucket_policy.call_args.kwargs['Policy']
     )
-    statements = installed['Statement']
-    root_browse = next(
-        s for s in statements if s['Sid'] == 'AllowEmptyPrefixDelimitedBrowse'
-    )
-    assert_root_browse_statement(root_browse)
-    statements[statements.index(root_browse)] = next(
-        rule
-        for rule in legacy_bucket_policy['Statement']
-        if rule['Sid'] == 'AllowTopLevelDelimitedBrowse'
-    )
-    assert installed == legacy_bucket_policy
-
-
-@pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('existing_secret', [False, True])
-@pytest.mark.parametrize(
-    'case', ['unmanaged', 'modified', 'sid_collision', 'malformed']
-)
-def test_preserve_unrecognized_bucket_policy(
-    sync_server, bucket_client, legacy_bucket_policy, existing_secret, case
-):
-    if case == 'unmanaged':
-        policy = json.dumps(
-            {
-                'Version': '2012-10-17',
-                'Statement': [
-                    {
-                        'Effect': 'Deny',
-                        'Principal': '*',
-                        'Action': 's3:*',
-                        'Resource': 'arn:aws:s3:::mlpipeline/*',
-                    }
-                ],
-            }
-        )
-    elif case == 'modified':
-        legacy_bucket_policy['Statement'][0]['Principal'] = {
-            'AWS': 'arn:aws:iam::123456789012:root'
-        }
-        policy = json.dumps(legacy_bucket_policy)
-    elif case == 'sid_collision':
-        legacy_bucket_policy['Statement'].append(
-            {
-                'Sid': 'AllowEmptyPrefixDelimitedBrowse',
-                'Effect': 'Deny',
-                'Principal': '*',
-                'Action': 's3:ListBucket',
-                'Resource': 'arn:aws:s3:::mlpipeline',
-            }
-        )
-        policy = json.dumps(legacy_bucket_policy)
-    else:
-        policy = 'not a JSON policy'
-    bucket_client.get_bucket_policy.return_value = {'Policy': policy}
-    sync_profile_with_credentials(sync_server, existing_secret)
-    bucket_client.put_bucket_policy.assert_not_called()
+    statements = {rule['Sid']: rule for rule in policy['Statement']}
+    assert set(statements) == {
+        'AllowEmptyPrefixDelimitedBrowse',
+        'AllowOwnDeepList',
+        'AllowHeadBucket',
+        'DenyOtherDeepList',
+    }
+    assert_root_browse_statement(statements['AllowEmptyPrefixDelimitedBrowse'])
+    assert statements['DenyOtherDeepList']['Effect'] == 'Deny'
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)

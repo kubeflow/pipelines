@@ -313,6 +313,14 @@ def reconcile_profile(profile_dir, evidence, secret=None):
         return sync_profile(webhook, 'compat-user', secret)
 
 
+def migrate_retained_policy(s3):
+    current = s3.get_bucket_policy(Bucket=BUCKET)['Policy']
+    migration = SEAWEED.parent / 'migrations/migrate_4_54_policy.py'
+    updated = run(sys.executable, str(migration), data=current)
+    if json.loads(current) != json.loads(updated):
+        s3.put_bucket_policy(Bucket=BUCKET, Policy=updated)
+
+
 def exercise_profile(admin_credentials, evidence, old_secret):
     """Reconcile a retained profile and verify its original credentials."""
     secret = reconcile_profile(PROFILE, evidence, old_secret)
@@ -425,10 +433,9 @@ def exercise(evidence, baseline):
     old_secret = reconcile_profile(
         baseline / PROFILE.relative_to(ROOT), evidence
     )
-    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        # Fail if the baseline webhook failed to persist its managed policy.
-        client(endpoint, *credentials).get_bucket_policy(Bucket=BUCKET)
     upgrade_store(target)
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        migrate_retained_policy(client(endpoint, *credentials))
     secret = exercise_profile(credentials, evidence, old_secret)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     write_result(evidence, baseline_image, target, pvc_uid)

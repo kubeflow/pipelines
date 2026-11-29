@@ -51,14 +51,14 @@ LAST_APPLIED_ANNOTATION = 'metacontroller.k8s.io/last-applied-configuration'
 PRESERVED_SECRET_METADATA = ('name', 'namespace', 'labels', 'annotations')
 
 session = botocore.session.get_session()
-# S3 client for lifecycle policy and bucket policy management
+# S3 client for lifecycle policy management
 s3_endpoint_url = os.environ.get(
     'S3_ENDPOINT_URL', 'http://seaweedfs.kubeflow:8333'
 )
 s3 = session.create_client(
     's3', region_name='foobar', endpoint_url=s3_endpoint_url
 )
-# Keep existing-profile attachment reconciliation responsive during a store outage.
+# Bound initial policy setup so Metacontroller can retry before credentials are issued.
 policy_client = session.create_client(
     's3',
     region_name='foobar',
@@ -449,7 +449,7 @@ def server_factory(
                 },
             }
 
-        def ensure_bucket_list_policy(self, bucket_name, *, provisioning):
+        def install_bucket_list_policy_if_missing(self, bucket_name):
             """Bucket-wide ListBucket isolation, keyed on ${aws:username}.
 
             Top-level folder browsing is allowed for everyone; listing
@@ -459,8 +459,18 @@ def server_factory(
             Allow-only and cannot express Deny; SeaweedFS evaluates the
             bucket policy before it.
             """
+            try:
+                policy_client.get_bucket_policy(Bucket=bucket_name)
+                return
+            except Exception as error:
+                if (
+                    getattr(error, 'response', {}).get('Error', {}).get('Code')
+                    != 'NoSuchBucketPolicy'
+                ):
+                    raise BucketPolicyUnavailable from error
+
             bucket_arn = f'arn:aws:s3:::{bucket_name}'
-            legacy_policy = {
+            policy = {
                 'Version': '2012-10-17',
                 'Statement': [
                     {
@@ -491,15 +501,16 @@ def server_factory(
                         },
                     },
                     {
-                        # SeaweedFS before 4.55 omitted the root listing prefix.
-                        'Sid': 'AllowTopLevelDelimitedBrowse',
+                        'Sid': 'AllowEmptyPrefixDelimitedBrowse',
                         'Effect': 'Allow',
                         'Principal': '*',
                         'Action': 's3:ListBucket',
                         'Resource': bucket_arn,
                         'Condition': {
-                            'Null': {'s3:prefix': 'true'},
-                            'StringEquals': {'s3:delimiter': '/'},
+                            'StringEquals': {
+                                's3:prefix': '',
+                                's3:delimiter': '/',
+                            },
                         },
                     },
                     {
@@ -525,91 +536,12 @@ def server_factory(
                     },
                 ],
             }
-            root_browse = {
-                'Sid': 'AllowEmptyPrefixDelimitedBrowse',
-                'Effect': 'Allow',
-                'Principal': '*',
-                'Action': 's3:ListBucket',
-                'Resource': bucket_arn,
-                'Condition': {
-                    'StringEquals': {
-                        's3:prefix': '',
-                        's3:delimiter': '/',
-                    },
-                },
-            }
-            try:
-                current = json.loads(
-                    policy_client.get_bucket_policy(Bucket=bucket_name)[
-                        'Policy'
-                    ]
-                )
-            except json.JSONDecodeError:
-                # Leave unrecognized operator policy documents intact.
-                return
-            except Exception as exception:
-                code = (
-                    getattr(exception, 'response', {})
-                    .get('Error', {})
-                    .get('Code')
-                )
-                if code != 'NoSuchBucketPolicy':
-                    if provisioning:
-                        raise BucketPolicyUnavailable from exception
-                    print(f'ERROR: Failed to read bucket policy: {exception}')
-                    return
-                if not provisioning:
-                    return
-                current = legacy_policy
-            else:
-                # Upgrade only the policy this controller used to install.
-                # Additional operator statements (including Deny) stay in place.
-                if (
-                    not isinstance(current, dict)
-                    or current.get('Version') != legacy_policy['Version']
-                ):
-                    return
-                statements = current.get('Statement')
-                if not isinstance(statements, list) or not all(
-                    isinstance(s, dict) for s in statements
-                ):
-                    return
-                if any(s.get('Sid') == root_browse['Sid'] for s in statements):
-                    return
-                if not all(
-                    rule in statements for rule in legacy_policy['Statement']
-                ):
-                    return
-
-            # Replace only the controller's old root rule. The 4.55 policy
-            # uses an empty prefix and delimiter for top-level folder browsing.
-            old_root = next(
-                rule
-                for rule in legacy_policy['Statement']
-                if rule['Sid'] == 'AllowTopLevelDelimitedBrowse'
-            )
-            current['Statement'][current['Statement'].index(old_root)] = (
-                root_browse
-            )
             try:
                 policy_client.put_bucket_policy(
-                    Bucket=bucket_name, Policy=json.dumps(current)
+                    Bucket=bucket_name, Policy=json.dumps(policy)
                 )
-                print(
-                    f'Set ListBucket isolation bucket policy on {bucket_name}'
-                )
-            except Exception as exception:
-                if provisioning:
-                    raise BucketPolicyUnavailable from exception
-                if (
-                    hasattr(exception, 'response')
-                    and 'Error' in exception.response
-                ):
-                    print(
-                        f'ERROR: Failed to set bucket policy: {exception.response["Error"]["Code"]} - {exception}'
-                    )
-                else:
-                    print(f'ERROR: Failed to set bucket policy: {exception}')
+            except Exception as error:
+                raise BucketPolicyUnavailable from error
 
         def sync(self, parent, attachments):
             # parent is a namespace
@@ -816,22 +748,19 @@ def server_factory(
 
             # Check if secret is already there when the controller made the request. If yes, then
             # use it. Else create a new credentials on seaweedfs for the namespace.
-            s3_secret = attachments['Secret.v1'].get(
+            if s3_secret := attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
-            )
-            self.ensure_bucket_list_policy(
-                S3_BUCKET_NAME, provisioning=not s3_secret
-            )
-            if s3_secret:
+            ):
                 desired_resources.append(s3_secret)
                 print('Using existing secret')
             else:
+                self.install_bucket_list_policy_if_missing(S3_BUCKET_NAME)
                 print('Creating new access key.')
                 s3_access_key = iam.create_access_key(UserName=namespace)
 
                 # Per-user policy grants object access only. ListBucket scoping is
-                # handled by the bucket policy (ensure_bucket_list_policy) because
-                # the embedded user-policy engine is Allow-only and cannot Deny.
+                # handled by the bucket policy because embedded user policies
+                # cannot express a Deny.
                 iam.put_user_policy(
                     UserName=namespace,
                     PolicyName=f'KubeflowProject{namespace}',
