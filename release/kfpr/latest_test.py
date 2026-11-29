@@ -8,10 +8,18 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from kfpr import core, steps
+from kfpr.ranges import ReleaseRange
 
 
 class LatestReleaseTest(unittest.TestCase):
     def setUp(self):
+        evidence = mock.patch.object(
+            steps,
+            '_editorial_evidence',
+            return_value='## Contributors\n\nFixture contributors.\n\n## Assets\n\nFixture source archives.\n',
+        )
+        evidence.start()
+        self.addCleanup(evidence.stop)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -27,9 +35,26 @@ class LatestReleaseTest(unittest.TestCase):
             True,
         )
         self.context.state.answers['release_sha'] = 'a' * 40
+        self.context.previous_release = '2.17.2'
+        self.context.previous_sdk_release = 'sdk-2.17.2'
+        self.context.release_target = 'release-candidate'
+        for target, result in (
+            (
+                'resolve_range',
+                ReleaseRange('2.17.2', 'release-candidate', 'b' * 40, 'a' * 40),
+            ),
+            ('read_commits', []),
+            ('_remote_release_sha', 'a' * 40),
+            ('confirm', None),
+            ('review_release_notes', []),
+        ):
+            patcher = mock.patch('kfpr.steps.' + target, return_value=result)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.releases('2.17.2')
         for target in (
             'qualification.require_qualification',
+            'rtd.publish_backend_docs',
             '_ensure_release_tag',
             'watch_latest_workflow_run',
         ):

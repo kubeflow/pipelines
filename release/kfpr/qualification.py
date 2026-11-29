@@ -6,21 +6,18 @@ import re
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
 
-from .core import REPO, ReleaseContext
+from .context import ReleaseContext
+from .github_api import REPO
+from .osv_image_scan import SCANNER
 from .packages import clean_legacy_distributions, validate_legacy_wheels
-from .security import evaluate_policy, qualify_security
+from .security import evaluate_policy
 from .security_exceptions import exception_digest, load_exceptions
-from .smoke import (
-    default_interpreters,
-    qualify_wheels,
-    supported_python_versions,
-)
+from .smoke import supported_python_versions
 
 MAX_AGE = timedelta(hours=24)
 
@@ -45,13 +42,20 @@ def _identity(
     context: ReleaseContext, sha: str, exceptions: dict | None = None
 ) -> dict:
     mode = context.state.answers.get('image_qualification', 'ci')
-    if mode not in ('ci', 'local'):
-        raise ValueError('Choose ci or local image qualification')
+    if mode != 'ci':
+        raise ValueError(
+            'Qualification scans require CI; select --image-qualification ci'
+        )
+    if context.state.answers.get('qualification_pythons'):
+        raise ValueError(
+            'CI selects Python versions from source; clear qualification_pythons'
+        )
     if exceptions is None:
         exceptions = _configured_exceptions(context)
     identity = {
         'image_qualification': mode,
-        'schema': 1,
+        'schema': 3,
+        'security_scanner': SCANNER,
         'release_sha': sha,
         'version': context.metadata.tag,
         'include_backend': context.include_backend,
@@ -155,8 +159,8 @@ def _matrix_records(workflow: dict) -> list[dict]:
 
 
 def qualify_release(context: ReleaseContext) -> None:
-    """Rebuild, install, compile and scan the exact merged source in
-    isolation."""
+    """Dispatch CI qualification of exact merged source and verify its
+    evidence."""
     if context.runner.dry_run:
         print(
             '[dry-run] would qualify merged source: Python matrix, source dependencies and release images; no publication'
@@ -187,67 +191,27 @@ def qualify_release(context: ReleaseContext) -> None:
     )
     _run(['git', 'fetch', f'https://github.com/{REPO}.git', sha], root)
     _run(['git', 'checkout', '--detach', sha], root)
+    # Coverage and publication checks read Git objects from the caller checkout.
+    _run(['git', 'fetch', '--no-tags', str(root), sha], context.root)
     if (
         context.include_backend
         and (root / 'VERSION').read_text().strip() != context.metadata.tag
     ):
         raise ValueError('Merged source VERSION does not match the release')
     report = _identity(context, sha, exceptions)
-    environments = []
-    if context.include_sdk:
-        build_wheels(root, context.metadata.tag)
-        configured = context.state.answers.get('qualification_pythons', '')
-        interpreters = (
-            configured.split(',') if configured else default_interpreters(root)
-        )
-        report['wheels'] = qualify_wheels(
-            root, context.metadata.tag, interpreters, output / 'wheels'
-        )
-        environments = [
-            Path(path) for path in report['wheels']['python_environments']
-        ]
-    report['images'] = []
-    image_reports = []
-    if context.include_backend and report['image_qualification'] == 'ci':
-        from .ci_images_client import qualify_images
+    from .ci_qualification_client import qualify_ci
 
-        context.state.answers['release_sha'] = sha
-        result = qualify_images(
-            context, image_matrix(root), output / 'image-ci'
-        )
-        report['images'] = result['images']
-        report['image_ci'] = result['run']
-        image_reports = [
-            (item['image_id'], Path(item['path'])) for item in result['reports']
-        ]
-
-    def local_image_ids():
-        if context.include_backend and report['image_qualification'] == 'local':
-            from .local_images import build_images
-
-            with closing(
-                build_images(
-                    root, sha, context.metadata.tag, image_matrix(root)
-                )
-            ) as images:
-                for record in images:
-                    report['images'].append(record)
-                    (output / 'images.json').write_text(
-                        json.dumps(report['images'], indent=2) + '\n'
-                    )
-                    yield record['image_id']
-
-    with closing(local_image_ids()) as images:
-        report['security'] = qualify_security(
-            root,
-            output / 'security',
-            environments,
-            images,
-            image_reports=image_reports,
-            release_version=context.metadata.tag,
-            policy=report['security_policy'],
-            exceptions=exceptions,
-        )
+    context.state.answers['release_sha'] = sha
+    expected_images = image_matrix(root) if context.include_backend else []
+    _, expected_minors = release_coverage(context, sha)
+    result = qualify_ci(
+        context, expected_images, expected_minors, output / 'ci'
+    )
+    report['images'] = result['images']
+    report['third_party'] = result.get('third_party')
+    report['wheels'] = result['wheels']
+    report['security'] = result['security']
+    report['security_ci'] = result['run']
     # Generation may create ignored files, but never change the approved source.
     if subprocess.check_output(
         ['git', 'diff', '--name-only', 'HEAD'], cwd=root, text=True
@@ -264,6 +228,11 @@ def qualify_release(context: ReleaseContext) -> None:
         raise ValueError(
             'Exception approval changed during qualification; rerun qualify-release'
         )
+    if 'landed_ci_run' in context.state.answers:
+        report['landed_ci'] = {
+            'run_id': context.state.answers['landed_ci_run'],
+            'run_attempt': context.state.answers['landed_ci_attempt'],
+        }
     report['qualified_at'] = datetime.now(timezone.utc).isoformat()
     path = output / 'qualification.json'
     path.write_text(json.dumps(report, indent=2) + '\n')
@@ -312,6 +281,80 @@ def release_coverage(context: ReleaseContext, sha: str) -> tuple[set, set]:
     return images, minors
 
 
+def _require_third_party(report, include_backend, source_sha):
+    """Revalidate retained raw evidence and its original CI provenance."""
+    from .third_party import verify
+
+    scans = [
+        scan
+        for scan in report['security']['scans']
+        if scan['name'].startswith('third-party-')
+    ]
+    evidence = report.get('third_party')
+    if not include_backend:
+        if evidence is not None or scans:
+            raise ValueError('Unexpected third-party qualification evidence')
+        return
+    if not isinstance(evidence, dict):
+        raise ValueError(
+            'Third-party qualification evidence is missing; rerun qualify-release'
+        )
+    identity = report.get('security_ci', {})
+    if identity.get('source_sha') != source_sha:
+        raise ValueError(
+            'Third-party CI source does not match the approved release'
+        )
+    expected = {
+        'schema': 1,
+        **{
+            key: identity.get(key)
+            for key in (
+                'version',
+                'source_sha',
+                'workflow_sha',
+                'request_id',
+                'run_id',
+                'run_attempt',
+            )
+        },
+    }
+    directory = evidence.get('evidence_directory')
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise ValueError('Third-party evidence directory is missing')
+    directory = Path(directory)
+    manifest = directory / 'third-party.json'
+    if (
+        directory.is_symlink()
+        or manifest.is_symlink()
+        or not manifest.is_file()
+    ):
+        raise ValueError(
+            'Third-party raw evidence is missing or unsafe; rerun qualify-release'
+        )
+    if hashlib.sha256(manifest.read_bytes()).hexdigest() != evidence.get(
+        'manifest_sha256'
+    ):
+        raise ValueError(
+            'Third-party raw evidence checksum changed; rerun qualify-release'
+        )
+    verified = verify(directory, expected)
+    if verified['inventory']['first_party_names'] != sorted(
+        {image['name'] for image in report.get('images', [])}
+    ):
+        raise ValueError(
+            'Third-party ownership does not match the release image inventory'
+        )
+    recorded = {
+        key: value
+        for key, value in evidence.items()
+        if key not in ('evidence_directory', 'manifest_sha256')
+    }
+    if verified != recorded or verified['scans'] != scans:
+        raise ValueError(
+            'Third-party scan coverage or findings changed; rerun qualify-release'
+        )
+
+
 def require_qualification(context: ReleaseContext) -> None:
     """Recheck live CI and reject missing, stale or differently scoped
     evidence."""
@@ -358,6 +401,7 @@ def require_qualification(context: ReleaseContext) -> None:
         or security.get('errors') != []
         or security.get('policy') != policy
         or security.get('release_version') != context.metadata.tag
+        or security.get('scanner') != SCANNER
     ):
         raise ValueError(
             'Security qualification did not pass with the selected policy; rerun qualify-release'
@@ -374,6 +418,7 @@ def require_qualification(context: ReleaseContext) -> None:
         raise ValueError(
             'Security findings do not satisfy the selected policy; rerun qualify-release'
         )
+    _require_third_party(report, context.include_backend, sha)
     image_scans = [
         scan for scan in security['scans'] if scan['name'].startswith('image-')
     ]
@@ -430,10 +475,9 @@ def require_qualification(context: ReleaseContext) -> None:
             raise ValueError(
                 'Python scan coverage is incomplete; rerun qualify-release'
             )
-    if context.include_backend and report['image_qualification'] == 'ci':
-        from .ci_images_client import verify_run
+    from .ci_qualification_client import verify_run
 
-        verify_run(context, report.get('image_ci', {}))
+    verify_run(context, report.get('security_ci', {}))
     age = datetime.now(timezone.utc) - datetime.fromisoformat(
         report['qualified_at']
     )

@@ -1,33 +1,47 @@
 """Typer CLI for Kubeflow Pipelines release automation."""
 
+import json
+import subprocess
 from enum import Enum
 from pathlib import Path
 from typing import Optional
 
 import typer
 
-from .core import (
-    STATE_FILE,
-    CommandRunner,
-    ReleaseContext,
-    ReleaseMetadata,
-    ReleaseState,
-    collect_context,
-    doctor_errors,
-    emphasize_prompt,
+from .context import ReleaseContext, collect_context
+from .editorial import validate_notes
+from .github_api import watch_latest_workflow_run
+from .inventory import build_inventory, review_warnings, write_bundle
+from .metadata import ReleaseMetadata
+from .preflight import doctor_errors
+from .prompts import emphasize_prompt
+from .ranges import resolve_range
+from .runner import CommandRunner
+from .state import STATE_FILE, ReleaseState
+from .steps import (
+    STEP_HANDLERS,
+    Step,
+    build_steps,
+    manual_checklist,
+    regenerate_release_notes,
+    run_steps,
+)
+from .validation import (
     normalize_fork_remote,
     validate_answers,
     validate_state,
-    watch_latest_workflow_run,
 )
-from .steps import STEP_HANDLERS, Step, build_steps, manual_checklist, run_steps
 
 HELP_OPTION_NAMES = ['-h', '--help']
 
 
+class NotesProduct(str, Enum):
+    backend = 'backend'
+    sdk = 'sdk'
+
+
 class ImageQualification(str, Enum):
     ci = 'ci'
-    local = 'local'
 
 
 app = typer.Typer(
@@ -41,8 +55,78 @@ run_app = typer.Typer(
 )
 
 
+@app.command('scan-candidate')
+def scan_candidate_command(
+    pr: int = typer.Option(
+        ..., min=1, help='Open kubeflow/pipelines PR number.'
+    ),
+    expected_head: str = typer.Option(
+        ..., help='Exact expected 40-character PR head SHA.'
+    ),
+    version: str = typer.Option(..., help='Candidate release version (X.Y.Z).'),
+    output_dir: Path = typer.Option(
+        ..., help='Separate candidate evidence directory; empty for a new scan.'
+    ),
+    include_backend: bool = typer.Option(
+        True, '--include-backend/--no-include-backend'
+    ),
+    include_sdk: bool = typer.Option(True, '--include-sdk/--no-include-sdk'),
+    resume: bool = typer.Option(
+        False,
+        help='Recollect the recorded request and attempt without redispatching.',
+    ),
+) -> None:
+    """Build and scan an open PR without publication or release approval."""
+    from .candidate import scan_candidate
+
+    try:
+        report = scan_candidate(
+            pr=pr,
+            expected_head=expected_head,
+            version=version,
+            output_dir=output_dir,
+            include_backend=include_backend,
+            include_sdk=include_sdk,
+            resume=resume,
+        )
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as error:
+        typer.echo(
+            f'Candidate scan incomplete: {error}; evidence: {output_dir}'
+        )
+        raise typer.Exit(2) from error
+    typer.echo(f'Candidate evidence: {output_dir / "candidate.json"}')
+    typer.echo(
+        f'{report["blocking_count"]} fixable blocking findings; {report["residual_count"]} residual findings. Not release approval.'
+    )
+    if not report['passed']:
+        raise typer.Exit(1)
+
+
 def _load_state(path: Path) -> ReleaseState:
     return ReleaseState.load(path)
+
+
+def _load_state_for_update(path: Path) -> ReleaseState:
+    """Load a checkpoint that a command will change, refusing invalid files.
+
+    Saving a checkpoint that could not be read would replace the
+    operator's file, so stop before any prompt or release step runs.
+    """
+    state = _load_state(path)
+    if state.load_errors:
+        for error in state.load_errors:
+            typer.echo(error)
+        typer.echo(
+            f'Fix {path} or delete it with '
+            f'`kfpr clear --state-file {path}` before continuing.'
+        )
+        raise typer.Exit(1)
+    return state
 
 
 def _set_answer(state: ReleaseState, key: str, value: object | None) -> None:
@@ -63,14 +147,17 @@ def _context(
     release_source_branch: Optional[str] = None,
     skip_local_review: bool = False,
     previous_release: Optional[str] = None,
+    previous_sdk_release: Optional[str] = None,
+    release_target: Optional[str] = None,
     save_state: bool = True,
     require_previous_release: bool = True,
     qualification_pythons: Optional[str] = None,
     security_policy: Optional[str] = None,
     security_exceptions: Optional[Path] = None,
     image_qualification: Optional[str] = None,
+    landed_ci_run: Optional[int] = None,
 ) -> ReleaseContext:
-    state = _load_state(state_file)
+    state = _load_state_for_update(state_file)
     _set_answer(state, 'release_type', release_type)
     _set_answer(state, 'version', version)
     _set_answer(
@@ -84,6 +171,18 @@ def _context(
     if skip_local_review:
         state.answers['skip_local_review'] = True
     _set_answer(state, 'previous_release', previous_release)
+    _set_answer(state, 'previous_sdk_release', previous_sdk_release)
+    _set_answer(state, 'release_target', release_target)
+    if landed_ci_run is not None and landed_ci_run != state.answers.get(
+        'landed_ci_run'
+    ):
+        state.answers['landed_ci_run'] = landed_ci_run
+        state.answers.pop('landed_ci_attempt', None)
+    if qualification_pythons:
+        raise typer.BadParameter(
+            'CI selects Python versions from the release source',
+            param_hint='--qualification-pythons',
+        )
     _set_answer(state, 'qualification_pythons', qualification_pythons)
     if security_policy not in (
         None,
@@ -123,9 +222,9 @@ def _context(
         )
     _set_answer(state, 'image_qualification', image_qualification)
     state.answers.setdefault('image_qualification', 'ci')
-    if state.answers['image_qualification'] not in ('ci', 'local'):
+    if state.answers['image_qualification'] != 'ci':
         raise typer.BadParameter(
-            'Choose ci or local', param_hint='--image-qualification'
+            'Qualification scans require ci', param_hint='--image-qualification'
         )
 
     if 'release_type' in state.answers and 'version' in state.answers:
@@ -160,6 +259,8 @@ def _all_steps() -> list[Step]:
 def _state_steps(
     state: ReleaseState,
 ) -> tuple[list[Step], ReleaseMetadata | None, list[str]]:
+    if state.load_errors:
+        return [], None, validate_state(state)
     metadata, errors = validate_answers(state.answers)
     if metadata is None:
         return [], None, errors
@@ -222,7 +323,7 @@ update-version-tags -> merge-version-pr
                       -> confirm-rtd -> create-sdk-release
   |
 
-create-backend-release -> sync-master -> confirm-website-and-slack"""
+publish-backend-docs -> create-backend-release -> sync-master -> confirm-website-and-slack"""
 
 
 @run_app.callback(invoke_without_command=True)
@@ -268,9 +369,19 @@ def run(
         '--previous-release',
         help='Previous release tag for changelog generation.',
     ),
+    previous_sdk_release: Optional[str] = typer.Option(
+        None,
+        '--previous-sdk-release',
+        help='Previous SDK release tag for SDK notes.',
+    ),
+    release_target: Optional[str] = typer.Option(
+        None,
+        '--release-target',
+        help='Explicit Git ref for release contents; resolved to a commit SHA.',
+    ),
     qualification_pythons: Optional[str] = typer.Option(
         None,
-        help='Comma-separated Python executables covering every supported SDK minor version.',
+        help='Deprecated: CI selects every supported Python minor from the release source.',
     ),
     security_policy: Optional[str] = typer.Option(
         None,
@@ -278,18 +389,23 @@ def run(
     ),
     security_exceptions: Optional[Path] = typer.Option(
         None,
-        help='JSON exception file with exact findings, justifications and expiries; selects approved-exceptions.',
+        help='JSON exception file with exact findings, justifications and UTC expiries or an exact release bound; selects approved-exceptions.',
+    ),
+    landed_ci_run: Optional[int] = typer.Option(
+        None,
+        min=1,
+        help='Upstream landed CI attestation run for the merged version PR.',
     ),
     image_qualification: Optional[ImageQualification] = typer.Option(
         None,
-        help='Image qualification: upstream CI by default, or explicit local builds with disposable builders.',
+        help='Qualification scans run in upstream CI; local scanning is unsupported.',
     ),
 ) -> None:
     """Run the full checkpointed release flow."""
     if ctx.invoked_subcommand is not None:
         return
     if state_file.exists() and not force:
-        _print_state_status(_load_state(state_file))
+        _print_state_status(_load_state_for_update(state_file))
         if not typer.confirm(
             emphasize_prompt('Continue from this checkpoint?')
         ):
@@ -309,9 +425,12 @@ def run(
         release_source_branch=release_source_branch,
         skip_local_review=skip_local_review,
         previous_release=previous_release,
+        previous_sdk_release=previous_sdk_release,
+        release_target=release_target,
         qualification_pythons=qualification_pythons,
         security_policy=security_policy,
         security_exceptions=security_exceptions,
+        landed_ci_run=landed_ci_run,
         image_qualification=image_qualification,
     )
     run_steps(context)
@@ -334,6 +453,207 @@ def promote_latest(
     from .promotion import dispatch
 
     dispatch(version, dry_run=dry_run)
+
+
+@app.command(
+    'prepare-editorial',
+    context_settings={'help_option_names': HELP_OPTION_NAMES},
+)
+def prepare_editorial(
+    version: str = typer.Option(
+        ..., help='Release version, without sdk- prefix.'
+    ),
+    base: str = typer.Option(
+        ..., help='Explicit previous release tag or commit.'
+    ),
+    target: str = typer.Option(..., help='Exact release target ref.'),
+    output: Path = typer.Option(
+        ..., help='New directory for evidence and document templates.'
+    ),
+) -> None:
+    """Create an offline editorial inventory and backend/SDK/upgrade
+    templates."""
+    try:
+        root = Path(
+            subprocess.check_output(
+                ['git', 'rev-parse', '--show-toplevel'], text=True
+            ).strip()
+        )
+        selected = resolve_range(root, base, target)
+        inventory = build_inventory(root, selected, version)
+        write_bundle(root, inventory, output)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise typer.BadParameter(str(error)) from error
+    for warning in review_warnings(inventory):
+        typer.echo(f'Warning: {warning}')
+    typer.echo(
+        f'Editorial bundle: {output}. Review inventory.json, then use render-editorial.'
+    )
+
+
+@app.command(
+    'render-editorial',
+    context_settings={'help_option_names': HELP_OPTION_NAMES},
+)
+def render_editorial(
+    inventory_path: Path = typer.Argument(..., help='Reviewed inventory.json.'),
+    output: Path = typer.Option(
+        ..., help='New output directory; existing drafts are never overwritten.'
+    ),
+) -> None:
+    """Render reviewed benefits and shared facts without publishing or changing
+    state."""
+    try:
+        root = Path(
+            subprocess.check_output(
+                ['git', 'rev-parse', '--show-toplevel'], text=True
+            ).strip()
+        )
+        inventory = json.loads(inventory_path.read_text(encoding='utf-8'))
+        write_bundle(root, inventory, output)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise typer.BadParameter(str(error)) from error
+    for warning in review_warnings(inventory):
+        typer.echo(f'Warning: {warning}')
+    typer.echo(
+        f'Review rendered documents in {output}; this command does not publish them.'
+    )
+
+
+@app.command(
+    'validate-notes', context_settings={'help_option_names': HELP_OPTION_NAMES}
+)
+def validate_notes_command(
+    path: Path = typer.Argument(..., help='Markdown release notes to review.'),
+    product: Optional[str] = typer.Option(
+        None, help='Optional backend, sdk, or upgrade editorial checks.'
+    ),
+) -> None:
+    """Report advisory editorial warnings without changing release notes."""
+    try:
+        notes = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError) as error:
+        raise typer.BadParameter(
+            f'Cannot read release notes: {error}', param_hint='PATH'
+        ) from error
+    try:
+        warnings = validate_notes(notes, product=product)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint='--product') from error
+    if warnings:
+        for warning in warnings:
+            typer.echo(f'Warning: {warning}')
+    else:
+        typer.echo('No editorial warnings found.')
+
+
+@app.command(
+    'review-notes', context_settings={'help_option_names': HELP_OPTION_NAMES}
+)
+def review_notes_command(
+    state_file: Path = typer.Option(
+        Path(STATE_FILE),
+        exists=True,
+        dir_okay=False,
+        help='Existing release checkpoint.',
+    ),
+) -> None:
+    """Preview all selected release pages and check public advisory
+    coverage."""
+    from .steps import review_release_notes
+
+    try:
+        context = _context(
+            state_file,
+            dry_run=False,
+            release_type=None,
+            version=None,
+            fork_remote=None,
+            patch_prs=None,
+            include_backend=None,
+            include_sdk=None,
+            save_state=False,
+        )
+        issues = review_release_notes(context)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        typer.echo(f'Unable to review release notes: {error}', err=True)
+        raise typer.Exit(1) from error
+    if issues:
+        for issue in issues:
+            typer.echo(issue, err=True)
+        raise typer.Exit(1)
+
+
+@app.command(
+    'regenerate-notes',
+    context_settings={'help_option_names': HELP_OPTION_NAMES},
+)
+def regenerate_notes(
+    product: NotesProduct = typer.Option(
+        ..., help='Release notes to regenerate: backend or sdk.'
+    ),
+    state_file: Path = typer.Option(
+        Path(STATE_FILE), help='Path to checkpoint state file.'
+    ),
+    version: Optional[str] = typer.Option(None, help='Release version.'),
+    previous_release: Optional[str] = typer.Option(
+        None, help='Previous backend release tag.'
+    ),
+    previous_sdk_release: Optional[str] = typer.Option(
+        None, help='Previous SDK release tag.'
+    ),
+    release_target: Optional[str] = typer.Option(
+        None, help='Git ref for release contents.'
+    ),
+) -> None:
+    """Regenerate a local notes preview while preserving handwritten edits."""
+    state = _load_state(state_file)
+    answers = state.answers
+    selected_version = (
+        version if version is not None else answers.get('version')
+    )
+    if not selected_version:
+        raise typer.BadParameter(
+            'Provide a release version or an existing checkpoint.',
+            param_hint='--version',
+        )
+    try:
+        metadata = ReleaseMetadata.from_version(
+            str(answers.get('release_type', 'patch')), str(selected_version)
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint='--version') from error
+    root = Path(
+        subprocess.check_output(
+            ['git', 'rev-parse', '--show-toplevel'], text=True
+        ).strip()
+    )
+    context = ReleaseContext(
+        root=root,
+        state=state,
+        runner=CommandRunner(dry_run=True),
+        metadata=metadata,
+        fork_remote=str(answers.get('fork_remote', '')),
+        include_backend=product == NotesProduct.backend,
+        include_sdk=product == NotesProduct.sdk,
+        previous_release=previous_release
+        if previous_release is not None
+        else str(answers.get('previous_release', '')),
+        previous_sdk_release=previous_sdk_release
+        if previous_sdk_release is not None
+        else str(answers.get('previous_sdk_release', '')),
+        release_target=release_target
+        if release_target is not None
+        else str(answers.get('release_target', '')),
+    )
+    if not regenerate_release_notes(context, product.value):
+        typer.echo(
+            'Resolve the conflict markers in the preview, then review it with the individual release preview command before publishing.'
+        )
+        raise typer.Exit(1)
+    typer.echo(
+        'Release notes preview regenerated. Review it before publication.'
+    )
 
 
 @app.command('steps', context_settings={'help_option_names': HELP_OPTION_NAMES})
@@ -385,9 +705,19 @@ def next_command(
         '--previous-release',
         help='Previous release tag for changelog generation.',
     ),
+    previous_sdk_release: Optional[str] = typer.Option(
+        None,
+        '--previous-sdk-release',
+        help='Previous SDK release tag for SDK notes.',
+    ),
+    release_target: Optional[str] = typer.Option(
+        None,
+        '--release-target',
+        help='Explicit Git ref for release contents; resolved to a commit SHA.',
+    ),
 ) -> None:
     """Run the next incomplete checkpoint step."""
-    state = _load_state(state_file)
+    state = _load_state_for_update(state_file)
     steps, _, errors = _state_steps(state)
     if errors:
         for error in errors:
@@ -410,6 +740,8 @@ def next_command(
         None,
         skip_local_review=skip_local_review,
         previous_release=previous_release,
+        previous_sdk_release=previous_sdk_release,
+        release_target=release_target,
         save_state=True,
     )
     typer.echo(f'Running step: {next_step.description}')
@@ -460,7 +792,7 @@ def done_command(
     """Mark one release step complete in the checkpoint."""
     if step_id not in STEP_HANDLERS:
         raise typer.BadParameter(f'unknown step: {step_id}')
-    state = _load_state(state_file)
+    state = _load_state_for_update(state_file)
     state.mark_done(step_id)
     state.save()
     typer.echo(f'marked done: {step_id}')
@@ -478,7 +810,7 @@ def reset_step_command(
     """Remove one release step from the completed checkpoint list."""
     if step_id not in STEP_HANDLERS:
         raise typer.BadParameter(f'unknown step: {step_id}')
-    state = _load_state(state_file)
+    state = _load_state_for_update(state_file)
     state.reset_step(step_id)
     state.save()
     typer.echo(f'reset step: {step_id}')
@@ -492,7 +824,7 @@ def goto_command(
     ),
 ) -> None:
     """Mark all steps before STEP_ID complete so the flow resumes there."""
-    state = _load_state(state_file)
+    state = _load_state_for_update(state_file)
     steps, _, errors = _state_steps(state)
     if errors:
         for error in errors:
@@ -605,9 +937,19 @@ def _make_step_command(step_id: str):
             '--previous-release',
             help='Previous release tag for changelog generation.',
         ),
+        previous_sdk_release: Optional[str] = typer.Option(
+            None,
+            '--previous-sdk-release',
+            help='Previous SDK release tag for SDK notes.',
+        ),
+        release_target: Optional[str] = typer.Option(
+            None,
+            '--release-target',
+            help='Explicit Git ref for release contents; resolved to a commit SHA.',
+        ),
         qualification_pythons: Optional[str] = typer.Option(
             None,
-            help='Comma-separated Python executables covering every supported SDK minor version.',
+            help='Deprecated: CI selects every supported Python minor from the release source.',
         ),
         security_policy: Optional[str] = typer.Option(
             None,
@@ -615,11 +957,16 @@ def _make_step_command(step_id: str):
         ),
         security_exceptions: Optional[Path] = typer.Option(
             None,
-            help='JSON exception file with exact findings, justifications and expiries; selects approved-exceptions.',
+            help='JSON exception file with exact findings, justifications and UTC expiries or an exact release bound; selects approved-exceptions.',
+        ),
+        landed_ci_run: Optional[int] = typer.Option(
+            None,
+            min=1,
+            help='Upstream landed CI attestation run for the merged version PR.',
         ),
         image_qualification: Optional[ImageQualification] = typer.Option(
             None,
-            help='Image qualification: upstream CI by default, or explicit local builds with disposable builders.',
+            help='Qualification scans run in upstream CI; local scanning is unsupported.',
         ),
     ) -> None:
         if step_id != 'cherry-pick-prs' and patch_prs is None:
@@ -639,9 +986,12 @@ def _make_step_command(step_id: str):
             include_sdk,
             skip_local_review=skip_local_review,
             previous_release=previous_release,
+            previous_sdk_release=previous_sdk_release,
+            release_target=release_target,
             qualification_pythons=qualification_pythons,
             security_policy=security_policy,
             security_exceptions=security_exceptions,
+            landed_ci_run=landed_ci_run,
             image_qualification=image_qualification,
             save_state=done,
             require_previous_release=step_id

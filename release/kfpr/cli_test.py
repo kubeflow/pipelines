@@ -103,7 +103,7 @@ class PackageImportTest(unittest.TestCase):
             Path('/tmp/exceptions.json'),
         )
 
-    def test_local_image_qualification_is_explicit_cli_choice(self):
+    def test_local_image_qualification_is_rejected(self):
         from kfpr import cli
 
         with (
@@ -122,10 +122,8 @@ class PackageImportTest(unittest.TestCase):
                     'local',
                 ],
             )
-            self.assertEqual(result.exit_code, 0, result.stdout)
-            self.assertEqual(
-                context.call_args.kwargs['image_qualification'], 'local'
-            )
+            self.assertNotEqual(result.exit_code, 0)
+            context.assert_not_called()
             rejected = CliRunner().invoke(
                 app,
                 [
@@ -138,7 +136,25 @@ class PackageImportTest(unittest.TestCase):
             )
             self.assertNotEqual(rejected.exit_code, 0)
 
-    def test_image_mode_defaults_to_ci_and_preserves_explicit_saved_local(self):
+    def test_landed_ci_run_persists_and_new_run_requires_new_attempt(self):
+        from kfpr import cli
+
+        with TemporaryDirectory() as temporary:
+            state = ReleaseState(Path(temporary) / 'state.json')
+            with (
+                mock.patch.object(cli, '_load_state', return_value=state),
+                mock.patch.object(cli, 'collect_context'),
+            ):
+                args = [state.path, False, None, None, None, None, None, None]
+                cli._context(*args, landed_ci_run=123)
+                state.answers['landed_ci_attempt'] = 1
+                cli._context(*args)
+                self.assertEqual(state.answers['landed_ci_run'], 123)
+                self.assertEqual(state.answers['landed_ci_attempt'], 1)
+                cli._context(*args, landed_ci_run=124)
+                self.assertNotIn('landed_ci_attempt', state.answers)
+
+    def test_image_mode_defaults_to_ci_and_rejects_saved_local(self):
         from kfpr import cli
 
         with TemporaryDirectory() as temporary:
@@ -150,10 +166,15 @@ class PackageImportTest(unittest.TestCase):
                 args = [state.path, False, None, None, None, None, None, None]
                 cli._context(*args)
                 self.assertEqual(state.answers['image_qualification'], 'ci')
-                cli._context(*args, image_qualification='local')
-                self.assertEqual(state.answers['image_qualification'], 'local')
-                cli._context(*args)
-                self.assertEqual(state.answers['image_qualification'], 'local')
+                state.answers['image_qualification'] = 'local'
+                with self.assertRaises(cli.typer.BadParameter):
+                    cli._context(*args)
+                cli._context(*args, image_qualification='ci')
+                self.assertEqual(state.answers['image_qualification'], 'ci')
+                with self.assertRaises(cli.typer.BadParameter):
+                    cli._context(
+                        *args, qualification_pythons='/usr/bin/python3'
+                    )
 
     def test_exception_selection_persists_and_strict_selection_clears_it(self):
         from kfpr import cli
@@ -592,7 +613,41 @@ class CliTest(unittest.TestCase):
                 '3.1.1',
             )
 
-    def test_next_prompts_for_previous_release_and_stores_it(self):
+    def test_next_saves_separate_sdk_base_and_target_options(self):
+        with TemporaryDirectory() as tmpdir:
+            state_file = Path(tmpdir) / 'state.json'
+            state = ReleaseState(state_file)
+            state.answers.update(
+                {
+                    'release_type': 'patch',
+                    'version': '3.2.1',
+                    'fork_remote': 'https://github.com/testuser/pipelines.git',
+                    'patch_prs': 'not-needed',
+                    'include_backend': False,
+                    'include_sdk': True,
+                }
+            )
+            state.save()
+            result = CliRunner().invoke(
+                app,
+                [
+                    'next',
+                    '--state-file',
+                    str(state_file),
+                    '--dry-run',
+                    '--previous-sdk-release',
+                    'sdk-3.2.0',
+                    '--release-target',
+                    'release-candidate',
+                ],
+            )
+            self.assertEqual(result.exit_code, 0, result.stdout)
+            answers = ReleaseState.load(state_file).answers
+            self.assertEqual(answers['previous_sdk_release'], 'sdk-3.2.0')
+            self.assertEqual(answers['release_target'], 'release-candidate')
+            self.assertNotIn('previous_release', answers)
+
+    def test_next_without_backend_does_not_prompt_for_backend_base(self):
         with TemporaryDirectory() as tmpdir:
             state_file = Path(tmpdir) / 'state.json'
             state = ReleaseState(state_file)
@@ -614,9 +669,8 @@ class CliTest(unittest.TestCase):
             )
 
             self.assertEqual(result.exit_code, 0, result.stdout)
-            self.assertEqual(
-                ReleaseState.load(state_file).answers['previous_release'],
-                '3.1.1',
+            self.assertNotIn(
+                'previous_release', ReleaseState.load(state_file).answers
             )
 
     def test_status_prints_state_next_step_resume_command_and_manual_checklist(
@@ -812,6 +866,48 @@ class CliTest(unittest.TestCase):
             self.assertIn('minor release version must be X.Y.0', result.stdout)
             self.assertIn('Cannot parse fork_remote', result.stdout)
             self.assertFalse(state_file.exists())
+
+    def test_new_release_full_dry_run_completes_without_release_refs(self):
+        for release_type, version in (('major', '4.0.0'), ('minor', '3.3.0')):
+            with (
+                self.subTest(release_type=release_type),
+                TemporaryDirectory() as tmpdir,
+            ):
+                root = Path(tmpdir)
+                state_file = root / 'state.json'
+                with mock.patch.object(
+                    subprocess, 'check_output', return_value=str(root)
+                ) as git_read:
+                    result = CliRunner().invoke(
+                        app,
+                        [
+                            'run',
+                            '--dry-run',
+                            '--release-type',
+                            release_type,
+                            '--version',
+                            version,
+                            '--fork-remote',
+                            'testuser',
+                            '--release-source-branch',
+                            'master',
+                            '--previous-release',
+                            '3.2.0',
+                            '--previous-sdk-release',
+                            'sdk-3.2.0',
+                            '--state-file',
+                            str(state_file),
+                        ],
+                    )
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn(
+                    f'Release flow complete for {version}', result.output
+                )
+                git_read.assert_called_once_with(
+                    ['git', 'rev-parse', '--show-toplevel'], text=True
+                )
+                self.assertFalse((root / 'state-notes').exists())
+                self.assertFalse(ReleaseState.load(state_file).completed_steps)
 
     def test_run_with_existing_state_prints_status_and_aborts_when_user_declines(
         self,
@@ -1015,3 +1111,211 @@ class CliTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RegenerateNotesTest(unittest.TestCase):
+    def test_saved_context_and_overrides_do_not_write_checkpoint(self):
+        for product in ('backend', 'sdk'):
+            with (
+                self.subTest(product=product),
+                TemporaryDirectory() as directory,
+            ):
+                state_file = Path(directory) / 'state.json'
+                state = ReleaseState(state_file)
+                state.answers.update(
+                    {
+                        'version': '2.17.3',
+                        'release_type': 'patch',
+                        'previous_release': '2.17.2',
+                        'previous_sdk_release': 'sdk-2.17.2',
+                        'release_target': 'old-target',
+                        'fork_remote': 'origin',
+                    }
+                )
+                state.save()
+                original = state_file.read_bytes()
+                with (
+                    mock.patch(
+                        'kfpr.cli.regenerate_release_notes', return_value=True
+                    ) as regenerate,
+                    mock.patch(
+                        'kfpr.cli.subprocess.check_output',
+                        return_value=directory + '\n',
+                    ) as git,
+                    mock.patch.object(ReleaseState, 'save') as save,
+                ):
+                    result = CliRunner().invoke(
+                        app,
+                        [
+                            'regenerate-notes',
+                            '--product',
+                            product,
+                            '--state-file',
+                            str(state_file),
+                            '--version',
+                            '2.17.4',
+                            '--previous-release',
+                            '2.17.3',
+                            '--release-target',
+                            'candidate',
+                        ],
+                    )
+                self.assertEqual(result.exit_code, 0, result.output)
+                context, selected_product = regenerate.call_args.args
+                self.assertEqual(selected_product, product)
+                self.assertEqual(context.metadata.tag, '2.17.4')
+                self.assertEqual(context.previous_release, '2.17.3')
+                self.assertEqual(context.previous_sdk_release, 'sdk-2.17.2')
+                self.assertEqual(context.release_target, 'candidate')
+                self.assertEqual(context.root, Path(directory))
+                self.assertEqual(context.include_backend, product == 'backend')
+                self.assertEqual(context.include_sdk, product == 'sdk')
+                self.assertTrue(context.runner.dry_run)
+                self.assertEqual(context.runner.commands, [])
+                git.assert_called_once_with(
+                    ['git', 'rev-parse', '--show-toplevel'], text=True
+                )
+                save.assert_not_called()
+                self.assertEqual(state_file.read_bytes(), original)
+
+    def test_new_preview_without_checkpoint_and_conflict_status(self):
+        for clean in (True, False):
+            with self.subTest(clean=clean), TemporaryDirectory() as directory:
+                state_file = Path(directory) / 'missing.json'
+                with (
+                    mock.patch(
+                        'kfpr.cli.regenerate_release_notes', return_value=clean
+                    ) as regenerate,
+                    mock.patch(
+                        'kfpr.cli.subprocess.check_output',
+                        return_value=directory,
+                    ),
+                ):
+                    result = CliRunner().invoke(
+                        app,
+                        [
+                            'regenerate-notes',
+                            '--product',
+                            'sdk',
+                            '--state-file',
+                            str(state_file),
+                            '--version',
+                            '2.17.3',
+                            '--previous-sdk-release',
+                            'sdk-2.17.2',
+                            '--release-target',
+                            'candidate',
+                        ],
+                    )
+                self.assertEqual(
+                    result.exit_code, 0 if clean else 1, result.output
+                )
+                context = regenerate.call_args.args[0]
+                self.assertEqual(context.metadata.release_type, 'patch')
+                self.assertEqual(context.fork_remote, '')
+                self.assertEqual(context.previous_sdk_release, 'sdk-2.17.2')
+                self.assertFalse(state_file.exists())
+                self.assertIn(
+                    'Review' if clean else 'conflict markers', result.output
+                )
+
+    def test_invalid_or_missing_inputs_never_regenerate(self):
+        for options in (
+            [],
+            ['--version', 'invalid'],
+            ['--version', '2.17.3', '--product', 'unknown'],
+        ):
+            with (
+                self.subTest(options=options),
+                TemporaryDirectory() as directory,
+            ):
+                with (
+                    mock.patch(
+                        'kfpr.cli.regenerate_release_notes'
+                    ) as regenerate,
+                    mock.patch.object(ReleaseState, 'save') as save,
+                ):
+                    result = CliRunner().invoke(
+                        app,
+                        [
+                            'regenerate-notes',
+                            '--product',
+                            'backend',
+                            '--state-file',
+                            str(Path(directory) / 'missing.json'),
+                            *options,
+                        ],
+                    )
+                self.assertEqual(result.exit_code, 2, result.output)
+                regenerate.assert_not_called()
+                save.assert_not_called()
+
+
+class ValidateNotesTest(unittest.TestCase):
+    def test_editorial_warnings_are_advisory_and_file_is_unchanged(self):
+        for warnings in (
+            [],
+            ['Explain the user impact.', 'Add migration instructions.'],
+        ):
+            with (
+                self.subTest(warnings=warnings),
+                TemporaryDirectory() as directory,
+            ):
+                path = Path(directory) / 'notes.md'
+                content = '# Release notes\n\nHandwritten notes.\n'
+                path.write_text(content)
+                with (
+                    mock.patch(
+                        'kfpr.cli.validate_notes', return_value=warnings
+                    ) as validate,
+                    mock.patch.object(ReleaseState, 'save') as save,
+                    mock.patch.object(core.CommandRunner, 'run') as run,
+                ):
+                    result = CliRunner().invoke(
+                        app, ['validate-notes', str(path)]
+                    )
+                self.assertEqual(result.exit_code, 0, result.output)
+                validate.assert_called_once_with(content, product=None)
+                for warning in warnings:
+                    self.assertIn(f'Warning: {warning}', result.output)
+                if not warnings:
+                    self.assertIn('No editorial warnings', result.output)
+                self.assertEqual(path.read_text(), content)
+                save.assert_not_called()
+                run.assert_not_called()
+
+    def test_product_is_forwarded_to_editorial_validation(self):
+        for product in ('backend', 'sdk', 'upgrade'):
+            with (
+                self.subTest(product=product),
+                TemporaryDirectory() as directory,
+            ):
+                path = Path(directory) / 'notes.md'
+                content = 'Reviewed release notes.\n'
+                path.write_text(content)
+                with mock.patch(
+                    'kfpr.cli.validate_notes', return_value=[]
+                ) as validate:
+                    result = CliRunner().invoke(
+                        app, ['validate-notes', str(path), '--product', product]
+                    )
+                self.assertEqual(result.exit_code, 0, result.output)
+                validate.assert_called_once_with(content, product=product)
+                self.assertEqual(path.read_text(), content)
+
+    def test_missing_or_invalid_utf8_file_has_friendly_error(self):
+        for invalid_utf8 in (False, True):
+            with (
+                self.subTest(invalid_utf8=invalid_utf8),
+                TemporaryDirectory() as directory,
+            ):
+                path = Path(directory) / 'notes.md'
+                if invalid_utf8:
+                    path.write_bytes(b'\xff')
+                with mock.patch('kfpr.cli.validate_notes') as validate:
+                    result = CliRunner().invoke(
+                        app, ['validate-notes', str(path)]
+                    )
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn('Cannot read release notes', result.output)
+                validate.assert_not_called()

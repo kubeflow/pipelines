@@ -4,13 +4,38 @@
 name: CI Scripts Tests
 
 on:
+  workflow_dispatch:
+    inputs:
+      queue_head_sha:
+        description: Exact queue candidate SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_ref:
+        description: Queue target branch, master, main, or release-2.18 (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_sha:
+        description: Current target branch SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+  merge_group:
+    types: [checks_requested]
+    branches: [master, main, release-2.18]
   push:
     branches:
       - master
+      - main
   pull_request:
     paths:
+      # The offline cache fixture image copies this SDK source tree.
       - '.github/dependabot.yml'
+      - '.github/merge-queue-policy.json'
+      - 'docs/agents/merge-queue-tide.patch'
       - '**/go.mod'
+      - 'backend/api/hack/uv.sh'
       - '**/package.json'
       - '**/requirements*.txt'
       - '**/setup.py'
@@ -29,6 +54,9 @@ on:
       - '.github/resources/scripts/*.py'
       - '.github/resources/scripts/*.js'
       - '.github/resources/ci-workflow-inventory.json'
+      - '.github/resources/legacy-v2-migration-specs.json'
+      - '.github/resources/legacy-v2-service-account-specs.json'
+      - 'test/artifact-proxy/test-artifact-proxy.sh'
       - 'test/presubmit-backend-test.sh'
       - 'hack/update-all-requirements.sh'
       # Any trigger change must update the expected-workflow inventory.
@@ -36,6 +64,8 @@ on:
       - '.github/scripts/*.py'
       # The observability shell scripts are covered by Python-driven tests.
       - '.github/resources/scripts/*.sh'
+      # deploy_kfp_certmanager_test.py pins the install-cert-manager waits.
+      - 'backend/Makefile'
       - '.github/resources/scripts/kfp-readiness/**'
       - '.github/actions/junit-summary/**'
       - '.github/workflows/ci-checks.yml'
@@ -52,6 +82,15 @@ on:
       - '.github/workflows/build-tools-images.yml'
       - '.github/workflows/runtime-base-images.yml'
       - '.github/workflows/ci-scripts-tests.yml'
+      - '.github/workflows/postgresql-main-upgrade.yml'
+      - '.github/resources/postgresql-upgrade/**'
+      - '.github/workflows/tensorboard-acceptance.yml'
+      - 'backend/Dockerfile.tensorboard'
+      - 'backend/src/tensorboard/**'
+      - 'test/tensorboard/**'
+      - 'hack/update_tensorboard_image.py'
+      - 'manifests/kustomize/hack/release.sh'
+      - '.github/workflows/third-party-image-upgrades.yml'
       - '.github/workflows/check-requirements-txt.yml'
       - '.github/workflows/check-uv-lock.yml'
       - '.github/workflows/publish-packages.yml'
@@ -71,14 +110,17 @@ on:
       - 'Makefile'
       - 'api/Makefile'
       - 'backend/src/v2/Makefile'
-      - 'release/kfpr/core.py'
+      - 'release/kfpr/**'
+      - 'release/pyproject.toml'
+      - '.github/workflows/release-branch-image-scanning.yml'
+      - '.github/workflows/release-qualification.yml'
       - 'test_data/sdk_compiled_pipelines/valid/**'
       - 'backend/test/end2end/pipeline_e2e_test.go'
       - 'backend/test/v2/resources/env-var.yaml'
       - 'backend/test/v2/resources/hello-world-with-returning-component.yaml'
       - 'test_data/sdk_uncompiled_pipelines/hello-world-with-returning-component.py'
-      - '.github/workflows/legacy-v2-api-integration-tests.yml'
       - 'backend/Dockerfile'
+      - 'backend/src/apiserver/config/sample_config.json'
       - 'backend/api/build_kfp_server_api_python_package.sh'
       - 'api/v2alpha1/python/generate_proto.py'
       - 'kubernetes_platform/python/generate_proto.py'
@@ -94,6 +136,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'test/install-argo-cli.sh'
+      - 'test/presubmit-tests-sdk-unit.sh'
       - 'test/kfp-kubernetes-native-migration-tests/**'
       - 'third_party/argo/COMPATIBILITY_VERSION'
       - 'third_party/argo/Makefile'
@@ -105,6 +148,16 @@ permissions:
   contents: read
 
 jobs:
+  queue-dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/queue-dispatch-guard.yml
+    with:
+      queue_head_sha: ${{ inputs.queue_head_sha }}
+      queue_base_ref: ${{ inputs.queue_base_ref }}
+      queue_base_sha: ${{ inputs.queue_base_sha }}
+
   profile-controller-tests:
     name: Run profile-controller unit tests
     runs-on: ubuntu-latest
@@ -113,7 +166,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.13'
       - name: Run profile-controller tests
@@ -128,16 +181,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Set up Node for HTTP accounting regressions
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: frontend/.nvmrc
       - uses: ./.github/actions/setup-go
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.13'
       - name: Install workflow script dependencies
-        run: python3 -m pip install -r .github/scripts/requirements.txt
+        run: python3 -m pip install -r .github/scripts/requirements.txt ./release
       - name: Run Python resource script unit tests
         working-directory: .github/resources/scripts
         run: python3 -m unittest discover -v -p '*_test.py'
+      - name: Run release image scanning and qualification tests
+        env:
+          PYTHONPATH: release
+        run: >-
+          python3 -m unittest kfpr.branch_scan_test kfpr.ci_images_runner_test kfpr.go_build_provenance_test
+          kfpr.image_summary_test kfpr.osv_image_scan_test kfpr.osv_reports_test
+          kfpr.ci_security_runner_test kfpr.ci_qualification_runner_test
+          kfpr.candidate_test kfpr.ci_qualification_client_test kfpr.qualification_test
+          kfpr.qualification_exceptions_test kfpr.security_test
+          kfpr.security_exceptions_test kfpr.third_party_test
+          kfpr.landed_ci_test kfpr.landed_attestation_test
+      - name: Run release automation tests
+        env:
+          PYTHONPATH: release
+        run: >-
+          python3 -m unittest kfpr.ci_images_client_test
+          kfpr.deployed_images_test kfpr.helper_checkout_test kfpr.latest_test
+          kfpr.local_images_test kfpr.packages_test
+          kfpr.patch_publication_test kfpr.promotion_dispatch_test
+          kfpr.promotion_test kfpr.sdk_publication_test kfpr.smoke_test
       - name: Run repo-local workflow script unit tests
         working-directory: .github/scripts
         run: python3 -m unittest discover -v -p '*_test.py'

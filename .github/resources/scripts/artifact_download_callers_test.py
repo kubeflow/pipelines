@@ -24,6 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import shared_ci_images
 import yaml
 from arm64_smoke import IMAGES
 from artifact_workflow_test_support import render
@@ -31,17 +32,26 @@ from artifact_workflow_test_support import render
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = './.github/actions/download-artifact-with-retry'
 WRAPPERS = {WRAPPER, './tooling/.github/actions/download-artifact-with-retry'}
-CALLERS = {
+CALLERS = [
     ('.github/actions/deploy/action.yml', 'composite'),
-    ('.github/workflows/arm64-presubmit.yml', 'smoke'),
+    ('.github/actions/shared-ci-images/action.yml', 'composite'),
     ('.github/workflows/build-tools-images.yml', 'compare-generated'),
     ('.github/workflows/build-tools-images.yml', 'publish-tools'),
     ('.github/workflows/create-manifest.yml', 'create-manifest'),
     ('.github/workflows/image-builds-master.yml', 'arm64-smoke'),
     ('.github/workflows/image-builds-release.yml', 'validate-release-images'),
     ('.github/workflows/image-builds.yml', 'runtime-base-images'),
-    ('.github/workflows/release-qualification.yml', 'aggregate'),
-}
+    ('.github/workflows/image-builds.yml', 'image-bundle'),
+    ('.github/workflows/release-qualification.yml', 'aggregate'),  # Images
+    ('.github/workflows/release-qualification.yml', 'aggregate'),  # Source/SDK
+    ('.github/workflows/release-qualification.yml', 'aggregate'),  # Third-party
+    ('.github/workflows/third-party-image-scanning.yml', 'report'),  # Inventory
+    ('.github/workflows/third-party-image-scanning.yml', 'report'),  # Scans
+    ('.github/workflows/third-party-image-scanning.yml', 'upload'),  # SARIF
+    ('.github/workflows/release-branch-image-scanning.yml', 'aggregate'),
+    ('.github/workflows/release-branch-image-scanning.yml', 'upload'),
+    ('.github/workflows/osv-scanner.yml', 'discover-images'),
+]
 
 
 def workflow(name):
@@ -49,14 +59,18 @@ def workflow(name):
 
 
 class ArtifactDownloadCallersTest(unittest.TestCase):
-    def required_files(self, filename, job, context=None, cwd=ROOT):
+    def required_files(
+        self, filename, job, context=None, cwd=ROOT, caller_index=0
+    ):
         document = yaml.safe_load((ROOT / filename).read_text())
         steps = (
             document['runs']['steps']
             if job == 'composite'
             else document['jobs'][job]['steps']
         )
-        caller = next(step for step in steps if step.get('uses') in WRAPPERS)
+        caller = [step for step in steps if step.get('uses') in WRAPPERS][
+            caller_index
+        ]
         manifest = caller['with']['required-files']
         context = context or {}
         output = re.fullmatch(
@@ -222,46 +236,129 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                 verify = next(
                     step
                     for step in steps
-                    if 'ci_images_runner aggregate' in step.get('run', '')
+                    if 'ci_qualification_runner aggregate'
+                    in step.get('run', '')
                 )
                 self.assertLess(steps.index(download), steps.index(verify))
                 self.assertNotIn('continue-on-error', download)
                 self.assertNotIn('if', verify)
 
-    def test_deploy_manifest_matches_ci_producers_and_modelcar_selection(self):
+    def shared_outputs(self, architecture, kind):
+        images = sorted(shared_ci_images.IMAGE_SETS[kind])
+        records = [
+            {
+                'artifact_id': index + 100,
+                'provenance': image
+                + ('-arm64' if architecture == 'arm64' else '')
+                + '.provenance.json',
+                'files': {
+                    name: 'a' * 64
+                    for name in shared_ci_images.filenames(image, architecture)
+                },
+            }
+            for index, image in enumerate(images)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            shared_ci_images.emit_outputs(
+                output,
+                {
+                    'identity': {
+                        'run_id': 1234,
+                        'run_attempt': 1,
+                        'repository': 'upstream/pipelines',
+                    },
+                    'sets': {kind: records},
+                },
+                kind,
+            )
+            lines = output.read_text().splitlines()
+        start = lines.index('required-files<<SHARED_CI_FILES') + 1
+        files = set(lines[start : lines.index('SHARED_CI_FILES', start)])
+        return lines, files, records
+
+    def test_shared_manifest_matches_ci_producers_and_modelcar_selection(self):
         built_images = {
             item['image']
             for item in workflow('image-builds.yml')['jobs']['image-build'][
                 'strategy'
             ]['matrix']['include']
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            scripts = root / '.github/resources/scripts'
-            scripts.mkdir(parents=True)
-            inventory = ROOT / '.github/resources/scripts/ci-image-artifacts.sh'
-            (scripts / inventory.name).write_text(inventory.read_text())
-            waiter = scripts / 'wait-for-image-artifacts.sh'
-            waiter.write_text('#!/usr/bin/env bash\nexit 0\n')
-            waiter.chmod(0o755)
-            for modelcar in ('false', 'true'):
-                with self.subTest(modelcar=modelcar):
-                    actual = self.required_files(
-                        '.github/actions/deploy/action.yml',
-                        'composite',
-                        {
-                            'inputs': {'load_modelcar_fixture': modelcar},
-                            'github': {'token': 'unused'},
-                        },
-                        cwd=root,
-                    )
-                    expected = {
-                        f'{name}/{name}.tar'
-                        for name in built_images | {'runtime-base-images'}
-                    }
-                    if modelcar == 'true':
-                        expected.add('runtime-base-images/modelcar.tar')
-                    self.assertEqual(actual, expected)
+        self.assertEqual(
+            set(shared_ci_images.IMAGES) | {'tensorboard'}, built_images
+        )
+        _, runtime, _ = self.shared_outputs('amd64', 'runtime')
+        _, branch, _ = self.shared_outputs('amd64', 'images')
+        # Runtime archives are verified together; deploy still loads Modelcar only
+        # when requested, and branches are normalized into nested paths afterwards.
+        self.assertEqual(
+            runtime,
+            {
+                'runtime-base-images.tar',
+                'modelcar.tar',
+                'runtime-base-images.provenance.json',
+            },
+        )
+        self.assertEqual(
+            branch,
+            {
+                f'{name}.{extension}'
+                for name in built_images - {'tensorboard'}
+                for extension in ('tar', 'provenance.json')
+            },
+        )
+        self.assertFalse(runtime & branch)
+
+    def test_shared_download_uses_only_resolved_ids_and_verifies_after_transfer(
+        self,
+    ):
+        action = yaml.safe_load(
+            (ROOT / '.github/actions/shared-ci-images/action.yml').read_text()
+        )
+        steps = action['runs']['steps']
+        resolver = next(step for step in steps if step.get('id') == 'resolve')
+        download = next(step for step in steps if step.get('uses') == WRAPPER)
+        verify = next(
+            step
+            for step in steps
+            if 'shared_ci_images.py verify' in step.get('run', '')
+        )
+        self.assertLess(steps.index(resolver), steps.index(download))
+        self.assertLess(steps.index(download), steps.index(verify))
+        for key in ('artifact-ids', 'run-id', 'repository', 'required-files'):
+            self.assertEqual(
+                download['with'][key],
+                '${{ steps.resolve.outputs.' + key + ' }}',
+            )
+        self.assertEqual(
+            download['with']['github-token'], '${{ github.token }}'
+        )
+        self.assertEqual(download['with']['merge-multiple'], 'true')
+        self.assertNotIn('name', download['with'])
+        self.assertNotIn('pattern', download['with'])
+        for step in (resolver, download, verify):
+            self.assertNotIn('continue-on-error', step)
+            self.assertNotIn('if', step)
+        self.assertEqual(
+            resolver['env']['PRODUCER_STATE'], verify['env']['PRODUCER_STATE']
+        )
+        self.assertEqual(
+            action['inputs']['state']['default'],
+            '${{ runner.temp }}/kfp-shared-images.json',
+        )
+        for architecture, kind in (
+            ('amd64', 'runtime'),
+            ('amd64', 'images'),
+            ('arm64', 'images'),
+        ):
+            lines, _, records = self.shared_outputs(architecture, kind)
+            self.assertIn(
+                'artifact-ids='
+                + ','.join(str(record['artifact_id']) for record in records),
+                lines,
+            )
+            self.assertIn('run-id=1234', lines)
+            self.assertIn('repository=upstream/pipelines', lines)
 
     def test_arm_presubmit_requires_each_produced_archive_and_record(self):
         producer = workflow('image-builds.yml')['jobs']['image-build']
@@ -278,19 +375,43 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
             [
                 '${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.tar',
                 '${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.json',
+                '${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.provenance.json',
             ],
         )
-        actual = self.required_files(
-            '.github/workflows/arm64-presubmit.yml', 'smoke'
+        smoke = workflow('arm64-presubmit.yml')['jobs']['smoke']
+        download = next(
+            step
+            for step in smoke['steps']
+            if step.get('uses') == './.github/actions/shared-ci-images'
+        )
+        self.assertEqual(download['with']['architecture'], 'arm64')
+        self.assertEqual(download['with']['layout'], 'flat')
+        _, actual, _ = self.shared_outputs('arm64', 'images')
+        _, optional, _ = self.shared_outputs('arm64', 'tensorboard')
+        actual |= optional
+        tensorboard_download = next(
+            step
+            for step in smoke['steps']
+            if step.get('with', {}).get('kind') == 'tensorboard'
+        )
+        self.assertEqual(tensorboard_download['with']['architecture'], 'arm64')
+        self.assertEqual(
+            tensorboard_download['with']['path'], download['with']['path']
         )
         self.assertEqual(
             actual,
             {
                 f'{name}-arm64.{extension}'
                 for name in images
-                for extension in ('tar', 'json')
+                for extension in ('tar', 'json', 'provenance.json')
             },
         )
+
+    def test_osv_discovery_requires_complete_published_records(self):
+        actual = self.required_files(
+            '.github/workflows/osv-scanner.yml', 'discover-images'
+        )
+        self.assertEqual(actual, {f'{name}.json' for name in IMAGES})
 
     def test_published_record_manifests_follow_each_publication_matrix(self):
         for name, job in (

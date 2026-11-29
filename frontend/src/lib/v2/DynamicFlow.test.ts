@@ -20,7 +20,7 @@ import {
   PipelineTaskTaskType,
   V2PipelineTask,
 } from 'src/apisv2/run';
-import { FlowElementDataBase } from 'src/components/graph/Constants';
+import { ArtifactFlowElementData, FlowElementDataBase } from 'src/components/graph/Constants';
 import v2YamlTemplateString from 'src/data/test/lightweight_python_functions_v2_pipeline_rev.yaml?raw';
 import { PipelineSpec } from 'src/generated/pipeline_spec';
 import { convertFlowElements, NodeTypeNames } from './StaticFlow';
@@ -67,7 +67,7 @@ describe('DynamicFlow', () => {
       expect(graph[0].data?.label).toBe('parallel-loop (Loop)');
     });
 
-    it('sets the lifecycle message on a sub-DAG node and clears it on recovery', () => {
+    it('sets the lifecycle message and category on a sub-DAG node and clears both on recovery', () => {
       const subDagElement = {
         id: 'task.inner-dag',
         type: NodeTypeNames.SUB_DAG,
@@ -81,6 +81,7 @@ describe('DynamicFlow', () => {
         type: PipelineTaskTaskType.DAG,
         state: PipelineTaskTaskState.RUNNING,
         lifecycle_message: 'OOMKilled',
+        lifecycle_category: 'runtime',
       };
 
       const withWarning = updateFlowElementsState(
@@ -91,6 +92,7 @@ describe('DynamicFlow', () => {
       expect(withWarning[0].data).toMatchObject({
         state: PipelineTaskTaskState.RUNNING,
         lifecycleMessage: 'OOMKilled',
+        lifecycleCategory: 'runtime',
       });
 
       const recovered = updateFlowElementsState(['root'], withWarning, [
@@ -98,6 +100,7 @@ describe('DynamicFlow', () => {
         { ...subDagTask, lifecycle_message: undefined },
       ]);
       expect((recovered[0].data as any).lifecycleMessage).toBeUndefined();
+      expect((recovered[0].data as any).lifecycleCategory).toBeUndefined();
     });
 
     it('updates task and artifact nodes from hydrated task data', () => {
@@ -187,6 +190,7 @@ describe('DynamicFlow', () => {
         name: 'preprocess',
         state: PipelineTaskTaskState.RUNNING,
         lifecycle_message: 'Back-off pulling image "ghcr.io/example/does-not-exist:v1"',
+        lifecycle_category: 'image-pull',
       };
 
       const runtimeGraph = updateFlowElementsState(['root'], graph, [rootTask, stuckTask]);
@@ -194,6 +198,7 @@ describe('DynamicFlow', () => {
       expect(runtimeGraph.find((element) => element.id === 'task.preprocess')?.data).toMatchObject({
         state: PipelineTaskTaskState.RUNNING,
         lifecycleMessage: 'Back-off pulling image "ghcr.io/example/does-not-exist:v1"',
+        lifecycleCategory: 'image-pull',
       });
     });
 
@@ -205,16 +210,21 @@ describe('DynamicFlow', () => {
         name: 'preprocess',
         state: PipelineTaskTaskState.RUNNING,
         lifecycle_message: 'ImagePullBackOff',
+        lifecycle_category: 'image-pull',
       };
       const withWarning = updateFlowElementsState(['root'], graph, [rootTask, stuckTask]);
+      expect(
+        (withWarning.find((element) => element.id === 'task.preprocess')?.data as any)
+          .lifecycleCategory,
+      ).toBe('image-pull');
       const recoveredTask = { ...stuckTask, lifecycle_message: undefined };
 
       const recovered = updateFlowElementsState(['root'], withWarning, [rootTask, recoveredTask]);
 
-      expect(
-        (recovered.find((element) => element.id === 'task.preprocess')?.data as any)
-          .lifecycleMessage,
-      ).toBeUndefined();
+      const recoveredData = recovered.find((element) => element.id === 'task.preprocess')
+        ?.data as any;
+      expect(recoveredData.lifecycleMessage).toBeUndefined();
+      expect(recoveredData.lifecycleCategory).toBeUndefined();
     });
 
     it('drops the lifecycle message when a stale running task is shown as unresolved in a finished run', () => {
@@ -283,6 +293,67 @@ describe('DynamicFlow', () => {
       ).toBeUndefined();
     });
 
+    it('sets debugPauseBarrier on an execution node when the task reports a live pause', () => {
+      const preprocessTask: V2PipelineTask = {
+        task_id: 'preprocess-task',
+        parent_task_id: rootTask.task_id,
+        name: 'preprocess',
+        state: PipelineTaskTaskState.RUNNING,
+        status_metadata: {
+          custom_properties: { debug_pause_barrier: 'before' } as { [key: string]: object },
+        },
+      };
+      const yamlObject = load(v2YamlTemplateString);
+      const graph = convertFlowElements(PipelineSpec.fromJSON(yamlObject));
+      const runtimeGraph = updateFlowElementsState(['root'], graph, [rootTask, preprocessTask]);
+
+      expect(runtimeGraph.find((element) => element.id === 'task.preprocess')?.data).toMatchObject({
+        state: PipelineTaskTaskState.RUNNING,
+        debugPauseBarrier: 'before',
+      });
+    });
+
+    it('ignores debugPauseBarrier on a terminal run (stale keys from a killed pod)', () => {
+      const preprocessTask: V2PipelineTask = {
+        task_id: 'preprocess-task',
+        parent_task_id: rootTask.task_id,
+        name: 'preprocess',
+        state: PipelineTaskTaskState.RUNNING,
+        status_metadata: {
+          custom_properties: { debug_pause_barrier: 'before' } as { [key: string]: object },
+        },
+      };
+      const tasks = [rootTask, preprocessTask];
+      const yamlObject = load(v2YamlTemplateString);
+      const graph = convertFlowElements(PipelineSpec.fromJSON(yamlObject));
+      const runtimeGraph = updateFlowElementsState(
+        ['root'],
+        graph,
+        tasks,
+        buildRuntimeFlowContext(['root'], tasks, true),
+      );
+
+      expect(
+        runtimeGraph.find((element) => element.id === 'task.preprocess')?.data?.debugPauseBarrier,
+      ).toBeUndefined();
+    });
+
+    it('leaves debugPauseBarrier undefined for a normally-running task', () => {
+      const preprocessTask: V2PipelineTask = {
+        task_id: 'preprocess-task',
+        parent_task_id: rootTask.task_id,
+        name: 'preprocess',
+        state: PipelineTaskTaskState.RUNNING,
+      };
+      const yamlObject = load(v2YamlTemplateString);
+      const graph = convertFlowElements(PipelineSpec.fromJSON(yamlObject));
+      const runtimeGraph = updateFlowElementsState(['root'], graph, [rootTask, preprocessTask]);
+
+      expect(
+        runtimeGraph.find((element) => element.id === 'task.preprocess')?.data?.debugPauseBarrier,
+      ).toBeUndefined();
+    });
+
     it('does not preserve React Flow hidden flags when applying task state', () => {
       const preprocessTask: V2PipelineTask = {
         task_id: 'preprocess-task',
@@ -347,6 +418,56 @@ describe('DynamicFlow', () => {
         artifactGroup,
       });
     });
+
+    it.each(['input', 'output', 'subtask output'])(
+      'retains every separately hydrated collected member for an %s node',
+      (source) => {
+        const artifacts = [1, 2, 3].map((index) => ({
+          artifact_id: `dataset-${index}`,
+          name: 'dataset',
+          type: ArtifactArtifactType.Dataset,
+        }));
+        const groups = [
+          { artifact_key: 'datasets', artifacts: artifacts.slice(0, 1) },
+          { artifact_key: 'unrelated', artifacts: [{ artifact_id: 'excluded' }] },
+          { artifact_key: 'datasets', artifacts: artifacts.slice(1) },
+        ];
+        const root = { ...rootTask };
+        const task: V2PipelineTask = {
+          task_id: 'producer',
+          parent_task_id: root.task_id,
+          name: 'exec',
+        };
+        const child: V2PipelineTask = {
+          task_id: 'child',
+          parent_task_id: task.task_id,
+          name: 'child',
+        };
+        const element: Node<ArtifactFlowElementData> = {
+          id: source === 'input' ? 'artifact..datasets' : 'artifact.exec.datasets',
+          data: { label: 'datasets' },
+          type: NodeTypeNames.ARTIFACT,
+          position: { x: 0, y: 0 },
+        };
+        let producer = task;
+        if (source === 'input') {
+          root.inputs = { artifacts: groups };
+          producer = root;
+        } else if (source === 'subtask output') {
+          child.outputs = { artifacts: groups };
+          element.data.producerSubtask = 'child';
+          element.data.outputArtifactKey = 'datasets';
+          producer = child;
+        } else {
+          task.outputs = { artifacts: groups };
+        }
+        expect(getNodeRuntimeInfo(element, [root, task, child], ['root'])).toEqual({
+          task: producer,
+          artifactGroup: { artifact_key: 'datasets', artifacts },
+        });
+        expect(groups[0].artifacts).toHaveLength(1);
+      },
+    );
 
     it('filters loop body tasks by selected iteration', () => {
       const loopTask: V2PipelineTask = {
