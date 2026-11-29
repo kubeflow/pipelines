@@ -40,6 +40,15 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+it('preserves the light DAG palette for either OS color preference', () => {
+  render(
+    <CommonTestWrapper>
+      <DagCanvas {...props()} />
+    </CommonTestWrapper>,
+  );
+  expect(screen.getByTestId('rf__wrapper')).toHaveClass('light');
+});
+
 it.each(['Expand all', 'Collapse all'])(
   'restores %s and individual choices after remount',
   (action) => {
