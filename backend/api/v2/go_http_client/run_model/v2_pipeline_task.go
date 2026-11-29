@@ -241,8 +241,8 @@ func (m *V2PipelineTask) validateLogHistory(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.LogHistory); i++ {
-		if typeutils.IsZero(m.LogHistory[i]) { // not required
-			continue
+		if m.LogHistory[i] == nil {
+			return validate.Required("log_history"+"."+strconv.Itoa(i), "body", m.LogHistory[i])
 		}
 
 		if m.LogHistory[i] != nil {
@@ -555,7 +555,7 @@ func (m *V2PipelineTask) contextValidateLogHistory(ctx context.Context, formats 
 		if m.LogHistory[i] != nil {
 
 			if typeutils.IsZero(m.LogHistory[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.LogHistory[i].ContextValidate(ctx, formats); err != nil {

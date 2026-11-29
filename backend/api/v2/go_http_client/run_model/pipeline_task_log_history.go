@@ -113,8 +113,8 @@ func (m *PipelineTaskLogHistory) validateLogArtifacts(formats strfmt.Registry) e
 	}
 
 	for i := 0; i < len(m.LogArtifacts); i++ {
-		if typeutils.IsZero(m.LogArtifacts[i]) { // not required
-			continue
+		if m.LogArtifacts[i] == nil {
+			return validate.Required("log_artifacts"+"."+strconv.Itoa(i), "body", m.LogArtifacts[i])
 		}
 
 		if m.LogArtifacts[i] != nil {
@@ -143,8 +143,8 @@ func (m *PipelineTaskLogHistory) validatePods(formats strfmt.Registry) error {
 	}
 
 	for i := 0; i < len(m.Pods); i++ {
-		if typeutils.IsZero(m.Pods[i]) { // not required
-			continue
+		if m.Pods[i] == nil {
+			return validate.Required("pods"+"."+strconv.Itoa(i), "body", m.Pods[i])
 		}
 
 		if m.Pods[i] != nil {
@@ -231,7 +231,7 @@ func (m *PipelineTaskLogHistory) contextValidateLogArtifacts(ctx context.Context
 		if m.LogArtifacts[i] != nil {
 
 			if typeutils.IsZero(m.LogArtifacts[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.LogArtifacts[i].ContextValidate(ctx, formats); err != nil {
@@ -260,7 +260,7 @@ func (m *PipelineTaskLogHistory) contextValidatePods(ctx context.Context, format
 		if m.Pods[i] != nil {
 
 			if typeutils.IsZero(m.Pods[i]) { // not required
-				return nil
+				continue
 			}
 
 			if err := m.Pods[i].ContextValidate(ctx, formats); err != nil {
