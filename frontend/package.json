@@ -8,19 +8,22 @@
     "node": "24.22.1"
   },
   "dependencies": {
-    "@emotion/react": "^11.14.0",
-    "@emotion/styled": "^11.14.1",
-    "@mui/icons-material": "^5.18.0",
-    "@mui/material": "^5.18.0",
+    "@base-ui/react": "1.8.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@fontsource/public-sans": "5.3.0",
     "@tanstack/react-query": "^5.108.4",
     "@xyflow/react": "^12.12.1",
     "ace-builds": "^1.45.2",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "cronstrue": "3.33.0",
     "d3-dsv": "^3.0.2",
     "dagre": "^0.8.5",
     "http-proxy-middleware": "^4.2.2",
     "immer": "^11.2.10",
     "js-yaml": "^5.5.0",
     "lodash": "^4.18.1",
+    "lucide-react": "1.48.0",
     "markdown-to-jsx": "^9.11.0",
     "proto3-json-serializer": "^4.1.0",
     "protobufjs": "~8.8.1",
@@ -32,12 +35,12 @@
     "react-router": "^8.5.3",
     "react-textarea-autosize": "^8.5.9",
     "react-virtualized": "^10.0.1",
-    "react-virtualized-auto-sizer": "^2.0.4",
     "recharts": "^3.11.0",
     "runtypes": "^7.0.5",
+    "tailwind-merge": "3.7.0",
     "ts-proto": "^2.23.5",
-    "typestyle": "^2.4.0",
-    "url": "^0.11.4"
+    "url": "^0.11.4",
+    "react-virtualized-auto-sizer": "^2.0.4"
   },
   "scripts": {
     "analyze-bundle": "vite build --mode analyze",
@@ -53,11 +56,8 @@
     "apis:v2:auth": "node scripts/generate_openapi_typescript_fetch.js v2:auth",
     "build:tailwind": "tailwindcss -i src/tailwind.css -o src/build/tailwind.output.css",
     "prestart": "npm run build:tailwind",
-    "prebuild": "npm run build:tailwind",
-    "build": "npm run lint && npm run typecheck && vite build",
-    "prebuild:viewer": "npm run build:tailwind",
-    "build:viewer": "vite build --config vite.viewer.config.mts",
-    "test:viewer": "npm run build:viewer && node --test scripts/standalone-viewer.smoke.mjs",
+    "build": "npm run lint && npm run typecheck && npm run build:bundle",
+    "build:bundle": "npm run build:tailwind && vite build",
     "build:platform-spec:kubernetes-platform": "bash ./scripts/k8splatformspec.sh",
     "build:pipeline-spec": "bash ./scripts/pipelinespec.sh",
     "docker": "COMMIT_HASH=$(git rev-parse HEAD); NODE_VERSION=$(tr -d 'v' < .nvmrc); docker build -q -t ml-pipelines-frontend:${COMMIT_HASH} --build-arg NODE_VERSION=${NODE_VERSION} --build-arg COMMIT_HASH=${COMMIT_HASH} --build-arg DATE=\"$(date -u)\" -f Dockerfile ..",
@@ -84,8 +84,7 @@
     "pretest:ui:coverage": "npm run build:tailwind",
     "test": "LC_ALL=\"en_US.UTF-8\" vitest run",
     "test:ui": "vitest run",
-    "test:bundle:ci": "npm run build:tailwind && vite build && node --test scripts/production-bundle.smoke.mjs && node --test scripts/tailwind-compat.smoke.mjs",
-    "test:bundle": "npm run build && node --test scripts/production-bundle.smoke.mjs",
+    "test:bundle": "npm run build && npm run test:bundle:built",
     "test:ui:watch": "vitest",
     "test:ui:coverage": "vitest run --coverage",
     "test:ui:coverage:loop": "vitest run --coverage --maxWorkers 4",
@@ -100,12 +99,21 @@
     "test:ci": "export CI=true && npm run test:static && npm run test:coverage",
     "storybook": "storybook dev -p 6006",
     "build:storybook": "storybook build",
+    "prestorybook": "npm run build:tailwind",
+    "prebuild:storybook": "npm run build:tailwind",
+    "test:bundle:built": "node scripts/run-browser-suite.mjs",
+    "test:browser-runner": "node --test scripts/run-browser-suite.check.mjs",
+    "prebuild:viewer": "npm run build:tailwind",
+    "build:viewer": "vite build --config vite.viewer.config.mts",
+    "test:viewer": "npm run build:viewer && node --test scripts/standalone-viewer.smoke.mjs",
+    "test:bundle:ci": "npm run build:bundle && npm run test:bundle:built",
     "test:tailwind": "npm run build:tailwind && node --test scripts/tailwind-compat.smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@storybook/addon-links": "^10.6.7",
     "@storybook/react-vite": "^10.6.7",
+    "@tailwindcss/cli": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
@@ -142,8 +150,7 @@
     "typescript": "^6.0.3",
     "vite": "^8.3.8",
     "vitest": "^5.1.0",
-    "yaml": "^2.9.1",
-    "@tailwindcss/cli": "^4.3.5"
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "recharts": {
@@ -170,7 +177,11 @@
   "homepage": "./",
   "browserslist": {
     "production": [
-      "supports es6-module"
+      "Chrome >= 111",
+      "Edge >= 111",
+      "Firefox >= 128",
+      "Safari >= 16.4",
+      "iOS >= 16.4"
     ],
     "development": [
       "last 1 chrome version",
