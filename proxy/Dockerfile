@@ -65,7 +65,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -p 1 -mod=mod -buildv
        END { exit !(version == expected && revision) }' /out/kubectl.buildinfo
 
 # Keep only the runtime tools needed by registration and the Cloud SDK.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends bash ca-certificates curl jq python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
