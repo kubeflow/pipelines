@@ -2455,6 +2455,89 @@ s3:
       expect(mockedFetch).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['http', 'https://files.example/private/file'],
+      ['https', 'https://files.example/private/file'],
+      ['https', 'http://files.example/reports/file'],
+      ['http', 'https://files.example:8443/reports/file'],
+      ['http', 'https://files.example./private/file'],
+    ])('keeps the gateway boundary for source=%s and redirect=%s', async (source, destination) => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', destination]]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(
+        loadConfigs(argv, {
+          HTTP_BASE_URL: 'files.example/reports/',
+          ALLOWED_ARTIFACT_REDIRECT_ORIGINS: new URL(destination).origin,
+        }),
+      );
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source, bucket: 'dataset', key: 'file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows an in-base TLS upgrade and strips origin-bound headers', async () => {
+      const destination = 'https://files.example/reports/signed/file';
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', destination]]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('signed artifact') });
+      app = new UIServer(
+        loadConfigs(argv, {
+          HTTP_BASE_URL: 'files.example/reports/',
+          HTTP_AUTHORIZATION_KEY: 'Authorization',
+          HTTP_AUTHORIZATION_DEFAULT_VALUE: 'gateway-token',
+        }),
+      );
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'dataset', key: 'file' })
+        .expect(200, 'signed artifact');
+      expect(mockedFetch).toHaveBeenLastCalledWith(destination, {
+        headers: {},
+        redirect: 'manual',
+      });
+    });
+
+    it('preserves the exact origin of an absolute HTTP base on redirects', async () => {
+      mockedFetch.mockResolvedValueOnce({
+        status: 302,
+        headers: new Map([['location', 'https://files.example/reports/file']]),
+        body: toWebStream(''),
+      });
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'http://files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'files.example', key: 'reports/file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a downgrade after the gateway upgrades to HTTPS', async () => {
+      for (const scheme of ['https', 'http']) {
+        mockedFetch.mockResolvedValueOnce({
+          status: 302,
+          headers: new Map([['location', `${scheme}://files.example/reports/file`]]),
+          body: toWebStream(''),
+        });
+      }
+      mockedFetch.mockResolvedValueOnce({ body: toWebStream('unexpected artifact') });
+      app = new UIServer(loadConfigs(argv, { HTTP_BASE_URL: 'files.example/reports/' }));
+      await requests(app.app)
+        .get('/artifacts/get')
+        .query({ source: 'http', bucket: 'dataset', key: 'file' })
+        .expect(400, 'HTTP artifact URL or redirect is outside the HTTP_BASE_URL origin/path.');
+      expect(mockedFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('does not treat a domain regex as permission for cross-origin redirects', async () => {
       mockedFetch.mockResolvedValueOnce({
         status: 302,

@@ -990,7 +990,7 @@ export function getArtifactsHandler({
             : new URL(`${source}://${httpBaseUrl.trim().replace(/^\/+/, '')}`),
           http.auth,
           peek,
-          absoluteHttpBase ? [] : configuredRedirectOrigins,
+          absoluteHttpBase ? undefined : configuredRedirectOrigins,
         )(req, res);
         break;
       }
@@ -1292,7 +1292,7 @@ function getHttpArtifactsHandler(
     defaultValue: string;
   } = { key: '', defaultValue: '' },
   peek: number = 0,
-  allowedRedirectOrigins: string[] = [],
+  gatewayRedirectOrigins?: string[],
 ) {
   return async (req: Request, res: Response) => {
     const headers: Record<string, string> = {};
@@ -1311,6 +1311,7 @@ function getHttpArtifactsHandler(
     // header.
     const maxRedirects = 5;
     let currentUrl = url;
+    let gatewayBase = approvedBase;
     const credentialOrigin = new URL(url).origin;
     let requestHeaders = headers;
     let response: Awaited<ReturnType<typeof fetch>>;
@@ -1321,11 +1322,25 @@ function getHttpArtifactsHandler(
         return;
       }
       const targetUrl = new URL(allowedUrl);
+      // A TLS-forcing gateway keeps its path boundary after upgrading. Pin
+      // subsequent gateway hops to HTTPS as well.
+      if (
+        gatewayRedirectOrigins !== undefined &&
+        hop > 0 &&
+        gatewayBase.protocol === 'http:' &&
+        targetUrl.protocol === 'https:' &&
+        targetUrl.hostname === gatewayBase.hostname &&
+        !targetUrl.port &&
+        !gatewayBase.port
+      ) {
+        gatewayBase = new URL(gatewayBase);
+        gatewayBase.protocol = 'https:';
+      }
       const allowedRedirect =
-        targetUrl.origin !== approvedBase.origin &&
-        allowedRedirectOrigins.includes(targetUrl.origin) &&
+        targetUrl.hostname.replace(/\.$/, '') !== gatewayBase.hostname.replace(/\.$/, '') &&
+        gatewayRedirectOrigins?.includes(targetUrl.origin) &&
         isWithinHttpArtifactBase(targetUrl, new URL(targetUrl.origin));
-      if (!isWithinHttpArtifactBase(targetUrl, approvedBase) && !allowedRedirect) {
+      if (!isWithinHttpArtifactBase(targetUrl, gatewayBase) && !allowedRedirect) {
         sendArtifactError(
           res,
           400,
