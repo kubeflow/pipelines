@@ -16,7 +16,7 @@
 
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import { History } from 'history';
+import type { MemoryHistory } from 'history';
 import * as React from 'react';
 import { CSSProperties } from 'react';
 import { Link } from 'react-router';
@@ -114,7 +114,7 @@ const css = stylesheet({
 export interface ToolbarProps {
   actions: ToolbarActionMap;
   breadcrumbs: Breadcrumb[];
-  history?: Pick<History, 'push' | 'replace' | 'length' | 'goBack'>;
+  history?: Pick<MemoryHistory, 'index' | 'back'>;
   pageTitle: string | React.JSX.Element;
   pageTitleTooltip?: string;
   topLevelToolbar?: boolean;
@@ -156,14 +156,14 @@ class Toolbar extends React.Component<ToolbarProps> {
                   {/* Div needed because we sometimes disable a button within a tooltip */}
                   <IconButton
                     className={css.backLink}
-                    disabled={this.props.history!.length < 2}
-                    onClick={this.props.history!.goBack}
+                    disabled={this.props.history!.index < 1}
+                    onClick={this.props.history!.back}
                     size='large'
                   >
                     <ArrowBackIcon
                       className={classes(
                         css.backIcon,
-                        this.props.history!.length < 2 ? css.disabled : css.enabled,
+                        this.props.history!.index < 1 ? css.disabled : css.enabled,
                       )}
                     />
                   </IconButton>
