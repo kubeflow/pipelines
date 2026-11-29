@@ -17,6 +17,7 @@ package kfpapi
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand"
 	"time"
 
@@ -99,6 +100,10 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 func fullJitter(upperBound time.Duration) time.Duration {
 	if upperBound <= 0 {
 		return 0
+	}
+	if upperBound == math.MaxInt64 {
+		// upperBound+1 would overflow; Int63 already covers [0, MaxInt64).
+		return time.Duration(rand.Int63())
 	}
 	return time.Duration(rand.Int63n(int64(upperBound) + 1))
 }

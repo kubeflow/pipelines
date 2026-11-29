@@ -17,6 +17,7 @@ package kfpapi
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -700,4 +701,25 @@ func TestBoundedWriteReturnsCallerCancellationOverTransportError(t *testing.T) {
 		})
 
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestFullJitterAtMaxDurationDoesNotOverflow(t *testing.T) {
+	require.GreaterOrEqual(t, fullJitter(time.Duration(math.MaxInt64)), time.Duration(0))
+}
+
+func TestRetryReadWithMaxDurationBackoffDoesNotPanic(t *testing.T) {
+	policy := testRetryPolicy()
+	policy.InitialBackoff = time.Duration(math.MaxInt64)
+	policy.MaxBackoff = time.Duration(math.MaxInt64)
+	require.NoError(t, policy.validate())
+
+	calls := 0
+	_, err := retryReadWithEnv(context.Background(), defaultRetryEnv, "TestRetryRead", policy,
+		func(context.Context) (string, error) {
+			calls++
+			return "", status.Error(codes.Unavailable, "temporary")
+		})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 1, calls)
 }
