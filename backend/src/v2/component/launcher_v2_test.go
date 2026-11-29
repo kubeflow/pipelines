@@ -2602,12 +2602,23 @@ func TestLauncherV2_Execute_RecordsExecutorPodBeforeRunningUserCode(t *testing.T
 	launcher := newLauncherForPluginLifecycleTest(t, &recordingPluginDispatcher{}, nil)
 	apiClient := launcher.clientManager.KFPAPIClient()
 
+	launcher.options.Task.StatusMetadata = &apiv2.PipelineTask_StatusMetadata{CustomProperties: map[string]*structpb.Value{
+		util.DriverRetryGenerationKey: structpb.NewStringValue("7"),
+		util.DriverRetryAttemptKey:    structpb.NewStringValue("2"),
+		"unrelated":                   structpb.NewBoolValue(true),
+	}}
+
 	var podsWhenUserCodeRan []*apiv2.PipelineTask_TaskPod
 	mockCmd, ok := launcher.cmdExecutor.(*MockCommandExecutor)
 	require.True(t, ok)
 	mockCmd.RunFunc = func(ctx context.Context, _ string, _ []string, _ io.Reader, _, _ io.Writer) error {
 		stored, err := apiClient.GetTask(ctx, &apiv2.GetTaskRequest{TaskId: "plugin-task", RunId: "plugin-run"})
 		require.NoError(t, err)
+		properties := stored.GetStatusMetadata().GetCustomProperties()
+		assert.Equal(t, "plugin-task", properties[util.DriverRetrySourceTaskKey].GetStringValue())
+		assert.Equal(t, "2", properties[util.DriverRetrySourceAttemptKey].GetStringValue())
+		assert.Equal(t, "7", properties[util.DriverRetryGenerationKey].GetStringValue())
+		assert.NotContains(t, properties, "unrelated")
 		podsWhenUserCodeRan = stored.GetPods()
 		return errors.New("signal: killed")
 	}

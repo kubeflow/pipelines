@@ -334,14 +334,17 @@ func (l *LauncherV2) persistExecutorPod(ctx context.Context) error {
 	// forever if the API server is unresponsive.
 	persistCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
+	patch := &apiV2.PipelineTask{
 		TaskId: task.GetTaskId(),
 		RunId:  task.GetRunId(),
-		Task: &apiV2.PipelineTask{
-			TaskId: task.GetTaskId(),
-			RunId:  task.GetRunId(),
-			Pods:   task.GetPods(),
-		},
+		Pods:   task.GetPods(),
+	}
+	// Carry the executor's original attempt through this partial update.
+	util.CopyDriverRetryGeneration(patch, task)
+	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
+		TaskId: patch.TaskId,
+		RunId:  patch.RunId,
+		Task:   patch,
 	})
 	if err != nil {
 		return fmt.Errorf("record executor pod %q on task %s: %w", l.options.PodName, task.GetTaskId(), err)
