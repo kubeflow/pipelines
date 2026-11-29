@@ -51,13 +51,3 @@ func (c *workflowCompiler) configureExitDriver(task *wfapi.DAGTask, producerName
 		wfapi.Parameter{Name: paramExitTaskStatus, Value: wfapi.AnyStringPtr(producerStatus)})
 	return nil
 }
-
-func setParameterValue(parameters []wfapi.Parameter, name, value string) []wfapi.Parameter {
-	for i := range parameters {
-		if parameters[i].Name == name {
-			parameters[i].Value = wfapi.AnyStringPtr(value)
-			return parameters
-		}
-	}
-	return append(parameters, wfapi.Parameter{Name: name, Value: wfapi.AnyStringPtr(value)})
-}

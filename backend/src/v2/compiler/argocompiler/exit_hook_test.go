@@ -275,7 +275,7 @@ func TestCompileExitHookInParallelFor_PropagatesIterationIndex(t *testing.T) {
 	// the index rather than fall back to the template default.
 	var driverFound bool
 	for _, task := range hookTemplate.DAG.Tasks {
-		if task.Template != "system-container-driver" {
+		if task.Template != "exit-system-container-driver" {
 			continue
 		}
 		driverFound = true

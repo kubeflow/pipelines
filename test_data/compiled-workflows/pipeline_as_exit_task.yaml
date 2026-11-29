@@ -440,8 +440,6 @@ spec:
       tasks:
       - arguments:
           parameters:
-          - name: iteration-index
-            value: '{{inputs.parameters.iteration-index}}'
           - name: parent-dag-task-id
             value: '{{inputs.parameters.parent-dag-task-id}}'
           - name: task-name
@@ -466,8 +464,6 @@ spec:
       - name: parent-dag-task-id
       - name: exit-task-name
       - name: exit-task-status
-      - default: "-1"
-        name: iteration-index
     metadata: {}
     name: exit-hook-root-conditional-notification
     outputs: {}
@@ -500,8 +496,6 @@ spec:
                 value: exit-handler-1
               - name: exit-task-status
                 value: '{{tasks.exit-handler-1.status}}'
-              - name: iteration-index
-                value: "-1"
             template: exit-hook-root-conditional-notification
         name: exit-handler-1
         template: comp-exit-handler-1

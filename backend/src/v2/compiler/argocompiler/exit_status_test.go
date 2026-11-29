@@ -56,12 +56,12 @@ func TestCompileExitDriverReceivesCompletedProducerStatus(t *testing.T) {
 					require.True(t, ok)
 					assert.Equal(t, producer, exitStatusParameter(t, hook.Arguments.Parameters, paramExitTaskName))
 					assert.Equal(t, "{{tasks."+producer+".status}}", exitStatusParameter(t, hook.Arguments.Parameters, paramExitTaskStatus))
-					assert.Equal(t, "-1", exitStatusParameter(t, hook.Arguments.Parameters, paramIterationIndex))
+					assert.Nil(t, hook.Arguments.GetParameterByName(paramIterationIndex))
 					exitTemplate := templateByName(t, wf, hook.Template)
 					driver := retryContractTaskByName(t, exitTemplate, "notify-driver")
 					assert.Empty(t, driver.Depends)
 					assert.Equal(t, inputParameter(paramParentDagTaskID), exitStatusParameter(t, driver.Arguments.Parameters, paramParentDagTaskID))
-					for _, param := range []string{paramExitTaskName, paramExitTaskStatus, paramIterationIndex} {
+					for _, param := range []string{paramExitTaskName, paramExitTaskStatus} {
 						assert.Equal(t, inputParameter(param), exitStatusParameter(t, driver.Arguments.Parameters, param))
 					}
 					driverTemplate := templateByName(t, wf, driver.Template)

@@ -65,7 +65,6 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 
 		tasks, err := c.task(taskName, kfpTask, taskInputs{
 			parentDagID:    inputParameter(paramParentDagTaskID),
-			iterationIndex: inputParameter(paramIterationIndex),
 			exitTaskName:   inputParameter(paramExitTaskName),
 			exitTaskStatus: inputParameter(paramExitTaskStatus),
 		})
@@ -90,7 +89,6 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 					{Name: paramParentDagTaskID},
 					{Name: paramExitTaskName},
 					{Name: paramExitTaskStatus},
-					{Name: paramIterationIndex, Default: wfapi.AnyStringPtr("-1")},
 				},
 			},
 			DAG: &wfapi.DAGTemplate{
@@ -464,7 +462,7 @@ func (c *workflowCompiler) propagateIterationIndexToNestedDAGTemplates(templateN
 		childTemplate, childExists := c.templates[task.Template]
 		shouldPropagate := childExists && childTemplate != nil && childTemplate.DAG != nil
 
-		switch task.Template {
+		switch strings.TrimPrefix(task.Template, "exit-") {
 		case "system-dag-driver", "system-container-driver", "system-importer", "system-importer-workspace":
 			shouldPropagate = true
 		}
@@ -477,21 +475,6 @@ func (c *workflowCompiler) propagateIterationIndexToNestedDAGTemplates(templateN
 				Name:  paramIterationIndex,
 				Value: wfapi.AnyStringPtr(inputParameter(paramIterationIndex)),
 			})
-		}
-
-		for event, hook := range task.Hooks {
-			hookTemplate := c.templates[hook.Template]
-			if hookTemplate == nil {
-				continue
-			}
-			if hookTemplate.DAG == nil {
-				continue
-			}
-			hook.Arguments.Parameters = setParameterValue(hook.Arguments.Parameters, paramIterationIndex, inputParameter(paramIterationIndex))
-			task.Hooks[event] = hook
-			if err := c.propagateIterationIndexToNestedDAGTemplates(hook.Template, visited); err != nil {
-				return err
-			}
 		}
 
 		if childExists && childTemplate != nil && childTemplate.DAG != nil {

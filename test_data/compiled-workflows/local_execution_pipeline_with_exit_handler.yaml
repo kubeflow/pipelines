@@ -298,8 +298,6 @@ spec:
             value: record-exit
           - name: parent-dag-task-id
             value: '{{inputs.parameters.parent-dag-task-id}}'
-          - name: iteration-index
-            value: '{{inputs.parameters.iteration-index}}'
           - name: exit-task-name
             value: '{{inputs.parameters.exit-task-name}}'
           - name: exit-task-status
@@ -321,8 +319,6 @@ spec:
       - name: parent-dag-task-id
       - name: exit-task-name
       - name: exit-task-status
-      - default: "-1"
-        name: iteration-index
     metadata: {}
     name: exit-hook-root-record-exit
     outputs: {}
@@ -406,8 +402,6 @@ spec:
                 value: exit-handler-1
               - name: exit-task-status
                 value: '{{tasks.exit-handler-1.status}}'
-              - name: iteration-index
-                value: "-1"
             template: exit-hook-root-record-exit
         name: exit-handler-1
         template: comp-exit-handler-1
