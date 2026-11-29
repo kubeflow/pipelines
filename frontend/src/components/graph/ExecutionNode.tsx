@@ -20,7 +20,7 @@ import ListAltIcon from '@mui/icons-material/ListAlt';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline';
+import RemoveCircleOutlinedIcon from '@mui/icons-material/RemoveCircleOutlined';
 import { ReactElement } from 'react';
 import { V2beta1RuntimeState } from 'src/apisv2beta1/run';
 import StopCircle from 'src/icons/StopCircle';
@@ -121,7 +121,7 @@ export function getIcon(state: FlowElementState | undefined) {
         );
       default:
         console.error('Unknown execution state: ' + state);
-        return getStateIconWrapper(<RemoveCircleOutlineIcon className='text-white' />, 'bg-black');
+        return getStateIconWrapper(<RemoveCircleOutlinedIcon className='text-white' />, 'bg-black');
     }
   }
   switch (state) {
