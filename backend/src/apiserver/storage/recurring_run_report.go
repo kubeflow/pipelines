@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 
@@ -37,16 +38,16 @@ func (s *JobStore) ChangeJobModeAtGeneration(id string, enabled bool, generation
 	update := s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(sq.Eq{
 		q("Enabled"):        enabled,
 		q("UpdatedAtInSec"): s.time.Now().Unix(),
-	}).Where(sq.Eq{q("Enabled"): !enabled})
-	return s.updateJobAtGeneration(id, generation, update)
+	})
+	return s.updateJobAtGeneration(context.Background(), id, generation, update, nil)
 }
 
 // updateJobAtGeneration serializes reports and mode changes across API-server
 // replicas. Lock the job first, matching scheduling claims and deletion, so lazy
 // fence creation is serialized and cannot leave an orphan after job deletion.
 // Generation zero preserves legacy reports only until a real generation arrives.
-func (s *JobStore) updateJobAtGeneration(id string, generation int64, update sq.UpdateBuilder) error {
-	tx, err := s.db.Begin()
+func (s *JobStore) updateJobAtGeneration(ctx context.Context, id string, generation int64, update sq.UpdateBuilder, guard func(context.Context) (bool, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to start recurring-run report transaction")
 	}
@@ -58,11 +59,17 @@ func (s *JobStore) updateJobAtGeneration(id string, generation int64, update sq.
 		return util.NewInternalServerError(err, "Failed to build recurring-run report lock")
 	}
 	var jobID string
-	if err = tx.QueryRow(s.dbDialect.SelectForUpdate(query), args...).Scan(&jobID); err != nil {
+	if err = tx.QueryRowContext(ctx, s.dbDialect.SelectForUpdate(query), args...).Scan(&jobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return util.NewInvalidInputError("There is no job corresponding to this scheduled workflow: %s", id)
 		}
 		return util.NewInternalServerError(err, "Failed to lock recurring run %s", id)
+	}
+	if guard != nil {
+		matches, err := guard(ctx)
+		if err != nil || !matches {
+			return err
+		}
 	}
 	query, args, err = qb.Select(q("Generation")).From(q("recurring_run_report_states")).Where(sq.Eq{q("JobUUID"): id}).ToSql()
 	if err != nil {
@@ -72,7 +79,7 @@ func (s *JobStore) updateJobAtGeneration(id string, generation int64, update sq.
 	// This is the first consistent read after the jobs lock, so MySQL's
 	// REPEATABLE READ snapshot includes the preceding writer's fence. A
 	// locking read here would gap-lock absent state rows across different jobs.
-	err = tx.QueryRow(query, args...).Scan(&current)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&current)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return util.NewInternalServerError(err, "Failed to read recurring-run report state %s", id)
 	}
@@ -84,14 +91,14 @@ func (s *JobStore) updateJobAtGeneration(id string, generation int64, update sq.
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to build recurring-run report-state update")
 	}
-	if _, err = tx.Exec(query, args...); err != nil {
+	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 		return util.NewInternalServerError(err, "Failed to save recurring-run report state %s", id)
 	}
 	query, args, err = update.Where(sq.Eq{q("UUID"): id}).ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to build recurring-run update")
 	}
-	if _, err = tx.Exec(query, args...); err != nil {
+	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 		return util.NewInternalServerError(err, "Failed to update recurring run %s", id)
 	}
 	if err = tx.Commit(); err != nil {

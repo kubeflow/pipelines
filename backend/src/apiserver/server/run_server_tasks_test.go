@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/auth"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -26,6 +27,9 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -371,6 +375,75 @@ func TestFindCachedTask_UsesListVerb(t *testing.T) {
 	if assert.NotNil(t, recorder.lastReview) {
 		assert.Equal(t, common.RbacResourceVerbList, recorder.lastReview.Spec.ResourceAttributes.Verb)
 		assert.Equal(t, run.Namespace, recorder.lastReview.Spec.ResourceAttributes.Namespace)
+	}
+}
+
+func TestFindCachedTask_BoundRunNamespaceMismatchReturnsPermissionDenied(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clients, _, run := initWithOneTimeRunV2(t)
+	defer clients.Close()
+	clients.SubjectAccessReviewClientFake = &taskRecordingSubjectAccessReviewClient{}
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false})
+	runSrv := createRunServer(manager)
+
+	ctx := ctxWithUser()
+	requestMetadata, _ := metadata.FromIncomingContext(ctx)
+	requestMetadata = requestMetadata.Copy()
+	requestMetadata.Set(auth.BoundRunIDMetadataKey, run.UUID)
+	ctx = metadata.NewIncomingContext(ctx, requestMetadata)
+
+	_, err := runSrv.FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{
+		Namespace:        "other-ns",
+		CacheFingerprint: "cache-fp",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+func TestCreateTask_CacheEntryStaysInAuthorizedRunNamespace(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
+
+	clients, _, run := initWithOneTimeRunV2(t)
+	defer clients.Close()
+	require.Equal(t, "ns1", run.Namespace)
+	// The stored run owner, not the experiment, authorizes task writes.
+	_, err := clients.DB().Exec(`UPDATE experiments SET Namespace = ? WHERE UUID = ?`, "other-ns", run.ExperimentId)
+	require.NoError(t, err)
+
+	recorder := &taskRecordingSubjectAccessReviewClient{}
+	clients.SubjectAccessReviewClientFake = recorder
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false})
+	runSrv := createRunServer(manager)
+	ctx := ctxWithUser()
+
+	created, err := runSrv.CreateTask(ctx, &apiv2.CreateTaskRequest{
+		RunId: run.UUID,
+		Task: &apiv2.PipelineTask{
+			RunId:            run.UUID,
+			Name:             "producer",
+			State:            apiv2.PipelineTask_SUCCEEDED,
+			CacheFingerprint: "shared-fp",
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, recorder.lastReview)
+	require.Equal(t, run.Namespace, recorder.lastReview.Spec.ResourceAttributes.Namespace)
+
+	stored, err := manager.GetTask(created.GetTaskId())
+	require.NoError(t, err)
+	assert.Equal(t, run.Namespace, stored.Namespace)
+
+	otherNamespace, err := runSrv.FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{Namespace: "other-ns", CacheFingerprint: "shared-fp"})
+	require.NoError(t, err)
+	assert.Nil(t, otherNamespace.GetTask(), "another namespace must not reuse this run's cache entry")
+
+	runNamespace, err := runSrv.FindCachedTask(ctx, &apiv2.FindCachedTaskRequest{Namespace: run.Namespace, CacheFingerprint: "shared-fp"})
+	require.NoError(t, err)
+	if assert.NotNil(t, runNamespace.GetTask()) {
+		assert.Equal(t, created.GetTaskId(), runNamespace.GetTask().GetTaskId())
 	}
 }
 
