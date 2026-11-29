@@ -45,6 +45,7 @@ def load_controller():
         {
             'botocore': botocore,
             'botocore.session': botocore.session,
+            'botocore.config': Mock(Config=dict),
         },
     ):
         spec.loader.exec_module(producer)
