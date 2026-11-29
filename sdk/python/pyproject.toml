@@ -33,7 +33,7 @@ dependencies = [
   "kubernetes>=37.0.3",
   "protobuf>=6.33.5,<7",
   # Retain the compromised emSign root removal without removing unaffected roots.
-  "certifi>=2026.10.19",
+  "certifi>=2026.11.20",
   "python-dateutil",
   "six>=1.10",
   "PyYAML>=5.3,<7",
