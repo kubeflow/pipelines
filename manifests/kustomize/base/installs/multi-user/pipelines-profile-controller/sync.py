@@ -29,6 +29,13 @@ except ModuleNotFoundError as error:
     import awscli  # noqa: F401
     import botocore.session
 
+from botocore.config import Config
+
+
+class BucketPolicyUnavailable(Exception):
+    """Retry initial credential provisioning when storage is unavailable."""
+
+
 S3_BUCKET_NAME = 'mlpipeline'
 HEALTHZ_PATH = '/healthz'
 # Argo mounts this Secret from the workflow's namespace into every agent Pod,
@@ -50,6 +57,15 @@ s3_endpoint_url = os.environ.get(
 )
 s3 = session.create_client(
     's3', region_name='foobar', endpoint_url=s3_endpoint_url
+)
+# Keep existing-profile attachment reconciliation responsive during a store outage.
+policy_client = session.create_client(
+    's3',
+    region_name='foobar',
+    endpoint_url=s3_endpoint_url,
+    config=Config(
+        connect_timeout=1, read_timeout=2, retries={'total_max_attempts': 1}
+    ),
 )
 
 
@@ -524,8 +540,13 @@ def server_factory(
             }
             try:
                 current = json.loads(
-                    s3.get_bucket_policy(Bucket=bucket_name)['Policy']
+                    policy_client.get_bucket_policy(Bucket=bucket_name)[
+                        'Policy'
+                    ]
                 )
+            except json.JSONDecodeError:
+                # Leave unrecognized operator policy documents intact.
+                return
             except Exception as exception:
                 code = (
                     getattr(exception, 'response', {})
@@ -533,6 +554,8 @@ def server_factory(
                     .get('Code')
                 )
                 if code != 'NoSuchBucketPolicy':
+                    if provisioning:
+                        raise BucketPolicyUnavailable from exception
                     print(f'ERROR: Failed to read bucket policy: {exception}')
                     return
                 if not provisioning:
@@ -558,15 +581,26 @@ def server_factory(
                 ):
                     return
 
-            current['Statement'].append(root_browse)
+            # Replace only the controller's old root rule. The 4.55 policy
+            # uses an empty prefix and delimiter for top-level folder browsing.
+            old_root = next(
+                rule
+                for rule in legacy_policy['Statement']
+                if rule['Sid'] == 'AllowTopLevelDelimitedBrowse'
+            )
+            current['Statement'][current['Statement'].index(old_root)] = (
+                root_browse
+            )
             try:
-                s3.put_bucket_policy(
+                policy_client.put_bucket_policy(
                     Bucket=bucket_name, Policy=json.dumps(current)
                 )
                 print(
                     f'Set ListBucket isolation bucket policy on {bucket_name}'
                 )
             except Exception as exception:
+                if provisioning:
+                    raise BucketPolicyUnavailable from exception
                 if (
                     hasattr(exception, 'response')
                     and 'Error' in exception.response
@@ -782,9 +816,13 @@ def server_factory(
 
             # Check if secret is already there when the controller made the request. If yes, then
             # use it. Else create a new credentials on seaweedfs for the namespace.
-            if s3_secret := attachments['Secret.v1'].get(
+            s3_secret = attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
-            ):
+            )
+            self.ensure_bucket_list_policy(
+                S3_BUCKET_NAME, provisioning=not s3_secret
+            )
+            if s3_secret:
                 desired_resources.append(s3_secret)
                 print('Using existing secret')
             else:
@@ -849,10 +887,6 @@ def server_factory(
                     },
                 )
 
-            self.ensure_bucket_list_policy(
-                S3_BUCKET_NAME, provisioning=not s3_secret
-            )
-
             # Only the CA rotates in place; retain observed credentials and
             # service-account tokens, including controller-populated fields,
             # but not the volatile metadata that would never converge.
@@ -895,7 +929,13 @@ def server_factory(
             observed = json.loads(
                 self.rfile.read(int(self.headers.get('content-length')))
             )
-            desired = self.sync(observed['object'], observed['attachments'])
+            try:
+                desired = self.sync(observed['object'], observed['attachments'])
+            except BucketPolicyUnavailable:
+                self.send_error(
+                    503, 'Bucket policy unavailable; retry profile provisioning'
+                )
+                return
 
             self.send_response(200)
             self.send_header('Content-type', 'application/json')

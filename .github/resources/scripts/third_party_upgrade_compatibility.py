@@ -294,34 +294,51 @@ def upgrade_store(target):
     wait_ready('seaweedfs')
 
 
-def exercise_profile(admin_credentials, evidence):
-    """Check retained data and issue reusable credentials through the
-    webhook."""
-    # The webhook is invoked directly; installing Metacontroller is unnecessary for this contract test.
-    profile = [
-        obj for obj in rendered(PROFILE) if obj['kind'] != 'DecoratorController'
-    ]
-    apply(profile)
+def reconcile_profile(profile_dir, evidence, secret=None):
+    # Invoke the webhook directly as Metacontroller would on namespace update.
+    apply(
+        [
+            obj
+            for obj in rendered(profile_dir)
+            if obj['kind'] != 'DecoratorController'
+        ]
+    )
     wait_ready('kubeflow-pipelines-profile-controller')
+    with forward(
+        'kubeflow-pipelines-profile-controller',
+        PROFILE_LOCAL_PORT,
+        PROFILE_PORT,
+        evidence,
+    ) as webhook:
+        return sync_profile(webhook, 'compat-user', secret)
+
+
+def exercise_profile(admin_credentials, evidence, old_secret):
+    """Reconcile a retained profile and verify its original credentials."""
+    secret = reconcile_profile(PROFILE, evidence, old_secret)
+    if secret['data'] != old_secret['data']:
+        raise AssertionError(
+            'Profile reconciliation replaced existing credentials'
+        )
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
         s3 = client(endpoint, *admin_credentials)
         verify_state(s3)
-        with forward(
-            'kubeflow-pipelines-profile-controller',
-            PROFILE_LOCAL_PORT,
-            PROFILE_PORT,
-            evidence,
-        ) as webhook:
-            secret = sync_profile(webhook, 'compat-user')
-            repeated = sync_profile(webhook, 'compat-user', secret)
-            if repeated['data'] != secret['data']:
-                raise AssertionError(
-                    'Profile reconciliation replaced existing credentials'
-                )
         user = client(
             endpoint,
             *secret_credentials(secret),
         )
+        for params in ({'Prefix': ''}, {}):
+            pages = user.get_paginator('list_objects_v2').paginate(
+                Bucket=BUCKET, Delimiter='/', **params
+            )
+            if not any(
+                prefix['Prefix'] == 'shared/'
+                for page in pages
+                for prefix in page.get('CommonPrefixes', [])
+            ):
+                raise AssertionError(
+                    'Retained profile could not browse shared/ after upgrade'
+                )
         user.put_object(
             Bucket=BUCKET,
             Key='private-artifacts/compat-user/after-upgrade',
@@ -405,8 +422,14 @@ def exercise(evidence, baseline):
         rendered(baseline / SEAWEED.relative_to(ROOT))
     )
     credentials, pvc_uid = seed_old_store(storage, baseline_image, evidence)
+    old_secret = reconcile_profile(
+        baseline / PROFILE.relative_to(ROOT), evidence
+    )
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        # Fail if the baseline webhook failed to persist its managed policy.
+        client(endpoint, *credentials).get_bucket_policy(Bucket=BUCKET)
     upgrade_store(target)
-    secret = exercise_profile(credentials, evidence)
+    secret = exercise_profile(credentials, evidence, old_secret)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     write_result(evidence, baseline_image, target, pvc_uid)
 

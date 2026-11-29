@@ -118,6 +118,7 @@ def delete(client, bucket, key):
 
 
 def list_prefix(client, bucket, prefix, delimiter):
+    # None omits Prefix from the request. An empty string sends Prefix explicitly.
     label = '<no prefix>' if prefix is None else f"'{prefix}'"
     if delimiter is not None:
         label += f" delimiter='{delimiter}'"
@@ -127,12 +128,23 @@ def list_prefix(client, bucket, prefix, delimiter):
     if delimiter is not None:
         kwargs['Delimiter'] = delimiter
     try:
-        response = client.list_objects_v2(**kwargs)
-        keys = [item['Key'] for item in response.get('Contents', [])]
-        prefixes = [cp['Prefix'] for cp in response.get('CommonPrefixes', [])]
-        print(
-            f'ALLOWED: listed {bucket}/{label} (keys={keys}, prefixes={prefixes})'
-        )
+        pages = client.get_paginator('list_objects_v2').paginate(**kwargs)
+        for page in pages:
+            keys = [item['Key'] for item in page.get('Contents', [])]
+            prefixes = [
+                item['Prefix'] for item in page.get('CommonPrefixes', [])
+            ]
+            if (
+                not prefix
+                and delimiter == '/'
+                and any('/' in key for key in keys)
+            ):
+                raise AssertionError(
+                    'Delimited root listing exposed a nested object key'
+                )
+            print(
+                f'ALLOWED: listed {bucket}/{label} (keys={keys}, prefixes={prefixes})'
+            )
         return True
     except ClientError as error:
         code = error.response['Error']['Code']

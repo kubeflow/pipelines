@@ -170,6 +170,15 @@ class CompatibilityTest(unittest.TestCase):
                 'seed_old_store',
                 return_value=(('user', 'key'), 'pvc'),
             ) as seed,
+            patch.object(
+                compatibility, 'reconcile_profile', return_value={'data': {}}
+            ) as reconcile,
+            patch.object(
+                compatibility,
+                'forward',
+                return_value=nullcontext('http://localhost'),
+            ),
+            patch.object(compatibility, 'client') as client,
             patch.object(compatibility, 'upgrade_store') as upgrade,
             patch.object(compatibility, 'exercise_profile', return_value={}),
             patch.object(compatibility, 'verify_after_restart'),
@@ -182,6 +191,14 @@ class CompatibilityTest(unittest.TestCase):
             / compatibility.SEAWEED.relative_to(compatibility.ROOT),
         )
         self.assertEqual(seed.call_args.args[1], 'baseline:4.49')
+        reconcile.assert_called_once_with(
+            Path('baseline')
+            / compatibility.PROFILE.relative_to(compatibility.ROOT),
+            Path('evidence'),
+        )
+        client.return_value.get_bucket_policy.assert_called_once_with(
+            Bucket=compatibility.BUCKET
+        )
         upgrade.assert_called_once_with('candidate:4.50')
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
