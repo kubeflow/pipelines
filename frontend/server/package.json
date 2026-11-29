@@ -32,7 +32,7 @@
     "prettier": "^3.8.1",
     "supertest": "^4.0.2",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.0"
   },
   "overrides": {
     "path-to-regexp": "0.1.13",
