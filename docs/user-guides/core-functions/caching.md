@@ -68,10 +68,14 @@ client.create_run_from_pipeline_func(
 )
 
 # Also works for a pipeline uploaded earlier. Without version_id, the
-# pipeline's default version is used.
+# pipeline's default version is used. In multi-user mode, set namespace to
+# the profile namespace that owns the pipeline and the run; leave it as None
+# for a single-user deployment or a shared pipeline.
+namespace = 'my-namespace'
 client.run_pipeline(
     job_name='hello-no-cache',
-    pipeline_id=client.get_pipeline_id('hello-pipeline'),
+    pipeline_id=client.get_pipeline_id('hello-pipeline', namespace=namespace),
+    namespace=namespace,
     enable_caching=False,
 )
 ```
