@@ -3,22 +3,24 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { COMPONENTS } = require('./detect-changes.js');
+const { componentsForRevision, revisionUsesMetadataService } = require('./smoke-test-runner.js');
 
 const root = path.resolve(__dirname, '../../..');
 
 describe('UI smoke backend build inventory', () => {
-  it('references only existing backend sources and image targets', () => {
-    const makefile = fs.readFileSync(path.join(root, 'backend/Makefile'), 'utf8');
-    for (const component of COMPONENTS) {
-      for (const source of component.paths) {
-        expect(fs.existsSync(path.join(root, source)), source).toBe(true);
-      }
-      expect(makefile).toMatch(new RegExp(`^${component.makeTarget}:`, 'm'));
+  it('selects only image sources deployed by the current native revision', () => {
+    const components = componentsForRevision(root);
+    for (const component of components) {
+      expect(fs.existsSync(path.join(root, component.dockerfile)), component.name).toBe(true);
     }
+    for (const removed of ['cache-server', 'metadata-writer', 'metadata-envoy', 'visualization']) {
+      expect(components.map(({ name }) => name)).not.toContain(removed);
+    }
+    expect(revisionUsesMetadataService(root)).toBe(false);
   });
 
-  it('retains the native v2 runtime and viewer components', () => {
-    expect(COMPONENTS.map((component) => component.name)).toEqual(
+  it('retains native v2 runtime and viewer components plus historical build descriptors', () => {
+    expect(componentsForRevision(root).map(({ name }) => name)).toEqual(
       expect.arrayContaining([
         'apiserver',
         'persistence-agent',
@@ -26,6 +28,14 @@ describe('UI smoke backend build inventory', () => {
         'viewercontroller',
         'driver',
         'launcher',
+      ]),
+    );
+    expect(COMPONENTS.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        'cache-server',
+        'metadata-writer',
+        'metadata-envoy',
+        'visualization',
       ]),
     );
   });
@@ -72,10 +82,7 @@ describe('UI smoke change detection CLI', () => {
       cwd: repository,
       encoding: 'utf8',
     });
-    expect(output).toContain('Base ref: main');
-    expect(output).toContain('Changed files: 1');
-    expect(output).toContain('Frontend changed: true');
-    expect(output).toContain('Backend changed: false');
+    expect(JSON.parse(output)).toMatchObject({ baseRef: 'main', changedFiles: ['frontend/src/change.ts'], frontendChanged: true, backendChanged: false });
   });
 
   it('honors an explicit base override', () => {
@@ -87,8 +94,6 @@ describe('UI smoke change detection CLI', () => {
         encoding: 'utf8',
       },
     );
-    expect(output).toContain('Base ref: HEAD');
-    expect(output).toContain('Changed files: 0');
-    expect(output).toContain('Frontend changed: false');
+    expect(JSON.parse(output)).toMatchObject({ baseRef: 'HEAD', changedFiles: [], frontendChanged: false });
   });
 });
