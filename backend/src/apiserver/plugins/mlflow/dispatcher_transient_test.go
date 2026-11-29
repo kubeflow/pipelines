@@ -17,9 +17,13 @@ package mlflow
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -235,4 +239,72 @@ func TestDispatcherOnRunEnd_InternalErrorOnSecretReadDoesNotRequestRetry(t *test
 
 	assert.True(t, dispatcher.OnRunEnd(context.Background(), run), "a 500 on the Secret read must not request a retry")
 	assert.Len(t, store.writes, 1, "the failed plugin output should still be persisted")
+}
+
+// A connection reset on the Secret read is retried, and the retry closes the
+// MLflow parent once the read succeeds.
+func TestDispatcherOnRunEnd_ConnectionResetOnSecretReadIsRetriedUntilParentCloses(t *testing.T) {
+	var parentUpdates atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/2.0/mlflow/runs/update":
+			parentUpdates.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		case "/api/2.0/mlflow/runs/search":
+			_, _ = w.Write([]byte(`{"runs":[]}`))
+		default:
+			t.Errorf("unexpected MLflow path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	originalPlugins := viper.Get("plugins")
+	viper.Set("plugins", map[string]interface{}{
+		"mlflow": map[string]interface{}{
+			"endpoint": server.URL,
+			"timeout":  "1s",
+			"settings": map[string]interface{}{
+				"authType":            "bearer",
+				"credentialSecretRef": map[string]interface{}{"tokenKey": "token"},
+			},
+		},
+	})
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() {
+		viper.Set("plugins", originalPlugins)
+		viper.Set(common.MultiUserMode, nil)
+	})
+
+	clientSet := k8sfake.NewClientset(&corev1.Secret{
+		ObjectMeta: v1.ObjectMeta{Name: commonmlflow.CredentialSecretName, Namespace: "ns1"},
+		Data:       map[string][]byte{"token": []byte("secret-token")},
+	})
+	var secretReads atomic.Int32
+	clientSet.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if secretReads.Add(1) == 1 {
+			return true, nil, &url.Error{Op: "Get", URL: "https://kubernetes.default", Err: &net.OpError{
+				Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET),
+			}}
+		}
+		return false, nil, nil
+	})
+
+	store := &recordingPluginsOutputStore{}
+	dispatcher, err := apiserverPlugins.NewRunPluginDispatcherImpl(
+		[]apiserverPlugins.RunPluginHandler{NewMLflowRunHandler()},
+		&fakeKubeClientProvider{clientSet: clientSet},
+		store,
+	)
+	require.NoError(t, err)
+
+	run := testPersistedRunWithPluginOutput("r-reset-secret", SuccessfulPluginOutput("exp-1", "Default", "parent-1", ""))
+	run.State = "SUCCEEDED"
+
+	require.False(t, dispatcher.OnRunEnd(context.Background(), run), "a connection reset should request a retry")
+	require.Zero(t, parentUpdates.Load())
+	require.Empty(t, store.writes, "a deferred sync must not persist plugin output")
+
+	require.True(t, dispatcher.OnRunEnd(context.Background(), run), "the retry should finish the sync")
+	require.Equal(t, int32(2), secretReads.Load())
+	assert.NotZero(t, parentUpdates.Load(), "the retry should send the terminal update to the MLflow parent")
 }

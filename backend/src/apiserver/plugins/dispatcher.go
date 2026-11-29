@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"syscall"
 
 	"github.com/golang/glog"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -320,7 +321,8 @@ func (d *RunPluginDispatcherImpl) executePostAction(
 // missing or invalid. A 500 counts as permanent: a deferred terminal report is
 // requeued without limit, so a persistent 500 would retry forever.
 func isTransientConfigError(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) {
 		return true
 	}
 	var netErr net.Error
