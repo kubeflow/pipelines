@@ -517,11 +517,11 @@ class PythonPackagingTest(unittest.TestCase):
                     f'#!{sys.executable}\n'
                     + textwrap.dedent("""\
                     import json
-                    import os
                     from pathlib import Path
                     import sys
                     args = sys.argv[1:]
-                    assert args[:2] == ['-jar', os.environ['KFP_OPENAPI_GENERATOR_JAR']]
+                    assert args[0] == '-jar'
+                    assert Path(args[1]).read_bytes() == b'fixture generator'
                     config = json.loads(Path(args[args.index('-c') + 1]).read_text())
                     spec = json.loads(Path(args[args.index('-i') + 1]).read_text())
                     assert set(spec['paths']) == {'/apis/v2beta1/healthz', '/apis/v2beta1/runs/{run_id}'}
@@ -550,7 +550,7 @@ class PythonPackagingTest(unittest.TestCase):
                         'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}',
                         'API_VERSION': api_version,
                         'TMPDIR': str(root),
-                        'KFP_OPENAPI_GENERATOR_JAR': str(bundled_jar),
+                        'KFP_OPENAPI_GENERATOR_JAR': './' + bundled_jar.name,
                     },
                     capture_output=True,
                     text=True,
