@@ -880,6 +880,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	runPersisted := false
 	workflowCreated := false
+	workflowOutcomeUnknown := false
 
 	// Registered before OnBeforeRunCreation so plugin resources created before a
 	// failure in that call are cleaned up too.
@@ -888,6 +889,10 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			return
 		}
 		if !workflowCreated {
+			if workflowOutcomeUnknown {
+				glog.Warningf("Workflow creation for run %q may have succeeded; leaving plugin resources open", run.UUID)
+				return
+			}
 			if err := r.pluginDispatcher.OnRunCreationRejected(ctx, pendingRun); err != nil {
 				glog.Warningf("Failed to clean up rejected creation for run %q: %v", run.UUID, err)
 			}
@@ -921,6 +926,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 
 	newExecSpec, executionCreated, err := r.createRunExecution(ctx, run, executionSpec)
 	if err != nil {
+		workflowOutcomeUnknown = !isConfirmedCreateRejection(err)
 		if err, ok := err.(net.Error); ok && err.Timeout() {
 			return nil, util.NewUnavailableServerError(err, "Failed to create a workflow for (%s) - try again later", executionSpec.ExecutionName())
 		}
@@ -970,6 +976,18 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 
 	return newRun, nil
+}
+
+// isConfirmedCreateRejection reports whether the Kubernetes API server refused
+// to create the Workflow. A lost response, a timeout or a 5xx can follow a
+// successful create, and AlreadyExists means a Workflow exists.
+func isConfirmedCreateRejection(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || apierrors.IsAlreadyExists(err) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= 400 && code < 500
 }
 
 // ReconcileSwfCrs reconciles the ScheduledWorkflow CRs based on existing jobs.

@@ -8794,6 +8794,75 @@ func TestCreateRun_PluginRuntimeEnvInjectionFailure_CleansUpPlugins(t *testing.T
 	assertRejectedRunOutput(t, run.UUID, dispatcher.output, dispatcher.rejectedRuns[0])
 }
 
+// createResultWorkflowClient returns err from Create, after storing the
+// Workflow when stored is true (the API server persisted it but the response
+// was lost).
+type createResultWorkflowClient struct {
+	*client.FakeWorkflowClient
+	stored  bool
+	err     error
+	created util.ExecutionSpec
+}
+
+func (c *createResultWorkflowClient) Create(ctx context.Context, execSpec util.ExecutionSpec, opts v1.CreateOptions) (util.ExecutionSpec, error) {
+	if c.stored {
+		created, err := c.FakeWorkflowClient.Create(ctx, execSpec, opts)
+		if err != nil {
+			return nil, err
+		}
+		c.created = created
+	}
+	return nil, c.err
+}
+
+func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection(t *testing.T) {
+	workflows := schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}
+	tests := []struct {
+		name         string
+		stored       bool
+		err          error
+		wantRejected bool
+	}{
+		{name: "lost response", stored: true, err: io.ErrUnexpectedEOF},
+		{name: "server timeout", stored: true, err: apierrors.NewServerTimeout(workflows, "create", 1)},
+		{name: "internal error", err: apierrors.NewInternalError(errors.New("etcd unavailable"))},
+		{name: "forbidden", err: apierrors.NewForbidden(workflows, "", errors.New("denied")), wantRejected: true},
+		{name: "invalid", err: apierrors.NewInvalid(schema.GroupKind{Group: "argoproj.io", Kind: "Workflow"}, "", nil), wantRejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, manager, experiment := initWithExperiment(t)
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			workflowClient := &createResultWorkflowClient{FakeWorkflowClient: client.NewWorkflowClientFake(), stored: tt.stored, err: tt.err}
+			manager.execClient = &retryWorkflowExecClient{workflowClient: workflowClient}
+
+			run := &model.Run{
+				DisplayName:  "run1",
+				PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+				ExperimentId: experiment.UUID,
+			}
+			_, err := manager.CreateRun(context.Background(), run)
+			require.Error(t, err)
+			if tt.stored {
+				require.NotNil(t, workflowClient.created)
+				_, err := workflowClient.Get(context.Background(), workflowClient.created.ExecutionName(), v1.GetOptions{})
+				require.NoError(t, err, "the Workflow created before the error must still be live")
+			}
+			assert.Empty(t, dispatcher.endedRuns)
+			if !tt.wantRejected {
+				assert.Empty(t, dispatcher.rejectedRuns, "the parent of a Workflow that may exist must stay open")
+				return
+			}
+			require.Len(t, dispatcher.rejectedRuns, 1, "a confirmed rejection must clean up the created parent")
+			assertRejectedRunOutput(t, run.UUID, dispatcher.output, dispatcher.rejectedRuns[0])
+		})
+	}
+}
+
 func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
 	t.Helper()
 	assert.Equal(t, runID, rejected.RunID)
