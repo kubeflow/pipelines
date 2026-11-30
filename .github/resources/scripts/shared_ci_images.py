@@ -1070,7 +1070,9 @@ def resolve(
 ):
     require(timeout > 0 and poll > 0, 'Wait bounds must be positive')
     state = load_state(path, consumer, architecture)
-    deadline = clock() + timeout
+    started = clock()
+    deadline = started + timeout
+    poll_delay = poll
     unrelated_attempts = set()
     publication_deadline = None
     completed_producer = None
@@ -1117,7 +1119,8 @@ def resolve(
                 effective_deadline = min(
                     deadline, publication_deadline or deadline
                 )
-                remaining = effective_deadline - clock()
+                now = clock()
+                remaining = effective_deadline - now
                 if remaining <= 0:
                     if (
                         publication_deadline is not None
@@ -1131,8 +1134,22 @@ def resolve(
                         f'Timed out waiting for shared CI images: {error}'
                     ) from error
                 print(f'Waiting for shared CI images: {error}', file=sys.stderr)
+                # Allow fast publication in the first minute. Once the producer
+                # is pinned, spend fewer reads waiting for long-running builds.
+                if (
+                    state
+                    and isinstance(error, NotReady)
+                    and completed_producer is None
+                    and now - started >= 60
+                ):
+                    poll_delay = min(poll_delay * 2, max(poll, 60))
+                else:
+                    poll_delay = poll
                 sleep(
-                    min(max(poll, getattr(error, 'retry_after', 0)), remaining)
+                    min(
+                        max(poll_delay, getattr(error, 'retry_after', 0)),
+                        remaining,
+                    )
                 )
     finally:
         api.deadline = previous_deadline

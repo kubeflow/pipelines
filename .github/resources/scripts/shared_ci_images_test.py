@@ -1029,13 +1029,40 @@ class SharedImageTests(unittest.TestCase):
                         'images',
                         self.state_path,
                         timeout=400,
-                        poll=30,
                         clock=lambda: now[0],
                         sleep=sleep,
                     )
                 self.assertEqual(runs.call_count, 1)
                 self.assertEqual(document.call_count, 1)
-        self.assertEqual(sleeps, [30] * 13 + [10])
+        self.assertEqual(sleeps, [10] * 6 + [20, 40] + [60] * 4 + [40])
+
+    def test_completed_producer_rechecks_publication_without_build_backoff(
+        self,
+    ):
+        now = [0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+            if now[0] >= 120:
+                self.api.current_run.update(
+                    status='completed', conclusion='success'
+                )
+            if now[0] >= 130:
+                self.api.images('amd64', self.directory)
+
+        state = shared.resolve(
+            self.api,
+            self.consumer,
+            'amd64',
+            'images',
+            self.state_path,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+        self.assertEqual(sleeps, [10] * 6 + [20, 40, 10])
+        self.assertEqual(state['identity'], self.producer)
 
     def test_attempt_change_during_initial_wait_rejects_reselection(self):
         now = [0]

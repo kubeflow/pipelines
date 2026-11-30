@@ -306,11 +306,10 @@ async function reconcileQueue(options) {
     if (!group || context.payload.workflow_run.repository?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return;
     const branches = await enabledBranches(options);
     if (!branches.includes(group.baseRef)) return;
-    // A late completion for a deleted/rebuilt ref may only clean up that
-    // obsolete candidate. The independent workflow_run publisher owns status.
+    // Enqueue and scheduled recovery dispatch missing workflows. Completions only
+    // need cleanup when the ref has changed; the independent publisher owns status.
     const head = await candidateHead(github, context, group.branch);
-    if (head === group.head) await dispatchGroup({...options, group});
-    else await cancelObsoleteCandidates({...options, branches});
+    if (head !== group.head) await cancelObsoleteCandidates({...options, branches});
     return;
   }
 

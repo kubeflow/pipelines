@@ -347,9 +347,8 @@ class QueueRecoveryTest(unittest.TestCase):
             )
         )
 
-    def test_queue_completion_reconciles_only_trigger_candidate(self):
+    def test_current_queue_completion_does_not_scan_for_missing_workflows(self):
         branch = 'gh-readonly-queue/master/pr-7-abcdef'
-        unrelated = 'gh-readonly-queue/master/pr-8-other'
         for event in ['merge_group', 'workflow_dispatch']:
             with self.subTest(event=event):
                 result = dispatch(
@@ -361,45 +360,18 @@ class QueueRecoveryTest(unittest.TestCase):
                             event=event, head_branch=branch
                         ),
                     },
-                    enabled=['master', 'release-2.18'],
-                    matchingRefs=[
-                        {
-                            'ref': 'refs/heads/' + branch,
-                            'object': {'type': 'commit', 'sha': HEAD},
-                        },
-                        {
-                            'ref': 'refs/heads/' + unrelated,
-                            'object': {'type': 'commit', 'sha': OTHER},
-                        },
-                    ],
-                    refs={'heads/' + unrelated: [OTHER]},
-                    queues=[
-                        queue(
-                            [
-                                entry(headCommit={'oid': HEAD}),
-                                entry(8, position=2, headCommit={'oid': OTHER}),
-                            ]
-                        )
-                    ],
-                    prs={'7': pr(), '8': pr(8)},
                 )
                 self.assertNotIn('error', result, result)
+                self.assertEqual(result['dispatches'], [])
+                self.assertEqual(result['inventoryRequests'], [])
+                self.assertEqual(result['writes'], [])
                 self.assertEqual(
-                    [d['ref'] for d in result['dispatches']], [branch]
+                    [
+                        (r['route'], r['options']['ref'])
+                        for r in result['requests']
+                    ],
+                    [('ref', 'heads/' + branch)],
                 )
-                routes = [r['route'] for r in result['requests']]
-                self.assertNotIn('matchingRefs', routes)
-                self.assertNotIn('pulls', routes)
-                self.assertNotIn('queue', routes)
-                self.assertFalse(
-                    any(w['context'] == 'ci-passed' for w in result['writes'])
-                )
-                for r in result['requests']:
-                    if r['route'] == 'runs':
-                        self.assertEqual(r['options']['head_sha'], HEAD)
-                    self.assertNotEqual(
-                        r.get('options', {}).get('branch'), 'release-2.18'
-                    )
 
     def test_unrelated_or_invalid_workflow_event_performs_no_queue_io(self):
         for run in [

@@ -116,8 +116,11 @@ readiness keeps looking for the exact checkout within the discovery deadline.
 It skips verified unrelated run attempts on subsequent polls. Revision-specific concurrency prevents a newer
 revision from cancelling images still needed by older consumers.
 
-Artifact readiness is polled once per consumer workflow every ten seconds,
-with producer status checked at most thirty seconds apart and again at readiness.
+Each consumer workflow checks artifact readiness every ten seconds during initial
+discovery. After the first minute, waits for a pinned, active producer double
+to a maximum of sixty seconds. A completed producer returns to ten-second
+checks during its publication grace period. Polling can reuse producer status
+for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
 readiness polling. A failed-job-only consumer retry may reuse a successful
 readiness result from an earlier attempt of that same workflow run/source;
