@@ -342,17 +342,28 @@ class OneOfMixin(PipelineChannel):
         # condition_branches_group, it aids understanding to reference this
         # attribute name. When the code is trying to treat the OneOfMixin like
         # a typical PipelineChannel, it aids to reference task.
-        task_group = channels[0].task.parent_task_group
-        condition_branches_group = (
-            task_group.parent_task_group if task_group is not None else None
+        # keep the more specific Collected / nested OneOf errors first
+        self._validate_no_collected_channel(channels)
+        self._validate_no_oneof_channel(channels)
+
+        error_message = (
+            f'dsl.{OneOf.__name__} must be given outputs of tasks that are '
+            'inside the branches of a dsl.If / dsl.Elif / dsl.Else group.'
         )
-        if not isinstance(
-            condition_branches_group, tasks_group.ConditionBranches
-        ):
-            raise ValueError(
-                f'dsl.{OneOf.__name__} must be given outputs of tasks that are '
-                'inside the branches of a dsl.If / dsl.Elif / dsl.Else group.'
+        condition_branches_group = None
+        for channel in channels:
+            # a pipeline parameter has no producing task
+            task = getattr(channel, 'task', None)
+            task_group = task.parent_task_group if task is not None else None
+            group = (
+                task_group.parent_task_group if task_group is not None else None
             )
+            if not isinstance(group, tasks_group.ConditionBranches):
+                raise ValueError(error_message)
+            if condition_branches_group is None:
+                condition_branches_group = group
+            elif group is not condition_branches_group:
+                raise ValueError(error_message)
         self.condition_branches_group: tasks_group.ConditionBranches = (
             condition_branches_group
         )
