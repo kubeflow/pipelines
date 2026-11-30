@@ -9,10 +9,13 @@
 package storage
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )
@@ -127,6 +130,107 @@ func TestCreateArtifactsWithTasks_PayloadConflictRollsBackBatchProductionDatabas
 			require.Len(t, created, 1)
 			artifacts, links, identities = countRetryCleanupRows(t, dbs[0])
 			require.Equal(t, []int{2, 2, 2}, []int{artifacts, links, identities})
+		})
+	}
+}
+
+// A legacy batch and an operation-ID batch that touch the same two runs in
+// opposite order must both commit: every multi-run batch takes its run locks
+// in sorted order before inserting.
+func TestCreateArtifactsWithTasks_MixedClientsOppositeRunOrderProductionDatabases(t *testing.T) {
+	const rounds = 20
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			runA := newProductionWriteFixture(t, dbs, d, "lock-order-run-a")
+			runB := newProductionWriteFixture(t, dbs, d, "lock-order-run-b")
+
+			for round := range rounds {
+				legacy := fmt.Sprintf("legacy-%d", round)
+				replayable := fmt.Sprintf("replayable-%d", round)
+				start := make(chan struct{})
+				errs := make([]error, 2)
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, _, errs[0] = runA.store(0).CreateArtifactsWithTasks(
+						[]*model.Artifact{runB.artifact(legacy), runA.artifact(legacy)},
+						[]*model.ArtifactTask{runB.link(legacy), runA.link(legacy)},
+						[]string{"", ""},
+					)
+				}()
+				go func() {
+					defer wg.Done()
+					<-start
+					_, _, errs[1] = runA.store(1).CreateArtifactsWithTasks(
+						[]*model.Artifact{runA.artifact(replayable), runB.artifact(replayable)},
+						[]*model.ArtifactTask{runA.link(replayable), runB.link(replayable)},
+						[]string{"operation-a-" + replayable, "operation-b-" + replayable},
+					)
+				}()
+				close(start)
+				wg.Wait()
+				require.NoError(t, errs[0], "round %d: legacy batch", round)
+				require.NoError(t, errs[1], "round %d: operation-ID batch", round)
+			}
+			artifacts, links, identities := countRetryCleanupRows(t, dbs[0])
+			require.Equal(t, []int{4 * rounds, 4 * rounds, 2 * rounds}, []int{artifacts, links, identities})
+		})
+	}
+}
+
+// CreateArtifactTasks links existing artifacts to several runs in one
+// transaction. It must take its run locks in the same sorted order as an
+// operation-ID artifact batch, or the two deadlock on opposite run orders.
+func TestCreateArtifactTasks_OppositeRunOrderToOperationIDBatchProductionDatabases(t *testing.T) {
+	const rounds = 20
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			runA := newProductionWriteFixture(t, dbs, d, "link-order-run-a")
+			runB := newProductionWriteFixture(t, dbs, d, "link-order-run-b")
+			artifactA, _, err := runA.store(2).CreateArtifactWithTask(runA.artifact("seed"), runA.link("seed"), "")
+			require.NoError(t, err)
+			artifactB, _, err := runB.store(2).CreateArtifactWithTask(runB.artifact("seed"), runB.link("seed"), "")
+			require.NoError(t, err)
+			input := func(f productionWriteFixture, artifact *model.Artifact, key string) *model.ArtifactTask {
+				link := f.link(key)
+				link.ArtifactID = artifact.UUID
+				link.Type = model.IOType(apiv2.IOType_COMPONENT_INPUT)
+				return link
+			}
+
+			for round := range rounds {
+				key := fmt.Sprintf("round-%d", round)
+				start := make(chan struct{})
+				errs := make([]error, 2)
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, errs[0] = NewArtifactTaskStore(dbs[0], util.NewUUIDGenerator(), d).CreateArtifactTasks(
+						[]*model.ArtifactTask{input(runB, artifactB, key), input(runA, artifactA, key)},
+					)
+				}()
+				go func() {
+					defer wg.Done()
+					<-start
+					_, _, errs[1] = runA.store(1).CreateArtifactsWithTasks(
+						[]*model.Artifact{runA.artifact(key), runB.artifact(key)},
+						[]*model.ArtifactTask{runA.link(key), runB.link(key)},
+						[]string{"operation-a-" + key, "operation-b-" + key},
+					)
+				}()
+				close(start)
+				wg.Wait()
+				require.NoError(t, errs[0], "round %d: link batch", round)
+				require.NoError(t, errs[1], "round %d: operation-ID batch", round)
+			}
+			artifacts, links, identities := countRetryCleanupRows(t, dbs[0])
+			require.Equal(t, []int{2 + 2*rounds, 2 + 4*rounds, 2 * rounds}, []int{artifacts, links, identities})
 		})
 	}
 }

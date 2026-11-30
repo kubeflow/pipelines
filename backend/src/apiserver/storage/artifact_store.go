@@ -340,7 +340,7 @@ func (s *ArtifactStore) getArtifactWriteResult(
 
 	// Lock the run before the artifact and link rows. Retry cleanup locks the
 	// run before deleting links, so both paths take locks in the same order.
-	retryGeneration, runFound, err := s.lockRunRetryGeneration(tx, existingIdentity.RunUUID)
+	retryGeneration, runFound, err := lockRunRetryGeneration(tx, s.dbDialect, existingIdentity.RunUUID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -402,12 +402,15 @@ func (s *ArtifactStore) getArtifactWriteResult(
 	return existingArtifact, existingArtifactTask, nil
 }
 
-// lockRunsOfReplayableBatch locks every run of a batch that carries an
-// operation ID, in a stable order, before the batch inserts any row. Locking
-// only the runs of replayed items is not enough: a fresh link insert takes a
-// foreign-key lock on its run, so two batches that replay each other's runs
-// would deadlock. Batches without operation IDs keep the legacy path.
-func (s *ArtifactStore) lockRunsOfReplayableBatch(
+// lockRunsOfBatch locks the runs of a batch in sorted order before the batch
+// inserts any row. A link insert takes a foreign-key lock on its run, so two
+// batches that touch the same runs in different orders would deadlock unless
+// both lock them in the same order first. This applies to every batch that
+// carries an operation ID or touches more than one run. A legacy batch for a
+// single run keeps the old path: it waits on at most one run lock, so it cannot
+// be part of a lock-order cycle, and concurrent writes to that run keep their
+// current concurrency.
+func (s *ArtifactStore) lockRunsOfBatch(
 	tx *sql.Tx,
 	artifactTasks []*model.ArtifactTask,
 	operationIDs []string,
@@ -419,22 +422,28 @@ func (s *ArtifactStore) lockRunsOfReplayableBatch(
 			break
 		}
 	}
-	if !replayable {
-		return nil
-	}
 
 	runUUIDs := map[string]struct{}{}
 	for _, artifactTask := range artifactTasks {
 		runUUIDs[artifactTask.RunUUID] = struct{}{}
 	}
+	if !replayable && len(runUUIDs) < 2 {
+		return nil
+	}
+	return lockRunsInSortedOrder(tx, s.dbDialect, runUUIDs)
+}
 
+// lockRunsInSortedOrder row-locks each run in UUID order. Every bulk write
+// that locks more than one run goes through here, so they all agree on one
+// order.
+func lockRunsInSortedOrder(tx *sql.Tx, d dialect.DBDialect, runUUIDs map[string]struct{}) error {
 	sortedRunUUIDs := make([]string, 0, len(runUUIDs))
 	for runUUID := range runUUIDs {
 		sortedRunUUIDs = append(sortedRunUUIDs, runUUID)
 	}
 	sort.Strings(sortedRunUUIDs)
 	for _, runUUID := range sortedRunUUIDs {
-		if _, _, err := s.lockRunRetryGeneration(tx, runUUID); err != nil {
+		if _, _, err := lockRunRetryGeneration(tx, d, runUUID); err != nil {
 			return err
 		}
 	}
@@ -444,9 +453,9 @@ func (s *ArtifactStore) lockRunsOfReplayableBatch(
 // lockRunRetryGeneration reads the run's RetryGeneration with a row lock so
 // the read observes a retry claim that committed after this transaction's
 // snapshot (MySQL REPEATABLE READ).
-func (s *ArtifactStore) lockRunRetryGeneration(tx *sql.Tx, runUUID string) (int64, bool, error) {
-	q := s.dbDialect.QuoteIdentifier
-	query, args, err := s.dbDialect.QueryBuilder().
+func lockRunRetryGeneration(tx *sql.Tx, d dialect.DBDialect, runUUID string) (int64, bool, error) {
+	q := d.QuoteIdentifier
+	query, args, err := d.QueryBuilder().
 		Select(q("RetryGeneration")).
 		From(q("run_details")).
 		Where(sq.Eq{q("UUID"): runUUID}).
@@ -456,7 +465,7 @@ func (s *ArtifactStore) lockRunRetryGeneration(tx *sql.Tx, runUUID string) (int6
 	}
 
 	var generation sql.NullInt64
-	if err := tx.QueryRow(s.dbDialect.SelectForUpdate(query), args...).Scan(&generation); err != nil {
+	if err := tx.QueryRow(d.SelectForUpdate(query), args...).Scan(&generation); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, false, nil
 		}
@@ -551,7 +560,7 @@ func (s *ArtifactStore) CreateArtifactWithTask(
 
 	// Lock the run before the identity row, the same order as bulk writes and
 	// retry cleanup, so concurrent single and bulk writes cannot deadlock.
-	if _, _, err := s.lockRunRetryGeneration(tx, artifactTaskCopy.RunUUID); err != nil {
+	if _, _, err := lockRunRetryGeneration(tx, s.dbDialect, artifactTaskCopy.RunUUID); err != nil {
 		return nil, nil, err
 	}
 
@@ -745,7 +754,7 @@ func (s *ArtifactStore) CreateArtifactsWithTasks(
 		}
 	}()
 
-	if err := s.lockRunsOfReplayableBatch(tx, artifactTasks, operationIDs); err != nil {
+	if err := s.lockRunsOfBatch(tx, artifactTasks, operationIDs); err != nil {
 		return nil, nil, err
 	}
 

@@ -80,19 +80,27 @@ write identity.
 Replay resolution locks the run row before the artifact and link rows, and
 retry cleanup locks the run row before deleting links. Keeping this order
 prevents index-order deadlocks between replays and cleanup on MySQL. A bulk
-write that carries any `operation_id` locks every run in the batch, in sorted
-order, before its first insert, so two batches that replay each other's runs
-cannot deadlock on the foreign-key lock a fresh link insert takes. A single
-write with an `operation_id` also locks its run before it reads or claims the
-write identity.
+write locks every run in the batch, in sorted order, before its first insert
+when it carries any `operation_id` or touches more than one run. A link insert
+takes a foreign-key lock on its run, so without a common order two batches that
+touch the same runs in opposite orders deadlock, including a legacy batch
+running alongside an operation-ID batch during a rolling upgrade. A legacy bulk
+write for a single run skips the prelock: it waits on at most one run lock, so
+it cannot close a lock-order cycle, and concurrent legacy writes to one run
+keep their current concurrency. `CreateArtifactTasksBulk` follows the same
+order: a batch of links that touches more than one run locks those runs in
+sorted order before its first insert. A single write with an `operation_id`
+also locks its run before it reads or claims the write identity.
 
 `TestCreateArtifactWithTask_ReplayAfterRetryCleanupFailsPrecondition`,
 `TestRetryRun_ReplayedArtifactWriteAfterCleanupIsStaleAttempt`,
 `TestArtifactServer_ReplayAfterRetryCleanupFailsPrecondition` and the
 MySQL/PostgreSQL tests
-`TestCreateArtifactWithTask_ReplayAfterRetryCleanupProductionDatabases` and
-`TestCreateArtifactWithTask_ReplayRacingRetryCleanupProductionDatabases` pin
-this behavior.
+`TestCreateArtifactWithTask_ReplayAfterRetryCleanupProductionDatabases`,
+`TestCreateArtifactWithTask_ReplayRacingRetryCleanupProductionDatabases` and
+`TestCreateArtifactsWithTasks_MixedClientsOppositeRunOrderProductionDatabases`
+and `TestCreateArtifactTasks_OppositeRunOrderToOperationIDBatchProductionDatabases`
+pin this behavior.
 
 ## Eligibility for automatic retries
 

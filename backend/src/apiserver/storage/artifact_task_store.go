@@ -152,6 +152,18 @@ func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactT
 		}
 	}()
 
+	// Lock the runs of a multi-run batch in the order artifact batches use,
+	// before the inserts take foreign-key locks in request order.
+	runUUIDs := map[string]struct{}{}
+	for _, artifactTask := range artifactTasks {
+		runUUIDs[artifactTask.RunUUID] = struct{}{}
+	}
+	if len(runUUIDs) > 1 {
+		if err := lockRunsInSortedOrder(tx, s.dbDialect, runUUIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	var newArtifactTasks []*model.ArtifactTask
 	for _, artifactTask := range artifactTasks {
 		newArtifactTask := *artifactTask
