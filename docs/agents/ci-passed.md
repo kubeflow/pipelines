@@ -503,9 +503,10 @@ when workflow lists still show green. It rereads run attempts and refs before
 and after publishing success. A successful candidate status records the base SHA,
 queue policy snapshot, and verified workflow attempts in a fingerprint on its run
 link. When those inputs still match, recovery preserves the existing green status.
-When the aggregate is already pending, a start event can return after confirming
-the same queue ref and an active triggering attempt. An intermediate success
-can leave the status pending when a required workflow is still active. The
+When the aggregate is already pending, a start or intermediate success can
+defer validation if the latest execution of a required workflow is still active.
+The publisher selects that execution across native and dispatched runs. An
+older active start cannot hold the aggregate pending after its replacement passes. The
 last completion and scheduled verification still reconcile the full evidence.
 Queue-enforcement lookup failures revoke prior success. Missing or running lanes remain pending; failed,
 cancelled or skipped lanes cannot pass. Rebuilt/deleted candidates cannot lend
@@ -522,7 +523,9 @@ Separate recovery scheduled every five minutes also discovers newly built queue
 candidates, dispatches missing lanes, and reconciles queue statuses. Scheduling
 can be delayed. An ordinary completion on a live queue ref only updates CI; enqueue
 and scheduled recovery own missing-workflow dispatch. A completion on an obsolete
-ref can still trigger cleanup. Dispatch receipts reserve each candidate/workflow attempt before
+ref can still trigger cleanup. Completion cleanup uses a separate concurrency
+group per candidate SHA, allowing pending scheduled recovery to retain its place
+in the admission group. Dispatch receipts reserve each candidate/workflow attempt before
 the API call, allow 120 seconds for run registration, and cap dispatch at three
 attempts when no run registers. Existing native or dispatched runs prevent
 duplicate dispatch, including failed/cancelled runs; those require an intentional

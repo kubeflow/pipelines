@@ -255,7 +255,7 @@ const workspaceRoot = {json.dumps(str(root))};
 process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/unused';
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
-  now:()=>Date.parse({json.dumps(NOW)})}})
+  queueOnly:f.queueOnly, now:()=>Date.parse({json.dumps(NOW)})}})
 .then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})))
 .catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})));
 """
@@ -346,6 +346,38 @@ class QueueRecoveryTest(unittest.TestCase):
                 for w in result['writes']
             )
         )
+
+    def test_scheduled_recovery_retries_only_expired_missing_lane(self):
+        for branch in ['main', 'release-2.18']:
+            with self.subTest(branch=branch):
+                ready = '.github/workflows/pre-commit.yml'
+                result = dispatch(
+                    branch=branch,
+                    method='reconcileQueue',
+                    eventName='schedule',
+                    queueOnly=True,
+                    lanes=[lane(ready, branch=branch), lane(branch=branch)],
+                    runs=[
+                        good_run(
+                            path=ready,
+                            head_branch=f'gh-readonly-queue/{branch}/pr-7-abcdef',
+                        )
+                    ],
+                    statuses=[reservation(created_at='2026-11-13T11:57:00Z')],
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(
+                    [d['workflow_id'] for d in result['dispatches']],
+                    ['frontend.yml'],
+                )
+                self.assertTrue(
+                    any(
+                        w['description']
+                        == f'Queue dispatch attempt 2; base {BASE}.'
+                        for w in result['writes']
+                    ),
+                    result,
+                )
 
     def test_current_queue_completion_does_not_scan_for_missing_workflows(self):
         branch = 'gh-readonly-queue/master/pr-7-abcdef'

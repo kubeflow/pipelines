@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 import yaml
-from artifact_workflow_test_support import evaluate
+from artifact_workflow_test_support import evaluate, render
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -81,7 +81,44 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(recovery['on']['schedule'], [{'cron': '*/5 * * * *'}])
         job = recovery['jobs']['queue_recovery']
-        self.assertEqual(job['concurrency'], self.job['concurrency'])
+        writer = job['concurrency']['group']
+        self.assertEqual(job['concurrency']['cancel-in-progress'], 'false')
+        self.assertEqual(writer, 'merge-queue-admission')
+        group = self.job['concurrency']['group']
+
+        def group_for(event_name, origin='', branch='', sha=''):
+            return render(
+                group,
+                {
+                    'github': {
+                        'event_name': event_name,
+                        'event': {
+                            'workflow_run': {
+                                'event': origin,
+                                'head_sha': sha,
+                                'head_branch': branch,
+                            }
+                        },
+                    }
+                },
+            )
+
+        for event_name, origin in [
+            ('schedule', ''),
+            ('pull_request_target', ''),
+            ('workflow_run', 'pull_request'),
+        ]:
+            self.assertEqual(group_for(event_name, origin), writer)
+        for base in ['main', 'release-2.18']:
+            ref = f'gh-readonly-queue/{base}/pr-7-abcdef'
+            first = group_for('workflow_run', 'merge_group', ref, 'a' * 40)
+            duplicate = group_for(
+                'workflow_run', 'workflow_dispatch', ref, 'a' * 40
+            )
+            rebuilt = group_for('workflow_run', 'merge_group', ref, 'b' * 40)
+            self.assertNotEqual(first, writer)
+            self.assertEqual(duplicate, first)
+            self.assertNotEqual(rebuilt, first)
         self.assertNotIn('needs', job)
         self.assertEqual(job['permissions'], self.job['permissions'])
         self.assertEqual(
