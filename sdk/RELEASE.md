@@ -81,6 +81,16 @@
 
 ## Bug fixes and other changes
 
+* `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
+  interpreting them as 0 or 1.
+
+* For components with `embedded_artifact_path`, and for notebook components, the compile time
+  and the mtime, owner and group of the embedded files no longer change the command. Such a
+  step can now hit the cache on a second submission. The command still depends on the path,
+  content and permission bits of each embedded file. Extracted files now have the mtime
+  1980-02-01 UTC and belong to the user that runs the component. The cache key of these
+  components changes once with this release.
+
 * Local execution passes whole numbers inside `List` and `Dict` parameters
   and outputs as ints, as the remote backend does, instead of floats.
 
@@ -92,6 +102,10 @@
   `dsl.If`/`dsl.Elif`/`dsl.Else` groups and nested loops within the loop, and no longer leak
   into an enclosing `dsl.ExitHandler`, which failed at runtime.
 
+* `kfp.kubernetes.set_image_pull_secrets`, `add_init_container` (`command` and `args`) and
+  `add_ephemeral_volume` (`access_modes`) now raise `TypeError` when given a plain string
+  instead of a list of strings, rather than splitting it into single characters.
+
 * `kfp.kubernetes.add_toleration`, and `add_toleration_json` with a static dict or
   list, now raise `ValueError` at compile time for an invalid `operator` or `effect`
   instead of passing it through to Kubernetes. `Gt` and `Lt` are accepted as
@@ -100,6 +114,9 @@
 * `PipelineTask.after()` raises a `ValueError` when a task is passed as a
   dependency of itself (`task.after(task)`), instead of failing later during
   compilation with `ValueError: list.remove(x): x not in list`.
+* `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
+  `ValueError` at compile time when the key is an empty string, instead of
+  writing it into the platform spec. Empty values are still allowed.
 
 # 2.15.2
 
