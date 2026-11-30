@@ -167,7 +167,14 @@ gate.reconcile({{github, context: fixture.context, core, loadInventory,
     with tempfile.TemporaryDirectory() as directory:
         policy = Path(directory) / '.github/merge-queue-policy.json'
         policy.parent.mkdir()
-        policy.write_text(json.dumps({'version': 1, 'enabled_branches': []}))
+        policy.write_text(
+            json.dumps(
+                {
+                    'version': 1,
+                    'enabled_branches': fixture.get('enabledBranches', []),
+                }
+            )
+        )
         completed = subprocess.run(
             ['node', '-', directory],
             input=script,
@@ -367,18 +374,10 @@ class MergeGroupTest(unittest.TestCase):
                     self.assertNotIn('error', result)
                     self.assertEqual([], result['writes'], result)
                     self.assertEqual(
-                        5 if event is active else 11,
+                        10 if event is active else 11,
                         len(result['requests']),
                         result,
                     )
-                    if event is active:
-                        self.assertEqual([], result['inventoryRequests'])
-                        self.assertFalse(
-                            any(
-                                req['route'] == 'runs'
-                                for req in result['requests']
-                            )
-                        )
                     # Only the initial queue-enabled rule check is needed.
                     self.assertEqual(
                         1,
@@ -415,6 +414,43 @@ class MergeGroupTest(unittest.TestCase):
                 **dict(options, runs=[failed, active]),
             )
             self.assertEqual('failure', result['writes'][-1]['state'], result)
+
+    def test_late_active_run_cannot_mask_newer_dispatch_or_finished_required_lane(
+        self,
+    ):
+        from merge_queue_admission_test import entry, pr, queue
+
+        active = good_run(status='in_progress', conclusion=None)
+        newer = good_run(
+            id=101, event='workflow_dispatch', created_at='2026-11-01T12:01:00Z'
+        )
+        options = dict(
+            enabledBranches=['master'],
+            priorStatus={
+                'context': 'ci-passed',
+                'state': 'PENDING',
+                'description': '',
+                'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+            },
+            queues=[queue([entry(headCommit={'oid': HEAD})])],
+            queuePRs=[pr()],
+        )
+        for event in [
+            active,
+            {**active, 'path': '.github/workflows/extra.yml'},
+        ]:
+            for conclusion in ['success', 'failure']:
+                with self.subTest(path=event['path'], conclusion=conclusion):
+                    result = reconcile(
+                        event=event,
+                        runs=[event, {**newer, 'conclusion': conclusion}],
+                        **options,
+                    )
+                    self.assertEqual(
+                        [conclusion],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
 
     def test_existing_success_requires_current_attempts_and_trusted_writer(
         self,
