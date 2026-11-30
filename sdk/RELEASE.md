@@ -81,6 +81,9 @@
 
 ## Bug fixes and other changes
 
+* `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
+  interpreting them as 0 or 1.
+
 * For components with `embedded_artifact_path`, and for notebook components, the compile time
   and the mtime, owner and group of the embedded files no longer change the command. Such a
   step can now hit the cache on a second submission. The command still depends on the path,
