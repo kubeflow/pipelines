@@ -6,6 +6,7 @@
 package resource
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -103,7 +104,7 @@ func (p *legacyRecurringRunProgress) addRun(run *model.Run) error {
 	if run == nil || run.RecurringRunId != p.job.UUID || run.ImportedFrom != nil {
 		return nil
 	}
-	runIndex, recovered, err := legacyRecurringRunPersistedIndex(p.swf, run)
+	runIndex, recovered, err := legacyRecurringRunPersistedIndex(p.swf, run, p.now)
 	if err != nil && legacyRecurringRunIsTerminal(run) && run.ScheduledAtInSec > 0 && run.ScheduledAtInSec < p.state.LastScheduledAtInSec {
 		// Retained historical records are not required to reconstruct the
 		// accepted baseline. They cannot introduce an unacknowledged tick.
@@ -291,7 +292,7 @@ func legacyRecurringRunIndex(swf *scheduledworkflow.ScheduledWorkflow, requestKe
 
 // The boolean reports whether the index came from a validated reporter-recovered
 // execution, whose CreatedAt uses Kubernetes time rather than the API epoch.
-func legacyRecurringRunPersistedIndex(swf *scheduledworkflow.ScheduledWorkflow, run *model.Run) (int64, bool, error) {
+func legacyRecurringRunPersistedIndex(swf *scheduledworkflow.ScheduledWorkflow, run *model.Run, now int64) (int64, bool, error) {
 	requestIndex, requestErr := legacyRecurringRunIndex(swf, run.DisplayName)
 	manifest := run.WorkflowRuntimeManifest
 	if manifest == "" {
@@ -322,10 +323,48 @@ func legacyRecurringRunPersistedIndex(swf *scheduledworkflow.ScheduledWorkflow, 
 	if err != nil || index <= 0 || index == math.MaxInt64 {
 		return 0, false, fmt.Errorf("persisted execution index is invalid")
 	}
-	if requestErr == nil && (index != requestIndex || meta.CreationTimestamp.Unix() != run.CreatedAtInSec) {
+	creationTimeMatches := meta.CreationTimestamp.Unix() == run.CreatedAtInSec
+	if requestErr == nil && (index != requestIndex || (!creationTimeMatches && !legacyRecurringRunRetryExplainsCreationTime(run, meta.CreationTimestamp.Unix(), now))) {
 		return 0, false, fmt.Errorf("persisted recovery index or creation time differs")
 	}
 	return index, true, nil
+}
+
+func legacyRecurringRunRetryExplainsCreationTime(run *model.Run, workflowCreatedAt, now int64) bool {
+	if workflowCreatedAt <= run.CreatedAtInSec || workflowCreatedAt > now {
+		return false
+	}
+	history := run.StateHistory
+	if len(history) == 0 && run.StateHistoryString != "" {
+		if err := json.Unmarshal([]byte(run.StateHistoryString), &history); err != nil {
+			return false
+		}
+	}
+	// Retry recreates the Workflow before recording RUNNING, while retaining the
+	// original run creation time. Require history spanning that recreation.
+	previousTime := run.CreatedAtInSec
+	failedAt := int64(0)
+	verified := false
+	for _, transition := range history {
+		if transition == nil || transition.UpdateTimeInSec < previousTime || transition.UpdateTimeInSec > now {
+			return false
+		}
+		previousTime = transition.UpdateTimeInSec
+		switch transition.State.ToV2() {
+		case model.RuntimeStateFailed:
+			failedAt = transition.UpdateTimeInSec
+		case model.RuntimeStatePending:
+			// A retry claim can be recorded before Kubernetes creates the Workflow.
+		case model.RuntimeStateRunning:
+			if failedAt > 0 && failedAt <= workflowCreatedAt && workflowCreatedAt <= transition.UpdateTimeInSec {
+				verified = true
+			}
+			failedAt = 0
+		default:
+			failedAt = 0
+		}
+	}
+	return verified
 }
 
 func legacyRecurringRunIsTerminal(run *model.Run) bool {
