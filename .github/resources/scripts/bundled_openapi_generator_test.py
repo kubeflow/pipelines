@@ -30,7 +30,7 @@ class BundledOpenAPIGeneratorTest(unittest.TestCase):
         for version in ('v1beta1', 'v2beta1'):
             with self.subTest(
                     version=version), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = Path(tmp).resolve()
                 api = root / 'backend/api'
                 swagger = api / version / 'swagger'
                 swagger.mkdir(parents=True)
@@ -52,11 +52,13 @@ class BundledOpenAPIGeneratorTest(unittest.TestCase):
                 invocation = root / 'invocation'
                 result = subprocess.run(
                     ['bash', '-e', str(generator)],
+                    cwd=root,
                     env={
                         **os.environ,
                         'PATH': f'{root}:{os.environ["PATH"]}',
                         'API_VERSION': version,
-                        'KFP_OPENAPI_GENERATOR_JAR': str(jar),
+                        'KFP_OPENAPI_GENERATOR_JAR':
+                            (jar.name if version == 'v1beta1' else str(jar)),
                         'INVOCATION': str(invocation),
                     },
                     text=True,

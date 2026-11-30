@@ -42,6 +42,11 @@ if [[ ! -s "$codegen_file" ]]; then
     bash "$DIR/download_openapi_generator.sh" "$codegen_file"
 fi
 
+# Java runs after changing directories, but the caller selects the JAR.
+if [[ "$codegen_file" != /* ]]; then
+    codegen_file="$PWD/$codegen_file"
+fi
+
 pushd "$(dirname "$0")"
 
 CURRENT_DIR="$(pwd)"
