@@ -86,7 +86,7 @@ pyyaml==6.0.4
     # via
     #   kfp
     #   kubernetes
-requests==2.33.0
+requests==2.34.2
     # via
     #   -r requirements.in
     #   google-api-core
