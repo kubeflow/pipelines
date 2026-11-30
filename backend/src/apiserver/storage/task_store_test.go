@@ -724,7 +724,7 @@ func TestResetTasksForRetry_ClearsAttemptLocalStateAndPreservesHistory(t *testin
 	})
 	require.NoError(t, err)
 
-	err = taskStore.ResetTasksForRetry([]string{created.UUID})
+	err = taskStore.ResetTasksForRetry("run-1", 0, []string{created.UUID})
 	require.NoError(t, err)
 
 	retried, err := taskStore.GetTask(created.UUID)
@@ -2317,7 +2317,7 @@ func TestUpdateTaskIfAttempt_SkipsWhenRetryResetClearedThePods(t *testing.T) {
 	created := createRunningTaskForStateTest(t, taskStore)
 
 	// A retry reset clears the pods of the failed attempt and puts the task back to RUNNING.
-	require.NoError(t, taskStore.ResetTasksForRetry([]string{created.UUID}))
+	require.NoError(t, taskStore.ResetTasksForRetry(created.RunUUID, 0, []string{created.UUID}))
 
 	updated, applied, err := taskStore.UpdateTaskIfAttempt(runningOnPod1, &model.Task{
 		UUID:          created.UUID,

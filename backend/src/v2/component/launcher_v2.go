@@ -104,6 +104,9 @@ type OutputPropagationOptions struct {
 	ParentTask   *apiV2.PipelineTask
 	ScopePath    util.ScopePath
 	PipelineSpec *structpb.Struct
+	// GenerationSource overrides Task when a current driver republishes outputs
+	// from a successful child preserved from an earlier run retry generation.
+	GenerationSource *apiV2.PipelineTask
 }
 
 // NewLauncherV2 is a factory function that returns an instance of LauncherV2.
@@ -331,14 +334,17 @@ func (l *LauncherV2) persistExecutorPod(ctx context.Context) error {
 	// forever if the API server is unresponsive.
 	persistCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
+	patch := &apiV2.PipelineTask{
 		TaskId: task.GetTaskId(),
 		RunId:  task.GetRunId(),
-		Task: &apiV2.PipelineTask{
-			TaskId: task.GetTaskId(),
-			RunId:  task.GetRunId(),
-			Pods:   task.GetPods(),
-		},
+		Pods:   task.GetPods(),
+	}
+	// Carry the executor's original attempt through this partial update.
+	util.CopyDriverRetryGeneration(patch, task)
+	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
+		TaskId: patch.TaskId,
+		RunId:  patch.RunId,
+		Task:   patch,
 	})
 	if err != nil {
 		return fmt.Errorf("record executor pod %q on task %s: %w", l.options.PodName, task.GetTaskId(), err)
@@ -1305,6 +1311,10 @@ func propagateOutputsUpDAG(
 	if opts.ParentTask == nil {
 		return nil
 	}
+	generationSource := opts.GenerationSource
+	if generationSource == nil {
+		generationSource = opts.Task
+	}
 
 	currentTask := opts.Task
 	if currentTask.GetTaskId() != "" {
@@ -1577,6 +1587,7 @@ func propagateOutputsUpDAG(
 
 		// Queue parent task update if we modified it with parameters
 		if len(newPropagatedParameters) > 0 {
+			util.CopyDriverRetryGeneration(currentParentTask, generationSource)
 			batchUpdater.QueueTaskUpdate(currentParentTask)
 		}
 
