@@ -19,8 +19,9 @@ On each PR or scheduled recovery candidate, CI Check calls
 `ci-publish-status.yml`. Its publisher reads Actions evidence and writes the
 commit status and informational PR label. A separate job receives the verified
 PR number and head SHA and can dispatch queue recovery for that candidate.
-The queue writer runs in `merge-queue-admission.yml` and shares its concurrency
-group with scheduled recovery. Both reusable workflows use the caller’s event
+The queue writer in `merge-queue-admission.yml` shares the admission group
+with scheduled recovery. Cleanup of completed queue runs uses a separate
+concurrency group per candidate SHA. Both reusable workflows use the caller’s event
 and have no independent event subscriptions.
 
 ## Push-triggered stale revocation
@@ -511,6 +512,11 @@ when workflow lists still show green. It rereads run attempts and refs before
 and after publishing success. A successful candidate status records the base SHA,
 queue policy snapshot, and verified workflow attempts in a fingerprint on its run
 link. When those inputs still match, recovery preserves the existing green status.
+When the aggregate is already pending, a start or intermediate success can
+defer validation if the latest execution of a required workflow is still active.
+The publisher selects that execution across native and dispatched runs. An
+older active start cannot hold the aggregate pending after its replacement passes. The
+last completion and scheduled verification still reconcile the full evidence.
 Queue-enforcement lookup failures revoke prior success. Missing or running lanes remain pending; failed,
 cancelled or skipped lanes cannot pass. Rebuilt/deleted candidates cannot lend
 their results to a new candidate. Changes to the target branch during
@@ -524,7 +530,11 @@ waiting for external checks that may arrive after the final workflow event.
 The existing PR publisher and scheduled PR recovery retain their behavior.
 Separate recovery scheduled every five minutes also discovers newly built queue
 candidates, dispatches missing lanes, and reconciles queue statuses. Scheduling
-can be delayed. Dispatch receipts reserve each candidate/workflow attempt before
+can be delayed. An ordinary completion on a live queue ref only updates CI; enqueue
+and scheduled recovery own missing-workflow dispatch. A completion on an obsolete
+ref can still trigger cleanup. Completion cleanup uses a separate concurrency
+group per candidate SHA, allowing pending scheduled recovery to retain its place
+in the admission group. Dispatch receipts reserve each candidate/workflow attempt before
 the API call, allow 120 seconds for run registration, and cap dispatch at three
 attempts when no run registers. Existing native or dispatched runs prevent
 duplicate dispatch, including failed/cancelled runs; those require an intentional

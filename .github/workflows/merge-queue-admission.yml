@@ -9,7 +9,11 @@ permissions: {}
 jobs:
   reconcile:
     concurrency:
-      group: merge-queue-admission
+      # Queue completions only clean up obsolete runs. Coalesce them per candidate
+      # so a burst cannot replace a pending admission or missing-workflow sweep.
+      group: >-
+        ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request' &&
+            format('merge-queue-cleanup-{0}', github.event.workflow_run.head_sha) || 'merge-queue-admission' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10

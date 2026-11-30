@@ -33,8 +33,9 @@ the exact combined SHA, with no relaxation of candidate freshness or image ident
 
 CI Check delegates queue mutations to the local reusable workflow
 `.github/workflows/merge-queue-admission.yml`. Its `reconcile` job shares the
-`merge-queue-admission` concurrency group with recovery and runs independently
-of the status-recovery matrix. A PR event reconciles admission or revocation for the affected PR.
+`merge-queue-admission` group with recovery for admission events. Queue-run
+cleanup uses a separate group per candidate SHA. Both run independently of
+the status-recovery matrix. A PR event reconciles admission or revocation for the affected PR.
 Use the release verifier that recognizes both inline and reusable CI Check job
 names before switching publisher layouts. Keep that verifier during rollback
 while published statuses still point to reusable jobs. The wakeup is a
@@ -195,8 +196,10 @@ producers and consumers.
 Recovery is scheduled every five minutes to revisit admission, discover newly
 created or rebuilt candidates, dispatch missing lanes, and reconcile candidate
 statuses even when events are missed. GitHub can delay scheduled workflows; this
-is not a five-minute latency guarantee. The controller processes up to four
-workflows per candidate at a time. It validates the candidate, base, and queue
+is not a five-minute latency guarantee. Queue workflow completions use a separate
+concurrency group per candidate SHA for obsolete-run cleanup, so repeated lane
+completions cannot replace a pending admission or recovery sweep. The controller
+processes up to four workflows per candidate at a time. It validates the candidate, base, and queue
 policy once before writing the batch’s per-workflow reservation statuses, waits
 for all writes to settle, then validates again before dispatching the reserved
 workflows. A replacement detected at that boundary stops the batch and all
