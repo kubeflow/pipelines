@@ -1142,7 +1142,11 @@ def resolve(
                     and completed_producer is None
                     and now - started >= 60
                 ):
-                    poll_delay = min(poll_delay * 2, max(poll, 60))
+                    # Resume the initial cadence in the last minute: requests
+                    # started at the deadline cannot verify late publications.
+                    poll_delay = max(
+                        poll, min(poll_delay * 2, 60, remaining - 60)
+                    )
                 else:
                     poll_delay = poll
                 sleep(

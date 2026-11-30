@@ -1034,7 +1034,37 @@ class SharedImageTests(unittest.TestCase):
                     )
                 self.assertEqual(runs.call_count, 1)
                 self.assertEqual(document.call_count, 1)
-        self.assertEqual(sleeps, [10] * 6 + [20, 40] + [60] * 4 + [40])
+        self.assertEqual(
+            sleeps, [10] * 6 + [20, 40] + [60] * 3 + [40] + [10] * 6
+        )
+
+    def test_build_publishing_in_final_minute_is_verified_before_deadline(self):
+        now = [0]
+        run = self.api.run
+
+        def read_run(run_id):
+            # The real GitHub client refuses to start a request at the deadline.
+            if now[0] >= self.api.deadline:
+                raise shared.APIError('GitHub API wait deadline reached')
+            return run(run_id)
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] >= 2350 and len(self.api.items) == 1:
+                self.api.images('amd64', self.directory)
+
+        with mock.patch.object(self.api, 'run', side_effect=read_run):
+            state = shared.resolve(
+                self.api,
+                self.consumer,
+                'amd64',
+                'images',
+                self.state_path,
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+        self.assertEqual(now[0], 2350)
+        self.assertEqual(state['identity'], self.producer)
 
     def test_completed_producer_rechecks_publication_without_build_backoff(
         self,

@@ -118,8 +118,9 @@ revision from cancelling images still needed by older consumers.
 
 Each consumer workflow checks artifact readiness every ten seconds during initial
 discovery. After the first minute, waits for a pinned, active producer double
-to a maximum of sixty seconds. A completed producer returns to ten-second
-checks during its publication grace period. Polling can reuse producer status
+to a maximum of sixty seconds. The last minute returns to ten-second checks
+so late uploads can be verified before the deadline. A completed producer also
+uses ten-second checks during its publication grace period. Polling can reuse producer status
 for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
 readiness polling. A failed-job-only consumer retry may reuse a successful
