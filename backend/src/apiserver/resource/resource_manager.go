@@ -884,24 +884,40 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		PipelineVersionID: run.PipelineSpec.PipelineVersionId, //nolint:staticcheck // QF1008
 		PluginsInput:      (*string)(run.PluginsInputString),
 	}
-	if err := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec); err != nil {
-		return nil, err
-	}
-	// Copy plugin output back to the model.
+	runPersisted := false
+	workflowCreated := false
+	workflowOutcomeUnknown := false
+
+	// Registered before OnBeforeRunCreation so plugin resources created before a
+	// failure in that call are cleaned up too.
+	defer func() {
+		if runPersisted || run.PluginsOutputString == nil {
+			return
+		}
+		if !workflowCreated {
+			if workflowOutcomeUnknown {
+				glog.Warningf("Workflow creation for run %q may have succeeded; leaving plugin resources open", run.UUID)
+				return
+			}
+			if err := r.pluginDispatcher.OnRunCreationRejected(ctx, pendingRun); err != nil {
+				glog.Warningf("Failed to clean up rejected creation for run %q: %v", run.UUID, err)
+			}
+			return
+		}
+		if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, k8sNamespace); prErr == nil {
+			r.pluginDispatcher.OnRunEnd(ctx, pr)
+		}
+	}()
+
+	pluginErr := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec)
+	// Copy plugin output back to the model, also on failure, so cleanup sees it.
 	if pendingRun.PluginsOutput != nil {
 		lt := model.LargeText(*pendingRun.PluginsOutput)
 		run.PluginsOutputString = &lt
 	}
-
-	runPersisted := false
-
-	defer func() {
-		if !runPersisted {
-			if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, k8sNamespace); prErr == nil {
-				r.pluginDispatcher.OnRunEnd(ctx, pr)
-			}
-		}
-	}()
+	if pluginErr != nil {
+		return nil, pluginErr
+	}
 
 	if r.pluginDispatcher.PluginsRegistered() {
 		if err := r.authorizeExecutionServiceAccounts(ctx, executionSpec, allowCompilerPodSpecPatch, k8sNamespace, "create_run_after_plugins"); err != nil {
@@ -916,6 +932,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 
 	newExecSpec, executionCreated, err := r.createRunExecution(ctx, run, executionSpec)
 	if err != nil {
+		workflowOutcomeUnknown = !isConfirmedCreateRejection(err)
 		if err, ok := err.(net.Error); ok && err.Timeout() {
 			return nil, util.NewUnavailableServerError(err, "Failed to create a workflow for (%s) - try again later", executionSpec.ExecutionName())
 		}
@@ -943,6 +960,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		}
 		return existing, nil
 	}
+	workflowCreated = true
 	// Update the run with the new scheduled workflow
 	run.Namespace = k8sNamespace
 	run.K8SName = newExecSpec.ExecutionName()
@@ -972,6 +990,18 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 
 	return newRun, nil
+}
+
+// isConfirmedCreateRejection reports whether the Kubernetes API server refused
+// to create the Workflow. A lost response, a timeout or a 5xx can follow a
+// successful create, and AlreadyExists means a Workflow exists.
+func isConfirmedCreateRejection(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || apierrors.IsAlreadyExists(err) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= 400 && code < 500
 }
 
 // ReconcileSwfCrs reconciles the ScheduledWorkflow CRs based on existing jobs.
