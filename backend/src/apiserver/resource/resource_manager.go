@@ -3231,6 +3231,19 @@ func reportedRetryGeneration(objMeta *v1.ObjectMeta) int64 {
 	return generation
 }
 
+// hasMalformedRetryGeneration reports whether the retry generation annotation
+// is present but not an integer. reportedRetryGeneration reads such a value as
+// 0, the same as a missing annotation, so callers that patch a Workflow must
+// check this first.
+func hasMalformedRetryGeneration(objMeta *v1.ObjectMeta) bool {
+	raw, ok := objMeta.Annotations[util.AnnotationKeyRetryGeneration]
+	if !ok {
+		return false
+	}
+	_, err := strconv.ParseInt(raw, 10, 64)
+	return err != nil
+}
+
 func (r *ResourceManager) workflowStillMatchesReportedVersion(
 	ctx context.Context,
 	execSpec util.ExecutionSpec,
@@ -3385,6 +3398,8 @@ func reterminateSkipReason(run *model.Run, identity storedWorkflowIdentity, live
 		return "the run has no stored workflow UID"
 	case identity.uid != liveUID:
 		return fmt.Sprintf("live workflow UID %q does not match stored UID %q", liveUID, identity.uid)
+	case hasMalformedRetryGeneration(live.ExecutionObjectMeta()):
+		return "the workflow retry generation annotation is malformed"
 	case reportedRetryGeneration(live.ExecutionObjectMeta()) != run.RetryGeneration:
 		return fmt.Sprintf("workflow retry generation does not match run retry generation %d", run.RetryGeneration)
 	case live.ExecutionStatus().IsInFinalState() || live.IsTerminating():

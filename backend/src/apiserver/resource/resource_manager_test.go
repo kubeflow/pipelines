@@ -4489,6 +4489,18 @@ func TestReterminateCancelingWorkflow(t *testing.T) {
 				})
 			},
 		},
+		{name: "missing generation annotation at generation 0 keeps legacy termination", wantPatches: 1, wantApplied: true,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				run.RetryGeneration = 0
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) {
+					delete(wf.ExecutionObjectMeta().Annotations, util.AnnotationKeyRetryGeneration)
+				})
+			}},
+		{name: "malformed generation annotation at generation 0", wantPatches: 0,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				run.RetryGeneration = 0
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.SetAnnotations(util.AnnotationKeyRetryGeneration, "invalid") })
+			}},
 		{name: "already terminating", wantPatches: 0, wantApplied: true,
 			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
 				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.Spec.ActiveDeadlineSeconds = &zero })
