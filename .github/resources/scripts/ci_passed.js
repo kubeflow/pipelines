@@ -17,7 +17,7 @@ const {verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_work
 const {hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns} = require('./ci_check_runs');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {recoveryPreflight} = require('./ci_recovery_preflight');
-const {queueEnabled} = require('./merge_queue_policy');
+const {discoveryPolicy, queueEnabled} = require('./merge_queue_policy');
 
 async function settleAll(promises) {
   // Keep the request-accounting scope alive until sibling reads and their
@@ -110,6 +110,7 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
   const statuses = await readRecoveryStatuses({github, ...context.repo,
     heads: unblockedPRs.map(pr => pr.head.sha)});
   const candidates = [];
+  const discovery = discoveryPolicy({github, context, root});
   const remainsBlocked = recoveryPreflight({github, context, root});
   for (const pr of unblockedPRs) {
     // Revisit green heads when their trusted base policy changes, including
@@ -117,7 +118,7 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
     const status = statuses.get(pr.head.sha);
     let queueAdmission;
     try {
-      queueAdmission = await queueEnabled({github, context, branch: pr.base.ref, root});
+      queueAdmission = await queueEnabled({github, context, branch: pr.base.ref, root, discovery});
     } catch (_) {
       // Reconciliation invalidates green and fails closed when enforcement is
       // missing or unreadable; discovery must not strand a prior queue green.

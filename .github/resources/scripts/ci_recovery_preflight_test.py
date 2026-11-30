@@ -19,11 +19,9 @@ ROOT = Path(__file__).resolve().parents[3]
 def exercise(options=None):
     script = r"""
 const options = JSON.parse(process.argv[2]);
-if(options.queueEnabled) require(require('node:path').join(require('node:path').dirname(process.argv[1]),
-  'merge_queue_policy')).queueEnabled=async()=>true;
 const {recoveryCandidates} = require(process.argv[1]);
 const sha = 'b'.repeat(40), created = '2026-01-01T00:00:00Z';
-const counts = {pulls:0, runs:0, base:0, arrival:0, merged:0, graphql:0};
+const counts = {pulls:0, runs:0, base:0, arrival:0, merged:0, graphql:0, repository:0, rules:0};
 const prs = Array.from({length:options.count || 1},(_,i)=>({number:i+1,state:'open',
  head:{sha:(i+1).toString(16).padStart(40,'0'),ref:'feature',repo:{full_name:'fork/r'}},
  base:{sha,ref:options.branch || 'master',repo:{full_name:'o/r'}},labels:options.labels || []}));
@@ -45,12 +43,15 @@ const listPulls={},associated={};
 const github={rest:{pulls:{list:listPulls,get:async()=>{counts.merged++;return {data:{number:999,
  merged:true,merge_commit_sha:sha,merged_at:'2026-01-15T00:00:00Z',
  base:{ref:prs[0].base.ref,repo:{full_name:'o/r'}}}};}},
- repos:{listPullRequestsAssociatedWithCommit:associated},
+ repos:{listPullRequestsAssociatedWithCommit:associated,get:async()=>{
+   counts.repository++;return {data:{full_name:'o/r',default_branch:'master'}};}},
  git:{getRef:async()=>{counts.base++;if(options.error==='base')throw Error('base unavailable');return {data:{ref:'refs/heads/'+(options.error==='ref-identity'?'other':prs[0].base.ref),object:{sha:options.liveBase || sha,type:'commit'}}};}},
  actions:{listWorkflowRunsForRepo:async({head_sha})=>{counts.runs++;if(options.error==='runs')throw Error('runs unavailable');
   const runs=runsFor(head_sha);return {data:{total_count:options.error==='truncated'?1000:runs.length,workflow_runs:runs}};}}},
  paginate:async(route)=>{if(route===listPulls){counts.pulls++;return prs;}
  if(route===associated){counts.arrival++;if(options.error==='arrival')throw Error('arrival unavailable');return [{number:999,merge_commit_sha:sha}];}
+ if(typeof route==='string' && route.endsWith('/rules/branches/{branch}')){
+   counts.rules++;return options.noRule ? [] : [{type:'merge_queue'}];}
  throw Error('Unexpected REST pagination');},
  graphql:async(query,variables)=>{counts.graphql++;
  if(query.includes('RecoveryStatuses')){
@@ -72,14 +73,17 @@ recoveryCandidates({github,context:{repo:{owner:'o',repo:'r'},runId:99},root:pro
  .then(candidates=>console.log(JSON.stringify({candidates,counts})))
  .catch(error=>console.log(JSON.stringify({error:error.message,counts})));
 """
-    # Discovery fixtures exercise strict freshness independently of rollout.
-    # Explicit queueEnabled cases above still exercise the queue-mode bypass.
+    enabled = (
+        ['~DEFAULT_BRANCH', 'release-2.18']
+        if (options or {}).get('queueEnabled')
+        else []
+    )
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / '.github').mkdir()
         (root / '.github/resources').symlink_to(ROOT / '.github/resources')
         (root / '.github/merge-queue-policy.json').write_text(
-            json.dumps({'version': 1, 'enabled_branches': []})
+            json.dumps({'version': 1, 'enabled_branches': enabled})
         )
         result = subprocess.run(
             [
@@ -205,6 +209,20 @@ class RecoveryPreflightTest(unittest.TestCase):
         unqueued = exercise(options)
         self.assertEqual(unqueued['candidates'], [], unqueued)
         self.assertEqual(unqueued['counts']['base'], 0)
+
+    def test_discovery_shares_policy_reads_and_schedules_unverified_heads(self):
+        for no_rule in (False, True):
+            result = exercise(
+                {
+                    'count': 8,
+                    'queueEnabled': True,
+                    'kind': 'stale',
+                    'noRule': no_rule,
+                }
+            )
+            self.assertEqual(len(result['candidates']), 8, result)
+            self.assertEqual(result['counts']['repository'], 1)
+            self.assertEqual(result['counts']['rules'], 1)
 
     def test_queue_admission_owns_base_freshness(self):
         result = exercise({'kind': 'stale', 'queueEnabled': True})
