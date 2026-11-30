@@ -1142,8 +1142,8 @@ def resolve(
                     and completed_producer is None
                     and now - started >= 60
                 ):
-                    # Back off in whole polling intervals so neither cap shifts
-                    # the last usable poll. At the deadline API reads expire.
+                    # Back off in whole polling intervals and resume the base
+                    # sleep interval in the final minute.
                     max_delay = min(poll_delay * 2, 60, remaining - 60)
                     poll_delay = poll * max(1, max_delay // poll)
                 else:

@@ -118,8 +118,9 @@ revision from cancelling images still needed by older consumers.
 
 Each consumer workflow checks artifact readiness every ten seconds during initial
 discovery. After the first minute, waits for a pinned, active producer double
-to a maximum of sixty seconds. Backoff preserves the original polling cadence in the final
-minute, including the last usable poll before a deadline that falls between checks. A completed producer also
+to a maximum of sixty seconds. In the final minute, the waiter returns to its initial
+sleep interval (ten seconds by default). API response time affects when the
+next check starts, so an upload near the deadline can go undetected. A completed producer also
 uses ten-second checks during its publication grace period. Polling can reuse producer status
 for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
