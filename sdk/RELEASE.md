@@ -84,6 +84,13 @@
 * `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
   interpreting them as 0 or 1.
 
+* For components with `embedded_artifact_path`, and for notebook components, the compile time
+  and the mtime, owner and group of the embedded files no longer change the command. Such a
+  step can now hit the cache on a second submission. The command still depends on the path,
+  content and permission bits of each embedded file. Extracted files now have the mtime
+  1980-02-01 UTC and belong to the user that runs the component. The cache key of these
+  components changes once with this release.
+
 * Local execution passes whole numbers inside `List` and `Dict` parameters
   and outputs as ints, as the remote backend does, instead of floats.
 
@@ -108,6 +115,9 @@
   outputs of tasks that are not inside the branches of a `dsl.If` / `dsl.Elif` /
   `dsl.Else` group, instead of failing with an `IndexError` or an
   `AttributeError`.
+* `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
+  `ValueError` at compile time when the key is an empty string, instead of
+  writing it into the platform spec. Empty values are still allowed.
 
 # 2.15.2
 

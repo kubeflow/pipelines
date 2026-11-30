@@ -17,6 +17,7 @@ const {enabledBranches, queueEnabled} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
 const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
+const {isCompletedRun} = require('./ci_workflow_attempts');
 const QUEUE_REF = /^gh-readonly-queue\/(master|main|release-2\.18)\/pr-[1-9][0-9]*-[A-Za-z0-9-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
@@ -228,7 +229,7 @@ async function cancelObsoleteCandidates({github, context, core,
     const match = QUEUE_REF.exec(run?.head_branch || '');
     return match && (!trigger || (run.head_branch === trigger.branch && run.head_sha === trigger.head)) &&
       branches.includes(match[1]) && workflowPaths.has(run.path) &&
-      ['workflow_dispatch', 'merge_group'].includes(run.event) && active.has(run.status) &&
+      ['workflow_dispatch', 'merge_group'].includes(run.event) &&
       // Original dispatch identity survives a human-triggered rerun. A matching
       // reservation alone also matches independent manual dispatches.
       (run.event !== 'workflow_dispatch' || (run.actor?.id === 41898282 &&
@@ -241,7 +242,7 @@ async function cancelObsoleteCandidates({github, context, core,
   const seen = new Set();
   const failures = [];
   for (const run of runs) {
-    if (!eligible(run) || seen.has(run.id)) continue;
+    if (!eligible(run) || !active.has(run.status) || seen.has(run.id)) continue;
     seen.add(run.id);
     try {
       const invalid = invalidRunMetadata(run);
@@ -267,14 +268,26 @@ async function cancelObsoleteCandidates({github, context, core,
           Date.parse(status.created_at) <= Date.parse(run.created_at));
         if (!reserved) continue;
       }
-      const {data: current} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: run.id});
-      if (!eligible(current) || current.id !== run.id || current.run_attempt !== run.run_attempt ||
-          current.head_branch !== run.head_branch || current.head_sha !== run.head_sha ||
-          current.path !== run.path || current.event !== run.event) continue;
+      const sameAttempt = other => eligible(other) && other.id === run.id && other.run_attempt === run.run_attempt &&
+        other.head_branch === run.head_branch && other.head_sha === run.head_sha &&
+        other.path === run.path && other.event === run.event &&
+        other.repository?.full_name === `${context.repo.owner}/${context.repo.repo}`;
+      const runRequest = {...context.repo, run_id: run.id};
+      const {data: current} = await github.rest.actions.getWorkflowRun(runRequest);
+      if (!sameAttempt(current) || !active.has(current.status)) continue;
       const currentInvalid = invalidRunMetadata(current);
       if (currentInvalid) throw new Error(`Invalid current cleanup workflow attempt ${currentInvalid}`);
       if (await candidateHead(github, context, run.head_branch) === run.head_sha) continue;
-      await github.rest.actions.cancelWorkflowRun({...context.repo, run_id: run.id});
+      try {
+        await github.rest.actions.cancelWorkflowRun(runRequest);
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        // A parallel cleanup or natural completion can win after the ref check.
+        const {data: latest} = await github.rest.actions.getWorkflowRun(runRequest);
+        if (!sameAttempt(latest) || !isCompletedRun(latest) || invalidRunMetadata(latest)) throw error;
+        core.info(`Obsolete queue workflow run ${run.id} already completed.`);
+        continue;
+      }
       core.info(`Cancelled obsolete queue workflow run ${run.id}.`);
     } catch (error) {
       failures.push(`${run.id}: ${error.message}`);
@@ -306,11 +319,10 @@ async function reconcileQueue(options) {
     if (!group || context.payload.workflow_run.repository?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return;
     const branches = await enabledBranches(options);
     if (!branches.includes(group.baseRef)) return;
-    // A late completion for a deleted/rebuilt ref may only clean up that
-    // obsolete candidate. The independent workflow_run publisher owns status.
+    // Enqueue and scheduled recovery dispatch missing workflows. Completions only
+    // need cleanup when the ref has changed; the independent publisher owns status.
     const head = await candidateHead(github, context, group.branch);
-    if (head === group.head) await dispatchGroup({...options, group});
-    else await cancelObsoleteCandidates({...options, branches});
+    if (head !== group.head) await cancelObsoleteCandidates({...options, branches});
     return;
   }
 

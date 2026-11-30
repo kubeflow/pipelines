@@ -116,8 +116,13 @@ readiness keeps looking for the exact checkout within the discovery deadline.
 It skips verified unrelated run attempts on subsequent polls. Revision-specific concurrency prevents a newer
 revision from cancelling images still needed by older consumers.
 
-Artifact readiness is polled once per consumer workflow every ten seconds,
-with producer status checked at most thirty seconds apart and again at readiness.
+Each consumer workflow checks artifact readiness every ten seconds during initial
+discovery. After the first minute, waits for a pinned, active producer double
+to a maximum of sixty seconds. In the final minute, the waiter returns to its initial
+sleep interval (ten seconds by default). API response time affects when the
+next check starts, so an upload near the deadline can go undetected. A completed producer also
+uses ten-second checks during its publication grace period. Polling can reuse producer status
+for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
 readiness polling. A failed-job-only consumer retry may reuse a successful
 readiness result from an earlier attempt of that same workflow run/source;
@@ -326,6 +331,50 @@ See GitHub's [secure-use guidance](https://docs.github.com/en/actions/reference/
 and [reusable-workflow permission rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations).
 
 The Python visualization service is retired. Image builds, CI artifact inventories, and Kustomize overlays exclude it; v2 artifact viewers and the TensorBoard viewer controller remain supported. See [artifact migration and deployment cleanup](../concepts/output-artifact.md#migrating-from-the-python-visualization-server).
+
+## Branch retention
+
+Upstream branches are kept while they are in use, and become deletion
+candidates once their work is finished or they have had no commits for six
+months. GitHub deletes a pull request's head branch when it merges, and
+`bot-branch-cleanup.yml` deletes Dependabot and Copybara branches whose pull
+requests close without merging. Other branches are reviewed in periodic manual
+audits using the rules below, which were first applied in #14488.
+
+Keep at any age:
+
+- `main`, protected branches, and release and publishing branches;
+- heads and bases of open pull requests;
+- branches used by CI, release tooling, docs or Read the Docs (for example,
+  `stable`), or a known downstream integration;
+- branches an owner identifies as active.
+
+Any other branch is a deletion candidate if either of these holds:
+
+- Its work is finished: the tip is contained in `main` or a retained release
+  branch, the tip SHA exactly matches the head SHA of a pull request merged
+  there (including a fork pull request), or the owner confirms it can go. For
+  Dependabot and Copybara, a pull request closed without merging also qualifies
+  if the branch still points to that pull request's closing head SHA and no
+  open pull request uses it.
+- Its tip commit is more than six calendar months old on the audit date.
+
+A same-name fork pull request with a different head SHA, a closed unmerged
+human or coding-agent pull request, or the absence of a pull request does not
+on its own show that work newer than six months is finished.
+
+To delete candidates:
+
+1. Publish the list with each branch's tip SHA, last commit date, and
+   qualifying reason where owners can see it, and get maintainer approval.
+   Keep any branch whose owner objects or whose status is uncertain.
+2. Back up the approved tips, for example as a Git bundle with a branch and SHA
+   manifest, and verify that they restore.
+3. Recheck all retention rules immediately before deletion. Make each deletion
+   conditional on the remote tip still matching the approved SHA, for example
+   with an explicit Git `--force-with-lease=<ref>:<approved-sha>`. If the lease
+   fails, skip the branch and return it to review.
+4. Record the deleted branches and their tip SHAs where the audit was approved.
 
 ## Python dependency artifacts
 
@@ -704,7 +753,9 @@ a trusted workflow path, the same repository, and a valid queue ref. Dispatched 
 login and type), checked again on the fresh run, plus a valid controller reservation for that workflow,
 created no later than the run; independent manual runs do not qualify. A missing
 or replaced candidate ref is confirmed again alongside the current run attempt
-before cancellation. Queue membership alone, API errors, and malformed evidence
+before cancellation. When a cancellation returns HTTP 409, cleanup rereads the run
+and accepts a completed run only if its identity and attempt still match.
+Queue membership alone, API errors, and malformed evidence
 never prove obsolescence. Current candidates and unrelated PR/manual runs are left running. Run `merge_queue_cleanup_test.py` with the controller regressions.
 
 Admission does not wait for unrelated status-recovery matrix jobs. Each newly
