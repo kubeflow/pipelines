@@ -47,11 +47,23 @@ const root = require('node:path').resolve(require('node:path').dirname(process.a
 const f = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const calls = [], cancelled = [];
 let refIndex = 0;
+let conflictedRun;
 const github = {rest: {
   repos: {listCommitStatusesForRef:'statuses'},
   actions: {listWorkflowRunsForRepo:'runs',
-    getWorkflowRun:async o => { calls.push(['run',o]); return {data:f.live || f.runs.find(r=>r.id===o.run_id)}; },
-    cancelWorkflowRun:async o => { calls.push(['cancel',o]); if(f.cancelError===o.run_id) throw new Error('cancel conflict'); cancelled.push(o.run_id); }},
+    getWorkflowRun:async o => {
+      calls.push(['run',o]);
+      if (conflictedRun === o.run_id && f.readError) throw new Error('verification unavailable');
+      return {data: (conflictedRun === o.run_id && f.afterConflict) || f.live || f.runs.find(r=>r.id===o.run_id)};
+    },
+    cancelWorkflowRun:async o => {
+      calls.push(['cancel',o]);
+      if (f.cancelError === o.run_id) {
+        conflictedRun = o.run_id;
+        throw Object.assign(new Error('cancellation rejected'), {status:f.cancelStatus});
+      }
+      cancelled.push(o.run_id);
+    }},
   git: {getRef:async o => {
     calls.push(['ref',o]);
     const sha=f.refs[Math.min(refIndex++,f.refs.length-1)];
@@ -185,6 +197,89 @@ class CleanupTest(unittest.TestCase):
         result = cleanup(runs=[first, second], cancelError=first['id'])
         self.assertEqual(result['cancelled'], [second['id']])
         self.assertIn('error', result)
+
+    def test_cancel_conflict_accepts_verified_terminal_attempt(self):
+        candidate = run()
+        for conclusion in ['cancelled', 'success', 'failure']:
+            with self.subTest(conclusion=conclusion):
+                completed = {
+                    **candidate,
+                    'status': 'completed',
+                    'conclusion': conclusion,
+                }
+                result = cleanup(
+                    cancelError=candidate['id'],
+                    cancelStatus=409,
+                    afterConflict=completed,
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(
+                    [
+                        kind
+                        for kind, _ in result['calls']
+                        if kind in ('run', 'cancel')
+                    ],
+                    ['run', 'cancel', 'run'],
+                )
+                self.assertEqual(result['cancelled'], [])
+
+    def test_cancel_conflict_rejects_active_malformed_or_different_attempt(
+        self,
+    ):
+        candidate = run()
+        completed = {
+            **candidate,
+            'status': 'completed',
+            'conclusion': 'cancelled',
+        }
+        for changes in [
+            {'status': 'in_progress', 'conclusion': None},
+            {'conclusion': None},
+            {'created_at': None},
+            {'run_attempt': 2},
+            {'id': candidate['id'] + 1},
+            {'head_sha': OTHER},
+            {'head_branch': BRANCH + '2'},
+            {'event': 'merge_group'},
+            {'path': '.github/workflows/other.yml'},
+            {'actor': None},
+            {'head_repository': {'full_name': 'other/repo'}},
+            {'repository': {'full_name': 'other/repo'}},
+            {'conclusion': 'unknown'},
+        ]:
+            with self.subTest(changes=changes):
+                result = cleanup(
+                    cancelError=candidate['id'],
+                    cancelStatus=409,
+                    afterConflict={**completed, **changes},
+                )
+                self.assertIn('cancellation rejected', result['error'])
+                self.assertEqual(result['cancelled'], [])
+
+    def test_cancel_error_rechecks_only_conflicts_and_reports_read_failures(
+        self,
+    ):
+        candidate = run()
+        for status in [403, 404, 422, 500]:
+            with self.subTest(status=status):
+                result = cleanup(
+                    cancelError=candidate['id'],
+                    cancelStatus=status,
+                    readError=True,
+                )
+                self.assertIn('cancellation rejected', result['error'])
+                self.assertEqual(
+                    [
+                        kind
+                        for kind, _ in result['calls']
+                        if kind in ('run', 'cancel')
+                    ],
+                    ['run', 'cancel'],
+                )
+        result = cleanup(
+            cancelError=candidate['id'], cancelStatus=409, readError=True
+        )
+        self.assertIn('verification unavailable', result['error'])
 
     def test_ref_lookup_failure_cannot_cancel(self):
         result = cleanup(refs=['error'])

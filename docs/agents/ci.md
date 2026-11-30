@@ -118,8 +118,8 @@ revision from cancelling images still needed by older consumers.
 
 Each consumer workflow checks artifact readiness every ten seconds during initial
 discovery. After the first minute, waits for a pinned, active producer double
-to a maximum of sixty seconds. The last minute returns to ten-second checks
-so late uploads can be verified before the deadline. A completed producer also
+to a maximum of sixty seconds. Backoff preserves the original polling cadence in the final
+minute, including the last usable poll before a deadline that falls between checks. A completed producer also
 uses ten-second checks during its publication grace period. Polling can reuse producer status
 for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
@@ -752,7 +752,9 @@ a trusted workflow path, the same repository, and a valid queue ref. Dispatched 
 login and type), checked again on the fresh run, plus a valid controller reservation for that workflow,
 created no later than the run; independent manual runs do not qualify. A missing
 or replaced candidate ref is confirmed again alongside the current run attempt
-before cancellation. Queue membership alone, API errors, and malformed evidence
+before cancellation. When a cancellation returns HTTP 409, cleanup rereads the run
+and accepts a completed run only if its identity and attempt still match.
+Queue membership alone, API errors, and malformed evidence
 never prove obsolescence. Current candidates and unrelated PR/manual runs are left running. Run `merge_queue_cleanup_test.py` with the controller regressions.
 
 Admission does not wait for unrelated status-recovery matrix jobs. Each newly
