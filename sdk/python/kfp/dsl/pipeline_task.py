@@ -886,6 +886,9 @@ class PipelineTask:
         """
         from kfp.dsl import tasks_group
 
+        # Validate every argument before recording anything, so a failing
+        # call leaves the task's dependencies unchanged.
+        dependency_names = []
         for task in tasks:
             if task is self:
                 raise ValueError(
@@ -893,7 +896,7 @@ class PipelineTask:
                     'Remove it from its own ".after()" call.'
                 )
             if isinstance(task, (PipelineTask, tasks_group.ExitHandler)):
-                dependency_name = task.name
+                dependency_names.append(task.name)
             elif isinstance(task, tasks_group.TasksGroup):
                 raise ValueError(
                     f'".after()" on task group "{task.name}" of type '
@@ -907,6 +910,8 @@ class PipelineTask:
                     f'dsl.ExitHandler dependencies. Got '
                     f'{task.__class__.__name__}.'
                 )
+
+        for dependency_name in dependency_names:
             self._run_after.append(dependency_name)
             self._task_spec.dependent_tasks.append(dependency_name)
         return self

@@ -772,13 +772,26 @@ class TestTaskInFinalState(unittest.TestCase):
         task = pipeline_task.PipelineTask(
             component_spec=component_spec, args={'input1': 'value'}
         )
+        first = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        first._task_spec.name = 'first-task'
         other = pipeline_task.PipelineTask(
             component_spec=component_spec, args={'input1': 'value'}
         )
         other._task_spec.name = 'other-task'
 
+        task.after(first)
+        run_after_before = list(task._run_after)
+        dependent_tasks_before = list(task.dependent_tasks)
+
         with self.assertRaisesRegex(ValueError, r'cannot depend on itself'):
             task.after(other, task)
+
+        self.assertEqual(task._run_after, run_after_before)
+        self.assertEqual(task.dependent_tasks, dependent_tasks_before)
+        self.assertEqual(task._run_after, ['first-task'])
+        self.assertEqual(task.dependent_tasks, ['first-task'])
 
     def test_after_accepts_a_different_task(self):
         component_spec = structures.ComponentSpec.from_yaml_documents(V2_YAML)
