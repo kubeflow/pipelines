@@ -13,7 +13,7 @@ Build with this directory as the context:
 docker build -t kfp-profile-controller:local .
 ```
 
-The base tag identifies Python 3.13.18 on Debian 13. Its pinned image-index digest
+The base tag identifies Python 3.15.1 on Debian 13. Its pinned image-index digest
 includes Linux AMD64 and ARM64. Refresh the tag and digest together, then rebuild
 and scan both platforms before publication. Do not replace the pinned digest with
 a floating tag.
@@ -21,7 +21,7 @@ a floating tag.
 Refresh the runtime dependency lock from this directory:
 
 ```sh
-uv --no-config pip compile --python 3.13 --generate-hashes --no-emit-index-url \
+uv --no-config pip compile --python 3.15 --generate-hashes --no-emit-index-url \
   --output-file requirements.txt requirements.in
 ```
 

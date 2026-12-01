@@ -30,7 +30,7 @@ bokeh==3.9.2
     # via -r requirements.in
 cachetools==5.5.2
     # via google-auth
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   -r requirements.in
     #   requests
@@ -316,7 +316,7 @@ referencing==0.36.2
     # via
     #   jsonschema
     #   jsonschema-specifications
-requests==2.33.0
+requests==2.34.2
     # via
     #   gcsfs
     #   google-api-core
