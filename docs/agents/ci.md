@@ -465,6 +465,19 @@ schedule or rebase strategy changes are needed for this instrumentation.
 
 ### Release merge queue dispatch
 
+Queue discovery for `release-2.18` runs on the default branch. To inspect its
+GitHub API usage, search the job logs for `github_request_accounting`:
+
+- In [CI Check](https://github.com/kubeflow/pipelines/actions/workflows/ci-checks.yml),
+  `recovery_candidates` reports discovery of PRs needing CI reconciliation.
+- In [Merge Queue Recovery](https://github.com/kubeflow/pipelines/actions/workflows/merge-queue-recovery.yml),
+  `queue_recovery` reports queue admission and workflow dispatch work.
+
+Scheduled discovery can reuse repository metadata and each base branch's queue
+rule during a single job. The accounting covers all branches that job inspected.
+Admission, workflow dispatch, and final status publication each verify live queue
+policy before acting.
+
 The release-2.18 queue lanes accept explicit dispatch from the trusted default-
 branch controller using `queue_head_sha`, `queue_base_ref`, and `queue_base_sha`.
 The queue ref selects automatic coverage even for manually dispatchable API/E2E
