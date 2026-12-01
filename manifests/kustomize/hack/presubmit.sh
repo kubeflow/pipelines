@@ -28,9 +28,13 @@ pushd "${TMP}"
 
 # Install kustomize
 KUSTOMIZE_VERSION=5.2.1
-# Reference: https://github.com/kubernetes-sigs/kustomize/releases/tag/kustomize%2Fv5.2.1
-curl -s -LO "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
-tar -xzf kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz
+KUSTOMIZE_SHA256=88346543206b889f9287c0b92c70708040ecd5aad54dd33019c4d6579cd24de8
+kustomize_archive="kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+curl -fsSL --retry 5 --retry-all-errors \
+  "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v${KUSTOMIZE_VERSION}/${kustomize_archive}" \
+  --output "${kustomize_archive}"
+echo "${KUSTOMIZE_SHA256}  ${kustomize_archive}" | sha256sum -c -
+tar -xzf "${kustomize_archive}" kustomize
 chmod +x kustomize
 
 # Build pinned yq with the repository's patched Go toolchain and dependencies.
