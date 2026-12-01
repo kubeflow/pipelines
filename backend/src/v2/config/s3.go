@@ -250,9 +250,11 @@ func validateUnmanagedProviderQuery(queryString string) error {
 		return fmt.Errorf("invalid provider query: %w", err)
 	}
 
-	if disableSSL := values.Get(objectstore.S3ParamDisableSSL); disableSSL != "" {
-		if b, err := strconv.ParseBool(disableSSL); err == nil && b {
-			return fmt.Errorf("%s is only permitted via an admin-configured provider override", objectstore.S3ParamDisableSSL)
+	for _, key := range []string{objectstore.S3ParamDisableSSL, "disable_https"} {
+		if val := values.Get(key); val != "" {
+			if b, err := strconv.ParseBool(val); err == nil && b {
+				return fmt.Errorf("%s is only permitted via an admin-configured provider override", key)
+			}
 		}
 	}
 
@@ -260,22 +262,25 @@ func validateUnmanagedProviderQuery(queryString string) error {
 	if endpoint == "" {
 		return nil
 	}
+	parsedEndpoint, parseErr := url.Parse(endpoint)
 	host := endpoint
-	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
-		host = u.Host
+	if parseErr == nil && parsedEndpoint.Host != "" {
+		host = parsedEndpoint.Host
 	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.Trim(host, "[]")
 
-	ip := net.ParseIP(host)
-	if ip == nil {
-		// Not a literal IP -- see the caveat above on why this function does
-		// not resolve hostnames.
-		return nil
+	if ip := net.ParseIP(host); ip != nil {
+		if err := rejectUnsafeIP(host, ip); err != nil {
+			return err
+		}
 	}
-	return rejectUnsafeIP(host, ip)
+	if parseErr == nil && strings.EqualFold(parsedEndpoint.Scheme, "http") {
+		return fmt.Errorf("plaintext http:// endpoint is only permitted via an admin-configured provider override")
+	}
+	return nil
 }
 
 func rejectUnsafeIP(host string, ip net.IP) error {

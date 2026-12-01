@@ -154,3 +154,19 @@ func TestS3ProvideSessionInfoOverrideKeepsRemainingParams(t *testing.T) {
 		},
 	}, sessionInfo)
 }
+
+func TestS3ProvideSessionInfoTrustedQueryBypassesUnmanagedGuardrails(t *testing.T) {
+	disabled := false
+	providerConfig := S3ProviderConfig{
+		AllowUnmanagedProviderQueries: &disabled,
+	}
+
+	sessionInfo, err := providerConfig.ProvideSessionInfo(
+		"s3://root-bucket/artifacts?endpoint=https%3A%2F%2F10.0.0.5%3A9000&disable_https=true",
+		true,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "true", sessionInfo.Params["fromEnv"])
+	assert.Equal(t, "https://10.0.0.5:9000", sessionInfo.Params["endpoint"])
+	assert.Equal(t, "true", sessionInfo.Params["disableSSL"])
+}

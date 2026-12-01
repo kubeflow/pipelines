@@ -122,9 +122,13 @@ Go's `net.IP.IsPrivate`. It is wired into `minio-helper.ts`, the one place a cli
 
 ## Migration Strategy
 
-Nothing changes today for pipelines already relying on an unmanaged query string, because the
-gate defaults to true. Pipelines whose artifacts sit under an admin `Override` or `Default` were
-already correct and are unaffected.
+Although `allowUnmanagedProviderQueries` defaults to `true`, unmanaged artifact URI queries that
+use `disableSSL=true`, `disable_https=true`, a plaintext `http://` endpoint, or a literal
+loopback, link-local, or private IP endpoint now fail validation immediately. Before upgrading,
+administrators whose pipelines depend on those settings must move the required endpoint and TLS
+configuration into the `kfp-launcher` ConfigMap (via provider `default`/`Overrides` or an
+admin-configured `defaultPipelineRoot`). Pipelines whose artifacts sit under an admin `Override`,
+`Default`, or `defaultPipelineRoot` are unaffected.
 
 ## Test Plan
 

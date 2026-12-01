@@ -28,6 +28,7 @@ interface ConformanceQuery {
   endpoint?: string;
   region?: string;
   disableSSL?: string;
+  disable_https?: string;
 }
 
 interface ConformanceExpect {
@@ -67,6 +68,7 @@ function toProviderInfo(
       endpoint: query.endpoint,
       region: query.region,
       disableSSL: query.disableSSL,
+      disable_https: query.disable_https,
     },
   };
 }
@@ -142,5 +144,72 @@ describe('resolveS3ProviderInfo conformance (shared with the Go side)', () => {
 
     expect(decision.allowed).toBe(true);
     expect(decision.effectiveProviderInfo).toEqual(builtinFallback);
+  });
+
+  it('honors lowercase overrides with boundary-safe prefix matching', () => {
+    const decisionMatching = resolveS3ProviderInfo(
+      {
+        s3: {
+          default: { endpoint: 's3.default.example', credentials: { fromEnv: true } },
+          overrides: [
+            {
+              bucketName: 'team-bucket',
+              keyPrefix: 'team-a',
+              endpoint: 'minio.team-a:9000',
+              credentials: { fromEnv: true },
+            },
+          ],
+        },
+      },
+      's3',
+      'team-bucket',
+      'team-a/model',
+      { Provider: 's3', Params: { fromEnv: 'true', endpoint: 'attacker.example' } },
+    );
+    expect(decisionMatching.allowed).toBe(true);
+    expect(decisionMatching.effectiveProviderInfo?.Params.endpoint).toBe('minio.team-a:9000');
+
+    const decisionSibling = resolveS3ProviderInfo(
+      {
+        s3: {
+          default: { endpoint: 's3.default.example', credentials: { fromEnv: true } },
+          overrides: [
+            {
+              bucketName: 'team-bucket',
+              keyPrefix: 'team-a',
+              endpoint: 'minio.team-a:9000',
+              credentials: { fromEnv: true },
+            },
+          ],
+        },
+      },
+      's3',
+      'team-bucket',
+      'team-ab/model',
+      null,
+    );
+    expect(decisionSibling.allowed).toBe(true);
+    expect(decisionSibling.effectiveProviderInfo?.Params.endpoint).toBe('s3.default.example');
+  });
+
+  it('exempts trusted pipeline-root queries from unmanaged SSRF/gate checks', () => {
+    const query: S3ProviderInfo = {
+      Provider: 's3',
+      Params: {
+        fromEnv: 'true',
+        endpoint: 'https://10.0.0.5:9000',
+        disable_https: 'true',
+      },
+    };
+    const decision = resolveS3ProviderInfo(
+      { s3: { allowUnmanagedProviderQueries: false } },
+      's3',
+      'root-bucket',
+      'pipelines/run-1',
+      query,
+      true,
+    );
+    expect(decision.allowed).toBe(true);
+    expect(decision.effectiveProviderInfo).toEqual(query);
   });
 });

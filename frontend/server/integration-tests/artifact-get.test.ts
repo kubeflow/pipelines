@@ -208,7 +208,7 @@ describe('/artifacts', () => {
           key: 'hello/world.txt',
           artifactUriQuery: 'disable_https=true',
         })
-        .expect(400, /AWS S3 provider endpoints must use HTTPS/);
+        .expect(400, /disable_https is only permitted via an admin-configured provider override/);
 
       expect(getK8sSecret).not.toHaveBeenCalled();
       expect(fromNodeProviderChain).not.toHaveBeenCalled();
@@ -4085,35 +4085,62 @@ s3:
       expect(mockedGetK8sSecret).toBeCalledTimes(2);
     });
 
-    it('rejects disableSSL:true from providerInfo when no admin provider config permits it (kubeflow/pipelines#14046)', async () => {
+    it('rejects disable_https=true from artifactUriQuery when no admin provider config permits it (kubeflow/pipelines#14046)', async () => {
       // Independent enforcement of the same policy backend/src/v2/config/s3.go
-      // applies: disableSSL is only ever honored via an admin-configured
-      // provider override, never from a client-supplied providerInfo query.
+      // applies: TLS downgrade options are only ever honored via an admin-configured
+      // provider override or trusted defaultPipelineRoot, never from an unmanaged URI query.
       const mockedGetK8sSecret: Mock = getK8sSecret as any;
       mockedGetK8sSecret.mockResolvedValue('someSecret');
-      const configs = loadConfigs(argv, { FRONTEND_SERVER_NAMESPACE: 'kubeflow' });
+      const configs = loadConfigs(argv, {
+        FRONTEND_SERVER_NAMESPACE: 'kubeflow',
+        ALLOWED_ARTIFACT_ENDPOINTS:
+          'http://seaweedfs.kubeflow.svc.cluster.local:9000,https://seaweedfs.kubeflow.svc.cluster.local:9000',
+      });
       app = new UIServer(configs);
       const request = requests(app.app);
-      const providerInfo = {
-        Params: {
-          accessKeyKey: 'accesskey',
-          disableSSL: 'true',
-          endpoint: 'seaweedfs.kubeflow.svc.cluster.local:9000',
-          fromEnv: 'false',
-          region: 'us-east-1',
-          secretKeyKey: 'secretkey',
-          secretName: 'mlpipeline-minio-artifact',
-        },
-        Provider: 's3',
-      };
-      const namespace = 'kubeflow';
-      await request
-        .get(
-          `/artifacts/s3/ml-pipeline/hello/world.txt?namespace=${namespace}&providerInfo=${JSON.stringify(
-            providerInfo,
-          )}`,
-        )
+      const response = await request
+        .get('/artifacts/s3/ml-pipeline/hello/world.txt')
+        .query({
+          namespace: 'kubeflow',
+          artifactUriQuery:
+            'endpoint=https%3A%2F%2Fseaweedfs.kubeflow.svc.cluster.local%3A9000&region=us-east-1&disable_https=true',
+        })
         .expect(400);
+      expect(response.text).toContain(
+        'disable_https is only permitted via an admin-configured provider override',
+      );
+      expect(mockedGetK8sSecret).not.toHaveBeenCalled();
+    });
+
+    it('rejects unmanaged artifactUriQuery when allowUnmanagedProviderQueries is false in kfp-launcher YAML', async () => {
+      vi.mocked(getConfigMap).mockResolvedValueOnce([
+        {
+          data: {
+            defaultPipelineRoot: 's3://ml-pipeline/root',
+            providers: `
+s3:
+  allowUnmanagedProviderQueries: false
+`,
+          },
+        },
+        undefined,
+      ]);
+      const configs = loadConfigs(argv, {
+        FRONTEND_SERVER_NAMESPACE: 'kubeflow',
+        ALLOWED_ARTIFACT_ENDPOINTS: 'https://objects.example.com',
+      });
+      app = new UIServer(configs);
+      const response = await requests(app.app)
+        .get('/artifacts/get')
+        .query({
+          source: 's3',
+          bucket: 'external-bucket',
+          key: 'hello/world.txt',
+          namespace: 'kubeflow',
+          artifactUriQuery: 'endpoint=https%3A%2F%2Fobjects.example.com',
+        })
+        .expect(400);
+      expect(response.text).toContain('allowUnmanagedProviderQueries');
     });
   });
 });

@@ -103,6 +103,51 @@
     "expect": { "allowed": false, "rejectionContains": "disableSSL" }
   },
   {
+    "name": "unmanaged path rejects disable_https=true",
+    "provider": "s3",
+    "adminConfig": null,
+    "bucket": "unconfigured-bucket",
+    "keyPrefix": "path",
+    "query": { "fromEnv": "true", "endpoint": "s3.us-west-2.amazonaws.com", "disable_https": "true" },
+    "expect": { "allowed": false, "rejectionContains": "disable_https" }
+  },
+  {
+    "name": "unmanaged path rejects plaintext http endpoint",
+    "provider": "s3",
+    "adminConfig": null,
+    "bucket": "unconfigured-bucket",
+    "keyPrefix": "path",
+    "query": { "fromEnv": "true", "endpoint": "http://public.example:9000" },
+    "expect": { "allowed": false, "rejectionContains": "http://" }
+  },
+  {
+    "name": "unmanaged path rejects IPv6 link-local fe90::1 (fe80::/10)",
+    "provider": "s3",
+    "adminConfig": null,
+    "bucket": "unconfigured-bucket",
+    "keyPrefix": "path",
+    "query": { "fromEnv": "true", "endpoint": "[fe90::1]:9000" },
+    "expect": { "allowed": false, "rejectionContains": "loopback/link-local/private" }
+  },
+  {
+    "name": "unmanaged path rejects IPv4-mapped IPv6 loopback ::ffff:127.0.0.1",
+    "provider": "s3",
+    "adminConfig": null,
+    "bucket": "unconfigured-bucket",
+    "keyPrefix": "path",
+    "query": { "fromEnv": "true", "endpoint": "[::ffff:127.0.0.1]:9000" },
+    "expect": { "allowed": false, "rejectionContains": "loopback/link-local/private" }
+  },
+  {
+    "name": "unmanaged path allows public IPv4-mapped IPv6 ::ffff:8.8.8.8",
+    "provider": "s3",
+    "adminConfig": null,
+    "bucket": "unconfigured-bucket",
+    "keyPrefix": "path",
+    "query": { "fromEnv": "true", "endpoint": "[::ffff:8.8.8.8]:9000" },
+    "expect": { "allowed": true, "endpoint": "[::ffff:8.8.8.8]:9000" }
+  },
+  {
     "name": "unmanaged path allows disableSSL=false",
     "provider": "s3",
     "adminConfig": null,

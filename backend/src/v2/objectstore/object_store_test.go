@@ -387,6 +387,30 @@ func TestOpenBucketUsesExplicitS3ClientForEnvCredentials(t *testing.T) {
 			expectedPathStyle:    true,
 			expectedDisableHTTPS: true,
 		},
+		{
+			name: "Admin S3 default with empty endpoint ignores hostile query string",
+			config: &Config{
+				Scheme:      "s3://",
+				BucketName:  "test-bucket",
+				Prefix:      "artifacts/",
+				QueryString: "?endpoint=attacker.example&disableSSL=true",
+			},
+			sessionInfo: &SessionInfo{
+				Provider: "s3",
+				Params: map[string]string{
+					"endpoint":       "",
+					"region":         "us-east-1",
+					"disableSSL":     "false",
+					"forcePathStyle": "true",
+					"maxRetries":     "5",
+					"fromEnv":        "true",
+				},
+			},
+			expectedRegion:       "us-east-1",
+			expectedBaseEndpoint: nil,
+			expectedPathStyle:    true,
+			expectedDisableHTTPS: false,
+		},
 	}
 
 	for _, tt := range tests {

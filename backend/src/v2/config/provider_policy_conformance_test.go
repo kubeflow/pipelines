@@ -29,10 +29,11 @@ import (
 // TypeScript implementations of the artifact-URI trust decision can't
 // silently drift apart. See kubeflow/pipelines#14046.
 type conformanceQuery struct {
-	FromEnv    string `json:"fromEnv"`
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	DisableSSL string `json:"disableSSL"`
+	FromEnv      string `json:"fromEnv"`
+	Endpoint     string `json:"endpoint"`
+	Region       string `json:"region"`
+	DisableSSL   string `json:"disableSSL"`
+	DisableHTTPS string `json:"disable_https"`
 }
 
 type conformanceExpect struct {
@@ -70,6 +71,9 @@ func buildConformanceURI(provider, bucket, keyPrefix string, query *conformanceQ
 	}
 	if query.DisableSSL != "" {
 		values.Set("disableSSL", query.DisableSSL)
+	}
+	if query.DisableHTTPS != "" {
+		values.Set("disable_https", query.DisableHTTPS)
 	}
 	if len(values) > 0 {
 		uri += "?" + values.Encode()
@@ -134,20 +138,11 @@ func TestProviderPolicyConformance(t *testing.T) {
 				return
 			}
 
-			// On the unmanaged-but-allowed path, Go's SessionInfo carries only
-			// fromEnv -- the endpoint is resolved later, directly from the raw
-			// URI query, by objectstore.OpenBucket's gocloud URL opener, not
-			// from SessionInfo. Only compare endpoint/disableSSL when Go
-			// actually populated them (the admin-config-driven cases).
 			if tc.Expect.Endpoint != "" {
-				if actual, ok := params["endpoint"]; ok {
-					assert.Equal(t, tc.Expect.Endpoint, actual)
-				}
+				assert.Equal(t, tc.Expect.Endpoint, params["endpoint"])
 			}
 			if tc.Expect.DisableSSL != "" {
-				if actual, ok := params["disableSSL"]; ok {
-					assert.Equal(t, tc.Expect.DisableSSL, actual)
-				}
+				assert.Equal(t, tc.Expect.DisableSSL, params["disableSSL"])
 			}
 		})
 	}
