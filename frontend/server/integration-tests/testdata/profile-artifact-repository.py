@@ -49,6 +49,9 @@ def load_controller():
         },
     ):
         spec.loader.exec_module(producer)
+    producer.policy_client = SimpleNamespace(
+        get_bucket_policy=Mock(return_value={'Policy': '{"Statement": []}'})
+    )
     return producer
 
 

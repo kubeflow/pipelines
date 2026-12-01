@@ -201,15 +201,72 @@ def assert_root_browse_statement(statement):
     }
 
 
+@pytest.fixture
+def legacy_policy():
+    fixture = Path(__file__).with_name('testdata') / '4.54-bucket-policy.json'
+    return json.loads(fixture.read_text())
+
+
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-def test_existing_profile_never_contacts_bucket_policy_api(
-    sync_server, bucket_client
+def test_existing_profile_upgrades_bucket_policy_once(
+    sync_server, bucket_client, legacy_policy
 ):
+    operator_rule = {
+        'Sid': 'OperatorRead',
+        'Effect': 'Allow',
+        'Principal': '*',
+        'Action': 's3:GetBucketLocation',
+        'Resource': 'arn:aws:s3:::mlpipeline',
+    }
+    legacy_policy['Id'] = 'operator-policy'
+    legacy_policy['Statement'].insert(0, operator_rule)
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
     result = synchronize_profile_with_credentials(
         sync_server, existing_secret=True
     )
     assert EXISTING_SECRET in result['attachments']
-    bucket_client.get_bucket_policy.assert_not_called()
+    bucket_client.put_bucket_policy.assert_called_once()
+    updated = json.loads(
+        bucket_client.put_bucket_policy.call_args.kwargs['Policy']
+    )
+    root_index = next(
+        index
+        for index, statement in enumerate(legacy_policy['Statement'])
+        if statement['Sid'] == 'AllowTopLevelDelimitedBrowse'
+    )
+    assert_root_browse_statement(updated['Statement'][root_index])
+    expected = copy.deepcopy(legacy_policy)
+    expected['Statement'][root_index] = updated['Statement'][root_index]
+    assert updated == expected
+
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(updated)
+    }
+    synchronize_profile_with_credentials(sync_server, existing_secret=True)
+    bucket_client.put_bucket_policy.assert_called_once()
+
+
+@pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
+@pytest.mark.parametrize('change', ['customized', 'missing', 'duplicate'])
+def test_preserve_operator_changes_to_managed_rules(
+    sync_server, bucket_client, legacy_policy, change
+):
+    statements = legacy_policy['Statement']
+    if change == 'customized':
+        statements[0]['Principal'] = {'AWS': 'operator'}
+    elif change == 'missing':
+        statements.pop(0)
+    else:
+        statements.append(statements[0])
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    result = synchronize_profile_with_credentials(
+        sync_server, existing_secret=True
+    )
+    assert EXISTING_SECRET in result['attachments']
     bucket_client.put_bucket_policy.assert_not_called()
 
 
@@ -245,8 +302,9 @@ def test_new_bucket_gets_delimited_root_policy(sync_server, bucket_client):
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
 @pytest.mark.parametrize('operation', ['read', 'write'])
-def test_initial_bucket_policy_retries_before_issuing_keys(
-    sync_server, bucket_client, operation
+@pytest.mark.parametrize('existing_secret', [False, True])
+def test_profile_retries_when_bucket_policy_unavailable(
+    sync_server, bucket_client, operation, existing_secret, legacy_policy
 ):
     missing = ClientError(
         {'Error': {'Code': 'NoSuchBucketPolicy'}}, 'GetBucketPolicy'
@@ -254,9 +312,11 @@ def test_initial_bucket_policy_retries_before_issuing_keys(
     unavailable = ClientError(
         {'Error': {'Code': 'ServiceUnavailable'}}, 'BucketPolicy'
     )
-    bucket_client.get_bucket_policy.side_effect = (
-        [unavailable, missing] if operation == 'read' else missing
-    )
+    stored = {'Policy': json.dumps(legacy_policy)} if existing_secret else missing
+    bucket_client.get_bucket_policy.side_effect = [
+        unavailable if operation == 'read' else stored,
+        stored,
+    ]
     if operation == 'write':
         bucket_client.put_bucket_policy.side_effect = [unavailable, None]
     with mock.patch.object(sync, 'iam') as iam:
@@ -264,13 +324,12 @@ def test_initial_bucket_policy_retries_before_issuing_keys(
             'AccessKey': {'AccessKeyId': 'key', 'SecretAccessKey': 'secret'}
         }
         attachments = observed_attachments()
-        attachments['Secret.v1'].clear()
+        if not existing_secret:
+            attachments['Secret.v1'].clear()
         with pytest.raises(requests.HTTPError, match='503'):
             post_sync(sync_server, PARENT, attachments)
         iam.create_access_key.assert_not_called()
-    result = synchronize_profile_with_credentials(
-        sync_server, existing_secret=False
-    )
+    result = synchronize_profile_with_credentials(sync_server, existing_secret)
     assert any(
         r['metadata']['name'] == 'mlpipeline-minio-artifact'
         for r in result['attachments']

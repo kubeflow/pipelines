@@ -33,7 +33,7 @@ from botocore.config import Config
 
 
 class BucketPolicyUnavailable(Exception):
-    """Retry initial credential provisioning when storage is unavailable."""
+    """Retry profile reconciliation when the bucket policy is unavailable."""
 
 
 S3_BUCKET_NAME = 'mlpipeline'
@@ -58,7 +58,7 @@ s3_endpoint_url = os.environ.get(
 s3 = session.create_client(
     's3', region_name='foobar', endpoint_url=s3_endpoint_url
 )
-# Bound initial policy setup so Metacontroller can retry before credentials are issued.
+# Bound policy requests so Metacontroller can retry a failed sync.
 policy_client = session.create_client(
     's3',
     region_name='foobar',
@@ -67,6 +67,49 @@ policy_client = session.create_client(
         connect_timeout=1, read_timeout=2, retries={'total_max_attempts': 1}
     ),
 )
+
+
+def migrate_4_54_bucket_policy(stored, desired):
+    """Return an updated policy only for the managed 4.54 statements."""
+    # Remove once all supported KFP upgrade paths start on SeaweedFS 4.55+.
+    statements = stored.get('Statement', [])
+    if isinstance(statements, dict):
+        statements = [statements]
+    old_sid = 'AllowTopLevelDelimitedBrowse'
+    if not any(rule.get('Sid') == old_sid for rule in statements):
+        return None
+
+    expected = {rule['Sid']: rule for rule in desired['Statement']}
+    new_root = expected.pop('AllowEmptyPrefixDelimitedBrowse')
+    old_root = {
+        **new_root,
+        'Sid': old_sid,
+        'Condition': {
+            'Null': {'s3:prefix': 'true'},
+            'StringEquals': {'s3:delimiter': '/'},
+        },
+    }
+    expected[old_sid] = old_root
+    managed = [
+        rule
+        for rule in statements
+        if rule.get('Sid') in expected or rule.get('Sid') == new_root['Sid']
+    ]
+    if (
+        stored.get('Version') != desired['Version']
+        or len(managed) != len(expected)
+        or not all(rule in managed for rule in expected.values())
+    ):
+        print(
+            'Customized 4.54 mlpipeline bucket policy; review the root browse rule'
+        )
+        return None
+    return {
+        **stored,
+        'Statement': [
+            new_root if rule == old_root else rule for rule in statements
+        ],
+    }
 
 
 def preserved_secret(observed):
@@ -449,7 +492,7 @@ def server_factory(
                 },
             }
 
-        def install_bucket_list_policy_if_missing(self, bucket_name):
+        def reconcile_bucket_list_policy(self, bucket_name):
             """Bucket-wide ListBucket isolation, keyed on ${aws:username}.
 
             Top-level folder browsing is allowed for everyone; listing
@@ -459,16 +502,6 @@ def server_factory(
             Allow-only and cannot express Deny; SeaweedFS evaluates the
             bucket policy before it.
             """
-            try:
-                policy_client.get_bucket_policy(Bucket=bucket_name)
-                return
-            except Exception as error:
-                if (
-                    getattr(error, 'response', {}).get('Error', {}).get('Code')
-                    != 'NoSuchBucketPolicy'
-                ):
-                    raise BucketPolicyUnavailable from error
-
             bucket_arn = f'arn:aws:s3:::{bucket_name}'
             policy = {
                 'Version': '2012-10-17',
@@ -536,6 +569,21 @@ def server_factory(
                     },
                 ],
             }
+            try:
+                stored = policy_client.get_bucket_policy(Bucket=bucket_name)[
+                    'Policy'
+                ]
+            except Exception as error:
+                if (
+                    getattr(error, 'response', {}).get('Error', {}).get('Code')
+                    != 'NoSuchBucketPolicy'
+                ):
+                    raise BucketPolicyUnavailable from error
+            else:
+                policy = migrate_4_54_bucket_policy(json.loads(stored), policy)
+                if policy is None:
+                    return
+
             try:
                 policy_client.put_bucket_policy(
                     Bucket=bucket_name, Policy=json.dumps(policy)
@@ -748,13 +796,13 @@ def server_factory(
 
             # Check if secret is already there when the controller made the request. If yes, then
             # use it. Else create a new credentials on seaweedfs for the namespace.
+            self.reconcile_bucket_list_policy(S3_BUCKET_NAME)
             if s3_secret := attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
             ):
                 desired_resources.append(s3_secret)
                 print('Using existing secret')
             else:
-                self.install_bucket_list_policy_if_missing(S3_BUCKET_NAME)
                 print('Creating new access key.')
                 s3_access_key = iam.create_access_key(UserName=namespace)
 
