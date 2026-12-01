@@ -35,21 +35,33 @@ def fetch_image_batch(
     import numpy as np
     from PIL import Image
 
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s'
+    )
     logger = logging.getLogger(__name__)
 
     if num_images <= 0:
         raise ValueError(f'num_images must be positive, got {num_images}')
     if not 0.0 <= anomaly_fraction < 1.0:
-        raise ValueError(f'anomaly_fraction must be in [0.0, 1.0), got {anomaly_fraction}')
+        raise ValueError(
+            f'anomaly_fraction must be in [0.0, 1.0), got {anomaly_fraction}'
+        )
 
     rng = np.random.default_rng(seed)
     os.makedirs(staging_dir.path, exist_ok=True)
 
     # Simulate downloading a compressed batch archive from an object store into memory.
     archive_buffer = io.BytesIO()
-    num_anomalies = max(1, int(round(num_images * anomaly_fraction))) if anomaly_fraction > 0 else 0
-    anomaly_indices = set(rng.choice(num_images, size=min(num_anomalies, num_images), replace=False).tolist())
+    num_anomalies = (
+        max(1, int(round(num_images * anomaly_fraction)))
+        if anomaly_fraction > 0
+        else 0
+    )
+    anomaly_indices = set(
+        rng.choice(
+            num_images, size=min(num_anomalies, num_images), replace=False
+        ).tolist()
+    )
 
     x_grad = np.linspace(0, 255, raw_width, dtype=np.float32)
     y_grad = np.linspace(0, 255, raw_height, dtype=np.float32)
@@ -61,13 +73,31 @@ def fetch_image_batch(
             is_anomaly = idx in anomaly_indices
             if is_anomaly:
                 # Structural anomaly: high-frequency noise and stark block artifacts.
-                arr = rng.integers(0, 256, size=(raw_height, raw_width, 3), dtype=np.uint8)
-                arr[raw_height // 4 : raw_height // 2, raw_width // 4 : raw_width // 2] = 255
+                arr = rng.integers(
+                    0, 256, size=(raw_height, raw_width, 3), dtype=np.uint8
+                )
+                arr[
+                    raw_height // 4 : raw_height // 2,
+                    raw_width // 4 : raw_width // 2,
+                ] = 255
             else:
                 # Normal image: smooth correlated spatial pattern with mild sensor noise.
-                r = np.clip(base_xx + rng.normal(0, 4.0, size=(raw_height, raw_width)), 0, 255)
-                g = np.clip(base_yy + rng.normal(0, 4.0, size=(raw_height, raw_width)), 0, 255)
-                b = np.clip(0.5 * (base_xx + base_yy) + rng.normal(0, 4.0, size=(raw_height, raw_width)), 0, 255)
+                r = np.clip(
+                    base_xx + rng.normal(0, 4.0, size=(raw_height, raw_width)),
+                    0,
+                    255,
+                )
+                g = np.clip(
+                    base_yy + rng.normal(0, 4.0, size=(raw_height, raw_width)),
+                    0,
+                    255,
+                )
+                b = np.clip(
+                    0.5 * (base_xx + base_yy)
+                    + rng.normal(0, 4.0, size=(raw_height, raw_width)),
+                    0,
+                    255,
+                )
                 arr = np.stack([r, g, b], axis=-1).astype(np.uint8)
 
             img = Image.fromarray(arr, mode='RGB')
@@ -79,7 +109,9 @@ def fetch_image_batch(
             info = tarfile.TarInfo(name=filename)
             info.size = len(raw_bytes)
             tar.addfile(info, io.BytesIO(raw_bytes))
-            manifest.append({'filename': filename, 'simulated_anomaly': is_anomaly})
+            manifest.append(
+                {'filename': filename, 'simulated_anomaly': is_anomaly}
+            )
 
     archive_bytes = archive_buffer.getvalue()
     logger.info(
@@ -105,7 +137,9 @@ def fetch_image_batch(
     staging_dir.metadata['source_uri'] = source_uri
     staging_dir.metadata['num_images'] = num_images
     staging_dir.metadata['staging_path'] = staging_dir.path
-    logger.info('Unpacked %d images into staging path: %s', num_images, staging_dir.path)
+    logger.info(
+        'Unpacked %d images into staging path: %s', num_images, staging_dir.path
+    )
 
 
 @dsl.component(
@@ -127,7 +161,9 @@ def extract_visual_features(
     import numpy as np
     from PIL import Image
 
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s'
+    )
     logger = logging.getLogger(__name__)
 
     supported_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.tiff')
@@ -137,7 +173,9 @@ def extract_visual_features(
         if fname.lower().endswith(supported_exts)
     )
     if not image_files:
-        raise FileNotFoundError(f'No supported image files found in {staging_dir.path}')
+        raise FileNotFoundError(
+            f'No supported image files found in {staging_dir.path}'
+        )
 
     os.makedirs(features_dir.path, exist_ok=True)
     color_mode = 'L' if grayscale else 'RGB'
@@ -150,7 +188,9 @@ def extract_visual_features(
         img_path = os.path.join(staging_dir.path, fname)
         with Image.open(img_path) as img:
             converted = img.convert(color_mode)
-            resized = converted.resize((target_width, target_height), resample=resampling)
+            resized = converted.resize(
+                (target_width, target_height), resample=resampling
+            )
             normalized = np.asarray(resized, dtype=np.float32) / 255.0
             flattened = normalized.reshape(-1)
             feature_vectors.append(flattened)
@@ -192,7 +232,9 @@ def extract_visual_features(
     features_dir.metadata['output_dir'] = features_dir.path
     features_dir.metadata['num_samples'] = int(feature_matrix.shape[0])
     features_dir.metadata['feature_dim'] = int(feature_matrix.shape[1])
-    features_dir.metadata['target_dimensions'] = f'{target_width}x{target_height}'
+    features_dir.metadata['target_dimensions'] = (
+        f'{target_width}x{target_height}'
+    )
 
     logger.info(
         'Extracted feature matrix of shape %s to directory: %s',
@@ -223,7 +265,9 @@ def train_anomaly_detector(
     import numpy as np
     from sklearn.ensemble import IsolationForest
 
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s'
+    )
     logger = logging.getLogger(__name__)
 
     start_time = time.perf_counter()
@@ -234,10 +278,14 @@ def train_anomaly_detector(
 
     feature_matrix = np.load(matrix_path)
     if feature_matrix.ndim != 2 or feature_matrix.shape[0] == 0:
-        raise ValueError(f'Invalid feature matrix shape: {feature_matrix.shape}')
+        raise ValueError(
+            f'Invalid feature matrix shape: {feature_matrix.shape}'
+        )
 
     if not 0.0 <= contamination <= 0.5:
-        raise ValueError(f'contamination must be in [0.0, 0.5], got {contamination}')
+        raise ValueError(
+            f'contamination must be in [0.0, 0.5], got {contamination}'
+        )
 
     detector = IsolationForest(
         n_estimators=n_estimators,
@@ -274,7 +322,9 @@ def train_anomaly_detector(
             index_data = json.load(f)
         records = index_data.get('records', [])
         report['anomalous_files'] = [
-            records[i]['filename'] for i in anomalous_indices if i < len(records)
+            records[i]['filename']
+            for i in anomalous_indices
+            if i < len(records)
         ]
 
     total_execution_time_sec = float(time.perf_counter() - start_time)
@@ -294,7 +344,9 @@ def train_anomaly_detector(
     model_artifact.metadata['n_estimators'] = n_estimators
     model_artifact.metadata['contamination'] = contamination
     model_artifact.metadata['final_anomaly_score'] = final_anomaly_score
-    model_artifact.metadata['total_execution_time_sec'] = total_execution_time_sec
+    model_artifact.metadata['total_execution_time_sec'] = (
+        total_execution_time_sec
+    )
 
     logger.info(
         'IsolationForest trained on %d samples (%d anomalies detected) | '
@@ -358,7 +410,9 @@ if __name__ == '__main__':
     output_yaml = (
         sys.argv[1]
         if len(sys.argv) > 1
-        else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pipeline.yaml')
+        else os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), 'pipeline.yaml'
+        )
     )
     compiler.Compiler().compile(
         pipeline_func=image_anomaly_detection_pipeline,
