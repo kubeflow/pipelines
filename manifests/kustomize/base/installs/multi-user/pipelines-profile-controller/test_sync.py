@@ -312,7 +312,9 @@ def test_profile_retries_when_bucket_policy_unavailable(
     unavailable = ClientError(
         {'Error': {'Code': 'ServiceUnavailable'}}, 'BucketPolicy'
     )
-    stored = {'Policy': json.dumps(legacy_policy)} if existing_secret else missing
+    stored = (
+        {'Policy': json.dumps(legacy_policy)} if existing_secret else missing
+    )
     bucket_client.get_bucket_policy.side_effect = [
         unavailable if operation == 'read' else stored,
         stored,
