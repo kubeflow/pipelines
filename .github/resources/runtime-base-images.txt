@@ -5,5 +5,5 @@ registry.access.redhat.com/ubi9/python-311:latest
 docker.io/library/mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
 quay.io/argoproj/workflow-controller:v3.7.18
 quay.io/argoproj/argoexec:v3.7.18
-quay.io/argoproj/workflow-controller:v4.1.6
-quay.io/argoproj/argoexec:v4.1.6
+quay.io/argoproj/workflow-controller:v4.1.7
+quay.io/argoproj/argoexec:v4.1.7
