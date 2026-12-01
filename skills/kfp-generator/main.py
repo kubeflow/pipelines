@@ -33,7 +33,7 @@ def get_skill_root() -> str:
 
 
 def bootstrap_reference(ref_dir: str | None = None) -> str:
-    """Bootstraps the workspace by extracting the skills directory and look if 
+    """Bootstraps the workspace by extracting the skills directory and look if
     KFP reference checkout, kfp module exists."""
     target_dir = ref_dir or os.environ.get(
         'KFP_REFERENCE_DIR', os.path.join(get_skill_root(), '.kfp-ref')
