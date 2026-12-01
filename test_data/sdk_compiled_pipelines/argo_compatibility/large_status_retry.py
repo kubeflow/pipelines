@@ -20,8 +20,7 @@ controller stores it compressed, and retrying the run has to write it
 back that way.
 """
 
-from kfp import compiler
-from kfp import dsl
+from kfp import compiler, dsl
 
 TASK_COUNT = 20
 
