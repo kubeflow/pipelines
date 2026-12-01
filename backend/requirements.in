@@ -1,5 +1,5 @@
-kfp==2.18.1
-requests>=2.33.0,<3
+kfp==2.18.2
+requests>=2.34.2,<3
 oauthlib>=4.0.1,<5
 urllib3>=2.8.0,<3
 
