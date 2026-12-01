@@ -3,34 +3,31 @@ import json
 import os
 import subprocess
 import sys
-
+from pathlib import Path
 import yaml
 
-
-def get_venv_python():
-    """Locates the project's local virtual environment Python interpreter."""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    candidate_roots = [
-        os.path.abspath(os.path.join(script_dir, '..', '..', '..')),
-        os.path.abspath(os.path.join(script_dir, '..', '..', '..', '..')),
-        os.getcwd(),
+    
+def get_venv_python(workspace_dir: str) -> str:
+    if 'VIRTUAL_ENV' in os.environ:
+        return sys.executable
+    
+    skill_dir = os.path.join(workspace_dir, ".agents", "skills") 
+    parent_dir = os.path.join(workspace_dir, ".agents")
+    check_venv_directories = [
+        workspace_dir,
+        skill_dir,
+        parent_dir,
     ]
-
-    venv_paths = []
-    for root in candidate_roots:
-        venv_paths.extend(
-            [
-                os.path.join(root, '.venv', 'bin', 'python'),
-                os.path.join(root, '.venv', 'Scripts', 'python.exe'),
-                os.path.join(root, 'venv', 'bin', 'python'),
-            ]
-        )
-    for path in venv_paths:
-        if os.path.exists(path):
-            return path
-
-    return sys.executable
-
+      
+    for dirs in check_venv_directories:
+        python_venv = os.path.join(dirs, '.venv', 'bin', 'python')
+        if os.path.exists(python_venv):
+            print("Here's your virtural env please activate it:", python_venv)
+            return python_venv
+    
+    print("Please add and activate the virtual environment.")
+    return sys.executable  
+    
 
 def validate_pipeline(pipeline_path):
     """Attempts to compile the generated pipeline statically by executing it.
@@ -44,11 +41,8 @@ def validate_pipeline(pipeline_path):
             f'Error: Target file {pipeline_path} does not exist. Action: Verify the file path and generate the Python script before running evaluation.',
         )
 
-    python_exe = get_venv_python()
-    print(f'[*] Compiling pipeline statically using: {python_exe}')
-
     result = subprocess.run(
-        [python_exe, pipeline_path],
+        [sys.executable, pipeline_path],
         capture_output=True,
         text=True,
         timeout=300,
@@ -63,7 +57,6 @@ def run_backend_verification(
     """Executes the compiled pipeline YAML package on a real KFP backend using
     create_run_from_pipeline_package, waits for completion, and captures
     evidence using get_run."""
-    python_exe = get_venv_python()
     expected_yaml = pipeline_path + '.yaml'
 
     if not os.path.exists(expected_yaml):
@@ -168,7 +161,7 @@ else:
     args_str = json.dumps(pipeline_args) if pipeline_args else 'None'
     result = subprocess.run(
         [
-            python_exe,
+            sys.executable,
             '-c',
             runner_script,
             expected_yaml,
@@ -186,6 +179,7 @@ else:
 
 
 def main():
+    get_venv_python(Path.cwd())
     parser = argparse.ArgumentParser(
         description='KFP pipeline evaluation tool: static YAML compilation and live backend execution verification.'
     )
@@ -392,13 +386,6 @@ def main():
     with open(grading_path, 'w') as f:
         json.dump(grading_data, f, indent=2)
     print(f'[✓] Saved grading scorecard to {grading_path}')
-    if os.path.basename(output_dir) == 'outputs':
-        parent_grading_path = os.path.join(
-            os.path.dirname(output_dir), 'grading.json'
-        )
-        with open(parent_grading_path, 'w') as f:
-            json.dump(grading_data, f, indent=2)
-        print(f'[✓] Saved grading scorecard to {parent_grading_path}')
 
     if not is_success or (args.run_e2e and not backend_passed):
         sys.exit(1)

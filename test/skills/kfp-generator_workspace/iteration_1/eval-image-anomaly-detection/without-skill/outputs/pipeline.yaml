@@ -1,0 +1,463 @@
+# PIPELINE DEFINITION
+# Name: image-processing-anomaly-detection-pipeline
+# Description: Sequential KFP v2 pipeline that fetches and unpacks a simulated image batch, resizes and flattens images into structural feature matrices, and trains an Isolation Forest model to detect structural visual anomalies.
+# Inputs:
+#    contamination: float [Default: 0.15]
+#    grayscale: bool [Default: False]
+#    n_estimators: int [Default: 100.0]
+#    num_images: int [Default: 24.0]
+#    random_state: int [Default: 42.0]
+#    raw_height: int [Default: 256.0]
+#    raw_width: int [Default: 256.0]
+#    source_uri: str [Default: 's3://vision-datasets/batches/batch_001.tar.gz']
+#    target_height: int [Default: 224.0]
+#    target_width: int [Default: 224.0]
+components:
+  comp-extract-visual-features:
+    executorLabel: exec-extract-visual-features
+    inputDefinitions:
+      artifacts:
+        staging_dir:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        grayscale:
+          defaultValue: false
+          isOptional: true
+          parameterType: BOOLEAN
+        target_height:
+          defaultValue: 224.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        target_width:
+          defaultValue: 224.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        features_dir:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-fetch-image-batch:
+    executorLabel: exec-fetch-image-batch
+    inputDefinitions:
+      parameters:
+        anomaly_fraction:
+          defaultValue: 0.15
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        num_images:
+          defaultValue: 24.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        raw_height:
+          defaultValue: 256.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        raw_width:
+          defaultValue: 256.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        seed:
+          defaultValue: 42.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        source_uri:
+          defaultValue: s3://vision-datasets/batches/batch_001.tar.gz
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        staging_dir:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-train-anomaly-detector:
+    executorLabel: exec-train-anomaly-detector
+    inputDefinitions:
+      artifacts:
+        features_dir:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        contamination:
+          defaultValue: 0.15
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        n_estimators:
+          defaultValue: 100.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        random_state:
+          defaultValue: 42.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-extract-visual-features:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - extract_visual_features
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'numpy>=1.24,<3'\
+          \ 'pillow>=10.0'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.18.2' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef extract_visual_features(\n    staging_dir: Input[Dataset],\n\
+          \    features_dir: Output[Dataset],\n    target_width: int = 224,\n    target_height:\
+          \ int = 224,\n    grayscale: bool = False,\n) -> None:\n    \"\"\"Resize\
+          \ staged images, flatten arrays into structural feature matrices, and save\
+          \ to directory.\"\"\"\n    import json\n    import logging\n    import os\n\
+          \n    import numpy as np\n    from PIL import Image\n\n    logging.basicConfig(level=logging.INFO,\
+          \ format='%(asctime)s %(levelname)s %(message)s')\n    logger = logging.getLogger(__name__)\n\
+          \n    supported_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.tiff')\n    image_files\
+          \ = sorted(\n        fname\n        for fname in os.listdir(staging_dir.path)\n\
+          \        if fname.lower().endswith(supported_exts)\n    )\n    if not image_files:\n\
+          \        raise FileNotFoundError(f'No supported image files found in {staging_dir.path}')\n\
+          \n    os.makedirs(features_dir.path, exist_ok=True)\n    color_mode = 'L'\
+          \ if grayscale else 'RGB'\n    resampling = getattr(Image, 'Resampling',\
+          \ Image).BILINEAR\n\n    feature_vectors = []\n    processed_records = []\n\
+          \n    for fname in image_files:\n        img_path = os.path.join(staging_dir.path,\
+          \ fname)\n        with Image.open(img_path) as img:\n            converted\
+          \ = img.convert(color_mode)\n            resized = converted.resize((target_width,\
+          \ target_height), resample=resampling)\n            normalized = np.asarray(resized,\
+          \ dtype=np.float32) / 255.0\n            flattened = normalized.reshape(-1)\n\
+          \            feature_vectors.append(flattened)\n            processed_records.append(\n\
+          \                {\n                    'filename': fname,\n           \
+          \         'source_path': img_path,\n                    'feature_dim': int(flattened.shape[0]),\n\
+          \                }\n            )\n\n    feature_matrix = np.vstack(feature_vectors).astype(np.float32)\n\
+          \    matrix_path = os.path.join(features_dir.path, 'feature_matrix.npy')\n\
+          \    np.save(matrix_path, feature_matrix)\n\n    # Preserve manifest labels\
+          \ if present from staging for downstream evaluation/auditing.\n    staging_manifest_path\
+          \ = os.path.join(staging_dir.path, 'manifest.json')\n    staging_manifest\
+          \ = {}\n    if os.path.exists(staging_manifest_path):\n        with open(staging_manifest_path,\
+          \ 'r', encoding='utf-8') as f:\n            staging_manifest = json.load(f)\n\
+          \n    index_path = os.path.join(features_dir.path, 'features_index.json')\n\
+          \    with open(index_path, 'w', encoding='utf-8') as f:\n        json.dump(\n\
+          \            {\n                'target_width': target_width,\n        \
+          \        'target_height': target_height,\n                'color_mode':\
+          \ color_mode,\n                'matrix_file': 'feature_matrix.npy',\n  \
+          \              'matrix_shape': list(feature_matrix.shape),\n           \
+          \     'records': processed_records,\n                'staging_manifest':\
+          \ staging_manifest,\n            },\n            f,\n            indent=2,\n\
+          \        )\n\n    features_dir.metadata['output_dir'] = features_dir.path\n\
+          \    features_dir.metadata['num_samples'] = int(feature_matrix.shape[0])\n\
+          \    features_dir.metadata['feature_dim'] = int(feature_matrix.shape[1])\n\
+          \    features_dir.metadata['target_dimensions'] = f'{target_width}x{target_height}'\n\
+          \n    logger.info(\n        'Extracted feature matrix of shape %s to directory:\
+          \ %s',\n        feature_matrix.shape,\n        features_dir.path,\n    )\n\
+          \n"
+        image: python:3.11-slim
+    exec-fetch-image-batch:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - fetch_image_batch
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'numpy>=1.24,<3'\
+          \ 'pillow>=10.0'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.18.2' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef fetch_image_batch(\n    staging_dir: Output[Dataset],\n    source_uri:\
+          \ str = 's3://vision-datasets/batches/batch_001.tar.gz',\n    num_images:\
+          \ int = 24,\n    raw_width: int = 256,\n    raw_height: int = 256,\n   \
+          \ anomaly_fraction: float = 0.15,\n    seed: int = 42,\n) -> None:\n   \
+          \ \"\"\"Simulate pulling a compressed image batch from an object store and\
+          \ unpacking it.\n\n    Creates a simulated gzipped tar archive of synthetic\
+          \ RGB images (mostly normal\n    smooth gradients with a subset containing\
+          \ structural anomalies), then unpacks\n    the archive into ``staging_dir.path``.\n\
+          \    \"\"\"\n    import io\n    import json\n    import logging\n    import\
+          \ os\n    import tarfile\n\n    import numpy as np\n    from PIL import\
+          \ Image\n\n    logging.basicConfig(level=logging.INFO, format='%(asctime)s\
+          \ %(levelname)s %(message)s')\n    logger = logging.getLogger(__name__)\n\
+          \n    if num_images <= 0:\n        raise ValueError(f'num_images must be\
+          \ positive, got {num_images}')\n    if not 0.0 <= anomaly_fraction < 1.0:\n\
+          \        raise ValueError(f'anomaly_fraction must be in [0.0, 1.0), got\
+          \ {anomaly_fraction}')\n\n    rng = np.random.default_rng(seed)\n    os.makedirs(staging_dir.path,\
+          \ exist_ok=True)\n\n    # Simulate downloading a compressed batch archive\
+          \ from an object store into memory.\n    archive_buffer = io.BytesIO()\n\
+          \    num_anomalies = max(1, int(round(num_images * anomaly_fraction))) if\
+          \ anomaly_fraction > 0 else 0\n    anomaly_indices = set(rng.choice(num_images,\
+          \ size=min(num_anomalies, num_images), replace=False).tolist())\n\n    x_grad\
+          \ = np.linspace(0, 255, raw_width, dtype=np.float32)\n    y_grad = np.linspace(0,\
+          \ 255, raw_height, dtype=np.float32)\n    base_xx, base_yy = np.meshgrid(x_grad,\
+          \ y_grad)\n\n    manifest = []\n    with tarfile.open(fileobj=archive_buffer,\
+          \ mode='w:gz') as tar:\n        for idx in range(num_images):\n        \
+          \    is_anomaly = idx in anomaly_indices\n            if is_anomaly:\n \
+          \               # Structural anomaly: high-frequency noise and stark block\
+          \ artifacts.\n                arr = rng.integers(0, 256, size=(raw_height,\
+          \ raw_width, 3), dtype=np.uint8)\n                arr[raw_height // 4 :\
+          \ raw_height // 2, raw_width // 4 : raw_width // 2] = 255\n            else:\n\
+          \                # Normal image: smooth correlated spatial pattern with\
+          \ mild sensor noise.\n                r = np.clip(base_xx + rng.normal(0,\
+          \ 4.0, size=(raw_height, raw_width)), 0, 255)\n                g = np.clip(base_yy\
+          \ + rng.normal(0, 4.0, size=(raw_height, raw_width)), 0, 255)\n        \
+          \        b = np.clip(0.5 * (base_xx + base_yy) + rng.normal(0, 4.0, size=(raw_height,\
+          \ raw_width)), 0, 255)\n                arr = np.stack([r, g, b], axis=-1).astype(np.uint8)\n\
+          \n            img = Image.fromarray(arr, mode='RGB')\n            img_bytes\
+          \ = io.BytesIO()\n            img.save(img_bytes, format='PNG')\n      \
+          \      raw_bytes = img_bytes.getvalue()\n\n            filename = f'img_{idx:04d}.png'\n\
+          \            info = tarfile.TarInfo(name=filename)\n            info.size\
+          \ = len(raw_bytes)\n            tar.addfile(info, io.BytesIO(raw_bytes))\n\
+          \            manifest.append({'filename': filename, 'simulated_anomaly':\
+          \ is_anomaly})\n\n    archive_bytes = archive_buffer.getvalue()\n    logger.info(\n\
+          \        'Pulled compressed batch from %s (%d bytes, %d images); unpacking\
+          \ to %s',\n        source_uri,\n        len(archive_bytes),\n        num_images,\n\
+          \        staging_dir.path,\n    )\n\n    # Unpack the compressed batch into\
+          \ the target staging directory.\n    archive_buffer.seek(0)\n    with tarfile.open(fileobj=archive_buffer,\
+          \ mode='r:gz') as tar:\n        if hasattr(tarfile, 'data_filter'):\n  \
+          \          tar.extractall(path=staging_dir.path, filter='data')\n      \
+          \  else:\n            tar.extractall(path=staging_dir.path)\n\n    manifest_path\
+          \ = os.path.join(staging_dir.path, 'manifest.json')\n    with open(manifest_path,\
+          \ 'w', encoding='utf-8') as f:\n        json.dump({'source_uri': source_uri,\
+          \ 'images': manifest}, f, indent=2)\n\n    staging_dir.metadata['source_uri']\
+          \ = source_uri\n    staging_dir.metadata['num_images'] = num_images\n  \
+          \  staging_dir.metadata['staging_path'] = staging_dir.path\n    logger.info('Unpacked\
+          \ %d images into staging path: %s', num_images, staging_dir.path)\n\n"
+        image: python:3.11-slim
+    exec-train-anomaly-detector:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_anomaly_detector
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'numpy>=1.24,<3'\
+          \ 'scikit-learn>=1.3'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.18.2' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_anomaly_detector(\n    features_dir: Input[Dataset],\n\
+          \    model_artifact: Output[Model],\n    metrics: Output[Metrics],\n   \
+          \ contamination: float = 0.15,\n    n_estimators: int = 100,\n    random_state:\
+          \ int = 42,\n) -> None:\n    \"\"\"Fit an Isolation Forest on extracted\
+          \ visual features and log execution time and anomaly score.\"\"\"\n    import\
+          \ json\n    import logging\n    import os\n    import pickle\n    import\
+          \ time\n\n    import numpy as np\n    from sklearn.ensemble import IsolationForest\n\
+          \n    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s\
+          \ %(message)s')\n    logger = logging.getLogger(__name__)\n\n    start_time\
+          \ = time.perf_counter()\n\n    matrix_path = os.path.join(features_dir.path,\
+          \ 'feature_matrix.npy')\n    if not os.path.exists(matrix_path):\n     \
+          \   raise FileNotFoundError(f'Expected feature matrix at {matrix_path}')\n\
+          \n    feature_matrix = np.load(matrix_path)\n    if feature_matrix.ndim\
+          \ != 2 or feature_matrix.shape[0] == 0:\n        raise ValueError(f'Invalid\
+          \ feature matrix shape: {feature_matrix.shape}')\n\n    if not 0.0 <= contamination\
+          \ <= 0.5:\n        raise ValueError(f'contamination must be in [0.0, 0.5],\
+          \ got {contamination}')\n\n    detector = IsolationForest(\n        n_estimators=n_estimators,\n\
+          \        contamination=contamination if contamination > 0.0 else 'auto',\n\
+          \        random_state=random_state,\n    )\n    predictions = detector.fit_predict(feature_matrix)\n\
+          \    # Higher values of -score_samples indicate stronger structural anomaly\
+          \ likelihood.\n    raw_scores = detector.score_samples(feature_matrix)\n\
+          \    anomaly_scores = -raw_scores\n    final_anomaly_score = float(np.mean(anomaly_scores))\n\
+          \n    anomalous_indices = np.where(predictions == -1)[0].tolist()\n    num_samples\
+          \ = int(feature_matrix.shape[0])\n    num_anomalies = len(anomalous_indices)\n\
+          \n    os.makedirs(model_artifact.path, exist_ok=True)\n    model_file =\
+          \ os.path.join(model_artifact.path, 'isolation_forest.pkl')\n    with open(model_file,\
+          \ 'wb') as f:\n        pickle.dump(detector, f)\n\n    report = {\n    \
+          \    'num_samples': num_samples,\n        'feature_dim': int(feature_matrix.shape[1]),\n\
+          \        'num_anomalies_detected': num_anomalies,\n        'anomalous_indices':\
+          \ anomalous_indices,\n        'final_anomaly_score': final_anomaly_score,\n\
+          \        'per_sample_anomaly_scores': [float(s) for s in anomaly_scores],\n\
+          \    }\n\n    index_path = os.path.join(features_dir.path, 'features_index.json')\n\
+          \    if os.path.exists(index_path):\n        with open(index_path, 'r',\
+          \ encoding='utf-8') as f:\n            index_data = json.load(f)\n     \
+          \   records = index_data.get('records', [])\n        report['anomalous_files']\
+          \ = [\n            records[i]['filename'] for i in anomalous_indices if\
+          \ i < len(records)\n        ]\n\n    total_execution_time_sec = float(time.perf_counter()\
+          \ - start_time)\n    report['total_execution_time_sec'] = total_execution_time_sec\n\
+          \n    report_path = os.path.join(model_artifact.path, 'anomaly_report.json')\n\
+          \    with open(report_path, 'w', encoding='utf-8') as f:\n        json.dump(report,\
+          \ f, indent=2)\n\n    metrics.log_metric('total_execution_time_sec', total_execution_time_sec)\n\
+          \    metrics.log_metric('final_anomaly_score', final_anomaly_score)\n  \
+          \  metrics.log_metric('num_samples', num_samples)\n    metrics.log_metric('num_anomalies_detected',\
+          \ num_anomalies)\n    metrics.log_metric('detected_anomaly_fraction', num_anomalies\
+          \ / num_samples)\n\n    model_artifact.metadata['algorithm'] = 'IsolationForest'\n\
+          \    model_artifact.metadata['n_estimators'] = n_estimators\n    model_artifact.metadata['contamination']\
+          \ = contamination\n    model_artifact.metadata['final_anomaly_score'] =\
+          \ final_anomaly_score\n    model_artifact.metadata['total_execution_time_sec']\
+          \ = total_execution_time_sec\n\n    logger.info(\n        'IsolationForest\
+          \ trained on %d samples (%d anomalies detected) | '\n        'final_anomaly_score=%.6f\
+          \ | total_execution_time_sec=%.4fs',\n        num_samples,\n        num_anomalies,\n\
+          \        final_anomaly_score,\n        total_execution_time_sec,\n    )\n\
+          \n"
+        image: python:3.11-slim
+pipelineInfo:
+  description: Sequential KFP v2 pipeline that fetches and unpacks a simulated image
+    batch, resizes and flattens images into structural feature matrices, and trains
+    an Isolation Forest model to detect structural visual anomalies.
+  name: image-processing-anomaly-detection-pipeline
+root:
+  dag:
+    tasks:
+      extract-visual-features:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-extract-visual-features
+        dependentTasks:
+        - fetch-image-batch
+        inputs:
+          artifacts:
+            staging_dir:
+              taskOutputArtifact:
+                outputArtifactKey: staging_dir
+                producerTask: fetch-image-batch
+          parameters:
+            grayscale:
+              componentInputParameter: grayscale
+            target_height:
+              componentInputParameter: target_height
+            target_width:
+              componentInputParameter: target_width
+        taskInfo:
+          name: Extract Visual Features
+      fetch-image-batch:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-fetch-image-batch
+        inputs:
+          parameters:
+            anomaly_fraction:
+              componentInputParameter: contamination
+            num_images:
+              componentInputParameter: num_images
+            raw_height:
+              componentInputParameter: raw_height
+            raw_width:
+              componentInputParameter: raw_width
+            seed:
+              componentInputParameter: random_state
+            source_uri:
+              componentInputParameter: source_uri
+        taskInfo:
+          name: Fetch Image Batch
+      train-anomaly-detector:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-anomaly-detector
+        dependentTasks:
+        - extract-visual-features
+        inputs:
+          artifacts:
+            features_dir:
+              taskOutputArtifact:
+                outputArtifactKey: features_dir
+                producerTask: extract-visual-features
+          parameters:
+            contamination:
+              componentInputParameter: contamination
+            n_estimators:
+              componentInputParameter: n_estimators
+            random_state:
+              componentInputParameter: random_state
+        taskInfo:
+          name: Train Anomaly Detector
+  inputDefinitions:
+    parameters:
+      contamination:
+        defaultValue: 0.15
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      grayscale:
+        defaultValue: false
+        isOptional: true
+        parameterType: BOOLEAN
+      n_estimators:
+        defaultValue: 100.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      num_images:
+        defaultValue: 24.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      random_state:
+        defaultValue: 42.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      raw_height:
+        defaultValue: 256.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      raw_width:
+        defaultValue: 256.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      source_uri:
+        defaultValue: s3://vision-datasets/batches/batch_001.tar.gz
+        isOptional: true
+        parameterType: STRING
+      target_height:
+        defaultValue: 224.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      target_width:
+        defaultValue: 224.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.2

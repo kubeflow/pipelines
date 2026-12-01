@@ -13,8 +13,6 @@ Generate KFP v2 pipelines that match this repo's SDK, samples, and conventions.
 
 ## Before generating
 
-## Before generating
-
 1. **Bootstrap & locate the KFP reference checkout first:** Run `<skill-dir>/main.py` (for a project-local install, `.agents/skills/kfp-generator/main.py`) or ensure `KFP_REFERENCE_DIR` / `KFP_SAMPLES_DIR` is set so the upstream KFP reference checkout exists in a dedicated directory (default to `<skill-dir>/.kfp-ref`).
 2. **Read reference samples from the KFP reference checkout:** Read the closest existing sample under `$KFP_SAMPLES_DIR/core` (or `<skill-dir>/.kfp-ref/samples/core` / `samples/core/` if already inside a `kubeflow/pipelines` repo) for the feature being used.
 3. **Prefer v2 DSL:** Use `@dsl.component`, `@dsl.container_component`, and `@dsl.pipeline` — not v1 `ContainerOp` or `load_component_from_url` unless maintaining legacy code.
@@ -50,18 +48,6 @@ def my_pipeline(input_text: str = 'hello'):
 
 if __name__ == '__main__':
     compiler.Compiler().compile(my_pipeline, __file__ + '.yaml')
-```
-
-## Component types
-
-### Lightweight Python component
-
-Use for pure Python logic with no custom container image:
-
-```python
-@dsl.component
-def add(a: int, b: int) -> int:
-    return a + b
 ```
 
 ### Container component
