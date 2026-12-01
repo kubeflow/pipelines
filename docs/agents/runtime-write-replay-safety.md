@@ -14,7 +14,8 @@ Reads are always safe to repeat and are not listed.
   original result and creates no duplicate.
 - **Conditionally safe**: replay is safe only when a stated prerequisite holds,
   or only for an identical payload.
-- **Unsafe**: a repeated delivery can create a duplicate or overwrite newer state.
+- **Unsafe**: a repeated delivery can create a duplicate, overwrite newer state,
+  or fail even though the first delivery committed.
 
 | Write | Class | What a repeated delivery does |
 | --- | --- | --- |
@@ -23,7 +24,7 @@ Reads are always safe to repeat and are not listed.
 | `CreateArtifact` with `reuse_if_exists` (importer) | Conditionally safe | Creates the artifact only if none in the same namespace matches the stable reuse identity (type, URI, name, description and metadata); concurrent callers share one row and each still gets its own link. This cannot be combined with `operation_id`; the server rejects the combination. |
 | `CreateArtifactsBulk` with `operation_id` on every artifact | Replay-safe | The batch is all-or-nothing. Each artifact is deduplicated by its own operation identity, and any item that would fail as a single `CreateArtifact` fails the whole batch with the same status. `reuse_if_exists` is rejected in bulk requests. |
 | `CreateArtifactsBulk` without `operation_id` | Unsafe | Same as `CreateArtifact` without an operation ID. |
-| `CreateArtifactTask`, `CreateArtifactTasksBulk` | Unsafe | Each delivery generates new artifact-task relationship IDs. Bulk creation is transactional, but replaying a committed request creates new relationship rows. |
+| `CreateArtifactTask`, `CreateArtifactTasksBulk` | Unsafe | Repeating a committed link hits the `UniqueLink` index and fails, and the row count stays the same. In a bulk request the duplicate also rolls back every earlier insert in that transaction. A repeated delivery returns an error instead of the original links. |
 | `CreateTask` | Conditionally safe | Uses a logical identity consisting of run UUID, normalized parent task UUID, scope path, name, type and optional iteration index. If a matching task exists, it is returned unchanged. If a concurrent insert fails and a subsequent logical-key lookup finds the winning task, that task is returned. A different payload under the same logical identity is not reported as a conflict. When required identity fields are missing, no logical identity is available and each delivery can create a new task. |
 | `UpdateTask` | Conditionally safe | Updates are performed in a transaction with a row-level lock. Input and output parameters merge by key against the locked current state; provided scalar and metadata fields overwrite their corresponding values. State history is appended only when the state changes. There is no revision fencing, so a stale update can overwrite newer fields supplied in the request. The server also rejects task updates for runs that no longer allow runtime writes. |
 | `UpdateTasksBulk` | Conditionally safe, not atomic | See below. |
@@ -87,10 +88,17 @@ touch the same runs in opposite orders deadlock, including a legacy batch
 running alongside an operation-ID batch during a rolling upgrade. A legacy bulk
 write for a single run skips the prelock: it waits on at most one run lock, so
 it cannot close a lock-order cycle, and concurrent legacy writes to one run
-keep their current concurrency. `CreateArtifactTasksBulk` follows the same
-order: a batch of links that touches more than one run locks those runs in
-sorted order before its first insert. A single write with an `operation_id`
-also locks its run before it reads or claims the write identity.
+keep their current concurrency. The storage method `CreateArtifactTasks`
+follows the same order: a batch of links that touches more than one run locks
+those runs in sorted order before its first insert. The public
+`CreateArtifactTasksBulk` RPC accepts links for a single `run_id`, so it takes
+the single-run path. A single write with an `operation_id` also locks its run
+before it reads or claims the write identity.
+
+A replay reads the artifact it returns with a shared lock. An input link to
+that artifact for another task of the same run holds a foreign-key lock on the
+artifact while it waits for the run lock the replay holds, so an exclusive
+lock on the artifact would deadlock with it.
 
 `TestCreateArtifactWithTask_ReplayAfterRetryCleanupFailsPrecondition`,
 `TestRetryRun_ReplayedArtifactWriteAfterCleanupIsStaleAttempt`,
@@ -98,8 +106,9 @@ also locks its run before it reads or claims the write identity.
 MySQL/PostgreSQL tests
 `TestCreateArtifactWithTask_ReplayAfterRetryCleanupProductionDatabases`,
 `TestCreateArtifactWithTask_ReplayRacingRetryCleanupProductionDatabases` and
-`TestCreateArtifactsWithTasks_MixedClientsOppositeRunOrderProductionDatabases`
-and `TestCreateArtifactTasks_OppositeRunOrderToOperationIDBatchProductionDatabases`
+`TestCreateArtifactsWithTasks_MixedClientsOppositeRunOrderProductionDatabases`,
+`TestCreateArtifactTasks_OppositeRunOrderToOperationIDBatchProductionDatabases`
+and `TestCreateArtifactWithTask_ReplayWhileInputLinkWaitsOnRunProductionDatabases`
 pin this behavior.
 
 ## Eligibility for automatic retries

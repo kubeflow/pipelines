@@ -9,11 +9,15 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/require"
@@ -233,4 +237,139 @@ func TestCreateArtifactTasks_OppositeRunOrderToOperationIDBatchProductionDatabas
 			require.Equal(t, []int{2 + 2*rounds, 2 + 4*rounds, 2 * rounds}, []int{artifacts, links, identities})
 		})
 	}
+}
+
+// pauseArtifactReadDialect blocks the first read of an artifact row until
+// resume is closed. The replay builds that query after it has locked the run,
+// so the test can run another write while the replay holds the run lock.
+type pauseArtifactReadDialect struct {
+	dialect.DBDialect
+	paused chan struct{}
+	resume chan struct{}
+	once   *sync.Once
+}
+
+func (d pauseArtifactReadDialect) pause(query string) {
+	if strings.Contains(query, "FROM "+d.QuoteIdentifier(artifactTableName)+" ") {
+		d.once.Do(func() {
+			close(d.paused)
+			<-d.resume
+		})
+	}
+}
+
+func (d pauseArtifactReadDialect) SelectForUpdate(query string) string {
+	d.pause(query)
+	return d.DBDialect.SelectForUpdate(query)
+}
+
+func (d pauseArtifactReadDialect) SelectForShare(query string) string {
+	d.pause(query)
+	return d.DBDialect.SelectForShare(query)
+}
+
+// waitForLockWait waits until some transaction on the test database is blocked
+// on a row lock. It fails if the waiting call returns first.
+func waitForLockWait(t *testing.T, db *sql.DB, driver string, done <-chan struct{}, callErr *error) {
+	t.Helper()
+	query := "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+	if driver == "mysql" {
+		// A foreign-key check that waits shows up here but not in innodb_trx.
+		query = "SELECT COUNT(*) FROM performance_schema.data_lock_waits"
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		select {
+		case <-done:
+			require.FailNow(t, "the input-link insert returned before it waited on a lock", "error: %v", *callErr)
+		default:
+		}
+		var waiting int
+		require.NoError(t, db.QueryRow(query).Scan(&waiting))
+		if waiting > 0 {
+			return
+		}
+	}
+	require.FailNow(t, "the input-link insert never waited on a lock")
+}
+
+// A replay locks the run and then reads the artifact it returns. A concurrent
+// input link to that artifact for another task of the same run takes a
+// foreign-key lock on the artifact and then waits for the run. The replay's
+// artifact read must not wait on that foreign-key lock, or the two deadlock.
+func TestCreateArtifactWithTask_ReplayWhileInputLinkWaitsOnRunProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			f := newProductionWriteFixture(t, dbs, d, "replay-input-link-run")
+			original, _, err := f.write(0, "producer-operation")
+			require.NoError(t, err)
+			downstream, err := NewTaskStore(dbs[0], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), d).CreateTask(&model.Task{
+				Namespace:   "retry-ns",
+				RunUUID:     f.runID,
+				Name:        "consumer",
+				Fingerprint: f.runID + "-consumer",
+				ScopePath:   "root.consumer",
+				Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+				State:       model.TaskStatus(apiv2.PipelineTask_RUNNING),
+				Pods:        model.JSONSlice{},
+				TypeAttrs:   model.JSONData{},
+			})
+			require.NoError(t, err)
+
+			pausing := pauseArtifactReadDialect{
+				DBDialect: d,
+				paused:    make(chan struct{}),
+				resume:    make(chan struct{}),
+				once:      &sync.Once{},
+			}
+			var resumeOnce sync.Once
+			resume := func() { resumeOnce.Do(func() { close(pausing.resume) }) }
+			// A failed assertion must not leave the replay holding its locks.
+			t.Cleanup(resume)
+			replayDone := make(chan struct{})
+			var replayed *model.Artifact
+			var replayErr error
+			go func() {
+				defer close(replayDone)
+				replayed, _, replayErr = NewArtifactStore(dbs[0], util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), pausing).
+					CreateArtifactWithTask(f.artifact("model"), f.link("model"), "producer-operation")
+			}()
+			<-pausing.paused
+
+			linkDone := make(chan struct{})
+			var linkErr error
+			go func() {
+				defer close(linkDone)
+				_, linkErr = NewArtifactTaskStore(dbs[1], util.NewUUIDGenerator(), d).CreateArtifactTasks([]*model.ArtifactTask{{
+					ArtifactID:  original.UUID,
+					TaskID:      downstream.UUID,
+					RunUUID:     f.runID,
+					Type:        model.IOType(apiv2.IOType_COMPONENT_INPUT),
+					ArtifactKey: "model",
+					Producer:    model.JSONData{"taskName": "producer"},
+				}})
+			}()
+			waitForLockWait(t, dbs[2], driver, linkDone, &linkErr)
+			resume()
+			<-replayDone
+			<-linkDone
+
+			require.NoError(t, replayErr, "replay")
+			require.NoError(t, linkErr, "input link")
+			require.Equal(t, original.UUID, replayed.UUID)
+			var inputLinks int
+			require.NoError(t, dbs[0].QueryRow(
+				"SELECT COUNT(*) FROM "+d.QuoteIdentifier(artifactTaskTableName)+" WHERE "+d.QuoteIdentifier("TaskID")+" = "+placeholder(driver),
+				downstream.UUID,
+			).Scan(&inputLinks))
+			require.Equal(t, 1, inputLinks)
+		})
+	}
+}
+
+func placeholder(driver string) string {
+	if driver == "pgx" {
+		return "$1"
+	}
+	return "?"
 }

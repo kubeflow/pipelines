@@ -1469,7 +1469,11 @@ func (s *ArtifactStore) getArtifactWithExecutor(
 		)
 	}
 
-	query = s.dbDialect.SelectForUpdate(query)
+	// A shared lock reads the latest committed row without waiting on the
+	// foreign-key lock that a concurrent input link holds on the artifact.
+	// An exclusive lock here deadlocks with that link while this replay
+	// holds the run lock and the link waits for it.
+	query = s.dbDialect.SelectForShare(query)
 
 	rows, err := exec.Query(query, args...)
 	if err != nil {

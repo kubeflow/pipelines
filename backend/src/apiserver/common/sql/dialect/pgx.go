@@ -120,6 +120,10 @@ func (pgxDialect) SelectForUpdate(query string) string {
 	return query + " FOR UPDATE"
 }
 
+func (pgxDialect) SelectForShare(query string) string {
+	return query + " FOR SHARE"
+}
+
 func joinQuoted(q func(string) string, cols []string) string {
 	out := make([]string, len(cols))
 	for i, c := range cols {
