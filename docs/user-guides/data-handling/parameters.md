@@ -24,7 +24,7 @@ KFP maps Python type annotations to the types stored in [ML Metadata][ml-metadat
 | `typing.List` / `list` | object   |
 | `typing.Dict` / `dict` | object   |
 
-As with normal Python function, input parameters can have default values, indicated in the standard way: `def func(my_string: str = 'default'):` 
+As with normal Python function, input parameters can have default values, indicated in the standard way: `def func(my_string: str = 'default'):`
 
 Under the hood KFP passes all parameters to and from components by serializing them as JSON.
 
