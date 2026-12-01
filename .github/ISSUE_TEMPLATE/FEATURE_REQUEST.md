@@ -21,7 +21,7 @@ labels: kind/feature
 
 ### What is the use case or pain point?
 
-<!-- It helps us understand the benefit of this feature for your use case. -->
+<!-- Describe a workflow where you would use this feature. What step would it make possible or easier? -->
 
 ### Is there a workaround currently?
 
@@ -31,4 +31,4 @@ labels: kind/feature
 ---
 
 <!-- Don't delete message below to encourage users to support your feature request! -->
-Love this idea? Give it a 👍. 
+Love this idea? Give it a 👍.

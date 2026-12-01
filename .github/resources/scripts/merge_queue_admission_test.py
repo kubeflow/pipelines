@@ -481,7 +481,7 @@ class QueueAdmissionTest(unittest.TestCase):
                 self.assertEqual(routes.count('queue'), 1, result)
                 self.assertEqual(routes.count('policies'), 1, result)
                 self.assertEqual(routes.count('pr'), 0, result)
-                self.assertEqual(routes.count('repository'), 2, result)
+                self.assertEqual(routes.count('repository'), 1, result)
 
     def test_sweep_rechecks_invalid_member_before_dequeue(self):
         result = run_case(
@@ -631,6 +631,44 @@ class QueueAdmissionTest(unittest.TestCase):
             result = run_case(method, enabled=[])
             self.assertEqual(result['writes'], [], result)
             self.assertEqual(result['calls'], [], result)
+
+    def test_sweep_reads_discovery_policy_once_for_waiting_prs(self):
+        for branch in ['main', 'release-2.18']:
+            with self.subTest(branch=branch):
+                result = run_case(
+                    'sweep',
+                    branch=branch,
+                    defaultBranch='main',
+                    enabled=['~DEFAULT_BRANCH']
+                    if branch == 'main'
+                    else [branch],
+                    listed=[{'number': 7}, {'number': 8}],
+                    prs={
+                        '7': [pr(branch=branch, labels=[])],
+                        '8': [pr(8, branch=branch, labels=[])],
+                    },
+                )
+                self.assertNotIn('error', result)
+                routes = [call['route'] for call in result['calls']]
+                self.assertEqual(
+                    routes.count('repository'), int(branch == 'main')
+                )
+                self.assertEqual(
+                    sum('/rules/branches/' in r for r in routes), 1
+                )
+                self.assertEqual(result['writes'], [])
+
+    def test_sweep_rechecks_policy_before_enqueue(self):
+        result = run_case(
+            'sweep',
+            enabled=['~DEFAULT_BRANCH'],
+            rules=[[{'type': 'merge_queue'}], [{'type': 'merge_queue'}], []],
+        )
+        self.assertIn('enforced merge_queue rule', result['error'])
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(
+            sum(c['route'] == 'repository' for c in result['calls']), 2
+        )
 
     def test_default_selector_sweep_enqueues_only_resolved_branch(self):
         for branch in ['master', 'main']:

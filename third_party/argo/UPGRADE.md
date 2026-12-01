@@ -28,7 +28,7 @@ Track the broader migration work in
 From the repository root, select an exact stable tag:
 
 ```bash
-ARGO_TAG=v4.1.6
+ARGO_TAG=v4.1.7
 make -C third_party/argo update ARGO_VERSION="${ARGO_TAG}"
 ```
 
