@@ -83,6 +83,26 @@ class ProfileControllerRuntimeTests(unittest.TestCase):
         self.assertIn("2.41-12+deb13u5", recipe)
         self.assertLess(recipe.index("apt-get install"), recipe.index("USER "))
 
+    def test_runtime_upgrades_packages_with_debian_security_fixes(self):
+        # DSA-6607-1 (apt), DSA-6657-1 (libzstd) and DSA-6661-1 (shadow).
+        recipe = (COMPONENT / "Dockerfile").read_text().replace("\\\n", " ")
+        install = re.search(r"apt-get install ([^&]+)", recipe).group(1).split()
+        self.assertIn("--only-upgrade", install)
+        floors = {
+            "apt": "3.0.4",
+            "libapt-pkg7.0": "3.0.4",
+            "libzstd1": "1.5.7+dfsg-1+deb13u1",
+            "login.defs": "1:4.17.4-2+deb13u1",
+            "passwd": "1:4.17.4-2+deb13u1",
+        }
+        for package, floor in floors.items():
+            self.assertIn(package, install)
+            self.assertIn(
+                "dpkg --compare-versions \"$(dpkg-query -W -f='${Version}' "
+                f"{package})\" ge '{floor}'",
+                recipe,
+            )
+
     def test_runtime_identity_and_command_match_the_mounted_controller(self):
         self.assertTrue(
             (COMPONENT / "Dockerfile").is_file(),
