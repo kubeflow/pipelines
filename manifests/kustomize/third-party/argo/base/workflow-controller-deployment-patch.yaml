@@ -16,7 +16,7 @@ spec:
             - --configmap
             - workflow-controller-configmap
             - --executor-image
-            - quay.io/argoproj/argoexec:v4.1.6
+            - quay.io/argoproj/argoexec:v4.1.7
           env:
           - name: TRANSIENT_ERROR_PATTERN
             value: >-
