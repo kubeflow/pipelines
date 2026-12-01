@@ -62,8 +62,11 @@ func TestAdoptionAfterRetryRecreatesLegacyWorkflow(t *testing.T) {
 			run.StateHistory = append([]*model.RuntimeStatus{run.StateHistory[0], {UpdateTimeInSec: 190, State: model.RuntimeStatePending}}, run.StateHistory[1:]...)
 		}},
 		{name: "unexplained timestamp", mutate: func(_ *model.Run, workflow *util.Workflow) {
-			workflow.CreationTimestamp = metav1.NewTime(time.Unix(210, 0))
+			workflow.CreationTimestamp = metav1.NewTime(time.Unix(201+legacyRecurringRunClockSkewInSec, 0))
 		}, wantError: "persisted recovery index or creation time differs"},
+		{name: "persisted timestamp differs from retained workflow", retainWorkflow: true, mutate: func(_ *model.Run, workflow *util.Workflow) {
+			workflow.CreationTimestamp = metav1.NewTime(time.Unix(150, 0))
+		}, wantError: "was not created when its persisted run recorded the retry"},
 		{name: "namespace conflict", mutate: func(_ *model.Run, workflow *util.Workflow) {
 			workflow.Namespace = "another-namespace"
 		}, wantError: "persisted execution identity differs"},
@@ -95,7 +98,7 @@ func TestAdoptionAfterRetryRecreatesLegacyWorkflow(t *testing.T) {
 			workflow.CreationTimestamp = metav1.NewTime(time.Unix(99, 0))
 		}, wantError: "persisted recovery index or creation time differs"},
 		{name: "future creation", mutate: func(_ *model.Run, workflow *util.Workflow) {
-			workflow.CreationTimestamp = metav1.NewTime(time.Unix(230, 0))
+			workflow.CreationTimestamp = metav1.NewTime(time.Unix(221+legacyRecurringRunClockSkewInSec, 0))
 		}, wantError: "persisted recovery index or creation time differs"},
 		{name: "malformed retry history", storedHistory: "[", wantError: "persisted recovery index or creation time differs"},
 		{name: "null retry history", storedHistory: "null", wantError: "persisted recovery index or creation time differs"},
@@ -176,9 +179,17 @@ func TestAdoptionAfterRetryRecreatesLegacyWorkflow(t *testing.T) {
 				require.NoError(t, manager.ChangeJobMode(ctx, job.UUID, false))
 			}
 			if test.mutate != nil {
-				test.mutate(beforeAdoption, completed)
-				beforeAdoption.WorkflowRuntimeManifest = model.LargeText(completed.ToStringForStore())
+				// Mutate only the persisted record; a retained Workflow keeps its
+				// Kubernetes metadata.
+				persisted := util.NewWorkflow(completed.DeepCopy())
+				test.mutate(beforeAdoption, persisted)
+				beforeAdoption.WorkflowRuntimeManifest = model.LargeText(persisted.ToStringForStore())
 				require.NoError(t, clients.RunStore().UpdateRun(beforeAdoption))
+				if test.retainWorkflow {
+					retained, err := clients.ExecClient().Execution(job.Namespace).Get(ctx, workflow.Name, metav1.GetOptions{})
+					require.NoError(t, err)
+					require.EqualValues(t, 200, retained.ExecutionObjectMeta().CreationTimestamp.Unix())
+				}
 			}
 
 			// A pre-2.18 job has no API-owned scheduling state or adoption receipt.
@@ -236,6 +247,84 @@ func TestAdoptionAfterRetryRecreatesLegacyWorkflow(t *testing.T) {
 			state, err = clients.JobStore().GetRecurringRunState(job.UUID)
 			require.NoError(t, err)
 			require.EqualValues(t, 3, state.LastRunIndex)
+		})
+	}
+}
+
+// Kubernetes stamps Workflow creation; the API server stamps state history and
+// the adoption time. The two clocks are set independently here.
+func TestAdoptLegacyRecurringRunProgressRetryClockSkew(t *testing.T) {
+	const skew = legacyRecurringRunClockSkewInSec
+	const originalCreatedAt, failedAt, runningAt, now = 1000, 2000, 3000, 4000
+	for _, test := range []struct {
+		name                         string
+		persistedCreatedAt           int64
+		retainedCreatedAt            int64
+		firstTransitionAt, adoptedAt int64
+		failedState                  model.RuntimeState
+		wantError                    string
+	}{
+		{name: "clocks agree", persistedCreatedAt: runningAt, retainedCreatedAt: runningAt},
+		{name: "cleaned-up workflow", persistedCreatedAt: runningAt},
+		{name: "kubernetes ahead of running", persistedCreatedAt: runningAt + 1, retainedCreatedAt: runningAt + 1},
+		{name: "kubernetes ahead by the allowed skew", persistedCreatedAt: runningAt + skew, retainedCreatedAt: runningAt + skew},
+		{name: "kubernetes ahead beyond the allowed skew", persistedCreatedAt: runningAt + skew + 1,
+			wantError: "persisted recovery index or creation time differs"},
+		{name: "kubernetes behind failure", persistedCreatedAt: failedAt - 1, retainedCreatedAt: failedAt - 1},
+		{name: "kubernetes behind by the allowed skew", persistedCreatedAt: failedAt - skew, retainedCreatedAt: failedAt - skew},
+		{name: "kubernetes behind beyond the allowed skew", persistedCreatedAt: failedAt - skew - 1,
+			wantError: "persisted recovery index or creation time differs"},
+		{name: "history starts before original creation", persistedCreatedAt: runningAt, retainedCreatedAt: runningAt,
+			firstTransitionAt: originalCreatedAt - 1},
+		{name: "kubernetes ahead of adoption", persistedCreatedAt: runningAt + 1, retainedCreatedAt: runningAt + 1,
+			adoptedAt: runningAt},
+		{name: "kubernetes beyond adoption skew", persistedCreatedAt: runningAt + skew + 1, adoptedAt: runningAt,
+			wantError: "persisted recovery index or creation time differs"},
+		{name: "retry of a canceled run", persistedCreatedAt: runningAt, retainedCreatedAt: runningAt,
+			failedState: model.RuntimeStateCanceled},
+		{name: "retained workflow differs from persisted", persistedCreatedAt: failedAt + 500, retainedCreatedAt: runningAt,
+			wantError: "was not created when its persisted run recorded the retry"},
+		{name: "in-place retry does not explain a later persisted time", persistedCreatedAt: runningAt, retainedCreatedAt: originalCreatedAt,
+			wantError: "was not created when its persisted run recorded the retry"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			job, swf, run, workflow := legacyAdoptionFixture()
+			run.K8SName = run.DisplayName
+			workflow.Name = run.K8SName
+			run.ScheduledAtInSec, run.CreatedAtInSec = 90, originalCreatedAt
+			workflow.SetCannonicalLabels(swf.Name, 90, 3)
+			failedState := test.failedState
+			if failedState == "" {
+				failedState = model.RuntimeStateFailed
+			}
+			run.StateHistory = []*model.RuntimeStatus{
+				{UpdateTimeInSec: failedAt, State: failedState},
+				{UpdateTimeInSec: runningAt, State: model.RuntimeStateRunning},
+			}
+			if test.firstTransitionAt != 0 {
+				run.StateHistory = append([]*model.RuntimeStatus{{UpdateTimeInSec: test.firstTransitionAt, State: model.RuntimeStateRunning}}, run.StateHistory...)
+			}
+			workflow.CreationTimestamp = metav1.NewTime(time.Unix(test.persistedCreatedAt, 0))
+			run.WorkflowRuntimeManifest = model.LargeText(workflow.ToStringForStore())
+			var retained util.ExecutionSpecList
+			if test.retainedCreatedAt != 0 {
+				live := util.NewWorkflow(workflow.DeepCopy())
+				live.CreationTimestamp = metav1.NewTime(time.Unix(test.retainedCreatedAt, 0))
+				retained = util.ExecutionSpecList{live}
+			}
+			adoptedAt := test.adoptedAt
+			if adoptedAt == 0 {
+				adoptedAt = now
+			}
+			state, err := adoptLegacyRecurringRunProgress(job, swf, []*model.Run{run}, retained, adoptedAt)
+			if test.wantError != "" {
+				require.ErrorContains(t, err, test.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, 3, state.LastRunIndex)
+			require.EqualValues(t, originalCreatedAt, state.LastCreatedAtInSec)
+			require.Equal(t, run.UUID, state.LastRunUUID)
 		})
 	}
 }
