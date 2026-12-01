@@ -21,9 +21,9 @@ import qs from 'qs';
 // replace fresh advisory scans when qualifying a release.
 const tooling = {
   vite: '>=8.2.4 <9',
-  vitest: '>=4.1.12 <5',
-  '@vitest/mocker': '>=4.1.12 <5',
-  '@vitest/coverage-v8': '>=4.1.12 <5',
+  vitest: '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/mocker': '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/coverage-v8': '>=4.1.12 <5 || >=5.0.5 <6',
 };
 const scopes = {
   '../mock-backend/package-lock.json': {

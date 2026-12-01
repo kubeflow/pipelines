@@ -36,7 +36,7 @@ describe('class-page router boundary', () => {
               <button onClick={() => navigation.replace({ search: '?page=3' })}>
                 replace hash
               </button>
-              <button onClick={navigation.goBack}>back hash</button>
+              <button onClick={navigation.back}>back hash</button>
             </>
           )}
         />
@@ -131,11 +131,12 @@ describe('class-page router boundary', () => {
     fireEvent.click(screen.getByText('push'));
     expect(history.location.pathname).toBe('/runs/123');
     expect(history.location.state).toEqual({ source: 'query' });
-    expect(history.length).toBe(2);
+    expect(history.index).toBe(1);
     fireEvent.click(screen.getByText('replace'));
     expect(screen.getByText('/runs/123?page=3')).toBeInTheDocument();
-    expect(history.length).toBe(2);
-    act(() => history.goBack());
+    expect(history.index).toBe(1);
+    act(() => history.back());
+    expect(history.index).toBe(0);
     expect(screen.getByText('/runs/123?old=1')).toBeInTheDocument();
   });
 
@@ -154,6 +155,6 @@ describe('class-page router boundary', () => {
       </Router>,
     );
     expect(screen.getByText('resource 123')).toBeInTheDocument();
-    expect(history.length).toBe(1);
+    expect(history.index).toBe(0);
   });
 });

@@ -1957,7 +1957,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2022,7 +2021,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
-                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2038,23 +2036,18 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2103,23 +2096,21 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
-                    tabindex="-1"
+                  />
+                  <g
+                    class="recharts-zIndex-layer_1900"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
-                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -2127,6 +2118,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="0"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="middle"
                       x="243.5"
                       y="240"
@@ -2144,6 +2136,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="14"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="start"
                       transform="rotate(-90, 46, 107.5)"
                       x="46"
@@ -2254,7 +2247,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2319,7 +2311,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
-                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2335,23 +2326,18 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2400,23 +2386,21 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
-                    tabindex="-1"
+                  />
+                  <g
+                    class="recharts-zIndex-layer_1900"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
-                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -2424,6 +2408,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="0"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="middle"
                       x="243.5"
                       y="240"
@@ -2441,6 +2426,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="14"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="start"
                       transform="rotate(-90, 46, 107.5)"
                       x="46"
@@ -2520,7 +2506,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2585,7 +2570,6 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
-                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2601,23 +2585,18 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
-                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2666,23 +2645,21 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
-                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
-                    tabindex="-1"
+                  />
+                  <g
+                    class="recharts-zIndex-layer_1900"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
-                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -2690,6 +2667,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="0"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="middle"
                       x="243.5"
                       y="240"
@@ -2707,6 +2685,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                       font-size="13"
                       font-weight="500"
                       offset="14"
+                      style="fill: rgb(32, 33, 36);"
                       text-anchor="start"
                       transform="rotate(-90, 46, 107.5)"
                       x="46"

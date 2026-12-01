@@ -49,6 +49,8 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         self,
         *,
         ready_after: int,
+        interval: int = 0,
+        ready_time: int = 0,
         load_tensorboard: bool = False,
         attempts: Optional[int] = 2,
         producer_jobs: tuple[tuple[str, str, str], ...] = (),
@@ -114,7 +116,7 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                     if [[ "$*" == *"--include"* ]]; then
                       printf 'HTTP/2.0 200\\nETag: "inventory-%s"\\n\\n' "$count"
                     fi
-                    if (( count >= READY_AFTER )); then
+                    if (( count >= READY_AFTER || (READY_TIME > 0 && $(cat "$FAKE_CLOCK") >= READY_TIME) )); then
                       printf '%s\n' $ARTIFACT_NAMES
                     else
                       for artifact in $ARTIFACT_NAMES; do
@@ -162,10 +164,12 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                 'PRODUCER_JOBS':
                     '\n'.join('\t'.join(producer_job)
                               for producer_job in producer_jobs),
+                'READY_TIME':
+                    str(ready_time),
                 'READY_AFTER':
                     str(ready_after),
                 'WAIT_INTERVAL_SECONDS':
-                    '0',
+                    str(interval),
             })
             if attempts is not None:
                 environment['WAIT_ATTEMPTS'] = str(attempts)
@@ -197,6 +201,20 @@ class WaitForImageArtifactsTest(unittest.TestCase):
             f'All {len(ARTIFACTS) - 1} branch image artifacts are available',
             result.stdout)
         self.assertEqual(attempts, 1)
+
+    def test_unchanged_inventory_skips_polls_within_the_same_wait_window(self):
+        result, calls = self._run(
+            ready_after=99, ready_time=1050, interval=10, attempts=6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sleep_delays, [10, 20, 20])
+        self.assertEqual(calls, 4)
+
+    def test_publication_grace_keeps_its_last_check_at_the_deadline(self):
+        result, calls = self._run(
+            ready_after=99, ready_time=1030, interval=10, attempts=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sleep_delays, [10, 20])
+        self.assertEqual(calls, 3)
 
     def test_accounting_failure_preserves_wait_result(self):
         ready, _ = self._run(ready_after=1, accounting_fails=True)
@@ -369,7 +387,7 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Allowing 3 publication grace attempts', result.stdout)
+        self.assertIn('Allowing 3 publication grace intervals', result.stdout)
         self.assertEqual(attempts, 4)
 
     def test_matches_runtime_base_image_producer(self):
