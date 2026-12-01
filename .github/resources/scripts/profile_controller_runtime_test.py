@@ -94,6 +94,10 @@ class ProfileControllerRuntimeTests(unittest.TestCase):
             "libzstd1": "1.5.7+dfsg-1+deb13u1",
             "login.defs": "1:4.17.4-2+deb13u1",
             "passwd": "1:4.17.4-2+deb13u1",
+            # OpenSSL 3.5.9 point-release update.
+            "libssl3t64": "3.5.9-1~deb13u1",
+            "openssl": "3.5.9-1~deb13u1",
+            "openssl-provider-legacy": "3.5.9-1~deb13u1",
         }
         for package, floor in floors.items():
             self.assertIn(package, install)
