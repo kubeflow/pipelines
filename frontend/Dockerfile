@@ -5,7 +5,7 @@ ARG BASE_IMAGE=alpine
 # The supported production tag uses the digest below. Any other requested tag
 # uses its own base, including downstream Debian variants.
 ARG RUNTIME_TAG=${NODE_VERSION}-${BASE_IMAGE}
-ARG CUSTOM_TAG=${RUNTIME_TAG#24.22.1-alpine}
+ARG CUSTOM_TAG=${RUNTIME_TAG#26.13.1-alpine}
 ARG CUSTOM_STAGE=${CUSTOM_TAG:+custom-runtime}
 
 FROM node:${NODE_VERSION}-slim AS build
