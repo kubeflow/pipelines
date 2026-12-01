@@ -83,6 +83,7 @@ protobuf==6.33.6
 pyasn1==0.6.5
     # via
     #   -r requirements.in
+    #   kfp
     #   pyasn1-modules
     #   rsa
 pyasn1-modules==0.4.2
@@ -104,7 +105,7 @@ requests==2.32.5 ; python_full_version < '3.10'
     #   kubernetes
     #   requests-oauthlib
     #   requests-toolbelt
-requests==2.33.0 ; python_full_version >= '3.10'
+requests==2.34.2 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   google-api-core
