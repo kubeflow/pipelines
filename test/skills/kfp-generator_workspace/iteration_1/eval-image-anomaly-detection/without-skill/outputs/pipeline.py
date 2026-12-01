@@ -1,4 +1,5 @@
-"""KFP v2 pipeline for image batch ingestion, visual feature extraction, and anomaly detection."""
+"""KFP v2 pipeline for image batch ingestion, visual feature extraction, and 
+anomaly detection."""
 
 import os
 import sys
@@ -20,7 +21,8 @@ def fetch_image_batch(
     anomaly_fraction: float = 0.15,
     seed: int = 42,
 ) -> None:
-    """Simulate pulling a compressed image batch from an object store and unpacking it.
+    """Simulate pulling a compressed image batch from an object store and 
+    unpacking it.
 
     Creates a simulated gzipped tar archive of synthetic RGB images (mostly normal
     smooth gradients with a subset containing structural anomalies), then unpacks
@@ -153,7 +155,8 @@ def extract_visual_features(
     target_height: int = 224,
     grayscale: bool = False,
 ) -> None:
-    """Resize staged images, flatten arrays into structural feature matrices, and save to directory."""
+    """Resize staged images, flatten arrays into structural feature matrices, 
+    and save to directory."""
     import json
     import logging
     import os
@@ -255,7 +258,8 @@ def train_anomaly_detector(
     n_estimators: int = 100,
     random_state: int = 42,
 ) -> None:
-    """Fit an Isolation Forest on extracted visual features and log execution time and anomaly score."""
+    """Fit an Isolation Forest on extracted visual features and log execution 
+    time and anomaly score."""
     import json
     import logging
     import os
@@ -378,7 +382,8 @@ def image_anomaly_detection_pipeline(
     n_estimators: int = 100,
     random_state: int = 42,
 ) -> None:
-    """Define the sequential image processing, feature extraction, and anomaly detection DAG."""
+    """Define the sequential image processing, feature extraction, and anomaly 
+    detection DAG."""
     fetch_task = fetch_image_batch(
         source_uri=source_uri,
         num_images=num_images,
