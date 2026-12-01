@@ -294,13 +294,13 @@ def upgrade_store(target):
     wait_ready('seaweedfs')
 
 
-def reconcile_profile(profile_dir, evidence, secret=None):
+def reconcile_profile(profile_directory, evidence, secret=None):
     # Invoke the webhook directly as Metacontroller would on namespace update.
     apply(
         [
-            obj
-            for obj in rendered(profile_dir)
-            if obj['kind'] != 'DecoratorController'
+            resource
+            for resource in rendered(profile_directory)
+            if resource['kind'] != 'DecoratorController'
         ]
     )
     wait_ready('kubeflow-pipelines-profile-controller')
@@ -335,9 +335,9 @@ def exercise_profile(admin_credentials, evidence, old_secret):
             endpoint,
             *secret_credentials(secret),
         )
-        for params in ({'Prefix': ''}, {}):
+        for parameters in ({'Prefix': ''}, {}):
             pages = user.get_paginator('list_objects_v2').paginate(
-                Bucket=BUCKET, Delimiter='/', **params
+                Bucket=BUCKET, Delimiter='/', **parameters
             )
             if not any(
                 prefix['Prefix'] == 'shared/'

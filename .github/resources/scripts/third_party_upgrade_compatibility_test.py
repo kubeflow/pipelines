@@ -218,8 +218,8 @@ class CompatibilityTest(unittest.TestCase):
         client.get_bucket_policy.return_value = {'Policy': json.dumps(policy)}
         compatibility.migrate_retained_policy(client)
         client.put_bucket_policy.assert_called_once()
-        args = client.put_bucket_policy.call_args.kwargs
-        self.assertEqual(args['Bucket'], compatibility.BUCKET)
+        arguments = client.put_bucket_policy.call_args.kwargs
+        self.assertEqual(arguments['Bucket'], compatibility.BUCKET)
         expected = copy.deepcopy(policy)
         root = next(
             rule
@@ -230,9 +230,9 @@ class CompatibilityTest(unittest.TestCase):
             Sid='AllowEmptyPrefixDelimitedBrowse',
             Condition={'StringEquals': {'s3:prefix': '', 's3:delimiter': '/'}},
         )
-        self.assertEqual(json.loads(args['Policy']), expected)
+        self.assertEqual(json.loads(arguments['Policy']), expected)
 
-        client.get_bucket_policy.return_value = {'Policy': args['Policy']}
+        client.get_bucket_policy.return_value = {'Policy': arguments['Policy']}
         compatibility.migrate_retained_policy(client)
         client.put_bucket_policy.assert_called_once()
 

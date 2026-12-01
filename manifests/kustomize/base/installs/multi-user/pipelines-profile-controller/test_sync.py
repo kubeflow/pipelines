@@ -174,7 +174,7 @@ def post_sync(server, parent, attachments):
     return response.json()
 
 
-def sync_profile_with_credentials(server, existing_secret):
+def synchronize_profile_with_credentials(server, existing_secret):
     attachments = observed_attachments()
     if not existing_secret:
         attachments['Secret.v1'].clear()
@@ -205,7 +205,7 @@ def assert_root_browse_statement(statement):
 def test_existing_profile_never_contacts_bucket_policy_api(
     sync_server, bucket_client
 ):
-    result = sync_profile_with_credentials(sync_server, existing_secret=True)
+    result = synchronize_profile_with_credentials(sync_server, existing_secret=True)
     assert EXISTING_SECRET in result['attachments']
     bucket_client.get_bucket_policy.assert_not_called()
     bucket_client.put_bucket_policy.assert_not_called()
@@ -213,7 +213,7 @@ def test_existing_profile_never_contacts_bucket_policy_api(
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
 def test_new_profile_preserves_existing_policy(sync_server, bucket_client):
-    sync_profile_with_credentials(sync_server, existing_secret=False)
+    synchronize_profile_with_credentials(sync_server, existing_secret=False)
     bucket_client.get_bucket_policy.assert_called_once_with(
         Bucket=sync.S3_BUCKET_NAME
     )
@@ -225,7 +225,7 @@ def test_new_bucket_gets_delimited_root_policy(sync_server, bucket_client):
     bucket_client.get_bucket_policy.side_effect = ClientError(
         {'Error': {'Code': 'NoSuchBucketPolicy'}}, 'GetBucketPolicy'
     )
-    sync_profile_with_credentials(sync_server, existing_secret=False)
+    synchronize_profile_with_credentials(sync_server, existing_secret=False)
     bucket_client.put_bucket_policy.assert_called_once()
     policy = json.loads(
         bucket_client.put_bucket_policy.call_args.kwargs['Policy']
@@ -266,7 +266,7 @@ def test_initial_bucket_policy_retries_before_issuing_keys(
         with pytest.raises(requests.HTTPError, match='503'):
             post_sync(sync_server, PARENT, attachments)
         iam.create_access_key.assert_not_called()
-    result = sync_profile_with_credentials(sync_server, existing_secret=False)
+    result = synchronize_profile_with_credentials(sync_server, existing_secret=False)
     assert any(
         r['metadata']['name'] == 'mlpipeline-minio-artifact'
         for r in result['attachments']
