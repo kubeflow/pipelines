@@ -53,6 +53,61 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
   next();
 };
 
+/**
+ * Rejects the Report APIs, which are only for in-cluster components. The API server routes on
+ * the decoded path, so this checks the decoded path and rejects paths that decode ambiguously.
+ */
+function getInternalApiGuard(
+  basePath: string,
+  apiVersion1Prefix: string,
+  apiVersion2Prefix: string,
+): express.Handler {
+  const internalPaths = [apiVersion1Prefix, apiVersion2Prefix].flatMap((prefix) =>
+    ['workflows', 'scheduledworkflows'].map((name) => `/${prefix}/${name}`.toLowerCase()),
+  );
+  const reportMetricsPath = new RegExp(`^/${apiVersion1Prefix}/runs/[^/]+:reportMetrics/?$`, 'i');
+
+  return (req, res, next) => {
+    let rawPath = req.path;
+    if (basePath && rawPath.toLowerCase().startsWith(`${basePath.toLowerCase()}/`)) {
+      rawPath = rawPath.slice(basePath.length);
+    }
+    if (!rawPath.toLowerCase().startsWith('/apis/')) {
+      next();
+      return;
+    }
+
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+    const segments = decodedPath.split('/').slice(1);
+    const isAmbiguous =
+      /%2f/i.test(rawPath) ||
+      segments.some(
+        (segment, i) =>
+          segment === '.' || segment === '..' || (segment === '' && i < segments.length - 1),
+      );
+    if (isAmbiguous) {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+
+    const lowerPath = decodedPath.toLowerCase();
+    const isInternal =
+      internalPaths.some((path) => lowerPath === path || lowerPath.startsWith(`${path}/`)) ||
+      (req.method === 'POST' && reportMetricsPath.test(decodedPath));
+    if (isInternal) {
+      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      return;
+    }
+    next();
+  };
+}
+
 function getRegisterHandler(app: Application, basePath: string) {
   return (
     func: (name: string | string[], handler: express.Handler) => express.Application,
@@ -295,7 +350,13 @@ function createUIServer(options: UIConfigs) {
       (req, res, next) => {
         for (const key of ['runid', 'podname']) {
           const value = req.query[key];
-          if (typeof value !== 'string' || !value || value === '.' || value === '..') {
+          if (
+            typeof value !== 'string' ||
+            !value ||
+            value === '.' ||
+            value === '..' ||
+            value.includes('/')
+          ) {
             res.status(400).send(`${key} must be a non-empty path segment`);
             return;
           }
@@ -365,21 +426,6 @@ function createUIServer(options: UIConfigs) {
     }),
   );
 
-  registerHandler(
-    app.use,
-    [
-      // Original API endpoint is /runs/{run_id}:reportMetrics, but ':reportMetrics' means a url parameter, so we don't use : here.
-      `/${apiVersion1Prefix}/runs/*reportMetrics`,
-      `/${apiVersion1Prefix}/workflows`,
-      `/${apiVersion1Prefix}/scheduledworkflows`,
-      `/${apiVersion2Prefix}/workflows`,
-      `/${apiVersion2Prefix}/scheduledworkflows`,
-    ],
-    (req, res) => {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
-    },
-  );
-
   const deprecatedProxyRoutes = [
     `/${apiVersion1Prefix}/_proxy/*`,
     `/${apiVersion2Prefix}/_proxy/*`,
@@ -390,6 +436,8 @@ function createUIServer(options: UIConfigs) {
   app.all(deprecatedProxyRoutes, (_req, res) => {
     res.status(410).send('The generic /_proxy/ endpoint is deprecated and no longer supported.');
   });
+
+  app.use(getInternalApiGuard(basePath, apiVersion1Prefix, apiVersion2Prefix));
 
   /** Proxy to ml-pipeline api server */
   app.all(

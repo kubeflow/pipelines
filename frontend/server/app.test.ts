@@ -705,9 +705,9 @@ describe('UIServer apis', () => {
       ],
       [
         'POST',
-        'runid=run%2Fid&podname=pod%3Fname',
+        'runid=run%3Fid&podname=pod%23name',
         200,
-        '/apis/v1beta1/runs/run%2Fid/nodes/pod%3Fname/log',
+        '/apis/v1beta1/runs/run%3Fid/nodes/pod%23name/log',
       ],
       [
         'POST',
@@ -773,6 +773,8 @@ describe('UIServer apis', () => {
       'runid=..&podname=pod',
       'runid=run&podname=.',
       'runid=a&runid=b&podname=pod',
+      'runid=run%2Fid&podname=pod',
+      'runid=run&podname=pod%2Fname',
     ])('rejects invalid proxy path parameters without proxying: %s', async (query) => {
       let upstreamRequests = 0;
       kfpApiServer = express()
@@ -957,7 +959,32 @@ describe('UIServer apis', () => {
       });
 
       it.each([
+        '/apis/v1beta1/%77orkflows',
+        '/apis/v2beta1/scheduled%77orkflows/a-random-swf-id',
+        '/apis/v1beta1/runs/a-random-run-id%3AreportMetrics',
+        '/apis/v1beta1/runs/a-random-run-id:reportMetric%73',
+      ])('rejects encoded internal api %s without proxying', async (path) => {
+        await request
+          .post(`${prefix}${path}`)
+          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+        expect(upstreamRequests).toEqual([]);
+      });
+
+      it.each([
+        '/apis/v1beta1/runs/a%2Fb:reportMetrics',
+        '/apis/v1beta1/runs/%2E%2E/workflows',
+        '/apis/v1beta1/runs/%2E/a-random-run-id:archive',
+        '/apis/v1beta1//workflows',
+        '/apis/v1beta1/runs/%E0%A4%A',
+      ])('rejects ambiguous api path %s without proxying', async (path) => {
+        await request.post(`${prefix}${path}`).expect(400, 'Invalid API path.');
+        expect(upstreamRequests).toEqual([]);
+      });
+
+      it.each([
+        ['GET', '/apis/v1beta1/runs/a-random-run-id/nodes/step-reportmetrics/artifacts/a:read'],
         ['GET', '/apis/v1beta1/runs/a-random-run-id'],
+        ['GET', '/apis/v2beta1/runs/a%20run%20id'],
         ['GET', '/apis/v2beta1/runs'],
         ['POST', '/apis/v2beta1/runs'],
         ['DELETE', '/apis/v2beta1/runs/a-random-run-id'],
