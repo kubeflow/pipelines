@@ -205,7 +205,9 @@ def assert_root_browse_statement(statement):
 def test_existing_profile_never_contacts_bucket_policy_api(
     sync_server, bucket_client
 ):
-    result = synchronize_profile_with_credentials(sync_server, existing_secret=True)
+    result = synchronize_profile_with_credentials(
+        sync_server, existing_secret=True
+    )
     assert EXISTING_SECRET in result['attachments']
     bucket_client.get_bucket_policy.assert_not_called()
     bucket_client.put_bucket_policy.assert_not_called()
@@ -266,7 +268,9 @@ def test_initial_bucket_policy_retries_before_issuing_keys(
         with pytest.raises(requests.HTTPError, match='503'):
             post_sync(sync_server, PARENT, attachments)
         iam.create_access_key.assert_not_called()
-    result = synchronize_profile_with_credentials(sync_server, existing_secret=False)
+    result = synchronize_profile_with_credentials(
+        sync_server, existing_secret=False
+    )
     assert any(
         r['metadata']['name'] == 'mlpipeline-minio-artifact'
         for r in result['attachments']
