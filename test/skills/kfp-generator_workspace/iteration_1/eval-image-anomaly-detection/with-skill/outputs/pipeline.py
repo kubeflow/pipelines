@@ -55,9 +55,13 @@ def fetch_image_batch(
             width = int(rng.integers(128, 320))
 
             if idx >= max(1, int(num_images * 0.9)):
-                pixels = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+                pixels = rng.integers(
+                    0, 256, size=(height, width, 3), dtype=np.uint8
+                )
             else:
-                base = rng.normal(loc=128.0, scale=18.0, size=(height, width, 3))
+                base = rng.normal(
+                    loc=128.0, scale=18.0, size=(height, width, 3)
+                )
                 pixels = np.clip(base, 0, 255).astype(np.uint8)
 
             img_bytes = io.BytesIO()
@@ -96,7 +100,9 @@ def fetch_image_batch(
 
     staging_dir.metadata['source_uri'] = source_uri
     staging_dir.metadata['num_images'] = len(extracted_files)
-    print(f'Unpacked {len(extracted_files)} images from {source_uri} to {staging_path}')
+    print(
+        f'Unpacked {len(extracted_files)} images from {source_uri} to {staging_path}'
+    )
 
 
 @dsl.component(
@@ -129,7 +135,8 @@ def extract_visual_features(
 
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp'}
     image_paths = sorted(
-        p for p in input_path.iterdir()
+        p
+        for p in input_path.iterdir()
         if p.is_file() and p.suffix.lower() in image_extensions
     )
     if not image_paths:
@@ -224,7 +231,9 @@ def train_anomaly_detector(
     model.metadata['algorithm'] = 'IsolationForest'
     model.metadata['num_samples'] = int(feature_matrix.shape[0])
 
-    metrics.log_metric('total_execution_time_seconds', round(total_execution_time, 6))
+    metrics.log_metric(
+        'total_execution_time_seconds', round(total_execution_time, 6)
+    )
     metrics.log_metric('final_anomaly_score', round(final_anomaly_score, 6))
     metrics.log_metric('num_anomalies_detected', num_anomalies)
     metrics.log_metric('num_samples', int(feature_matrix.shape[0]))

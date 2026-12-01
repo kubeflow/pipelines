@@ -3,28 +3,28 @@ import subprocess
 import sys
 from pathlib import Path
 
-    
+
 def get_venv_python(workspace_dir: str) -> str:
     if 'VIRTUAL_ENV' in os.environ:
         return sys.executable
-    
-    skill_dir = os.path.join(workspace_dir, ".agents", "skills") 
-    parent_dir = os.path.join(workspace_dir, ".agents")
+
+    skill_dir = os.path.join(workspace_dir, '.agents', 'skills')
+    parent_dir = os.path.join(workspace_dir, '.agents')
     check_venv_directories = [
         workspace_dir,
         skill_dir,
         parent_dir,
     ]
-      
+
     for dirs in check_venv_directories:
         python_venv = os.path.join(dirs, '.venv', 'bin', 'python')
         if os.path.exists(python_venv):
             print("Here's your virtural env please activate it:", python_venv)
             return python_venv
-    
-    print("Please add and activate the virtual environment.")
-    return sys.executable  
-    
+
+    print('Please add and activate the virtual environment.')
+    return sys.executable
+
 
 def get_skill_root() -> str:
     return os.path.dirname(
