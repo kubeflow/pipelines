@@ -334,6 +334,29 @@ class QueueRecoveryTest(unittest.TestCase):
                     any(w['context'] == 'ci-passed' for w in result['writes'])
                 )
 
+    def test_scheduled_discovery_shares_policy_across_branch_and_candidate_sweeps(
+        self,
+    ):
+        result = dispatch(
+            method='reconcileQueue',
+            enabled=['~DEFAULT_BRANCH', 'release-2.18'],
+            defaultBranch='main',
+            queues=[queue()],
+            listed=[],
+            runs=[],
+        )
+        self.assertNotIn('error', result, result)
+        requests = result['requests']
+        self.assertEqual(sum(r['route'] == 'repository' for r in requests), 1)
+        self.assertEqual(
+            [
+                r['options']['branch']
+                for r in requests
+                if '/rules/branches/' in r['route']
+            ],
+            ['main', 'release-2.18'],
+        )
+
     def test_schedule_still_discovers_candidates_and_publishes_status(self):
         result = dispatch(method='reconcileQueue', runs=[good_run()])
         self.assertNotIn('error', result, result)
