@@ -11,7 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""KFP v2 image processing, visual feature extraction, and anomaly detection pipeline."""
+"""KFP v2 image processing, visual feature extraction, and anomaly detection 
+pipeline."""
 
 from kfp import compiler, dsl
 
@@ -115,7 +116,8 @@ def extract_visual_features(
     target_width: int = 224,
     target_height: int = 224,
 ) -> None:
-    """Resize raw images, flatten into structural feature matrices, and save to directory.
+    """Resize raw images, flatten into structural feature matrices, and save to 
+    directory.
 
     Args:
         raw_images_dir: Input directory artifact containing staged raw images.
@@ -187,7 +189,8 @@ def train_anomaly_detector(
     n_estimators: int = 100,
     random_state: int = 42,
 ) -> float:
-    """Fit an Isolation Forest on extracted features and log execution time and anomaly score.
+    """Fit an Isolation Forest on extracted features and log execution time and 
+    anomaly score.
 
     Args:
         features_dir: Input directory artifact containing feature_matrix.npy.
@@ -262,7 +265,8 @@ def image_anomaly_detection_pipeline(
     n_estimators: int = 100,
     random_state: int = 42,
 ):
-    """Run sequential image batch fetch, feature extraction, and anomaly training."""
+    """Run sequential image batch fetch, feature extraction, and 
+    anomaly training."""
     fetch_task = fetch_image_batch(
         source_uri=source_uri,
         num_images=num_images,
