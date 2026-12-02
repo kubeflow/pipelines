@@ -971,6 +971,9 @@ describe('UIServer apis', () => {
         '/apis/v1beta1/runs/a%2Fb:reportMetrics',
         '/apis/v1beta1/runs%2Fa-random-run-id:reportMetrics',
         '/apis/v1beta1/workflows%2Fa-random-workflow-id',
+        '/apis/v1beta1/runs/x%0A:reportMetrics',
+        '/apis/v1beta1/runs/x%0D:reportMetrics',
+        '/apis/v1beta1/runs/x%E2%80%A8:reportMetrics',
       ])('rejects encoded internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)

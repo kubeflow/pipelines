@@ -83,7 +83,7 @@ function getInternalApiGuard(
     return (
       method === 'POST' &&
       startsWith(lower, runsPrefix) &&
-      /^.+:reportmetrics$/.test(rest[0] ?? '') &&
+      (rest[0] ?? '').endsWith(':reportmetrics') &&
       (rest.length === 1 || (rest.length === 2 && rest[1] === ''))
     );
   };
