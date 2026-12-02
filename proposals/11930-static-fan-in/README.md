@@ -26,8 +26,9 @@ Kubeflow Pipelines (KFP) can collect outputs from iterations of one task inside
 `dsl.ParallelFor`, but it cannot directly bind outputs from independently
 instantiated tasks to one ordered `List[...]` input.
 
-This KEP proposes allowing a homogeneous Python list of scalar pipeline channels
-as the value of a compatible list-typed component input:
+This KEP proposes lowering a Python list of scalar pipeline channels, passed to
+a compatible list-typed component input, to an ordered list of typed task-input
+references:
 
 ```python
 evaluate_models(
@@ -35,9 +36,10 @@ evaluate_models(
 )
 ```
 
-The Python list and all of its members are known during compilation. The
-compiler lowers the list to an ordered set of task-input references; this does
-not make the submitted pipeline graph dynamic.
+Parameter lists may also contain ordinary constant values. The Python list and
+all of its members are known during compilation; this does not make the
+submitted pipeline graph dynamic. Every list argument that compiles today
+continues to compile.
 
 ## Motivation
 
@@ -69,6 +71,31 @@ define a fixed number of consumer inputs, coupling the component interface to
 one pipeline topology and requiring it to change whenever a producer is added
 or removed.
 
+The SDK already accepts parameter channels inside list arguments, but only as
+a side effect of placeholder lowering added for nested dictionaries and lists
+([#12039](https://github.com/kubeflow/pipelines/pull/12039)). For:
+
+```python
+consume(values=[task_a.output, "literal"])
+```
+
+the compiler emits a constant list containing
+`{{$.inputs.parameters['pipelinechannel--task-a-Output']}}`, plus a hidden
+input for each channel. The driver does not resolve placeholders inside
+constant lists, so:
+
+- Python components work only because the launcher textually replaces
+  placeholders in the serialized executor input. Members lose their types,
+  numbers arrive as strings, and a value containing a quote, a backslash, or a
+  nested list produces invalid JSON.
+- Container components receive the list through another placeholder whose
+  nested replacement depends on map iteration order, so they can observe
+  unresolved placeholder strings.
+- The task inputs recorded by the backend contain placeholders rather than
+  resolved values.
+
+Lists containing artifact channels are rejected during compilation.
+
 Issue [#10840](https://github.com/kubeflow/pipelines/issues/10840) discussed
 discovering pipeline channels inside ordinary Python containers. Maintainer
 feedback noted that Python control flow in a pipeline function runs during
@@ -81,10 +108,13 @@ combining a compile-time-known set of outputs.
 1. Allow independent parameter or artifact outputs to feed one compatible
    `List[...]` component input.
 2. Preserve the order provided by the pipeline author.
-3. Infer a dependency from the consumer to every producer.
-4. Use ordinary Python list syntax for a compile-time-known list of channels.
-5. Leave `dsl.Collected` dedicated to `dsl.ParallelFor` collection.
-6. Support remote execution and KFP Local.
+3. Resolve parameter list members with their types instead of by textual
+   substitution.
+4. Infer a dependency from the consumer to every producer.
+5. Use ordinary Python list syntax for a compile-time-known list of channels.
+6. Leave `dsl.Collected` dedicated to `dsl.ParallelFor` collection.
+7. Continue to compile every list argument that compiles today.
+8. Support remote execution and local execution.
 
 ### Non-Goals
 
@@ -92,9 +122,12 @@ combining a compile-time-known set of outputs.
 2. Selecting an unknown number of producers from runtime data.
 3. Replacing `dsl.ParallelFor`.
 4. Combining incompatible parameter or artifact types.
-5. Supporting arbitrary nested Python containers.
-6. Supporting static collections as pipeline outputs in the initial
-   implementation.
+5. Typed resolution of channels nested inside strings, dictionaries, or inner
+   lists.
+6. Supporting static lists as pipeline outputs in the initial implementation.
+7. Allowing Python or container components to produce `List[Artifact]`
+   outputs. Dynamically sized component-produced artifact lists require a
+   separate executor and launcher output protocol.
 
 ## Proposal
 
@@ -129,40 +162,61 @@ def pipeline():
     )
 ```
 
-The same API supports parameter outputs.
+The same API supports parameter outputs, which may be combined with constants:
+
+```python
+select_threshold(candidates=[tuned.output, baseline.output, 0.5])
+```
 
 ### Behavior
 
-The compiler distinguishes literal lists from static channel lists by their
-members and the destination component input:
+The compiler classifies a list argument by its top-level members and the
+destination component input:
 
-| Expression | Meaning |
+| Expression | Lowering |
 | --- | --- |
 | `values=["a", "b"]` | Existing constant list parameter |
-| `values=[task_a.output, task_b.output]` | Static parameter fan-in |
-| `models=[task_a.output, task_b.output]` | Static artifact fan-in |
-| `models=[task.output]` | One-element static artifact fan-in |
+| `values=[task_a.output, task_b.output]` | Static parameter list |
+| `values=[task_a.output, "b"]` | Static parameter list with a constant item |
+| `models=[task_a.output, task_b.output]` | Static artifact list |
+| `models=[task.output]` | One-element static artifact list |
+| `values=[f"{task.output}-suffix"]` | Existing placeholder lowering |
 | `dsl.Collected(task.output)` | Existing `ParallelFor` collection |
 
-A non-empty list containing only pipeline channels is a static channel list.
-A list containing no channels follows existing literal-list behavior. A list
-that mixes channels with constants is rejected in the initial implementation.
-The destination must be a compatible list-typed input.
+A list containing no channels, including an empty list, follows existing
+literal-list behavior.
 
-Static collection members must:
+A list targeting a compatible list-typed input is a static list when it
+contains at least one channel and every member is either:
 
-- represent scalar values rather than list-valued parameter or artifact
-  channels;
+- a scalar pipeline channel, or
+- for parameter lists, an ordinary value that contains no channels.
+
+Static list channel members must:
+
 - be independently valid scalar references at the consumer's control-flow
   scope;
 - all be parameters or all be artifacts; and
-- have compatible channel types.
+- for a typed `List[T]` destination, be compatible with `T` under the same rule
+  used for scalar inputs.
 
-An empty list contains no channels and therefore follows existing parameter
-literal validation; it does not create a static channel list. The SDK rejects
-`dsl.OneOf`, `dsl.Collected`, nested lists, and other list-valued members because
-those constructs require flattening or control-flow semantics beyond static
-scalar binding.
+Constant members are emitted as typed values in their authored position. As
+with existing constant lists, they are not checked against `T`. An untyped
+`List` destination performs no element check. Artifact lists cannot contain
+constants; such lists are already rejected.
+
+Any other list containing parameter channels keeps the existing placeholder
+lowering and compiles as it does today. Such lists include:
+
+- channels embedded in strings, dictionaries, or inner lists;
+- list-valued parameter channels;
+- `dsl.Collected` members; and
+- channel members that are incompatible with `T`.
+
+The compiler emits a warning recommending the typed form. Turning this
+warning into an error would be a separate breaking change. Lists with
+`dsl.OneOf` members, and lists containing artifact channels that are not valid
+static artifact lists, remain rejected as they are today.
 
 Existing control-flow restrictions apply to every member independently. A
 producer in the consumer's current loop iteration and an outer-to-inner
@@ -174,19 +228,28 @@ on the corresponding list item.
 ### Backward Compatibility and Migration
 
 This feature will ship as a coordinated SDK, pipeline specification, backend,
-and KFP Local change in KFP v3.
+and local execution change in KFP v3.
 
 Existing pipelines require no migration:
 
 - `dsl.Collected(task.output)` remains unchanged;
-- existing compiled pipeline specifications remain valid;
+- existing compiled pipeline specifications, including those containing
+  placeholder-lowered lists, remain valid and execute as they do today;
 - scalar inputs and Python lists containing only ordinary values are unchanged;
-  and
+- every list argument that compiles today continues to compile; and
 - component interfaces continue to use `List[T]` and
   `Input[List[ArtifactType]]`.
 
-Static fan-in is additive and only affects a list argument that contains
-pipeline channels and targets a compatible list input.
+Recompiling a pipeline changes the lowering of parameter lists whose members
+are all scalar channels or constants. Their components receive typed values
+rather than textually substituted strings. A component that parses stringified
+numbers from such a list must accept the declared element type.
+
+Pipelines that use the new list variants require a backend that supports them.
+An older API server rejects them during upload because pipeline specifications
+are parsed without discarding unknown fields. The release notes must state the
+minimum backend version. Users who must target an older backend can keep using
+an older SDK.
 
 ## Design Details
 
@@ -224,6 +287,7 @@ message InputParameterSpec {
     oneof kind {
       TaskOutputParameterSpec task_output_parameter = 1;
       string component_input_parameter = 2;
+      google.protobuf.Value constant = 4;
     }
 
     string parameter_expression_selector = 3;
@@ -240,22 +304,25 @@ message InputParameterSpec {
 }
 ```
 
-The item messages intentionally exclude runtime constants, task-final-status
-inputs, nested list variants, and list-valued source references. A parameter
-item selector is evaluated before the selected value is appended to the result.
-The outer `InputParameterSpec.parameter_expression_selector` is invalid when
+The item messages intentionally exclude runtime pipeline parameters,
+task-final-status inputs, nested list variants, and list-valued source
+references. A parameter `constant` item is appended as authored, including
+when it is itself a list or struct value; it is never flattened. A parameter
+item selector is evaluated before the selected value is appended to the result
+and is invalid on a `constant` item. The outer
+`InputParameterSpec.parameter_expression_selector` is invalid when
 `parameter_list` is selected.
 
 A shared semantic validator runs for every pipeline-spec ingestion path before
 driver execution. It verifies that:
 
 - the destination input exists;
-- `parameter_list` targets a `LIST` parameter;
+- `parameter_list` targets a `LIST` parameter and contains at least one
+  reference item;
 - `artifact_list` targets an artifact input with `is_artifact_list = true`;
-- every source is scalar and valid at the consumer's control-flow scope;
-- all artifact sources are schema-compatible with the destination; and
-- all parameter sources are homogeneous where the IR retains enough type
-  information to determine that.
+- every reference item is scalar and valid at the consumer's control-flow
+  scope; and
+- all artifact sources are schema-compatible with the destination.
 
 The pipeline IR does not retain the element type of `List[T]` parameters, so
 backend validation cannot recover or enforce `T`. The SDK continues to perform
@@ -264,32 +331,41 @@ the stronger source-language type check.
 ### SDK and Backend
 
 The SDK compiler inspects task arguments before literal conversion. For a
-Python list containing channels, it validates the destination and members,
-registers every channel as an input of the consumer, and emits the ordered list.
-A list containing only ordinary Python values continues through the existing
-constant-list path. Mixed channel and constant lists fail with an actionable
-error instead of being partially serialized.
+static list, it validates the destination and members, registers every channel
+as an input of the consumer, and emits the ordered list with constants in their
+authored positions. A list containing only ordinary Python values continues
+through the existing constant-list path. Any other list containing parameter
+channels continues through the existing placeholder lowering and emits a
+warning.
 
 Channel discovery and control-flow validation apply to every member
 independently, including channels surfaced through parent DAG boundaries. The
 backend compiler adds every referenced producer as an implicit dependency. At
-runtime, the driver resolves each item through the existing scalar input paths
-into an ordered parameter list or artifact list.
+runtime, the driver resolves each reference item through the existing scalar
+input paths, copies each constant item, and produces an ordered parameter list
+or artifact list.
 
 KFP v3 stores artifacts and task relationships in the native KFP task and
-artifact APIs rather than ML Metadata. Static artifact fan-in must preserve
+artifact APIs rather than ML Metadata. Static artifact lists must preserve
 authored order and duplicates through those APIs and across nested DAG
-boundaries. The native artifact-task input relationship therefore records a
-collection position. Hydration orders static collection members by that
-position, and relationship uniqueness includes the position so a collection
-such as `[a, b, a]` remains valid. Loop collection continues to use its existing
-iteration identity.
+boundaries. `ArtifactTask` in `backend/api/v2/artifact.proto` therefore gains
+an `optional int64 collection_position`. The v2beta1 compatibility aliases
+expose the same field, and already-built clients ignore it. Hydration orders
+static list members by that position, and relationship uniqueness includes
+the position so a list such as `[a, b, a]` remains valid. Loop collection
+continues to use its existing iteration identity.
 
 ### KFP Local Considerations
 
-KFP Local resolves the new task-input variants using the same ordering as the
-remote driver. Both parameter and artifact static fan-in must work with local
-pipeline execution.
+The SDK's `kfp.local` orchestrator resolves the new task-input variants using
+the same ordering and constant handling as the remote driver. Both parameter
+and artifact static lists must work with local pipeline execution.
+
+[KEP-15214](../15214-kfp-local/README.md) proposes a KFP-owned local runtime
+that reuses the driver and launcher and may replace `kfp.local` in KFP 3.0.
+Remote list resolution therefore belongs in the shared driver resolver rather
+than in workflow-engine-specific code, so that runtime inherits it without a
+separate implementation.
 
 ### Frontend Considerations
 
@@ -300,45 +376,52 @@ members retain the existing producer-to-artifact-to-consumer visualization.
 The graph represents unique dependencies rather than rendering overlapping
 edges for repeated members. Artifact edge IDs include the producer task, output
 key, consumer task, and consumer input name. Selecting the consumer shows the
-ordered input binding, including repeated members and per-item selectors, so a
-collection such as `[a, b, a]` remains inspectable without adding a synthetic
-runtime node for the Python list.
+ordered input binding, including repeated members, per-item selectors, and
+constant values, so a list such as `[a, b, a]` remains inspectable without
+adding a synthetic runtime node for the Python list.
 
-Static fan-in does not add a pipeline-level runtime input or change the run
+Static lists do not add a pipeline-level runtime input or change the run
 creation experience.
 
 ### Test Plan
 
 SDK tests will cover unchanged constant lists and `dsl.Collected` behavior,
-parameter and artifact channel lists, one-element lists, ordering, duplicates,
-nested DAG boundaries, and invalid lists. Invalid cases include mixed constants
-and channels, incompatible members, nested lists, and list-valued channels.
-Control-flow tests will cover same-iteration, outer-to-inner, inner-to-outer,
-sibling-loop, `dsl.If`, and `dsl.ExitHandler` references, including per-item
-parameter selectors.
+parameter and artifact static lists, constant items in parameter lists,
+one-element lists, ordering, duplicates, nested DAG boundaries, and invalid
+lists. Compatibility tests will verify that lists using today's placeholder
+lowering compile to the same IR and emit the warning. These include embedded
+channels, list-valued channels, `dsl.Collected` members, and channel members
+incompatible with `T`. Invalid cases include constants in artifact lists, mixed
+parameter and artifact channels, and `dsl.OneOf` members. Control-flow tests
+will cover same-iteration, outer-to-inner, inner-to-outer, sibling-loop,
+`dsl.If`, and `dsl.ExitHandler` references, including per-item parameter
+selectors.
 
 Backend tests will cover direct-IR validation for unsupported item kinds,
-selectors, missing or scalar destinations, incompatible artifact schemas,
-dependency inference, and ordered resolution. A nested remote artifact
-regression will verify exact count, order, and duplicates with `[a, b, a]`
-through the native task and artifact APIs. KFP Local tests will execute both
-input kinds.
+selectors on constant items, missing or scalar destinations, incompatible
+artifact schemas, dependency inference, and ordered resolution. Resolution
+tests will verify that numbers, booleans, and strings containing quotes or
+backslashes keep their types and values. A nested remote artifact regression
+will verify exact count, order, and duplicates with `[a, b, a]` through the
+native task and artifact APIs. `kfp.local` tests will execute both input kinds.
 
 Frontend tests will use multiple producers with the same output key and a
 repeated member, verifying every unique dependency edge and the exact ordered
-binding in task details.
+binding, including constant values, in task details.
 
 An integration test will execute the issue #11930 example with three independent
 model trainers and one `Input[List[Model]]` evaluator.
 
 ## Drawbacks
 
-1. Python list handling becomes dependent on whether its members are ordinary
-   values or pipeline channels.
-2. Mixed constant and channel lists are rejected until their desired runtime
-   semantics are designed.
-3. The feature requires coordinated SDK, pipeline specification, backend, and
-   KFP Local changes.
+1. Python list handling depends on whether its members are ordinary values,
+   scalar pipeline channels, or values with embedded channels.
+2. Two lowerings coexist for parameter lists until the placeholder lowering
+   warning can become an error in a future breaking release.
+3. Recompiled pipelines that use static parameter lists require an upgraded
+   backend.
+4. The feature requires coordinated SDK, pipeline specification, backend, and
+   local execution changes.
 
 ## Alternatives
 
@@ -382,6 +465,21 @@ semantics that Python list syntax cannot express, such as flattening a
 list-valued channel, omitting missing conditional members, or applying a
 minimum-success policy. Those behaviors are outside this KEP.
 
+### Reject Lists That Are Not Static Lists
+
+Rejecting mixed constant and channel lists, list-valued channels, and other
+forms that cannot be represented as typed items would give one strict rule.
+However, those lists compile today through placeholder lowering, and rejecting
+them would break existing pipelines. Constant items cover the common mixed
+case with typed semantics. The remaining forms keep their existing behavior
+with a warning.
+
+### Keep Placeholder Lowering for Parameter Lists
+
+Only artifact lists would need new IR. However, placeholder lowering loses
+member types, produces invalid JSON for some values, behaves inconsistently for
+container components, and records placeholders instead of resolved inputs.
+
 ### Continue Using Separate Inputs
 
 Separate inputs work today but couple component signatures to a fixed number of
@@ -392,3 +490,6 @@ producers and do not support reusable list-consuming components.
 - 2024-12-30: Related iterable channel request discussed in issue #10840.
 - 2025-06-26: Static multi-producer fan-in requested in issue #11930.
 - 2026-08-15: Initial KEP proposed for KFP v3.
+- 2026-10-13: Revised to use Python list syntax instead of `dsl.Collected`.
+- 2026-12-02: Added typed constant items and compatibility with existing
+  placeholder-lowered lists.
