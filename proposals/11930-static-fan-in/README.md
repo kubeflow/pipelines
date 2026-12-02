@@ -309,7 +309,10 @@ task-final-status inputs, nested list variants, and list-valued source
 references. A parameter `constant` item is appended as authored, including
 when it is itself a list or struct value; it is never flattened. A parameter
 item selector is evaluated before the selected value is appended to the result
-and is invalid on a `constant` item. The outer
+and is invalid on a `constant` item. Because a selector can extract a list or
+struct from a scalar `STRING` source, and its result is known only at runtime,
+the driver fails the task when a resolved reference item, after any selector,
+is a list or struct value. The outer
 `InputParameterSpec.parameter_expression_selector` is invalid when
 `parameter_list` is selected.
 
@@ -398,7 +401,8 @@ will cover same-iteration, outer-to-inner, inner-to-outer, sibling-loop,
 selectors.
 
 Backend tests will cover direct-IR validation for unsupported item kinds,
-selectors on constant items, missing or scalar destinations, incompatible
+selectors on constant items, selectors that resolve to list or struct
+values, missing or scalar destinations, incompatible
 artifact schemas, dependency inference, and ordered resolution. Resolution
 tests will verify that numbers, booleans, and strings containing quotes or
 backslashes keep their types and values. A nested remote artifact regression
