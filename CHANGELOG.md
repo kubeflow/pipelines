@@ -13,6 +13,7 @@ Changelog
 * **backend**: adopt recreated legacy retry workflows. Fixes #16059 ([#16091](https://github.com/kubeflow/pipelines/pull/16091))
 * **images**: clear fixable findings in the 2.18 profile controller and proxy agent ([#16115](https://github.com/kubeflow/pipelines/pull/16115))
 * **deps**: update the 2.18 Metacontroller image to v4.18.1 ([#16120](https://github.com/kubeflow/pipelines/pull/16120))
+* **deps**: update ws, cross-spawn and fast-xml-parser on release-2.18 ([#16128](https://github.com/kubeflow/pipelines/pull/16128))
 
 **Full changelog:** https://github.com/kubeflow/pipelines/compare/c584383159553e51905b71d56c139b39ccc0a1cc...65f4215e159a62396ae13652b2223f47c5ea7279
 
