@@ -122,13 +122,13 @@ def list_prefix(client, bucket, prefix, delimiter):
     label = '<no prefix>' if prefix is None else f"'{prefix}'"
     if delimiter is not None:
         label += f" delimiter='{delimiter}'"
-    kwargs = {'Bucket': bucket}
+    parameters = {'Bucket': bucket}
     if prefix is not None:
-        kwargs['Prefix'] = prefix
+        parameters['Prefix'] = prefix
     if delimiter is not None:
-        kwargs['Delimiter'] = delimiter
+        parameters['Delimiter'] = delimiter
     try:
-        pages = client.get_paginator('list_objects_v2').paginate(**kwargs)
+        pages = client.get_paginator('list_objects_v2').paginate(**parameters)
         for page in pages:
             keys = [item['Key'] for item in page.get('Contents', [])]
             prefixes = [

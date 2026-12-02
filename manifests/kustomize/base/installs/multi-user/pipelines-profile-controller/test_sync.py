@@ -72,10 +72,12 @@ def test_botocore_import_initializes_clients(bundled):
     assert awscli_imported is bundled
     assert loaded['s3'] is mock.sentinel.s3
     assert loaded['iam'] is mock.sentinel.iam
-    policy_config = session.create_client.call_args_list[1].kwargs['config']
-    assert policy_config.connect_timeout == 1
-    assert policy_config.read_timeout == 2
-    assert policy_config.retries == {'total_max_attempts': 1}
+    policy_client_configuration = session.create_client.call_args_list[
+        1
+    ].kwargs['config']
+    assert policy_client_configuration.connect_timeout == 1
+    assert policy_client_configuration.read_timeout == 2
+    assert policy_client_configuration.retries == {'total_max_attempts': 1}
     assert [call.args[0] for call in session.create_client.call_args_list] == [
         's3',
         's3',
@@ -333,8 +335,8 @@ def test_profile_retries_when_bucket_policy_unavailable(
         iam.create_access_key.assert_not_called()
     result = synchronize_profile_with_credentials(sync_server, existing_secret)
     assert any(
-        r['metadata']['name'] == 'mlpipeline-minio-artifact'
-        for r in result['attachments']
+        resource['metadata']['name'] == 'mlpipeline-minio-artifact'
+        for resource in result['attachments']
     )
 
 

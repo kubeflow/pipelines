@@ -69,45 +69,49 @@ policy_client = session.create_client(
 )
 
 
-def migrate_4_54_bucket_policy(stored, desired):
+def migrate_4_54_bucket_policy(stored_policy, desired_policy):
     """Return an updated policy only for the managed 4.54 statements."""
     # Remove once all supported KFP upgrade paths start on SeaweedFS 4.55+.
-    statements = stored.get('Statement', [])
+    statements = stored_policy.get('Statement', [])
     if isinstance(statements, dict):
         statements = [statements]
-    old_sid = 'AllowTopLevelDelimitedBrowse'
-    if not any(rule.get('Sid') == old_sid for rule in statements):
+    legacy_root_statement_id = 'AllowTopLevelDelimitedBrowse'
+    if not any(
+        rule.get('Sid') == legacy_root_statement_id for rule in statements
+    ):
         return None
 
-    expected = {rule['Sid']: rule for rule in desired['Statement']}
-    new_root = expected.pop('AllowEmptyPrefixDelimitedBrowse')
-    old_root = {
-        **new_root,
-        'Sid': old_sid,
+    expected_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
+    current_root_rule = expected_rules.pop('AllowEmptyPrefixDelimitedBrowse')
+    legacy_root_rule = {
+        **current_root_rule,
+        'Sid': legacy_root_statement_id,
         'Condition': {
             'Null': {'s3:prefix': 'true'},
             'StringEquals': {'s3:delimiter': '/'},
         },
     }
-    expected[old_sid] = old_root
-    managed = [
+    expected_rules[legacy_root_statement_id] = legacy_root_rule
+    managed_rules = [
         rule
         for rule in statements
-        if rule.get('Sid') in expected or rule.get('Sid') == new_root['Sid']
+        if rule.get('Sid') in expected_rules
+        or rule.get('Sid') == current_root_rule['Sid']
     ]
     if (
-        stored.get('Version') != desired['Version']
-        or len(managed) != len(expected)
-        or not all(rule in managed for rule in expected.values())
+        stored_policy.get('Version') != desired_policy['Version']
+        or len(managed_rules) != len(expected_rules)
+        or not all(rule in managed_rules for rule in expected_rules.values())
     ):
         print(
             'Customized 4.54 mlpipeline bucket policy; review the root browse rule'
         )
         return None
     return {
-        **stored,
+        **stored_policy,
         'Statement': [
-            new_root if rule == old_root else rule for rule in statements
+            current_root_rule if rule == legacy_root_rule else rule
+            for rule in statements
         ],
     }
 
