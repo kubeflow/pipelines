@@ -81,6 +81,10 @@
 
 ## Bug fixes and other changes
 
+* Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
+  `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
+  generating an invalid CEL condition.
+
 * `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
   interpreting them as 0 or 1.
 
