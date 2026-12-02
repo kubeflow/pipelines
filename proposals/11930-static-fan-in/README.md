@@ -94,7 +94,9 @@ constant lists, so:
 - The task inputs recorded by the backend contain placeholders rather than
   resolved values.
 
-Lists containing artifact channels are rejected during compilation.
+Lists containing artifact channels cannot target artifact-list inputs. When
+such a list targets a `List` parameter input, the same lowering records each
+artifact as if it were an output parameter, which the producer does not have.
 
 Issue [#10840](https://github.com/kubeflow/pipelines/issues/10840) discussed
 discovering pipeline channels inside ordinary Python containers. Maintainer
@@ -214,9 +216,10 @@ lowering and compiles as it does today. Such lists include:
 - channel members that are incompatible with `T`.
 
 The compiler emits a warning recommending the typed form. Turning this
-warning into an error would be a separate breaking change. Lists with
-`dsl.OneOf` members, and lists containing artifact channels that are not valid
-static artifact lists, remain rejected as they are today.
+warning into an error would be a separate breaking change. Artifact channels
+passed in a list to a `List` parameter input also keep this lowering and
+warning. Lists with `dsl.OneOf` members, and lists bound to artifact-list inputs
+that are not valid static artifact lists, remain rejected as they are today.
 
 Existing control-flow restrictions apply to every member independently. A
 producer in the consumer's current loop iteration and an outer-to-inner
@@ -337,9 +340,9 @@ The SDK compiler inspects task arguments before literal conversion. For a
 static list, it validates the destination and members, registers every channel
 as an input of the consumer, and emits the ordered list with constants in their
 authored positions. A list containing only ordinary Python values continues
-through the existing constant-list path. Any other list containing parameter
-channels continues through the existing placeholder lowering and emits a
-warning.
+through the existing constant-list path. Any other list containing channels
+that targets a `List` parameter input continues through the existing
+placeholder lowering and emits a warning.
 
 Channel discovery and control-flow validation apply to every member
 independently, including channels surfaced through parent DAG boundaries. The
@@ -393,9 +396,9 @@ parameter and artifact static lists, constant items in parameter lists,
 one-element lists, ordering, duplicates, nested DAG boundaries, and invalid
 lists. Compatibility tests will verify that lists using today's placeholder
 lowering compile to the same IR and emit the warning. These include embedded
-channels, list-valued channels, `dsl.Collected` members, and channel members
-incompatible with `T`. Invalid cases include constants in artifact lists, mixed
-parameter and artifact channels, and `dsl.OneOf` members. Control-flow tests
+channels, list-valued channels, `dsl.Collected` members, artifact channels, and
+channel members incompatible with `T`. Invalid cases include constants or
+parameter channels in artifact lists and `dsl.OneOf` members. Control-flow tests
 will cover same-iteration, outer-to-inner, inner-to-outer, sibling-loop,
 `dsl.If`, and `dsl.ExitHandler` references, including per-item parameter
 selectors.
