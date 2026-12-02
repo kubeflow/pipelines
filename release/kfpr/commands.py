@@ -109,8 +109,9 @@ def _requirements_command(
 ) -> list[str]:
     """Regenerate legacy requirements with the tool that generated them.
 
-    pip-compile resolves for one interpreter. Running it on a universal uv
-    file would drop the pins recorded for other Python versions and platforms.
+    pip-compile resolves for one interpreter. Running it on a universal
+    uv file would drop the pins recorded for other Python versions and
+    platforms.
     """
     recorded = (
         recorded_uv_compile_command(root / package_dir / 'requirements.txt')
