@@ -54,18 +54,39 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
 };
 
 /**
- * Rejects the Report APIs, which are only for in-cluster components. The API server routes on
- * the decoded path, so this checks the decoded path and rejects paths that decode ambiguously.
+ * Rejects the Report APIs, which are only for in-cluster components. Express matches routes on
+ * the encoded path, so this decodes the path before checking it. Internal routes are matched on
+ * each decoded segment, and also on the fully decoded path, because the API server decodes the
+ * whole path before routing and an encoded slash becomes a separator there.
  */
 function getInternalApiGuard(
   basePath: string,
   apiVersion1Prefix: string,
   apiVersion2Prefix: string,
 ): express.Handler {
-  const internalPaths = [apiVersion1Prefix, apiVersion2Prefix].flatMap((prefix) =>
-    ['workflows', 'scheduledworkflows'].map((name) => `/${prefix}/${name}`.toLowerCase()),
+  const v1Segments = apiVersion1Prefix.toLowerCase().split('/');
+  const v2Segments = apiVersion2Prefix.toLowerCase().split('/');
+  const internalRoutes = [v1Segments, v2Segments].flatMap((prefix) =>
+    ['workflows', 'scheduledworkflows'].map((name) => [...prefix, name]),
   );
-  const reportMetricsPath = new RegExp(`^/${apiVersion1Prefix}/runs/[^/]+:reportMetrics/?$`, 'i');
+  const startsWith = (segments: string[], prefix: string[]) =>
+    prefix.every((segment, i) => segments[i] === segment);
+
+  const isInternal = (method: string, segments: string[]) => {
+    const lower = segments.map((segment) => segment.toLowerCase());
+    if (internalRoutes.some((route) => startsWith(lower, route))) {
+      return true;
+    }
+    // POST /apis/v1beta1/runs/{run_id}:reportMetrics, with one run ID segment.
+    const runsPrefix = [...v1Segments, 'runs'];
+    const rest = lower.slice(runsPrefix.length);
+    return (
+      method === 'POST' &&
+      startsWith(lower, runsPrefix) &&
+      /^.+:reportmetrics$/.test(rest[0] ?? '') &&
+      (rest.length === 1 || (rest.length === 2 && rest[1] === ''))
+    );
+  };
 
   return (req, res, next) => {
     let rawPath = req.path;
@@ -77,30 +98,28 @@ function getInternalApiGuard(
       return;
     }
 
-    let decodedPath: string;
+    let segments: string[];
     try {
-      decodedPath = decodeURIComponent(rawPath);
+      segments = rawPath
+        .split('/')
+        .slice(1)
+        .map((segment) => decodeURIComponent(segment));
     } catch {
       res.status(400).send('Invalid API path.');
       return;
     }
-    const segments = decodedPath.split('/').slice(1);
-    const isAmbiguous =
-      /%2f/i.test(rawPath) ||
-      segments.some(
-        (segment, i) =>
-          segment === '.' || segment === '..' || (segment === '' && i < segments.length - 1),
-      );
+    const routedSegments = segments.join('/').split('/');
+    // The API server's router rewrites these paths before dispatch, so no handler sees them as sent.
+    const isAmbiguous = routedSegments.some(
+      (segment, i) =>
+        segment === '.' || segment === '..' || (segment === '' && i < routedSegments.length - 1),
+    );
     if (isAmbiguous) {
       res.status(400).send('Invalid API path.');
       return;
     }
 
-    const lowerPath = decodedPath.toLowerCase();
-    const isInternal =
-      internalPaths.some((path) => lowerPath === path || lowerPath.startsWith(`${path}/`)) ||
-      (req.method === 'POST' && reportMetricsPath.test(decodedPath));
-    if (isInternal) {
+    if (isInternal(req.method, segments) || isInternal(req.method, routedSegments)) {
       res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
       return;
     }
@@ -115,10 +134,7 @@ function getRegisterHandler(app: Application, basePath: string) {
     handler: express.Handler,
   ) => {
     func.call(app, route, handler);
-    const prefixedRoutes = Array.isArray(route)
-      ? route.map((entry) => `${basePath}${entry}`)
-      : `${basePath}${route}`;
-    return func.call(app, prefixedRoutes, handler);
+    return func.call(app, `${basePath}${route}`, handler);
   };
 }
 
@@ -345,7 +361,7 @@ function createUIServer(options: UIConfigs) {
   /** Pod logs - conditionally stream through API server, otherwise directly from k8s and archive */
   if (options.artifacts.streamLogsFromServerApi) {
     app.all(
-      '/k8s/pod/logs',
+      ['/k8s/pod/logs', `${basePath}/k8s/pod/logs`],
       hardenPodLogsProxyRequest,
       (req, res, next) => {
         for (const key of ['runid', 'podname']) {
