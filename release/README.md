@@ -32,8 +32,9 @@ keep unrelated work in another checkout. Configure your Git name and email for
 DCO sign-offs before preparing a release.
 
 Install Python 3.11 or newer, Git, GitHub CLI (`gh`), Docker, and `sed`. SDK
-preparation also requires `uv` on branches with `uv.lock`, or `pip-compile` on
-older branches. Generated API and documentation build steps can require the
+preparation also requires `uv` on branches with `uv.lock` or uv-generated
+`requirements.txt` files, or `pip-compile` on older branches. Generated API and
+documentation build steps can require the
 branch's Node.js, Go, Java, `jq`, and `yq` tools; follow the
 [development guide](../developer_guide.md) for the selected branch. Image
 publication and qualification run in GitHub Actions.
@@ -213,8 +214,10 @@ all four wheels (`kfp-pipeline-spec`, `kfp-server-api`, `kfp`, and
 modules to catch successful builds with missing generated sources.
 
 Version preparation is not a dependency upgrade. Legacy resolution reuses the
-existing `requirements.txt` pins with `pip-compile --output-file`; uv releases
-reuse `uv.lock`. The four release packages may advance together, but third-party
+existing `requirements.txt` pins with `pip-compile --output-file`, or with the
+`uv pip compile` command recorded in a uv-generated file's header so universal
+per-interpreter pins survive; uv releases reuse `uv.lock`. The four release
+packages may advance together, but third-party
 package additions, removals, or version changes stop preparation before the
 resolved SDK is built. For uv, changing a package source also stops preparation.
 The CLI restores existing lockfiles on failure or interruption, reports the drift,
