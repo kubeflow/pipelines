@@ -460,7 +460,7 @@ function RocCurveComparison({
               >
                 <Checkbox
                   checked={selectedKeySet.has(key)}
-                  inputProps={{ 'aria-hidden': true }}
+                  slotProps={{ input: { 'aria-hidden': true } }}
                   tabIndex={-1}
                 />
                 <span
