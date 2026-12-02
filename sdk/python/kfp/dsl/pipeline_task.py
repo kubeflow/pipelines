@@ -668,7 +668,19 @@ class PipelineTask:
 
         Returns:
             Self return to allow chained setting calls.
+
+        Raises:
+            ValueError: If ``num_retries`` or ``backoff_factor`` is negative,
+                or ``policy`` is invalid.
         """
+        if isinstance(num_retries, (int, float)) and num_retries < 0:
+            raise ValueError(
+                f'num_retries must be non-negative, got {num_retries}.'
+            )
+        if isinstance(backoff_factor, (int, float)) and backoff_factor < 0:
+            raise ValueError(
+                f'backoff_factor must be non-negative, got {backoff_factor}.'
+            )
         if policy is not None and policy not in self._VALID_RETRY_POLICIES:
             raise ValueError(
                 f'Invalid retry policy {policy!r}. '
