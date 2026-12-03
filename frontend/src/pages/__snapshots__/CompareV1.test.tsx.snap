@@ -704,7 +704,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1680,7 +1680,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1793,7 +1793,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1906,7 +1906,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -2039,6 +2039,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2103,6 +2105,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2118,18 +2122,28 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2178,21 +2192,33 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1900"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -2331,6 +2357,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2395,6 +2423,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2410,18 +2440,28 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2470,21 +2510,33 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1900"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -2592,6 +2644,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   <desc />
                   <g
                     class="recharts-zIndex-layer_-100"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-cartesian-grid"
@@ -2656,6 +2710,8 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_-50"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <defs>
                     <clippath
@@ -2671,18 +2727,28 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </defs>
                   <g
                     class="recharts-zIndex-layer_100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_300"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_400"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_500"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <g
                       class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -2731,21 +2797,33 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                   </g>
                   <g
                     class="recharts-zIndex-layer_600"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1000"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1100"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1200"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_1900"
+                    style="outline: none;"
+                    tabindex="-1"
                   />
                   <g
                     class="recharts-zIndex-layer_2000"
+                    style="outline: none;"
+                    tabindex="-1"
                   >
                     <text
                       class="recharts-text recharts-label"
@@ -6383,7 +6461,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -6496,7 +6574,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -6609,7 +6687,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"

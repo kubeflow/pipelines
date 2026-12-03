@@ -23,7 +23,7 @@ func recurringRunAdoptionQuery(q dialect.QuoteFunction, jobID string) sq.SelectB
 	for _, column := range []string{"UUID", "DisplayName", "Name", "ImportedFrom", "CreatedAtInSec", "ScheduledAtInSec"} {
 		query = query.Column(run(column))
 	}
-	for _, column := range []string{"State", "Conditions", "WorkflowSpecManifest", "WorkflowRuntimeManifest"} {
+	for _, column := range []string{"State", "Conditions", "WorkflowSpecManifest", "WorkflowRuntimeManifest", "StateHistory"} {
 		query = query.Column("COALESCE(" + run(column) + ", '')")
 	}
 	// Match GetRun: native fields take precedence over legacy references. The
@@ -79,7 +79,7 @@ func (s *RunStore) visitRunsForRecurringRunAdoption(ctx context.Context, jobID s
 		run := &model.Run{RecurringRunId: jobID}
 		if err := rows.Scan(&run.UUID, &run.DisplayName, &run.K8SName, &run.ImportedFrom,
 			&run.CreatedAtInSec, &run.ScheduledAtInSec, &run.State, &run.Conditions,
-			&run.WorkflowSpecManifest, &run.WorkflowRuntimeManifest, &run.Namespace, &run.PipelineVersionId); err != nil {
+			&run.WorkflowSpecManifest, &run.WorkflowRuntimeManifest, &run.StateHistoryString, &run.Namespace, &run.PipelineVersionId); err != nil {
 			return fail(fmt.Errorf("read adoption inventory: %w", err))
 		}
 		if err := visit(run); err != nil {
