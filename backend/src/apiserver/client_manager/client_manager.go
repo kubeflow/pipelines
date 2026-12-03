@@ -912,8 +912,16 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 
-	if err := db.AutoMigrate(model.AllModels()...); err != nil {
+	reconcileDB := db.Session(&gorm.Session{})
+	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
+	if err := reconcileDB.AutoMigrate(model.AllModels()...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
+	}
+	if err := reconcileNativeCacheColumn(db); err != nil {
+		if errors.Is(err, errIncompatibleCacheColumn) {
+			return err
+		}
+		glog.Warningf("Native cached task column upgrade deferred: %v", err)
 	}
 
 	return nil

@@ -421,6 +421,14 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 		e.Run.RecurringRunId = ""
 		for j := range e.Tasks {
 			t := &e.Tasks[j]
+			if source := t.CachedTaskUUID; source != nil {
+				if *source == "" || *source == t.UUID {
+					t.CachedTaskUUID = nil
+				} else {
+					producer := mapped("task", *source)
+					t.CachedTaskUUID = &producer
+				}
+			}
 			t.UUID = mapped("task", t.UUID)
 			t.RunUUID = e.Run.UUID
 			// Imported history must not register a live execution lookup key.
@@ -546,9 +554,15 @@ func CommitTransfer(ctx context.Context, db *gorm.DB, p *TransferPlan, dryRun bo
 			return err
 		}
 		b.Experiments = originalExperiments
+		transferTaskIDs := make(map[string]struct{})
+		for _, entry := range b.Entries {
+			for _, task := range entry.Tasks {
+				transferTaskIDs[task.UUID] = struct{}{}
+			}
+		}
 		// Import's own validator has the legacy namespace convention. Insert the
 		// namespace-owned experiments here and use an internal validated variant.
-		if _, err := importValidated(ctx, tx, &b, ImportOptions{ExternalCatalog: p.ExternalCatalog}); err != nil {
+		if _, err := importValidated(ctx, tx, &b, ImportOptions{ExternalCatalog: p.ExternalCatalog}, transferTaskIDs); err != nil {
 			return err
 		}
 		for _, j := range p.Bundle.Schedules {
