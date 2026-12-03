@@ -81,6 +81,13 @@
 
 ## Bug fixes and other changes
 
+* `set_cpu_request`, `set_cpu_limit`, `set_memory_request`, `set_memory_limit`,
+  `set_accelerator_type` and `set_accelerator_limit` accept a pipeline parameter or task
+  output inside `dsl.ParallelFor`, `dsl.If`/`dsl.Elif`/`dsl.Else` and `dsl.ExitHandler`.
+  Previously a task output failed compilation with an internal `AssertionError`, and a
+  pipeline parameter was not passed into the group. A task whose resources come from
+  another task's output now lists that task in `dependentTasks`.
+
 * `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
   interpreting them as 0 or 1.
 

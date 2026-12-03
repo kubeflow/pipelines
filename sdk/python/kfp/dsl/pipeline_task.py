@@ -435,6 +435,7 @@ class PipelineTask:
             The numeric string of the cpu request/limit.
         """
         if isinstance(cpu, pipeline_channel.PipelineChannel):
+            self.register_pipeline_channels([cpu])
             cpu = str(cpu)
         else:
             if re.match(r'([0-9]*[.])?[0-9]+m?$', cpu) is None:
@@ -516,6 +517,7 @@ class PipelineTask:
         """
         self._ensure_container_spec_exists()
         if isinstance(limit, pipeline_channel.PipelineChannel):
+            self.register_pipeline_channels([limit])
             limit = str(limit)
         else:
             if isinstance(limit, float):
@@ -568,6 +570,7 @@ class PipelineTask:
             The memory request/limit in the form Kubernetes accepts.
         """
         if isinstance(memory, pipeline_channel.PipelineChannel):
+            self.register_pipeline_channels([memory])
             return str(memory)
 
         normalized = utils.normalize_resource_quantity(memory)
@@ -715,6 +718,7 @@ class PipelineTask:
         """
         self._ensure_container_spec_exists()
         if isinstance(accelerator, pipeline_channel.PipelineChannel):
+            self.register_pipeline_channels([accelerator])
             accelerator = str(accelerator)
 
         if self.container_spec.resources is not None:

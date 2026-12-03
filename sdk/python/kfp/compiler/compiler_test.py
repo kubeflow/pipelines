@@ -5137,6 +5137,87 @@ class TestResourceConfig(unittest.TestCase):
         self.assertIn('resourceCount', resources['accelerator'])
         self.assertNotIn('count', resources['accelerator'])
 
+    _RESOURCE_SETTERS = (
+        'set_cpu_request',
+        'set_cpu_limit',
+        'set_memory_request',
+        'set_memory_limit',
+        'set_accelerator_type',
+        'set_accelerator_limit',
+    )
+
+    def test_resource_task_output_inside_control_flow(self):
+        groups = {
+            'ParallelFor': lambda: dsl.ParallelFor(['a', 'b']),
+            'If': lambda: dsl.If(print_and_return(text='a').output == 'a'),
+            'ExitHandler': lambda: dsl.ExitHandler(comp()),
+        }
+        for setter in self._RESOURCE_SETTERS:
+            for group_name, make_group in groups.items():
+                with self.subTest(setter=setter, group=group_name):
+
+                    @dsl.pipeline
+                    def my_pipeline():
+                        value = print_and_return(text='1')
+                        with make_group():
+                            getattr(comp(), setter)(value.output)
+
+                    group_components = [
+                        component
+                        for component in my_pipeline.pipeline_spec.components.values()
+                        if component.HasField('dag')
+                    ]
+                    self.assertEqual(len(group_components), 1)
+                    self.assertIn(
+                        'pipelinechannel--print-and-return-Output',
+                        group_components[0].input_definitions.parameters,
+                    )
+
+    def test_resource_pipeline_parameter_inside_parallel_for(self):
+        for setter in self._RESOURCE_SETTERS:
+            with self.subTest(setter=setter):
+
+                @dsl.pipeline
+                def my_pipeline(value: str = '1'):
+                    with dsl.ParallelFor(['a', 'b']):
+                        getattr(comp(), setter)(value)
+
+                spec = my_pipeline.pipeline_spec
+                loop_task_name = next(
+                    name
+                    for name in spec.root.dag.tasks
+                    if name.startswith('for-loop')
+                )
+                loop_task = spec.root.dag.tasks[loop_task_name]
+                self.assertEqual(
+                    'value',
+                    loop_task.inputs.parameters[
+                        'pipelinechannel--value'
+                    ].component_input_parameter,
+                )
+                loop_component = spec.components[loop_task.component_ref.name]
+                self.assertIn(
+                    'pipelinechannel--value',
+                    loop_component.input_definitions.parameters,
+                )
+
+    def test_resource_task_output_adds_dependency(self):
+        for setter in self._RESOURCE_SETTERS:
+            with self.subTest(setter=setter):
+
+                @dsl.pipeline
+                def my_pipeline():
+                    getattr(comp(), setter)(print_and_return(text='1').output)
+
+                self.assertEqual(
+                    ['print-and-return'],
+                    list(
+                        my_pipeline.pipeline_spec.root.dag.tasks[
+                            'comp'
+                        ].dependent_tasks
+                    ),
+                )
+
 
 class TestPlatformConfig(unittest.TestCase):
     def test_no_platform_config(self):

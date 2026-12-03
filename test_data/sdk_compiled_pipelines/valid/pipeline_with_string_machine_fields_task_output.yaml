@@ -223,6 +223,11 @@ root:
           enableCache: true
         componentRef:
           name: comp-sum-numbers
+        dependentTasks:
+        - accelerator-limit
+        - accelerator-type
+        - cpu-limit
+        - memory-limit
         inputs:
           parameters:
             a:
