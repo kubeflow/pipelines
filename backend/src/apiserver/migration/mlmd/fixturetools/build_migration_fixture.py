@@ -144,6 +144,24 @@ def identity(kind: str, source_id: int | str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, f'{kind}:{source_id}'))
 
 
+def artifact_source(artifact_id: int) -> str:
+    return f'mlmd.artifacts[id={artifact_id}]'
+
+
+def edge_identity(
+    artifact: str, task: str, io_type: int, iteration: int, key: str
+) -> str:
+    # Match encoding/json before hashing the native link tuple.
+    payload = json.dumps(
+        ['artifact-task', artifact, task, io_type, iteration, key],
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    for character in '<>&\u2028\u2029':
+        payload = payload.replace(character, f'\\u{ord(character):04x}')
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, payload))
+
+
 def unnamed_metric_ref(artifact_id: int) -> str:
     return f'mlmd.artifact_properties[artifact_id={artifact_id},name=""]'
 
@@ -957,26 +975,59 @@ def build_expected(
             }
         )
 
-    artifact_runs = defaultdict(set)
+    # Use retained execution owners before applying the single-user namespace.
+    event_namespaces = defaultdict(set)
+    for event in mlmd['events']:
+        task = tasks_by_uuid.get(identity('execution', event['execution_id']))
+        if task is not None:
+            event_namespaces[event['artifact_id']].add(
+                runs[task['RunUUID']]['Namespace']
+            )
+    artifact_contexts = defaultdict(list)
     for attribution in mlmd['attributions']:
         context = contexts[attribution['context_id']]
-        if types[context['type_id']] == 'system.PipelineRun':
-            artifact_runs[attribution['artifact_id']].add(context['name'])
+        if (
+            types[context['type_id']] == 'system.PipelineRun'
+            and context['name'] in runs
+        ):
+            artifact_contexts[attribution['artifact_id']].append(context)
+    context_namespaces = {
+        prop['context_id']: prop['string_value']
+        for prop in mlmd['context_properties']
+        if prop['name'] == 'namespace' and prop['is_custom_property']
+    }
     for row in mlmd['artifacts']:
-        source_ref = f'mlmd.artifacts[id={row["id"]}]'
+        source_ref = artifact_source(row['id'])
         props = artifact_props[row['id']]
-        owned_runs = artifact_runs[row['id']] & runs.keys()
-        if not owned_runs:
+        namespaces = event_namespaces[row['id']]
+        reason = None
+        if not namespaces:
+            for context in artifact_contexts[row['id']]:
+                namespace = runs[context['name']]['Namespace']
+                source_namespace = context_namespaces.get(context['id'])
+                if source_namespace and source_namespace not in (
+                    '-',
+                    namespace,
+                ):
+                    reason = 'MLMD artifact run context namespace differs from its KFP run'
+                    break
+                namespaces.add(namespace)
+                if len(namespaces) > 1:
+                    break
+        if reason is None:
+            if len(namespaces) > 1:
+                reason = 'source artifact spans KFP namespaces'
+            elif not namespaces:
+                reason = 'no verified KFP run owns the artifact by direct attribution'
+        if reason is not None:
             expected['skips'].append(
                 {
                     'source': source_ref,
-                    'reason': 'artifact has no matching KFP run',
+                    'reason': reason,
                     'severity': 'warning',
                 }
             )
             continue
-        namespaces = {runs[run_id]['Namespace'] for run_id in owned_runs}
-        assert len(namespaces) == 1, (source_ref, namespaces)
         uri = row['uri']
         uri_hash = (
             hashlib.sha256(uri.encode('utf-8')).hexdigest() if uri else ''
@@ -1085,7 +1136,6 @@ def build_expected(
         for item in expected['skips']
         if item['source'].startswith('mlmd.executions[id=')
     }
-    tasks_by_id = {task['UUID']: task for task in tasks}
     artifact_ids = {row['target_uuid'] for row in expected['artifacts']}
     event_keys = {
         event_id: steps[0]['step_key']
@@ -1104,7 +1154,7 @@ def build_expected(
             or len(key) > ARTIFACT_KEY_MAX_CHARS
         ):
             continue
-        task = tasks_by_id.get(identity('execution', row['execution_id']))
+        task = tasks_by_uuid.get(identity('execution', row['execution_id']))
         artifact_id = identity('artifact', row['artifact_id'])
         if task is None or artifact_id not in artifact_ids:
             continue
@@ -1120,11 +1170,11 @@ def build_expected(
                     artifact_id,
                 )
             )
+    seen_link_ids = set()
     for row in mlmd['events']:
         source_ref = f'mlmd.events[id={row["id"]}]'
-        target_id = identity('event', row['id'])
         task_id = identity('execution', row['execution_id'])
-        task = tasks_by_id.get(task_id)
+        task = tasks_by_uuid.get(task_id)
         artifact_id = identity('artifact', row['artifact_id'])
         key = event_keys.get(row['id'])
         event_type = row['type']
@@ -1170,7 +1220,6 @@ def build_expected(
             expected['skips'].append(
                 {
                     'source': source_ref,
-                    'target_uuid': target_id,
                     'reason': reason,
                     'severity': skipped_executions.get(
                         row['execution_id'], 'warning'
@@ -1179,7 +1228,6 @@ def build_expected(
             )
             continue
         fields = {
-            'UUID': target_id,
             'TaskID': task_id,
             'ArtifactID': artifact_id,
             'RunUUID': task['RunUUID'],
@@ -1200,6 +1248,24 @@ def build_expected(
                         'iteration': str(index),
                     },
                 )
+        target_id = edge_identity(
+            artifact_id,
+            task_id,
+            fields['Type'],
+            fields.get('Iteration', -1),
+            key,
+        )
+        if target_id in seen_link_ids:
+            expected['skips'].append(
+                {
+                    'source': source_ref,
+                    'reason': 'equivalent event already produced the same native link',
+                    'severity': 'warning',
+                }
+            )
+            continue
+        seen_link_ids.add(target_id)
+        fields['UUID'] = target_id
         expected['artifact_tasks'].append(
             {
                 'source': source_ref,
@@ -1591,8 +1657,32 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
     artifact_props = property_index(
         source['mlmd']['artifact_properties'], 'artifact_id'
     )
-    artifact_fields = {
-        row['target_uuid']: row['fields'] for row in expected['artifacts']
+    primary_refs = {
+        identity('artifact', row['id']): artifact_source(row['id'])
+        for row in source['mlmd']['artifacts']
+    }
+    artifact_targets = set()
+    artifact_fields = {}
+    for artifact in expected['artifacts']:
+        target_id = artifact['target_uuid']
+        fields = artifact['fields']
+        selectors = [f'expected.artifacts[UUID={target_id}]']
+        if artifact['source'] == primary_refs.get(target_id):
+            selectors.append(f'expected.artifacts[source={artifact["source"]}]')
+            artifact_fields[target_id] = fields
+        for selector in selectors:
+            artifact_targets.add(f'{selector}.source')
+            artifact_targets.update(
+                f'{selector}.fields.{key}' for key in fields
+            )
+            artifact_targets.update(
+                f'{selector}.fields.Metadata.{key}'
+                for key in fields.get('Metadata', {})
+            )
+    metric_ids = {
+        (row['source'], row['metric_name']): row['target_uuid']
+        for row in expected['artifacts']
+        if row['metric_name'] is not None
     }
     execution_states = {
         row['id']: row['last_known_state']
@@ -1622,9 +1712,10 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
             cache_row = cache_rows.get((execution_id, run_id), {})
             if not cache_row.get('FinishedTimestamp'):
                 roots_missing_cache_finish.add(task['UUID'])
-    event_fields = {
-        row['target_uuid']: row['fields'] for row in expected['artifact_tasks']
+    cross_run_parents = {
+        (row['source'], row['reason']) for row in expected['diagnostics']
     }
+    event_links = {row['source']: row for row in expected['artifact_tasks']}
     for section, tables in source.items():
         for table, rows in tables.items():
             for index, row in enumerate(rows):
@@ -1727,6 +1818,9 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             reason = 'Execution field needs an exact native/API representation'
                     elif table == 'execution_properties':
                         target_id = identity('execution', row['execution_id'])
+                        execution_ref = (
+                            f'mlmd.executions[id={row["execution_id"]}]'
+                        )
                         mapped = {
                             'task_name': 'Name',
                             'display_name': 'DisplayName',
@@ -1779,12 +1873,44 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             ]
                         elif (
                             row['name'] == 'parent_dag_id'
-                            and row['int_value']
                             and field in ('name', 'int_value')
-                            and native
-                            and native['ParentTaskUUID'] is None
+                            and execution_ref not in skip_reasons
                         ):
-                            reason = 'Ignored cross-run parent reference'
+                            parent = row['int_value']
+                            actual_parent = native.get('ParentTaskUUID')
+                            expected_parent = (
+                                identity('execution', parent)
+                                if parent
+                                else None
+                            )
+                            if not parent and native and actual_parent is None:
+                                reason = 'No source parent reference'
+                            elif (
+                                (
+                                    execution_ref,
+                                    f'ignored cross-run parent execution:{parent}',
+                                )
+                                in cross_run_parents
+                                and native
+                                and actual_parent is None
+                            ):
+                                reason = 'Ignored cross-run parent reference'
+                            elif (
+                                expected_parent is not None
+                                and expected_parent == actual_parent
+                                and task_fields.get(expected_parent, {}).get(
+                                    'RunUUID'
+                                )
+                                == native['RunUUID']
+                            ):
+                                targets = [
+                                    f'expected.tasks[UUID={target_id}].fields.ParentTaskUUID'
+                                ]
+                            else:
+                                raise ValueError(
+                                    f'{path} has invalid ParentTaskUUID '
+                                    f'{actual_parent!r} for source parent {parent}'
+                                )
                         elif (
                             field
                             in (
@@ -1812,6 +1938,7 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                         else:
                             reason = 'Typed execution property needs an exact native/API representation'
                     elif table == 'artifacts':
+                        artifact_ref = artifact_source(key)
                         mapped = {
                             'id': 'UUID',
                             'type_id': 'Type',
@@ -1821,11 +1948,11 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                         }
                         if field in mapped:
                             targets = [
-                                f'expected.artifacts[source={owner}].fields.{mapped[field]}'
+                                f'expected.artifacts[source={artifact_ref}].fields.{mapped[field]}'
                             ]
                             if field == 'uri':
                                 targets.append(
-                                    f'expected.artifacts[source={owner}].fields.URIHash'
+                                    f'expected.artifacts[source={artifact_ref}].fields.URIHash'
                                 )
                             if field.endswith('_since_epoch'):
                                 partial = True
@@ -1839,7 +1966,7 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             )
                         ):
                             targets = [
-                                f'expected.artifacts[source={owner}].fields.Name'
+                                f'expected.artifacts[source={artifact_ref}].fields.Name'
                             ]
                         elif row[field] is None:
                             reason = 'No source artifact value'
@@ -1847,9 +1974,9 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             reason = 'Artifact field needs an exact native/API representation'
                     elif table == 'artifact_properties':
                         prop = row['name']
-                        artifact_ref = (
-                            f'mlmd.artifacts[id={row["artifact_id"]}]'
-                        )
+                        artifact_ref = artifact_source(row['artifact_id'])
+                        primary_id = identity('artifact', row['artifact_id'])
+                        primary = artifact_fields.get(primary_id, {})
                         if field == 'artifact_id':
                             targets = [
                                 f'expected.artifacts[source={artifact_ref}].source'
@@ -1858,9 +1985,17 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             'name',
                             'string_value',
                         ):
-                            targets = [
-                                f'expected.artifacts[source={artifact_ref}].fields.Name'
-                            ]
+                            if (
+                                artifact_types[row['artifact_id']]
+                                == 'system.Metrics'
+                            ):
+                                reason = (
+                                    'Metric names come from scalar properties'
+                                )
+                            else:
+                                targets = [
+                                    f'expected.artifacts[source={artifact_ref}].fields.Name'
+                                ]
                         elif (
                             artifact_types[row['artifact_id']]
                             == 'system.Metrics'
@@ -1868,15 +2003,14 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             and field in ('name', 'int_value', 'double_value')
                             and row[field] is not None
                         ):
-                            targets = [
-                                f'expected.artifacts[source={artifact_ref},metric={prop}].fields.NumberValue'
-                            ]
-                            primary = artifact_fields.get(
-                                identity('artifact', row['artifact_id']), {}
-                            )
+                            metric_id = metric_ids.get((artifact_ref, prop))
+                            if metric_id is not None:
+                                targets = [
+                                    f'expected.artifacts[UUID={metric_id}].fields.NumberValue'
+                                ]
                             if prop in primary.get('Metadata', {}):
                                 targets.append(
-                                    f'expected.artifacts[source={artifact_ref},metric={primary["Name"]}].fields.Metadata.{prop}'
+                                    f'expected.artifacts[source={artifact_ref}].fields.Metadata.{prop}'
                                 )
                         elif (
                             prop != 'display_name'
@@ -1901,38 +2035,37 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                         else:
                             reason = 'Typed artifact property needs an exact native/API representation'
                     elif table == 'events':
-                        event_id = identity('event', key)
+                        link = event_links.get(f'mlmd.events[id={key}]')
                         mapped = {
-                            'id': 'UUID',
                             'execution_id': 'TaskID',
                             'artifact_id': 'ArtifactID',
                             'type': 'Type',
                         }
-                        if (
-                            field == 'type'
-                            and event_fields.get(event_id, {}).get('Type')
-                            is None
-                        ):
-                            reason = 'Event type needs a native representation'
-                        elif field in mapped:
+                        if link and field in mapped:
                             targets = [
-                                f'expected.artifact_tasks[UUID={event_id}].fields.{mapped[field]}'
+                                f'expected.artifact_tasks[UUID={link["target_uuid"]}].fields.{mapped[field]}'
+                            ]
+                        elif link and field == 'id':
+                            targets = [
+                                f'expected.artifact_tasks[UUID={link["target_uuid"]}].source'
                             ]
                         else:
                             reason = 'Event time needs a native representation'
                     elif table == 'event_paths':
-                        event_id = identity('event', row['event_id'])
-                        artifact_key = event_fields.get(event_id, {}).get(
-                            'ArtifactKey'
+                        link = event_links.get(
+                            f'mlmd.events[id={row["event_id"]}]'
                         )
-                        if field == 'event_id':
+                        if link and field == 'event_id':
                             targets = [
-                                f'expected.artifact_tasks[UUID={event_id}].source'
+                                f'expected.artifact_tasks[UUID={link["target_uuid"]}].source'
                             ]
-                        elif artifact_key and artifact_key == row['step_key']:
+                        elif (
+                            link
+                            and link['fields']['ArtifactKey'] == row['step_key']
+                        ):
                             if field == 'step_key':
                                 targets = [
-                                    f'expected.artifact_tasks[UUID={event_id}].fields.ArtifactKey'
+                                    f'expected.artifact_tasks[UUID={link["target_uuid"]}].fields.ArtifactKey'
                                 ]
                             else:
                                 reason = 'Named path component is represented by ArtifactKey'
@@ -2015,6 +2148,14 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
                             if 'needs' in reason or 'no settled' in reason
                             else 'lookup_only'
                         )
+                    for target in targets:
+                        if (
+                            target.startswith('expected.artifacts[')
+                            and target not in artifact_targets
+                        ):
+                            raise ValueError(
+                                f'{path} has unresolved artifact target {target}'
+                            )
                     result.append(
                         {
                             'source': path,
@@ -2029,16 +2170,16 @@ def dispositions(source: dict, expected: dict) -> list[dict]:
 def write_or_check(name: str, content: str, check: bool) -> None:
     path = FIXTURE_DIR / name
     if check:
-        assert path.read_text() == content, f'{name} differs from source.sql'
+        if path.read_text() != content:
+            raise SystemExit(f'{name} differs from the generated fixture')
     else:
         path.write_text(content)
 
 
 def main() -> None:
     check = sys.argv[1:] == ['--check']
-    assert not sys.argv[1:] or check, (
-        'usage: build_migration_fixture.py [--check]'
-    )
+    if sys.argv[1:] and not check:
+        raise SystemExit('usage: build_migration_fixture.py [--check]')
     source = source_from_sql()
     expected, unresolved = build_expected(source, verify_cache=True)
     contract = {

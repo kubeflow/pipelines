@@ -82309,7 +82309,7 @@
       "source": "mlmd.artifacts[1].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.UUID"
       ]
     },
     {
@@ -82317,7 +82317,7 @@
       "source": "mlmd.artifacts[1].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.Type"
       ]
     },
     {
@@ -82325,8 +82325,8 @@
       "source": "mlmd.artifacts[1].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.URIHash"
       ]
     },
     {
@@ -82352,7 +82352,7 @@
       "source": "mlmd.artifacts[1].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82360,7 +82360,7 @@
       "source": "mlmd.artifacts[1].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82368,7 +82368,7 @@
       "source": "mlmd.artifacts[10].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.UUID"
       ]
     },
     {
@@ -82376,7 +82376,7 @@
       "source": "mlmd.artifacts[10].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.Type"
       ]
     },
     {
@@ -82384,8 +82384,8 @@
       "source": "mlmd.artifacts[10].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.URIHash"
       ]
     },
     {
@@ -82411,7 +82411,7 @@
       "source": "mlmd.artifacts[10].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82419,7 +82419,7 @@
       "source": "mlmd.artifacts[10].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[10]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=10]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82427,7 +82427,7 @@
       "source": "mlmd.artifacts[1000].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.UUID"
       ]
     },
     {
@@ -82435,7 +82435,7 @@
       "source": "mlmd.artifacts[1000].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.Type"
       ]
     },
     {
@@ -82443,8 +82443,8 @@
       "source": "mlmd.artifacts[1000].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.URIHash"
       ]
     },
     {
@@ -82470,7 +82470,7 @@
       "source": "mlmd.artifacts[1000].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82478,7 +82478,7 @@
       "source": "mlmd.artifacts[1000].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1000]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1000]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82486,7 +82486,7 @@
       "source": "mlmd.artifacts[1001].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.UUID"
       ]
     },
     {
@@ -82494,7 +82494,7 @@
       "source": "mlmd.artifacts[1001].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.Type"
       ]
     },
     {
@@ -82502,8 +82502,8 @@
       "source": "mlmd.artifacts[1001].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.URIHash"
       ]
     },
     {
@@ -82529,7 +82529,7 @@
       "source": "mlmd.artifacts[1001].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82537,7 +82537,7 @@
       "source": "mlmd.artifacts[1001].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1001]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1001]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82545,7 +82545,7 @@
       "source": "mlmd.artifacts[1002].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.UUID"
       ]
     },
     {
@@ -82553,7 +82553,7 @@
       "source": "mlmd.artifacts[1002].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.Type"
       ]
     },
     {
@@ -82561,8 +82561,8 @@
       "source": "mlmd.artifacts[1002].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.URIHash"
       ]
     },
     {
@@ -82588,7 +82588,7 @@
       "source": "mlmd.artifacts[1002].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82596,7 +82596,7 @@
       "source": "mlmd.artifacts[1002].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1002]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82604,7 +82604,7 @@
       "source": "mlmd.artifacts[1003].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.UUID"
       ]
     },
     {
@@ -82612,7 +82612,7 @@
       "source": "mlmd.artifacts[1003].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.Type"
       ]
     },
     {
@@ -82620,8 +82620,8 @@
       "source": "mlmd.artifacts[1003].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.URIHash"
       ]
     },
     {
@@ -82647,7 +82647,7 @@
       "source": "mlmd.artifacts[1003].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82655,7 +82655,7 @@
       "source": "mlmd.artifacts[1003].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1003]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1003]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82663,7 +82663,7 @@
       "source": "mlmd.artifacts[1004].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.UUID"
       ]
     },
     {
@@ -82671,7 +82671,7 @@
       "source": "mlmd.artifacts[1004].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.Type"
       ]
     },
     {
@@ -82679,8 +82679,8 @@
       "source": "mlmd.artifacts[1004].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.URIHash"
       ]
     },
     {
@@ -82706,7 +82706,7 @@
       "source": "mlmd.artifacts[1004].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82714,7 +82714,7 @@
       "source": "mlmd.artifacts[1004].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1004]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1004]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82722,7 +82722,7 @@
       "source": "mlmd.artifacts[1005].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.UUID"
       ]
     },
     {
@@ -82730,7 +82730,7 @@
       "source": "mlmd.artifacts[1005].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.Type"
       ]
     },
     {
@@ -82738,8 +82738,8 @@
       "source": "mlmd.artifacts[1005].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.URIHash"
       ]
     },
     {
@@ -82765,7 +82765,7 @@
       "source": "mlmd.artifacts[1005].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82773,7 +82773,7 @@
       "source": "mlmd.artifacts[1005].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1005]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1005]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82781,7 +82781,7 @@
       "source": "mlmd.artifacts[1006].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.UUID"
       ]
     },
     {
@@ -82789,7 +82789,7 @@
       "source": "mlmd.artifacts[1006].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.Type"
       ]
     },
     {
@@ -82797,8 +82797,8 @@
       "source": "mlmd.artifacts[1006].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.URIHash"
       ]
     },
     {
@@ -82824,7 +82824,7 @@
       "source": "mlmd.artifacts[1006].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82832,7 +82832,7 @@
       "source": "mlmd.artifacts[1006].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1006]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1006]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82840,7 +82840,7 @@
       "source": "mlmd.artifacts[1007].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.UUID"
       ]
     },
     {
@@ -82848,7 +82848,7 @@
       "source": "mlmd.artifacts[1007].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.Type"
       ]
     },
     {
@@ -82856,8 +82856,8 @@
       "source": "mlmd.artifacts[1007].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.URIHash"
       ]
     },
     {
@@ -82883,7 +82883,7 @@
       "source": "mlmd.artifacts[1007].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82891,7 +82891,7 @@
       "source": "mlmd.artifacts[1007].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1007]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1007]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82899,7 +82899,7 @@
       "source": "mlmd.artifacts[1008].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.UUID"
       ]
     },
     {
@@ -82907,7 +82907,7 @@
       "source": "mlmd.artifacts[1008].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.Type"
       ]
     },
     {
@@ -82915,8 +82915,8 @@
       "source": "mlmd.artifacts[1008].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.URIHash"
       ]
     },
     {
@@ -82942,7 +82942,7 @@
       "source": "mlmd.artifacts[1008].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -82950,7 +82950,7 @@
       "source": "mlmd.artifacts[1008].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1008]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1008]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -82958,7 +82958,7 @@
       "source": "mlmd.artifacts[1009].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.UUID"
       ]
     },
     {
@@ -82966,7 +82966,7 @@
       "source": "mlmd.artifacts[1009].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.Type"
       ]
     },
     {
@@ -82974,8 +82974,8 @@
       "source": "mlmd.artifacts[1009].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.URIHash"
       ]
     },
     {
@@ -83001,7 +83001,7 @@
       "source": "mlmd.artifacts[1009].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83009,7 +83009,7 @@
       "source": "mlmd.artifacts[1009].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1009]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1009]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83017,7 +83017,7 @@
       "source": "mlmd.artifacts[1010].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.UUID"
       ]
     },
     {
@@ -83025,7 +83025,7 @@
       "source": "mlmd.artifacts[1010].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.Type"
       ]
     },
     {
@@ -83033,8 +83033,8 @@
       "source": "mlmd.artifacts[1010].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.URIHash"
       ]
     },
     {
@@ -83060,7 +83060,7 @@
       "source": "mlmd.artifacts[1010].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83068,7 +83068,7 @@
       "source": "mlmd.artifacts[1010].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1010]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1010]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83076,7 +83076,7 @@
       "source": "mlmd.artifacts[1011].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.UUID"
       ]
     },
     {
@@ -83084,7 +83084,7 @@
       "source": "mlmd.artifacts[1011].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.Type"
       ]
     },
     {
@@ -83092,8 +83092,8 @@
       "source": "mlmd.artifacts[1011].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.URIHash"
       ]
     },
     {
@@ -83119,7 +83119,7 @@
       "source": "mlmd.artifacts[1011].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83127,7 +83127,7 @@
       "source": "mlmd.artifacts[1011].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1011]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1011]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83135,7 +83135,7 @@
       "source": "mlmd.artifacts[1012].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.UUID"
       ]
     },
     {
@@ -83143,7 +83143,7 @@
       "source": "mlmd.artifacts[1012].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.Type"
       ]
     },
     {
@@ -83151,8 +83151,8 @@
       "source": "mlmd.artifacts[1012].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.URIHash"
       ]
     },
     {
@@ -83178,7 +83178,7 @@
       "source": "mlmd.artifacts[1012].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83186,7 +83186,7 @@
       "source": "mlmd.artifacts[1012].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[1012]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83194,7 +83194,7 @@
       "source": "mlmd.artifacts[11].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.UUID"
       ]
     },
     {
@@ -83202,7 +83202,7 @@
       "source": "mlmd.artifacts[11].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.Type"
       ]
     },
     {
@@ -83210,8 +83210,8 @@
       "source": "mlmd.artifacts[11].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.URIHash"
       ]
     },
     {
@@ -83237,7 +83237,7 @@
       "source": "mlmd.artifacts[11].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83245,7 +83245,7 @@
       "source": "mlmd.artifacts[11].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[11]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83253,7 +83253,7 @@
       "source": "mlmd.artifacts[12].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.UUID"
       ]
     },
     {
@@ -83261,7 +83261,7 @@
       "source": "mlmd.artifacts[12].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.Type"
       ]
     },
     {
@@ -83269,8 +83269,8 @@
       "source": "mlmd.artifacts[12].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.URIHash"
       ]
     },
     {
@@ -83296,7 +83296,7 @@
       "source": "mlmd.artifacts[12].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83304,7 +83304,7 @@
       "source": "mlmd.artifacts[12].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[12]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=12]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83312,7 +83312,7 @@
       "source": "mlmd.artifacts[13].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.UUID"
       ]
     },
     {
@@ -83320,7 +83320,7 @@
       "source": "mlmd.artifacts[13].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.Type"
       ]
     },
     {
@@ -83328,8 +83328,8 @@
       "source": "mlmd.artifacts[13].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.URIHash"
       ]
     },
     {
@@ -83355,7 +83355,7 @@
       "source": "mlmd.artifacts[13].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83363,7 +83363,7 @@
       "source": "mlmd.artifacts[13].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[13]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=13]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83371,7 +83371,7 @@
       "source": "mlmd.artifacts[14].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.UUID"
       ]
     },
     {
@@ -83379,7 +83379,7 @@
       "source": "mlmd.artifacts[14].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.Type"
       ]
     },
     {
@@ -83387,8 +83387,8 @@
       "source": "mlmd.artifacts[14].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.URIHash"
       ]
     },
     {
@@ -83414,7 +83414,7 @@
       "source": "mlmd.artifacts[14].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83422,7 +83422,7 @@
       "source": "mlmd.artifacts[14].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[14]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=14]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83430,7 +83430,7 @@
       "source": "mlmd.artifacts[15].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.UUID"
       ]
     },
     {
@@ -83438,7 +83438,7 @@
       "source": "mlmd.artifacts[15].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.Type"
       ]
     },
     {
@@ -83446,8 +83446,8 @@
       "source": "mlmd.artifacts[15].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.URIHash"
       ]
     },
     {
@@ -83473,7 +83473,7 @@
       "source": "mlmd.artifacts[15].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83481,7 +83481,7 @@
       "source": "mlmd.artifacts[15].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[15]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=15]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83489,7 +83489,7 @@
       "source": "mlmd.artifacts[16].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.UUID"
       ]
     },
     {
@@ -83497,7 +83497,7 @@
       "source": "mlmd.artifacts[16].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.Type"
       ]
     },
     {
@@ -83505,8 +83505,8 @@
       "source": "mlmd.artifacts[16].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.URIHash"
       ]
     },
     {
@@ -83532,7 +83532,7 @@
       "source": "mlmd.artifacts[16].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83540,7 +83540,7 @@
       "source": "mlmd.artifacts[16].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[16]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=16]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83548,7 +83548,7 @@
       "source": "mlmd.artifacts[17].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.UUID"
       ]
     },
     {
@@ -83556,7 +83556,7 @@
       "source": "mlmd.artifacts[17].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.Type"
       ]
     },
     {
@@ -83564,8 +83564,8 @@
       "source": "mlmd.artifacts[17].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.URIHash"
       ]
     },
     {
@@ -83591,7 +83591,7 @@
       "source": "mlmd.artifacts[17].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83599,7 +83599,7 @@
       "source": "mlmd.artifacts[17].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[17]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=17]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83607,7 +83607,7 @@
       "source": "mlmd.artifacts[18].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.UUID"
       ]
     },
     {
@@ -83615,7 +83615,7 @@
       "source": "mlmd.artifacts[18].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.Type"
       ]
     },
     {
@@ -83623,8 +83623,8 @@
       "source": "mlmd.artifacts[18].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.URIHash"
       ]
     },
     {
@@ -83650,7 +83650,7 @@
       "source": "mlmd.artifacts[18].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83658,7 +83658,7 @@
       "source": "mlmd.artifacts[18].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[18]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=18]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83666,7 +83666,7 @@
       "source": "mlmd.artifacts[2].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.UUID"
       ]
     },
     {
@@ -83674,7 +83674,7 @@
       "source": "mlmd.artifacts[2].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.Type"
       ]
     },
     {
@@ -83682,8 +83682,8 @@
       "source": "mlmd.artifacts[2].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.URIHash"
       ]
     },
     {
@@ -83709,7 +83709,7 @@
       "source": "mlmd.artifacts[2].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83717,7 +83717,7 @@
       "source": "mlmd.artifacts[2].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[2]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=2]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83725,7 +83725,7 @@
       "source": "mlmd.artifacts[3].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.UUID"
       ]
     },
     {
@@ -83733,7 +83733,7 @@
       "source": "mlmd.artifacts[3].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.Type"
       ]
     },
     {
@@ -83741,8 +83741,8 @@
       "source": "mlmd.artifacts[3].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.URIHash"
       ]
     },
     {
@@ -83768,7 +83768,7 @@
       "source": "mlmd.artifacts[3].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83776,7 +83776,7 @@
       "source": "mlmd.artifacts[3].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[3]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83784,7 +83784,7 @@
       "source": "mlmd.artifacts[4].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.UUID"
       ]
     },
     {
@@ -83792,7 +83792,7 @@
       "source": "mlmd.artifacts[4].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.Type"
       ]
     },
     {
@@ -83800,8 +83800,8 @@
       "source": "mlmd.artifacts[4].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.URIHash"
       ]
     },
     {
@@ -83827,7 +83827,7 @@
       "source": "mlmd.artifacts[4].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83835,7 +83835,7 @@
       "source": "mlmd.artifacts[4].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[4]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=4]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83843,7 +83843,7 @@
       "source": "mlmd.artifacts[5].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.UUID"
       ]
     },
     {
@@ -83851,7 +83851,7 @@
       "source": "mlmd.artifacts[5].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.Type"
       ]
     },
     {
@@ -83859,8 +83859,8 @@
       "source": "mlmd.artifacts[5].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.URIHash"
       ]
     },
     {
@@ -83886,7 +83886,7 @@
       "source": "mlmd.artifacts[5].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83894,7 +83894,7 @@
       "source": "mlmd.artifacts[5].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[5]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=5]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83902,7 +83902,7 @@
       "source": "mlmd.artifacts[6].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.UUID"
       ]
     },
     {
@@ -83910,7 +83910,7 @@
       "source": "mlmd.artifacts[6].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.Type"
       ]
     },
     {
@@ -83918,8 +83918,8 @@
       "source": "mlmd.artifacts[6].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.URIHash"
       ]
     },
     {
@@ -83945,7 +83945,7 @@
       "source": "mlmd.artifacts[6].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -83953,7 +83953,7 @@
       "source": "mlmd.artifacts[6].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[6]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=6]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -83961,7 +83961,7 @@
       "source": "mlmd.artifacts[7].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.UUID"
       ]
     },
     {
@@ -83969,7 +83969,7 @@
       "source": "mlmd.artifacts[7].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.Type"
       ]
     },
     {
@@ -83977,8 +83977,8 @@
       "source": "mlmd.artifacts[7].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.URIHash"
       ]
     },
     {
@@ -84004,7 +84004,7 @@
       "source": "mlmd.artifacts[7].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -84012,7 +84012,7 @@
       "source": "mlmd.artifacts[7].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[7]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -84020,7 +84020,7 @@
       "source": "mlmd.artifacts[8].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.UUID"
       ]
     },
     {
@@ -84028,7 +84028,7 @@
       "source": "mlmd.artifacts[8].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.Type"
       ]
     },
     {
@@ -84036,8 +84036,8 @@
       "source": "mlmd.artifacts[8].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.URIHash"
       ]
     },
     {
@@ -84063,7 +84063,7 @@
       "source": "mlmd.artifacts[8].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -84071,7 +84071,7 @@
       "source": "mlmd.artifacts[8].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[8]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=8]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -84079,7 +84079,7 @@
       "source": "mlmd.artifacts[9].id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.UUID"
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.UUID"
       ]
     },
     {
@@ -84087,7 +84087,7 @@
       "source": "mlmd.artifacts[9].type_id",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.Type"
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.Type"
       ]
     },
     {
@@ -84095,8 +84095,8 @@
       "source": "mlmd.artifacts[9].uri",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.URI",
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.URIHash"
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.URI",
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.URIHash"
       ]
     },
     {
@@ -84122,7 +84122,7 @@
       "source": "mlmd.artifacts[9].create_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.CreatedAtInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.CreatedAtInSec"
       ]
     },
     {
@@ -84130,7 +84130,7 @@
       "source": "mlmd.artifacts[9].last_update_time_since_epoch",
       "status": "mapped_pending_design",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[9]].fields.LastUpdateInSec"
+        "expected.artifacts[source=mlmd.artifacts[id=9]].fields.LastUpdateInSec"
       ]
     },
     {
@@ -84626,8 +84626,8 @@
       "source": "mlmd.artifact_properties[8].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=018d4fa5-7144-50ca-b31b-e1a75802f323].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.Metadata.loss"
       ]
     },
     {
@@ -84647,8 +84647,8 @@
       "source": "mlmd.artifact_properties[8].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=018d4fa5-7144-50ca-b31b-e1a75802f323].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.Metadata.loss"
       ]
     },
     {
@@ -84688,7 +84688,7 @@
       "source": "mlmd.artifact_properties[9].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=fb5480e4-498f-5a08-a850-572296614222].fields.NumberValue"
       ]
     },
     {
@@ -84708,7 +84708,7 @@
       "source": "mlmd.artifact_properties[9].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=fb5480e4-498f-5a08-a850-572296614222].fields.NumberValue"
       ]
     },
     {
@@ -84744,12 +84744,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[10].name",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Typed artifact property needs an exact native/API representation",
@@ -84770,12 +84768,10 @@
       "targets": []
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[10].string_value",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1002]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Unused slot in the typed artifact-property record",
@@ -85948,7 +85944,7 @@
       "source": "mlmd.artifact_properties[30].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1012],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=c09e4b7b-3782-522a-8c6c-6067f394c722].fields.NumberValue"
       ]
     },
     {
@@ -85968,7 +85964,7 @@
       "source": "mlmd.artifact_properties[30].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1012],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=c09e4b7b-3782-522a-8c6c-6067f394c722].fields.NumberValue"
       ]
     },
     {
@@ -86004,12 +86000,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[31].name",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Typed artifact property needs an exact native/API representation",
@@ -86030,12 +86024,10 @@
       "targets": []
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[31].string_value",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=1012]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Unused slot in the typed artifact-property record",
@@ -86128,8 +86120,8 @@
       "source": "mlmd.artifact_properties[33].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=644c2a96-de87-508d-af4a-6dadfdc267a4].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.Metadata.loss"
       ]
     },
     {
@@ -86149,8 +86141,8 @@
       "source": "mlmd.artifact_properties[33].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=644c2a96-de87-508d-af4a-6dadfdc267a4].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.Metadata.loss"
       ]
     },
     {
@@ -86190,7 +86182,7 @@
       "source": "mlmd.artifact_properties[34].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=80c3b5a7-a897-5f51-bce5-d96151df0ed3].fields.NumberValue"
       ]
     },
     {
@@ -86210,7 +86202,7 @@
       "source": "mlmd.artifact_properties[34].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=80c3b5a7-a897-5f51-bce5-d96151df0ed3].fields.NumberValue"
       ]
     },
     {
@@ -86246,12 +86238,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[35].name",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Typed artifact property needs an exact native/API representation",
@@ -86272,12 +86262,10 @@
       "targets": []
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[35].string_value",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=11]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Unused slot in the typed artifact-property record",
@@ -87270,8 +87258,8 @@
       "source": "mlmd.artifact_properties[52].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=65003b70-5030-50f2-aea8-3fbd2ba1021f].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.Metadata.loss"
       ]
     },
     {
@@ -87291,8 +87279,8 @@
       "source": "mlmd.artifact_properties[52].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=65003b70-5030-50f2-aea8-3fbd2ba1021f].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.Metadata.loss"
       ]
     },
     {
@@ -87332,7 +87320,7 @@
       "source": "mlmd.artifact_properties[53].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=293403dd-0da1-58d9-920b-a3539bef4018].fields.NumberValue"
       ]
     },
     {
@@ -87352,7 +87340,7 @@
       "source": "mlmd.artifact_properties[53].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=293403dd-0da1-58d9-920b-a3539bef4018].fields.NumberValue"
       ]
     },
     {
@@ -87388,12 +87376,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[54].name",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Typed artifact property needs an exact native/API representation",
@@ -87414,12 +87400,10 @@
       "targets": []
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[54].string_value",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=3]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Unused slot in the typed artifact-property record",
@@ -87872,8 +87856,8 @@
       "source": "mlmd.artifact_properties[62].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=b760057c-802c-59b9-b040-2f42c495db68].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.Metadata.loss"
       ]
     },
     {
@@ -87893,8 +87877,8 @@
       "source": "mlmd.artifact_properties[62].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=loss].fields.NumberValue",
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=accuracy].fields.Metadata.loss"
+        "expected.artifacts[UUID=b760057c-802c-59b9-b040-2f42c495db68].fields.NumberValue",
+        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.Metadata.loss"
       ]
     },
     {
@@ -87934,7 +87918,7 @@
       "source": "mlmd.artifact_properties[63].name",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=77447452-30fa-5967-b0a6-fa0269f1c28f].fields.NumberValue"
       ]
     },
     {
@@ -87954,7 +87938,7 @@
       "source": "mlmd.artifact_properties[63].double_value",
       "status": "mapped",
       "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7],metric=accuracy].fields.NumberValue"
+        "expected.artifacts[UUID=77447452-30fa-5967-b0a6-fa0269f1c28f].fields.NumberValue"
       ]
     },
     {
@@ -87990,12 +87974,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[64].name",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Typed artifact property needs an exact native/API representation",
@@ -88016,12 +87998,10 @@
       "targets": []
     },
     {
-      "reason": "",
+      "reason": "Metric names come from scalar properties",
       "source": "mlmd.artifact_properties[64].string_value",
-      "status": "mapped",
-      "targets": [
-        "expected.artifacts[source=mlmd.artifacts[id=7]].fields.Name"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "Unused slot in the typed artifact-property record",
@@ -89624,7 +89604,7 @@
       "source": "mlmd.events[1].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].fields.UUID"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].source"
       ]
     },
     {
@@ -89632,7 +89612,7 @@
       "source": "mlmd.events[1].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].fields.ArtifactID"
       ]
     },
     {
@@ -89640,7 +89620,7 @@
       "source": "mlmd.events[1].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].fields.TaskID"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].fields.TaskID"
       ]
     },
     {
@@ -89648,7 +89628,7 @@
       "source": "mlmd.events[1].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].fields.Type"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].fields.Type"
       ]
     },
     {
@@ -89662,7 +89642,7 @@
       "source": "mlmd.events[10].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].fields.UUID"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].source"
       ]
     },
     {
@@ -89670,7 +89650,7 @@
       "source": "mlmd.events[10].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].fields.ArtifactID"
       ]
     },
     {
@@ -89678,7 +89658,7 @@
       "source": "mlmd.events[10].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].fields.TaskID"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].fields.TaskID"
       ]
     },
     {
@@ -89686,7 +89666,7 @@
       "source": "mlmd.events[10].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].fields.Type"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].fields.Type"
       ]
     },
     {
@@ -89700,7 +89680,7 @@
       "source": "mlmd.events[1000].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].fields.UUID"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].source"
       ]
     },
     {
@@ -89708,7 +89688,7 @@
       "source": "mlmd.events[1000].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].fields.ArtifactID"
       ]
     },
     {
@@ -89716,7 +89696,7 @@
       "source": "mlmd.events[1000].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].fields.TaskID"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].fields.TaskID"
       ]
     },
     {
@@ -89724,7 +89704,7 @@
       "source": "mlmd.events[1000].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].fields.Type"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].fields.Type"
       ]
     },
     {
@@ -89738,7 +89718,7 @@
       "source": "mlmd.events[1001].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].fields.UUID"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].source"
       ]
     },
     {
@@ -89746,7 +89726,7 @@
       "source": "mlmd.events[1001].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].fields.ArtifactID"
       ]
     },
     {
@@ -89754,7 +89734,7 @@
       "source": "mlmd.events[1001].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].fields.TaskID"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].fields.TaskID"
       ]
     },
     {
@@ -89762,7 +89742,7 @@
       "source": "mlmd.events[1001].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].fields.Type"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].fields.Type"
       ]
     },
     {
@@ -89776,7 +89756,7 @@
       "source": "mlmd.events[1002].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].fields.UUID"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].source"
       ]
     },
     {
@@ -89784,7 +89764,7 @@
       "source": "mlmd.events[1002].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].fields.ArtifactID"
       ]
     },
     {
@@ -89792,7 +89772,7 @@
       "source": "mlmd.events[1002].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].fields.TaskID"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].fields.TaskID"
       ]
     },
     {
@@ -89800,7 +89780,7 @@
       "source": "mlmd.events[1002].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].fields.Type"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].fields.Type"
       ]
     },
     {
@@ -89814,7 +89794,7 @@
       "source": "mlmd.events[1003].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].fields.UUID"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].source"
       ]
     },
     {
@@ -89822,7 +89802,7 @@
       "source": "mlmd.events[1003].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].fields.ArtifactID"
       ]
     },
     {
@@ -89830,7 +89810,7 @@
       "source": "mlmd.events[1003].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].fields.TaskID"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].fields.TaskID"
       ]
     },
     {
@@ -89838,7 +89818,7 @@
       "source": "mlmd.events[1003].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].fields.Type"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].fields.Type"
       ]
     },
     {
@@ -89852,7 +89832,7 @@
       "source": "mlmd.events[1004].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].fields.UUID"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].source"
       ]
     },
     {
@@ -89860,7 +89840,7 @@
       "source": "mlmd.events[1004].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].fields.ArtifactID"
       ]
     },
     {
@@ -89868,7 +89848,7 @@
       "source": "mlmd.events[1004].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].fields.TaskID"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].fields.TaskID"
       ]
     },
     {
@@ -89876,7 +89856,7 @@
       "source": "mlmd.events[1004].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].fields.Type"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].fields.Type"
       ]
     },
     {
@@ -89890,7 +89870,7 @@
       "source": "mlmd.events[1005].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].fields.UUID"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].source"
       ]
     },
     {
@@ -89898,7 +89878,7 @@
       "source": "mlmd.events[1005].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].fields.ArtifactID"
       ]
     },
     {
@@ -89906,7 +89886,7 @@
       "source": "mlmd.events[1005].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].fields.TaskID"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].fields.TaskID"
       ]
     },
     {
@@ -89914,7 +89894,7 @@
       "source": "mlmd.events[1005].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].fields.Type"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].fields.Type"
       ]
     },
     {
@@ -89928,7 +89908,7 @@
       "source": "mlmd.events[1006].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].fields.UUID"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].source"
       ]
     },
     {
@@ -89936,7 +89916,7 @@
       "source": "mlmd.events[1006].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].fields.ArtifactID"
       ]
     },
     {
@@ -89944,7 +89924,7 @@
       "source": "mlmd.events[1006].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].fields.TaskID"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].fields.TaskID"
       ]
     },
     {
@@ -89952,7 +89932,7 @@
       "source": "mlmd.events[1006].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].fields.Type"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].fields.Type"
       ]
     },
     {
@@ -89966,7 +89946,7 @@
       "source": "mlmd.events[1007].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].fields.UUID"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].source"
       ]
     },
     {
@@ -89974,7 +89954,7 @@
       "source": "mlmd.events[1007].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].fields.ArtifactID"
       ]
     },
     {
@@ -89982,7 +89962,7 @@
       "source": "mlmd.events[1007].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].fields.TaskID"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].fields.TaskID"
       ]
     },
     {
@@ -89990,7 +89970,7 @@
       "source": "mlmd.events[1007].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].fields.Type"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].fields.Type"
       ]
     },
     {
@@ -90004,7 +89984,7 @@
       "source": "mlmd.events[1008].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].fields.UUID"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].source"
       ]
     },
     {
@@ -90012,7 +89992,7 @@
       "source": "mlmd.events[1008].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].fields.ArtifactID"
       ]
     },
     {
@@ -90020,7 +90000,7 @@
       "source": "mlmd.events[1008].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].fields.TaskID"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].fields.TaskID"
       ]
     },
     {
@@ -90028,7 +90008,7 @@
       "source": "mlmd.events[1008].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].fields.Type"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].fields.Type"
       ]
     },
     {
@@ -90042,7 +90022,7 @@
       "source": "mlmd.events[1009].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].fields.UUID"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].source"
       ]
     },
     {
@@ -90050,7 +90030,7 @@
       "source": "mlmd.events[1009].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].fields.ArtifactID"
       ]
     },
     {
@@ -90058,7 +90038,7 @@
       "source": "mlmd.events[1009].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].fields.TaskID"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].fields.TaskID"
       ]
     },
     {
@@ -90066,7 +90046,7 @@
       "source": "mlmd.events[1009].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].fields.Type"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].fields.Type"
       ]
     },
     {
@@ -90080,7 +90060,7 @@
       "source": "mlmd.events[1010].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].fields.UUID"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].source"
       ]
     },
     {
@@ -90088,7 +90068,7 @@
       "source": "mlmd.events[1010].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].fields.ArtifactID"
       ]
     },
     {
@@ -90096,7 +90076,7 @@
       "source": "mlmd.events[1010].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].fields.TaskID"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].fields.TaskID"
       ]
     },
     {
@@ -90104,7 +90084,7 @@
       "source": "mlmd.events[1010].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].fields.Type"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].fields.Type"
       ]
     },
     {
@@ -90118,7 +90098,7 @@
       "source": "mlmd.events[1011].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].fields.UUID"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].source"
       ]
     },
     {
@@ -90126,7 +90106,7 @@
       "source": "mlmd.events[1011].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].fields.ArtifactID"
       ]
     },
     {
@@ -90134,7 +90114,7 @@
       "source": "mlmd.events[1011].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].fields.TaskID"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].fields.TaskID"
       ]
     },
     {
@@ -90142,7 +90122,7 @@
       "source": "mlmd.events[1011].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].fields.Type"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].fields.Type"
       ]
     },
     {
@@ -90156,7 +90136,7 @@
       "source": "mlmd.events[1012].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].fields.UUID"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].source"
       ]
     },
     {
@@ -90164,7 +90144,7 @@
       "source": "mlmd.events[1012].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].fields.ArtifactID"
       ]
     },
     {
@@ -90172,7 +90152,7 @@
       "source": "mlmd.events[1012].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].fields.TaskID"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].fields.TaskID"
       ]
     },
     {
@@ -90180,7 +90160,7 @@
       "source": "mlmd.events[1012].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].fields.Type"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].fields.Type"
       ]
     },
     {
@@ -90194,7 +90174,7 @@
       "source": "mlmd.events[1013].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].fields.UUID"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].source"
       ]
     },
     {
@@ -90202,7 +90182,7 @@
       "source": "mlmd.events[1013].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].fields.ArtifactID"
       ]
     },
     {
@@ -90210,7 +90190,7 @@
       "source": "mlmd.events[1013].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].fields.TaskID"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].fields.TaskID"
       ]
     },
     {
@@ -90218,7 +90198,7 @@
       "source": "mlmd.events[1013].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].fields.Type"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].fields.Type"
       ]
     },
     {
@@ -90232,7 +90212,7 @@
       "source": "mlmd.events[1014].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].fields.UUID"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].source"
       ]
     },
     {
@@ -90240,7 +90220,7 @@
       "source": "mlmd.events[1014].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].fields.ArtifactID"
       ]
     },
     {
@@ -90248,7 +90228,7 @@
       "source": "mlmd.events[1014].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].fields.TaskID"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].fields.TaskID"
       ]
     },
     {
@@ -90256,7 +90236,7 @@
       "source": "mlmd.events[1014].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].fields.Type"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].fields.Type"
       ]
     },
     {
@@ -90270,7 +90250,7 @@
       "source": "mlmd.events[1015].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].fields.UUID"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].source"
       ]
     },
     {
@@ -90278,7 +90258,7 @@
       "source": "mlmd.events[1015].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].fields.ArtifactID"
       ]
     },
     {
@@ -90286,7 +90266,7 @@
       "source": "mlmd.events[1015].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].fields.TaskID"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].fields.TaskID"
       ]
     },
     {
@@ -90294,7 +90274,7 @@
       "source": "mlmd.events[1015].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].fields.Type"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].fields.Type"
       ]
     },
     {
@@ -90308,7 +90288,7 @@
       "source": "mlmd.events[1016].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].fields.UUID"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].source"
       ]
     },
     {
@@ -90316,7 +90296,7 @@
       "source": "mlmd.events[1016].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].fields.ArtifactID"
       ]
     },
     {
@@ -90324,7 +90304,7 @@
       "source": "mlmd.events[1016].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].fields.TaskID"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].fields.TaskID"
       ]
     },
     {
@@ -90332,7 +90312,7 @@
       "source": "mlmd.events[1016].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].fields.Type"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].fields.Type"
       ]
     },
     {
@@ -90346,7 +90326,7 @@
       "source": "mlmd.events[1017].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].fields.UUID"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].source"
       ]
     },
     {
@@ -90354,7 +90334,7 @@
       "source": "mlmd.events[1017].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].fields.ArtifactID"
       ]
     },
     {
@@ -90362,7 +90342,7 @@
       "source": "mlmd.events[1017].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].fields.TaskID"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].fields.TaskID"
       ]
     },
     {
@@ -90370,7 +90350,7 @@
       "source": "mlmd.events[1017].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].fields.Type"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].fields.Type"
       ]
     },
     {
@@ -90384,7 +90364,7 @@
       "source": "mlmd.events[1018].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].fields.UUID"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].source"
       ]
     },
     {
@@ -90392,7 +90372,7 @@
       "source": "mlmd.events[1018].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].fields.ArtifactID"
       ]
     },
     {
@@ -90400,7 +90380,7 @@
       "source": "mlmd.events[1018].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].fields.TaskID"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].fields.TaskID"
       ]
     },
     {
@@ -90408,7 +90388,7 @@
       "source": "mlmd.events[1018].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].fields.Type"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].fields.Type"
       ]
     },
     {
@@ -90422,7 +90402,7 @@
       "source": "mlmd.events[11].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].fields.UUID"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].source"
       ]
     },
     {
@@ -90430,7 +90410,7 @@
       "source": "mlmd.events[11].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].fields.ArtifactID"
       ]
     },
     {
@@ -90438,7 +90418,7 @@
       "source": "mlmd.events[11].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].fields.TaskID"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].fields.TaskID"
       ]
     },
     {
@@ -90446,7 +90426,7 @@
       "source": "mlmd.events[11].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].fields.Type"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].fields.Type"
       ]
     },
     {
@@ -90460,7 +90440,7 @@
       "source": "mlmd.events[12].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].fields.UUID"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].source"
       ]
     },
     {
@@ -90468,7 +90448,7 @@
       "source": "mlmd.events[12].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].fields.ArtifactID"
       ]
     },
     {
@@ -90476,7 +90456,7 @@
       "source": "mlmd.events[12].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].fields.TaskID"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].fields.TaskID"
       ]
     },
     {
@@ -90484,7 +90464,7 @@
       "source": "mlmd.events[12].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].fields.Type"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].fields.Type"
       ]
     },
     {
@@ -90498,7 +90478,7 @@
       "source": "mlmd.events[13].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].fields.UUID"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].source"
       ]
     },
     {
@@ -90506,7 +90486,7 @@
       "source": "mlmd.events[13].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].fields.ArtifactID"
       ]
     },
     {
@@ -90514,7 +90494,7 @@
       "source": "mlmd.events[13].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].fields.TaskID"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].fields.TaskID"
       ]
     },
     {
@@ -90522,7 +90502,7 @@
       "source": "mlmd.events[13].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].fields.Type"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].fields.Type"
       ]
     },
     {
@@ -90536,7 +90516,7 @@
       "source": "mlmd.events[14].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].fields.UUID"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].source"
       ]
     },
     {
@@ -90544,7 +90524,7 @@
       "source": "mlmd.events[14].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].fields.ArtifactID"
       ]
     },
     {
@@ -90552,7 +90532,7 @@
       "source": "mlmd.events[14].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].fields.TaskID"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].fields.TaskID"
       ]
     },
     {
@@ -90560,7 +90540,7 @@
       "source": "mlmd.events[14].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].fields.Type"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].fields.Type"
       ]
     },
     {
@@ -90574,7 +90554,7 @@
       "source": "mlmd.events[15].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].fields.UUID"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].source"
       ]
     },
     {
@@ -90582,7 +90562,7 @@
       "source": "mlmd.events[15].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].fields.ArtifactID"
       ]
     },
     {
@@ -90590,7 +90570,7 @@
       "source": "mlmd.events[15].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].fields.TaskID"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].fields.TaskID"
       ]
     },
     {
@@ -90598,7 +90578,7 @@
       "source": "mlmd.events[15].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].fields.Type"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].fields.Type"
       ]
     },
     {
@@ -90612,7 +90592,7 @@
       "source": "mlmd.events[16].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].fields.UUID"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].source"
       ]
     },
     {
@@ -90620,7 +90600,7 @@
       "source": "mlmd.events[16].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].fields.ArtifactID"
       ]
     },
     {
@@ -90628,7 +90608,7 @@
       "source": "mlmd.events[16].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].fields.TaskID"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].fields.TaskID"
       ]
     },
     {
@@ -90636,7 +90616,7 @@
       "source": "mlmd.events[16].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].fields.Type"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].fields.Type"
       ]
     },
     {
@@ -90650,7 +90630,7 @@
       "source": "mlmd.events[17].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].fields.UUID"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].source"
       ]
     },
     {
@@ -90658,7 +90638,7 @@
       "source": "mlmd.events[17].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].fields.ArtifactID"
       ]
     },
     {
@@ -90666,7 +90646,7 @@
       "source": "mlmd.events[17].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].fields.TaskID"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].fields.TaskID"
       ]
     },
     {
@@ -90674,7 +90654,7 @@
       "source": "mlmd.events[17].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].fields.Type"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].fields.Type"
       ]
     },
     {
@@ -90688,7 +90668,7 @@
       "source": "mlmd.events[18].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].fields.UUID"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].source"
       ]
     },
     {
@@ -90696,7 +90676,7 @@
       "source": "mlmd.events[18].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].fields.ArtifactID"
       ]
     },
     {
@@ -90704,7 +90684,7 @@
       "source": "mlmd.events[18].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].fields.TaskID"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].fields.TaskID"
       ]
     },
     {
@@ -90712,7 +90692,7 @@
       "source": "mlmd.events[18].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].fields.Type"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].fields.Type"
       ]
     },
     {
@@ -90726,7 +90706,7 @@
       "source": "mlmd.events[19].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].fields.UUID"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].source"
       ]
     },
     {
@@ -90734,7 +90714,7 @@
       "source": "mlmd.events[19].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].fields.ArtifactID"
       ]
     },
     {
@@ -90742,7 +90722,7 @@
       "source": "mlmd.events[19].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].fields.TaskID"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].fields.TaskID"
       ]
     },
     {
@@ -90750,7 +90730,7 @@
       "source": "mlmd.events[19].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].fields.Type"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].fields.Type"
       ]
     },
     {
@@ -90764,7 +90744,7 @@
       "source": "mlmd.events[2].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].fields.UUID"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].source"
       ]
     },
     {
@@ -90772,7 +90752,7 @@
       "source": "mlmd.events[2].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].fields.ArtifactID"
       ]
     },
     {
@@ -90780,7 +90760,7 @@
       "source": "mlmd.events[2].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].fields.TaskID"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].fields.TaskID"
       ]
     },
     {
@@ -90788,7 +90768,7 @@
       "source": "mlmd.events[2].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].fields.Type"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].fields.Type"
       ]
     },
     {
@@ -90802,7 +90782,7 @@
       "source": "mlmd.events[20].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].fields.UUID"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].source"
       ]
     },
     {
@@ -90810,7 +90790,7 @@
       "source": "mlmd.events[20].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].fields.ArtifactID"
       ]
     },
     {
@@ -90818,7 +90798,7 @@
       "source": "mlmd.events[20].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].fields.TaskID"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].fields.TaskID"
       ]
     },
     {
@@ -90826,7 +90806,7 @@
       "source": "mlmd.events[20].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].fields.Type"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].fields.Type"
       ]
     },
     {
@@ -90840,7 +90820,7 @@
       "source": "mlmd.events[21].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].fields.UUID"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].source"
       ]
     },
     {
@@ -90848,7 +90828,7 @@
       "source": "mlmd.events[21].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].fields.ArtifactID"
       ]
     },
     {
@@ -90856,7 +90836,7 @@
       "source": "mlmd.events[21].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].fields.TaskID"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].fields.TaskID"
       ]
     },
     {
@@ -90864,7 +90844,7 @@
       "source": "mlmd.events[21].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].fields.Type"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].fields.Type"
       ]
     },
     {
@@ -90878,7 +90858,7 @@
       "source": "mlmd.events[22].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].fields.UUID"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].source"
       ]
     },
     {
@@ -90886,7 +90866,7 @@
       "source": "mlmd.events[22].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].fields.ArtifactID"
       ]
     },
     {
@@ -90894,7 +90874,7 @@
       "source": "mlmd.events[22].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].fields.TaskID"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].fields.TaskID"
       ]
     },
     {
@@ -90902,7 +90882,7 @@
       "source": "mlmd.events[22].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].fields.Type"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].fields.Type"
       ]
     },
     {
@@ -90916,7 +90896,7 @@
       "source": "mlmd.events[23].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].fields.UUID"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].source"
       ]
     },
     {
@@ -90924,7 +90904,7 @@
       "source": "mlmd.events[23].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].fields.ArtifactID"
       ]
     },
     {
@@ -90932,7 +90912,7 @@
       "source": "mlmd.events[23].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].fields.TaskID"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].fields.TaskID"
       ]
     },
     {
@@ -90940,7 +90920,7 @@
       "source": "mlmd.events[23].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].fields.Type"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].fields.Type"
       ]
     },
     {
@@ -90954,7 +90934,7 @@
       "source": "mlmd.events[24].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].fields.UUID"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].source"
       ]
     },
     {
@@ -90962,7 +90942,7 @@
       "source": "mlmd.events[24].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].fields.ArtifactID"
       ]
     },
     {
@@ -90970,7 +90950,7 @@
       "source": "mlmd.events[24].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].fields.TaskID"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].fields.TaskID"
       ]
     },
     {
@@ -90978,7 +90958,7 @@
       "source": "mlmd.events[24].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].fields.Type"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].fields.Type"
       ]
     },
     {
@@ -90992,7 +90972,7 @@
       "source": "mlmd.events[25].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].fields.UUID"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].source"
       ]
     },
     {
@@ -91000,7 +90980,7 @@
       "source": "mlmd.events[25].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].fields.ArtifactID"
       ]
     },
     {
@@ -91008,7 +90988,7 @@
       "source": "mlmd.events[25].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].fields.TaskID"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].fields.TaskID"
       ]
     },
     {
@@ -91016,7 +90996,7 @@
       "source": "mlmd.events[25].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].fields.Type"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].fields.Type"
       ]
     },
     {
@@ -91030,7 +91010,7 @@
       "source": "mlmd.events[26].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].fields.UUID"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].source"
       ]
     },
     {
@@ -91038,7 +91018,7 @@
       "source": "mlmd.events[26].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].fields.ArtifactID"
       ]
     },
     {
@@ -91046,7 +91026,7 @@
       "source": "mlmd.events[26].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].fields.TaskID"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].fields.TaskID"
       ]
     },
     {
@@ -91054,7 +91034,7 @@
       "source": "mlmd.events[26].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].fields.Type"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].fields.Type"
       ]
     },
     {
@@ -91068,7 +91048,7 @@
       "source": "mlmd.events[3].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].fields.UUID"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].source"
       ]
     },
     {
@@ -91076,7 +91056,7 @@
       "source": "mlmd.events[3].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].fields.ArtifactID"
       ]
     },
     {
@@ -91084,7 +91064,7 @@
       "source": "mlmd.events[3].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].fields.TaskID"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].fields.TaskID"
       ]
     },
     {
@@ -91092,7 +91072,7 @@
       "source": "mlmd.events[3].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].fields.Type"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].fields.Type"
       ]
     },
     {
@@ -91106,7 +91086,7 @@
       "source": "mlmd.events[4].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].fields.UUID"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].source"
       ]
     },
     {
@@ -91114,7 +91094,7 @@
       "source": "mlmd.events[4].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].fields.ArtifactID"
       ]
     },
     {
@@ -91122,7 +91102,7 @@
       "source": "mlmd.events[4].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].fields.TaskID"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].fields.TaskID"
       ]
     },
     {
@@ -91130,7 +91110,7 @@
       "source": "mlmd.events[4].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].fields.Type"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].fields.Type"
       ]
     },
     {
@@ -91144,7 +91124,7 @@
       "source": "mlmd.events[5].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].fields.UUID"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].source"
       ]
     },
     {
@@ -91152,7 +91132,7 @@
       "source": "mlmd.events[5].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].fields.ArtifactID"
       ]
     },
     {
@@ -91160,7 +91140,7 @@
       "source": "mlmd.events[5].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].fields.TaskID"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].fields.TaskID"
       ]
     },
     {
@@ -91168,7 +91148,7 @@
       "source": "mlmd.events[5].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].fields.Type"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].fields.Type"
       ]
     },
     {
@@ -91182,7 +91162,7 @@
       "source": "mlmd.events[6].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].fields.UUID"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].source"
       ]
     },
     {
@@ -91190,7 +91170,7 @@
       "source": "mlmd.events[6].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].fields.ArtifactID"
       ]
     },
     {
@@ -91198,7 +91178,7 @@
       "source": "mlmd.events[6].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].fields.TaskID"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].fields.TaskID"
       ]
     },
     {
@@ -91206,7 +91186,7 @@
       "source": "mlmd.events[6].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].fields.Type"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].fields.Type"
       ]
     },
     {
@@ -91220,7 +91200,7 @@
       "source": "mlmd.events[7].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].fields.UUID"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].source"
       ]
     },
     {
@@ -91228,7 +91208,7 @@
       "source": "mlmd.events[7].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].fields.ArtifactID"
       ]
     },
     {
@@ -91236,7 +91216,7 @@
       "source": "mlmd.events[7].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].fields.TaskID"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].fields.TaskID"
       ]
     },
     {
@@ -91244,7 +91224,7 @@
       "source": "mlmd.events[7].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].fields.Type"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].fields.Type"
       ]
     },
     {
@@ -91258,7 +91238,7 @@
       "source": "mlmd.events[8].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].fields.UUID"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].source"
       ]
     },
     {
@@ -91266,7 +91246,7 @@
       "source": "mlmd.events[8].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].fields.ArtifactID"
       ]
     },
     {
@@ -91274,7 +91254,7 @@
       "source": "mlmd.events[8].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].fields.TaskID"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].fields.TaskID"
       ]
     },
     {
@@ -91282,7 +91262,7 @@
       "source": "mlmd.events[8].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].fields.Type"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].fields.Type"
       ]
     },
     {
@@ -91296,7 +91276,7 @@
       "source": "mlmd.events[9].id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].fields.UUID"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].source"
       ]
     },
     {
@@ -91304,7 +91284,7 @@
       "source": "mlmd.events[9].artifact_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].fields.ArtifactID"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].fields.ArtifactID"
       ]
     },
     {
@@ -91312,7 +91292,7 @@
       "source": "mlmd.events[9].execution_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].fields.TaskID"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].fields.TaskID"
       ]
     },
     {
@@ -91320,7 +91300,7 @@
       "source": "mlmd.events[9].type",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].fields.Type"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].fields.Type"
       ]
     },
     {
@@ -91334,7 +91314,7 @@
       "source": "mlmd.event_paths[0].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].source"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].source"
       ]
     },
     {
@@ -91354,7 +91334,7 @@
       "source": "mlmd.event_paths[0].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=bf7da61f-a7e2-56d6-8a6f-c12ea7f18415].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=44417bc0-7139-50ab-b0c4-809fcb6af170].fields.ArtifactKey"
       ]
     },
     {
@@ -91362,7 +91342,7 @@
       "source": "mlmd.event_paths[1].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].source"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].source"
       ]
     },
     {
@@ -91382,7 +91362,7 @@
       "source": "mlmd.event_paths[1].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=f6f0acbf-490f-5786-8198-c18ac27a0698].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=cf16fdf7-c593-5f84-9109-a929ad7a6af5].fields.ArtifactKey"
       ]
     },
     {
@@ -91390,7 +91370,7 @@
       "source": "mlmd.event_paths[2].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].source"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].source"
       ]
     },
     {
@@ -91410,7 +91390,7 @@
       "source": "mlmd.event_paths[2].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=22655fc8-99ca-5e13-a055-d6ebc9d345bd].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=98a21062-4e6b-5819-b08c-714167a84b30].fields.ArtifactKey"
       ]
     },
     {
@@ -91418,7 +91398,7 @@
       "source": "mlmd.event_paths[3].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].source"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].source"
       ]
     },
     {
@@ -91438,7 +91418,7 @@
       "source": "mlmd.event_paths[3].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8066100a-e1b5-5e62-86c8-1ab4305dcf0b].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=c28cec75-cf1a-52dc-98e7-262b9201eb32].fields.ArtifactKey"
       ]
     },
     {
@@ -91446,7 +91426,7 @@
       "source": "mlmd.event_paths[4].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].source"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].source"
       ]
     },
     {
@@ -91466,7 +91446,7 @@
       "source": "mlmd.event_paths[4].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=441a7ece-28f7-5cbc-b5a1-77befdedae6a].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=14bd04fd-b869-5e73-8deb-9d037cd2a6c1].fields.ArtifactKey"
       ]
     },
     {
@@ -91474,7 +91454,7 @@
       "source": "mlmd.event_paths[5].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].source"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].source"
       ]
     },
     {
@@ -91494,7 +91474,7 @@
       "source": "mlmd.event_paths[5].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=162627f2-6f7e-5397-9254-6b8fa55f8bb1].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=d3005cc8-2463-56c6-bc9f-5ceba2406b5e].fields.ArtifactKey"
       ]
     },
     {
@@ -91502,7 +91482,7 @@
       "source": "mlmd.event_paths[6].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].source"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].source"
       ]
     },
     {
@@ -91522,7 +91502,7 @@
       "source": "mlmd.event_paths[6].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=8b21b9b2-1b35-5658-80f2-c67c4b9537b8].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=311fa699-7ac1-5310-92f7-baf17b4e22c3].fields.ArtifactKey"
       ]
     },
     {
@@ -91530,7 +91510,7 @@
       "source": "mlmd.event_paths[7].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].source"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].source"
       ]
     },
     {
@@ -91550,7 +91530,7 @@
       "source": "mlmd.event_paths[7].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=36caa894-1518-5847-834b-27f0a9ccfb05].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=d7a7dfaa-91da-52d2-87a2-d90618d1547f].fields.ArtifactKey"
       ]
     },
     {
@@ -91558,7 +91538,7 @@
       "source": "mlmd.event_paths[8].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].source"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].source"
       ]
     },
     {
@@ -91578,7 +91558,7 @@
       "source": "mlmd.event_paths[8].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5f5839ba-d7b3-534c-99ec-d6b7b9e562ae].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=d9241f66-115c-589f-9960-b7301f267545].fields.ArtifactKey"
       ]
     },
     {
@@ -91586,7 +91566,7 @@
       "source": "mlmd.event_paths[9].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].source"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].source"
       ]
     },
     {
@@ -91606,7 +91586,7 @@
       "source": "mlmd.event_paths[9].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0d7ceb4f-0d6f-536a-b80d-32a3ac981940].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=093eb2fb-3a21-5125-8ed2-731f9d1a87f6].fields.ArtifactKey"
       ]
     },
     {
@@ -91614,7 +91594,7 @@
       "source": "mlmd.event_paths[10].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].source"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].source"
       ]
     },
     {
@@ -91634,7 +91614,7 @@
       "source": "mlmd.event_paths[10].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0dd4ba74-d32a-5694-869b-d19843f80162].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=f7cd5860-49df-564d-acd9-d264b88dc35f].fields.ArtifactKey"
       ]
     },
     {
@@ -91642,7 +91622,7 @@
       "source": "mlmd.event_paths[11].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].source"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].source"
       ]
     },
     {
@@ -91662,7 +91642,7 @@
       "source": "mlmd.event_paths[11].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1889dffb-1c69-5784-9b74-81bdb0a8bd44].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2].fields.ArtifactKey"
       ]
     },
     {
@@ -91670,7 +91650,7 @@
       "source": "mlmd.event_paths[12].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].source"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].source"
       ]
     },
     {
@@ -91690,7 +91670,7 @@
       "source": "mlmd.event_paths[12].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=633e386a-3eba-5716-b995-9e69f4a28d4b].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=6fb1d0a1-1fd4-5e77-b176-3a42d8da915f].fields.ArtifactKey"
       ]
     },
     {
@@ -91698,7 +91678,7 @@
       "source": "mlmd.event_paths[13].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].source"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].source"
       ]
     },
     {
@@ -91718,7 +91698,7 @@
       "source": "mlmd.event_paths[13].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=d7873251-5886-5af6-b6a5-d1af06925eb9].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=edb953fd-18dc-5e94-953d-966cd1434c91].fields.ArtifactKey"
       ]
     },
     {
@@ -91726,7 +91706,7 @@
       "source": "mlmd.event_paths[14].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].source"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].source"
       ]
     },
     {
@@ -91746,7 +91726,7 @@
       "source": "mlmd.event_paths[14].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=825075b0-ffa7-5b0a-9bba-0171092bc38a].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=9805c75b-1995-5e93-aa07-31ea6533f1c2].fields.ArtifactKey"
       ]
     },
     {
@@ -91754,7 +91734,7 @@
       "source": "mlmd.event_paths[15].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].source"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].source"
       ]
     },
     {
@@ -91774,7 +91754,7 @@
       "source": "mlmd.event_paths[15].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=25283390-49a7-55ba-bf62-f599cbdeb002].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=9d50ef84-b145-5b8a-9e47-801d3ac3512a].fields.ArtifactKey"
       ]
     },
     {
@@ -91782,7 +91762,7 @@
       "source": "mlmd.event_paths[16].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].source"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].source"
       ]
     },
     {
@@ -91802,7 +91782,7 @@
       "source": "mlmd.event_paths[16].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=eeeb762b-3e69-55f0-a07f-47a180bbabd5].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=300bbe7d-109a-59d9-804e-08c88d60af25].fields.ArtifactKey"
       ]
     },
     {
@@ -91810,7 +91790,7 @@
       "source": "mlmd.event_paths[17].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].source"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].source"
       ]
     },
     {
@@ -91830,7 +91810,7 @@
       "source": "mlmd.event_paths[17].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=cc7982b8-ea16-5e81-9636-c60eae9c3b71].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=20f58f10-e8fc-521e-9f44-6e5ee7f38f27].fields.ArtifactKey"
       ]
     },
     {
@@ -91838,7 +91818,7 @@
       "source": "mlmd.event_paths[18].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].source"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].source"
       ]
     },
     {
@@ -91858,7 +91838,7 @@
       "source": "mlmd.event_paths[18].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=489839ce-96ab-54f1-962e-429075eddd0e].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=88fe3070-ca99-52d4-9fde-6402013a189b].fields.ArtifactKey"
       ]
     },
     {
@@ -91866,7 +91846,7 @@
       "source": "mlmd.event_paths[19].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].source"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].source"
       ]
     },
     {
@@ -91886,7 +91866,7 @@
       "source": "mlmd.event_paths[19].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=e52ab074-2a50-5cb8-bb08-59e6fd53a8ee].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=4f42e907-fec2-5cbe-99dd-50c3f0e26ed6].fields.ArtifactKey"
       ]
     },
     {
@@ -91894,7 +91874,7 @@
       "source": "mlmd.event_paths[20].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].source"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].source"
       ]
     },
     {
@@ -91914,7 +91894,7 @@
       "source": "mlmd.event_paths[20].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=235ae57a-cc48-5d17-8855-229569dc5ba4].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=7543bd6b-1fb8-580b-a647-516fc71aae12].fields.ArtifactKey"
       ]
     },
     {
@@ -91922,7 +91902,7 @@
       "source": "mlmd.event_paths[21].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].source"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].source"
       ]
     },
     {
@@ -91942,7 +91922,7 @@
       "source": "mlmd.event_paths[21].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=84860267-f0a2-5d8e-9e45-f26d3604dbe1].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=778dbf39-886b-590e-9d04-31abe8f9f371].fields.ArtifactKey"
       ]
     },
     {
@@ -91950,7 +91930,7 @@
       "source": "mlmd.event_paths[22].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].source"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].source"
       ]
     },
     {
@@ -91970,7 +91950,7 @@
       "source": "mlmd.event_paths[22].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=fa7487d3-e398-57dc-a455-a0857ed4350b].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=b12f9add-3588-5cc7-9baf-4ede732835e4].fields.ArtifactKey"
       ]
     },
     {
@@ -91978,7 +91958,7 @@
       "source": "mlmd.event_paths[23].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].source"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].source"
       ]
     },
     {
@@ -91998,7 +91978,7 @@
       "source": "mlmd.event_paths[23].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=be57b703-3b55-555d-9685-dceb45522d66].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=e13d872f-2029-533e-b124-870485c34ae9].fields.ArtifactKey"
       ]
     },
     {
@@ -92006,7 +91986,7 @@
       "source": "mlmd.event_paths[24].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].source"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].source"
       ]
     },
     {
@@ -92026,7 +92006,7 @@
       "source": "mlmd.event_paths[24].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=86f88d7b-84cc-588d-b225-e078c5318786].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=60ee57c6-fdd0-5122-9493-cdd847aacbd9].fields.ArtifactKey"
       ]
     },
     {
@@ -92034,7 +92014,7 @@
       "source": "mlmd.event_paths[25].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].source"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].source"
       ]
     },
     {
@@ -92054,7 +92034,7 @@
       "source": "mlmd.event_paths[25].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a486c834-526e-5ec9-843e-cfa8d0aca9d9].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=dbf2cc48-b125-58df-85c7-ebe7647ebc3c].fields.ArtifactKey"
       ]
     },
     {
@@ -92062,7 +92042,7 @@
       "source": "mlmd.event_paths[26].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].source"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].source"
       ]
     },
     {
@@ -92082,7 +92062,7 @@
       "source": "mlmd.event_paths[26].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=222de121-43bc-55e8-9e49-07625bb14b75].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=2f2d56ab-343b-54d0-9993-3c483e7a86d0].fields.ArtifactKey"
       ]
     },
     {
@@ -92090,7 +92070,7 @@
       "source": "mlmd.event_paths[27].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].source"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].source"
       ]
     },
     {
@@ -92110,7 +92090,7 @@
       "source": "mlmd.event_paths[27].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93bb7106-6f91-57c9-a827-814f157b4e63].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=a71d69b1-460b-55b8-b7a6-e2197f562668].fields.ArtifactKey"
       ]
     },
     {
@@ -92118,7 +92098,7 @@
       "source": "mlmd.event_paths[28].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].source"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].source"
       ]
     },
     {
@@ -92138,7 +92118,7 @@
       "source": "mlmd.event_paths[28].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2a894ad8-5d46-50e7-b133-319fae35fc15].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=6e35b883-42a8-520c-b22d-2f0eef767ee8].fields.ArtifactKey"
       ]
     },
     {
@@ -92146,7 +92126,7 @@
       "source": "mlmd.event_paths[29].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].source"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].source"
       ]
     },
     {
@@ -92166,7 +92146,7 @@
       "source": "mlmd.event_paths[29].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1f94579b-a019-525b-b9fd-fa7892ce8b0f].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=8b6bdfc6-da85-5316-8b26-8df54031f2eb].fields.ArtifactKey"
       ]
     },
     {
@@ -92174,7 +92154,7 @@
       "source": "mlmd.event_paths[30].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].source"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].source"
       ]
     },
     {
@@ -92194,7 +92174,7 @@
       "source": "mlmd.event_paths[30].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=ce755f09-4bb3-5e20-8cd1-52cbc479635e].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=c22edd71-e354-54e7-8fe3-e8b326dea38d].fields.ArtifactKey"
       ]
     },
     {
@@ -92202,7 +92182,7 @@
       "source": "mlmd.event_paths[31].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].source"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].source"
       ]
     },
     {
@@ -92222,7 +92202,7 @@
       "source": "mlmd.event_paths[31].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=0ccbe912-ece2-500b-b6a2-1e57f36abfd7].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab].fields.ArtifactKey"
       ]
     },
     {
@@ -92230,7 +92210,7 @@
       "source": "mlmd.event_paths[32].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].source"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].source"
       ]
     },
     {
@@ -92250,7 +92230,7 @@
       "source": "mlmd.event_paths[32].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=baad97bd-4d59-507b-a77c-1a7272966e3e].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=3352bb11-7deb-5384-8855-9bb1de4233ab].fields.ArtifactKey"
       ]
     },
     {
@@ -92258,7 +92238,7 @@
       "source": "mlmd.event_paths[33].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].source"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].source"
       ]
     },
     {
@@ -92278,7 +92258,7 @@
       "source": "mlmd.event_paths[33].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1941dc15-6f01-5f22-bb13-aed75c18c267].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=edef750b-451d-5b02-a256-510f8f49496d].fields.ArtifactKey"
       ]
     },
     {
@@ -92286,7 +92266,7 @@
       "source": "mlmd.event_paths[34].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].source"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].source"
       ]
     },
     {
@@ -92306,7 +92286,7 @@
       "source": "mlmd.event_paths[34].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5311b07a-5df7-5f8d-92c3-2541ade5942f].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=93e7d0be-a809-5e86-8aab-3f0f3874ef23].fields.ArtifactKey"
       ]
     },
     {
@@ -92314,7 +92294,7 @@
       "source": "mlmd.event_paths[35].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].source"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].source"
       ]
     },
     {
@@ -92334,7 +92314,7 @@
       "source": "mlmd.event_paths[35].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=93c430f8-8d83-5d91-8142-6c0bbd836a1f].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=3e65cdc0-53cf-5f5a-9476-23bdfd136e85].fields.ArtifactKey"
       ]
     },
     {
@@ -92342,7 +92322,7 @@
       "source": "mlmd.event_paths[36].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].source"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].source"
       ]
     },
     {
@@ -92362,7 +92342,7 @@
       "source": "mlmd.event_paths[36].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f5683f2-2074-599f-9ec2-2e7f7befac0c].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=41fc9e35-8f94-5298-82d0-21cc24eeaef5].fields.ArtifactKey"
       ]
     },
     {
@@ -92370,7 +92350,7 @@
       "source": "mlmd.event_paths[37].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].source"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].source"
       ]
     },
     {
@@ -92390,7 +92370,7 @@
       "source": "mlmd.event_paths[37].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=5802384d-f3d8-5895-a297-f30107c298d6].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3].fields.ArtifactKey"
       ]
     },
     {
@@ -92398,7 +92378,7 @@
       "source": "mlmd.event_paths[38].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].source"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].source"
       ]
     },
     {
@@ -92418,7 +92398,7 @@
       "source": "mlmd.event_paths[38].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=6aa00e25-0846-525b-ad0e-16efdff7fc73].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=1a6e0366-36b7-52ad-b827-e3702621d927].fields.ArtifactKey"
       ]
     },
     {
@@ -92426,7 +92406,7 @@
       "source": "mlmd.event_paths[39].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].source"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].source"
       ]
     },
     {
@@ -92446,7 +92426,7 @@
       "source": "mlmd.event_paths[39].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b5175d7e-d889-5608-904e-89c6acc43163].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=580271e9-2bcd-585a-a1d1-f4cf7de3814d].fields.ArtifactKey"
       ]
     },
     {
@@ -92454,7 +92434,7 @@
       "source": "mlmd.event_paths[40].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].source"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].source"
       ]
     },
     {
@@ -92474,7 +92454,7 @@
       "source": "mlmd.event_paths[40].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=780f08ab-31b9-5024-b153-a51fe28289f0].fields.ArtifactKey"
       ]
     },
     {
@@ -92482,7 +92462,7 @@
       "source": "mlmd.event_paths[41].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].source"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].source"
       ]
     },
     {
@@ -92502,7 +92482,7 @@
       "source": "mlmd.event_paths[41].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=1d00518a-7a34-5d83-acc4-e73bce902fb6].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=53cce477-435c-5b5d-9631-519a6ee4c844].fields.ArtifactKey"
       ]
     },
     {
@@ -92510,7 +92490,7 @@
       "source": "mlmd.event_paths[42].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].source"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].source"
       ]
     },
     {
@@ -92530,7 +92510,7 @@
       "source": "mlmd.event_paths[42].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=161164c6-c535-5aca-a9b0-1fa5fcf6e1a7].fields.ArtifactKey"
       ]
     },
     {
@@ -92538,7 +92518,7 @@
       "source": "mlmd.event_paths[43].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].source"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].source"
       ]
     },
     {
@@ -92558,7 +92538,7 @@
       "source": "mlmd.event_paths[43].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=2f35713a-5f4a-54cc-8862-9336dc22864c].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=e26afbe2-cbe5-5dd1-a048-03b86ec23d7c].fields.ArtifactKey"
       ]
     },
     {
@@ -92566,7 +92546,7 @@
       "source": "mlmd.event_paths[44].event_id",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].source"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].source"
       ]
     },
     {
@@ -92586,7 +92566,7 @@
       "source": "mlmd.event_paths[44].step_key",
       "status": "mapped",
       "targets": [
-        "expected.artifact_tasks[UUID=972ad92a-fddc-5dcc-87f8-2e338612f73a].fields.ArtifactKey"
+        "expected.artifact_tasks[UUID=ed77ac97-3621-570b-8f44-5a099bddf265].fields.ArtifactKey"
       ]
     },
     {
@@ -92871,195 +92851,27 @@
     "artifact_tasks": [
       {
         "fields": {
-          "ArtifactID": "02eb7193-b031-5e4a-bd09-a55639ff21f0",
-          "ArtifactKey": "dataset",
-          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "e94aacfe-4c2a-5207-b7e7-fd4567142728",
-          "Type": 2,
-          "UUID": "0ccbe912-ece2-500b-b6a2-1e57f36abfd7"
-        },
-        "source": "mlmd.events[id=20]",
-        "target_uuid": "0ccbe912-ece2-500b-b6a2-1e57f36abfd7"
-      },
-      {
-        "fields": {
           "ArtifactID": "8f264ee4-c48b-56dc-ac2c-0a33cafec423",
           "ArtifactKey": "executor-logs",
           "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
           "TaskID": "fe904ec3-8253-5011-93e1-1597cc73a520",
           "Type": 9,
-          "UUID": "0d7ceb4f-0d6f-536a-b80d-32a3ac981940"
+          "UUID": "093eb2fb-3a21-5125-8ed2-731f9d1a87f6"
         },
         "source": "mlmd.events[id=1007]",
-        "target_uuid": "0d7ceb4f-0d6f-536a-b80d-32a3ac981940"
-      },
-      {
-        "fields": {
-          "ArtifactID": "cb7ebcab-ac38-52d0-b653-3c7ec31386c8",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
-          "TaskID": "100872cc-c03d-53ab-b674-fb87e1c89368",
-          "Type": 9,
-          "UUID": "0dd4ba74-d32a-5694-869b-d19843f80162"
-        },
-        "source": "mlmd.events[id=1008]",
-        "target_uuid": "0dd4ba74-d32a-5694-869b-d19843f80162"
-      },
-      {
-        "fields": {
-          "ArtifactID": "d3bd8282-4cd3-5db2-81ff-6e1959517143",
-          "ArtifactKey": "dataset",
-          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
-          "TaskID": "c498105d-7cf2-5ef9-bcc3-ae040a83c6a5",
-          "Type": 2,
-          "UUID": "162627f2-6f7e-5397-9254-6b8fa55f8bb1"
-        },
-        "source": "mlmd.events[id=1003]",
-        "target_uuid": "162627f2-6f7e-5397-9254-6b8fa55f8bb1"
-      },
-      {
-        "fields": {
-          "ArtifactID": "f57209b6-6758-5dc6-9c3d-0bd6b66e8ba8",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
-          "TaskID": "5fd688cd-21b9-54c7-aa27-4cdd02cdb863",
-          "Type": 9,
-          "UUID": "1889dffb-1c69-5784-9b74-81bdb0a8bd44"
-        },
-        "source": "mlmd.events[id=1009]",
-        "target_uuid": "1889dffb-1c69-5784-9b74-81bdb0a8bd44"
-      },
-      {
-        "fields": {
-          "ArtifactID": "ef3c3791-4ac9-5241-b84d-dae9b98a34c8",
-          "ArtifactKey": "artifact",
-          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
-          "TaskID": "56a3ba28-57cd-539b-bc53-5a45dfc4a01f",
-          "Type": 9,
-          "UUID": "1941dc15-6f01-5f22-bb13-aed75c18c267"
-        },
-        "source": "mlmd.events[id=22]",
-        "target_uuid": "1941dc15-6f01-5f22-bb13-aed75c18c267"
-      },
-      {
-        "fields": {
-          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
-          "ArtifactKey": "dataset",
-          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
-          "TaskID": "1b18689d-0cb8-556a-8437-2c19e3ac8fda",
-          "Type": 9,
-          "UUID": "1d00518a-7a34-5d83-acc4-e73bce902fb6"
-        },
-        "source": "mlmd.events[id=6]",
-        "target_uuid": "1d00518a-7a34-5d83-acc4-e73bce902fb6"
-      },
-      {
-        "fields": {
-          "ArtifactID": "950547c9-d359-5d05-8c76-017935cd415f",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "570c46bb-59dc-5877-898e-a2beae1622cf",
-          "Type": 9,
-          "UUID": "1f94579b-a019-525b-b9fd-fa7892ce8b0f"
-        },
-        "source": "mlmd.events[id=19]",
-        "target_uuid": "1f94579b-a019-525b-b9fd-fa7892ce8b0f"
+        "target_uuid": "093eb2fb-3a21-5125-8ed2-731f9d1a87f6"
       },
       {
         "fields": {
           "ArtifactID": "02eb7193-b031-5e4a-bd09-a55639ff21f0",
           "ArtifactKey": "dataset",
           "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
-          "Type": 9,
-          "UUID": "222de121-43bc-55e8-9e49-07625bb14b75"
+          "TaskID": "e94aacfe-4c2a-5207-b7e7-fd4567142728",
+          "Type": 2,
+          "UUID": "0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab"
         },
-        "source": "mlmd.events[id=16]",
-        "target_uuid": "222de121-43bc-55e8-9e49-07625bb14b75"
-      },
-      {
-        "fields": {
-          "ArtifactID": "d3bd8282-4cd3-5db2-81ff-6e1959517143",
-          "ArtifactKey": "dataset",
-          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
-          "TaskID": "e819bc1e-0274-5dc4-8fd9-a2f499798817",
-          "Type": 9,
-          "UUID": "22655fc8-99ca-5e13-a055-d6ebc9d345bd"
-        },
-        "source": "mlmd.events[id=1000]",
-        "target_uuid": "22655fc8-99ca-5e13-a055-d6ebc9d345bd"
-      },
-      {
-        "fields": {
-          "ArtifactID": "c09e4b7b-3782-522a-8c6c-6067f394c722",
-          "ArtifactKey": "metrics",
-          "RunUUID": "589c5e8a-cafd-4061-b177-72d9fd2fea00",
-          "TaskID": "3e995d5a-15b7-5b15-834d-3c7a7238232e",
-          "Type": 9,
-          "UUID": "235ae57a-cc48-5d17-8855-229569dc5ba4"
-        },
-        "source": "mlmd.events[id=1018]",
-        "target_uuid": "235ae57a-cc48-5d17-8855-229569dc5ba4"
-      },
-      {
-        "fields": {
-          "ArtifactID": "8f264ee4-c48b-56dc-ac2c-0a33cafec423",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
-          "TaskID": "f60af71f-3c29-5941-ad1a-1ec33060ed46",
-          "Type": 9,
-          "UUID": "25283390-49a7-55ba-bf62-f599cbdeb002"
-        },
-        "source": "mlmd.events[id=1013]",
-        "target_uuid": "25283390-49a7-55ba-bf62-f599cbdeb002"
-      },
-      {
-        "fields": {
-          "ArtifactID": "80c3b5a7-a897-5f51-bce5-d96151df0ed3",
-          "ArtifactKey": "metrics",
-          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
-          "Type": 9,
-          "UUID": "2a894ad8-5d46-50e7-b133-319fae35fc15"
-        },
-        "source": "mlmd.events[id=18]",
-        "target_uuid": "2a894ad8-5d46-50e7-b133-319fae35fc15"
-      },
-      {
-        "fields": {
-          "ArtifactID": "ebcbbc82-99f9-56af-ab54-6df0cd3b0608",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
-          "TaskID": "1b18689d-0cb8-556a-8437-2c19e3ac8fda",
-          "Type": 9,
-          "UUID": "2f35713a-5f4a-54cc-8862-9336dc22864c"
-        },
-        "source": "mlmd.events[id=8]",
-        "target_uuid": "2f35713a-5f4a-54cc-8862-9336dc22864c"
-      },
-      {
-        "fields": {
-          "ArtifactID": "f6d50e83-baf5-58c7-97c4-a0eaf17169f5",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
-          "TaskID": "d7ea1d3f-78be-5e29-abee-d2b72a0e0b92",
-          "Type": 9,
-          "UUID": "2f5683f2-2074-599f-9ec2-2e7f7befac0c"
-        },
-        "source": "mlmd.events[id=25]",
-        "target_uuid": "2f5683f2-2074-599f-9ec2-2e7f7befac0c"
-      },
-      {
-        "fields": {
-          "ArtifactID": "4f690094-87b7-530b-82a0-a5a69df814fa",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
-          "TaskID": "bfa92b6f-8877-539d-a526-4b4d14bf06d8",
-          "Type": 9,
-          "UUID": "36caa894-1518-5847-834b-27f0a9ccfb05"
-        },
-        "source": "mlmd.events[id=1005]",
-        "target_uuid": "36caa894-1518-5847-834b-27f0a9ccfb05"
+        "source": "mlmd.events[id=20]",
+        "target_uuid": "0b0c2b9e-c362-54d0-a2aa-b2db4e98c1ab"
       },
       {
         "fields": {
@@ -93068,178 +92880,10 @@
           "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
           "TaskID": "e819bc1e-0274-5dc4-8fd9-a2f499798817",
           "Type": 9,
-          "UUID": "441a7ece-28f7-5cbc-b5a1-77befdedae6a"
+          "UUID": "14bd04fd-b869-5e73-8deb-9d037cd2a6c1"
         },
         "source": "mlmd.events[id=1002]",
-        "target_uuid": "441a7ece-28f7-5cbc-b5a1-77befdedae6a"
-      },
-      {
-        "fields": {
-          "ArtifactID": "b6bfcccf-a737-5394-977e-ab1a5431723a",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
-          "TaskID": "d18a5b39-ce0c-52d3-b36d-3c6cd3cc3f3b",
-          "Type": 9,
-          "UUID": "489839ce-96ab-54f1-962e-429075eddd0e"
-        },
-        "source": "mlmd.events[id=1016]",
-        "target_uuid": "489839ce-96ab-54f1-962e-429075eddd0e"
-      },
-      {
-        "fields": {
-          "ArtifactID": "bf5e8afc-f1fc-5ccd-9216-8e66b18f9fa0",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
-          "TaskID": "1ff19799-5756-52ff-9358-4ba5e2abd0f8",
-          "Type": 9,
-          "UUID": "5311b07a-5df7-5f8d-92c3-2541ade5942f"
-        },
-        "source": "mlmd.events[id=23]",
-        "target_uuid": "5311b07a-5df7-5f8d-92c3-2541ade5942f"
-      },
-      {
-        "fields": {
-          "ArtifactID": "d22e345d-8635-50ec-9489-7190b73ae180",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "9e743f36-9499-4ecc-a5bf-affa3250de5c",
-          "TaskID": "d12bcf5b-0e3a-5d9b-8928-5fdb5d307126",
-          "Type": 9,
-          "UUID": "5802384d-f3d8-5895-a297-f30107c298d6"
-        },
-        "source": "mlmd.events[id=26]",
-        "target_uuid": "5802384d-f3d8-5895-a297-f30107c298d6"
-      },
-      {
-        "fields": {
-          "ArtifactID": "701c329c-a956-566a-866e-c6fa4a5e0aa8",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
-          "TaskID": "a63ea40d-26d9-5e25-8863-4379126acf16",
-          "Type": 9,
-          "UUID": "5f5839ba-d7b3-534c-99ec-d6b7b9e562ae"
-        },
-        "source": "mlmd.events[id=1006]",
-        "target_uuid": "5f5839ba-d7b3-534c-99ec-d6b7b9e562ae"
-      },
-      {
-        "fields": {
-          "ArtifactID": "b6bfcccf-a737-5394-977e-ab1a5431723a",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
-          "TaskID": "3c536bb2-cc81-575c-8c64-a062d38eefce",
-          "Type": 9,
-          "UUID": "633e386a-3eba-5716-b995-9e69f4a28d4b"
-        },
-        "source": "mlmd.events[id=1010]",
-        "target_uuid": "633e386a-3eba-5716-b995-9e69f4a28d4b"
-      },
-      {
-        "fields": {
-          "ArtifactID": "293403dd-0da1-58d9-920b-a3539bef4018",
-          "ArtifactKey": "metrics",
-          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
-          "TaskID": "7b6503f5-a0f8-5321-9856-04b93302de08",
-          "Type": 9,
-          "UUID": "6aa00e25-0846-525b-ad0e-16efdff7fc73"
-        },
-        "source": "mlmd.events[id=3]",
-        "target_uuid": "6aa00e25-0846-525b-ad0e-16efdff7fc73"
-      },
-      {
-        "fields": {
-          "ArtifactID": "f8157217-356e-596f-9585-9251787714d7",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
-          "TaskID": "e819bc1e-0274-5dc4-8fd9-a2f499798817",
-          "Type": 9,
-          "UUID": "8066100a-e1b5-5e62-86c8-1ab4305dcf0b"
-        },
-        "source": "mlmd.events[id=1001]",
-        "target_uuid": "8066100a-e1b5-5e62-86c8-1ab4305dcf0b"
-      },
-      {
-        "fields": {
-          "ArtifactID": "f57209b6-6758-5dc6-9c3d-0bd6b66e8ba8",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
-          "TaskID": "1bc0dba0-5832-5b14-8d52-acdd66b4a639",
-          "Type": 9,
-          "UUID": "825075b0-ffa7-5b0a-9bba-0171092bc38a"
-        },
-        "source": "mlmd.events[id=1012]",
-        "target_uuid": "825075b0-ffa7-5b0a-9bba-0171092bc38a"
-      },
-      {
-        "fields": {
-          "ArtifactID": "057a7c8e-ab63-53f2-9ba4-3342ab18da80",
-          "ArtifactKey": "dataset",
-          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
-          "TaskID": "dcd6faf2-96e2-5a15-8df9-bc2cf48ab20e",
-          "Type": 9,
-          "UUID": "84860267-f0a2-5d8e-9e45-f26d3604dbe1"
-        },
-        "source": "mlmd.events[id=11]",
-        "target_uuid": "84860267-f0a2-5d8e-9e45-f26d3604dbe1"
-      },
-      {
-        "fields": {
-          "ArtifactID": "057a7c8e-ab63-53f2-9ba4-3342ab18da80",
-          "ArtifactKey": "dataset",
-          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
-          "TaskID": "da2d5baf-b047-519b-b208-f4dcae55ab1b",
-          "Type": 2,
-          "UUID": "86f88d7b-84cc-588d-b225-e078c5318786"
-        },
-        "source": "mlmd.events[id=14]",
-        "target_uuid": "86f88d7b-84cc-588d-b225-e078c5318786"
-      },
-      {
-        "fields": {
-          "ArtifactID": "99f53189-5a4a-58fc-aa61-8864c57a894f",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
-          "TaskID": "c498105d-7cf2-5ef9-bcc3-ae040a83c6a5",
-          "Type": 9,
-          "UUID": "8b21b9b2-1b35-5658-80f2-c67c4b9537b8"
-        },
-        "source": "mlmd.events[id=1004]",
-        "target_uuid": "8b21b9b2-1b35-5658-80f2-c67c4b9537b8"
-      },
-      {
-        "fields": {
-          "ArtifactID": "212567bd-031c-5749-8e9b-6e52af127e1e",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
-          "Type": 9,
-          "UUID": "93bb7106-6f91-57c9-a827-814f157b4e63"
-        },
-        "source": "mlmd.events[id=17]",
-        "target_uuid": "93bb7106-6f91-57c9-a827-814f157b4e63"
-      },
-      {
-        "fields": {
-          "ArtifactID": "a512bae6-07b6-5f2e-b960-d492bd102102",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
-          "TaskID": "070db099-d1bc-5c60-9ac1-7d6707b83a96",
-          "Type": 9,
-          "UUID": "93c430f8-8d83-5d91-8142-6c0bbd836a1f"
-        },
-        "source": "mlmd.events[id=24]",
-        "target_uuid": "93c430f8-8d83-5d91-8142-6c0bbd836a1f"
-      },
-      {
-        "fields": {
-          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
-          "ArtifactKey": "dataset",
-          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
-          "TaskID": "1866b144-f3cf-5c73-a38f-97d002629cca",
-          "Type": 2,
-          "UUID": "972ad92a-fddc-5dcc-87f8-2e338612f73a"
-        },
-        "source": "mlmd.events[id=9]",
-        "target_uuid": "972ad92a-fddc-5dcc-87f8-2e338612f73a"
+        "target_uuid": "14bd04fd-b869-5e73-8deb-9d037cd2a6c1"
       },
       {
         "fields": {
@@ -93248,82 +92892,22 @@
           "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
           "TaskID": "1b18689d-0cb8-556a-8437-2c19e3ac8fda",
           "Type": 9,
-          "UUID": "a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8"
+          "UUID": "161164c6-c535-5aca-a9b0-1fa5fcf6e1a7"
         },
         "source": "mlmd.events[id=7]",
-        "target_uuid": "a2ad2f6c-4b7a-5bbd-87e1-79a2ca51d7e8"
+        "target_uuid": "161164c6-c535-5aca-a9b0-1fa5fcf6e1a7"
       },
       {
         "fields": {
-          "ArtifactID": "2a43c672-15bd-5e38-9c59-19fb594e8c98",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
-          "TaskID": "da2d5baf-b047-519b-b208-f4dcae55ab1b",
-          "Type": 9,
-          "UUID": "a486c834-526e-5ec9-843e-cfa8d0aca9d9"
-        },
-        "source": "mlmd.events[id=15]",
-        "target_uuid": "a486c834-526e-5ec9-843e-cfa8d0aca9d9"
-      },
-      {
-        "fields": {
-          "ArtifactID": "aa95be70-c1dd-5ac2-b814-0d719478c7b2",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
-          "TaskID": "d7ae219d-9d1f-5862-acd4-d4e53a3dff33",
-          "Type": 9,
-          "UUID": "b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce"
-        },
-        "source": "mlmd.events[id=5]",
-        "target_uuid": "b1dd64bc-a572-5c5a-9f4d-3f9e5650b9ce"
-      },
-      {
-        "fields": {
-          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
-          "ArtifactKey": "dataset",
-          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
-          "TaskID": "d7ae219d-9d1f-5862-acd4-d4e53a3dff33",
-          "Type": 2,
-          "UUID": "b5175d7e-d889-5608-904e-89c6acc43163"
-        },
-        "source": "mlmd.events[id=4]",
-        "target_uuid": "b5175d7e-d889-5608-904e-89c6acc43163"
-      },
-      {
-        "fields": {
-          "ArtifactID": "9aafec59-c4ae-5c18-ad88-a72a9a73f434",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
-          "TaskID": "e94aacfe-4c2a-5207-b7e7-fd4567142728",
-          "Type": 9,
-          "UUID": "baad97bd-4d59-507b-a77c-1a7272966e3e"
-        },
-        "source": "mlmd.events[id=21]",
-        "target_uuid": "baad97bd-4d59-507b-a77c-1a7272966e3e"
-      },
-      {
-        "fields": {
-          "ArtifactID": "77447452-30fa-5967-b0a6-fa0269f1c28f",
+          "ArtifactID": "293403dd-0da1-58d9-920b-a3539bef4018",
           "ArtifactKey": "metrics",
-          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
-          "TaskID": "dcd6faf2-96e2-5a15-8df9-bc2cf48ab20e",
-          "Type": 9,
-          "UUID": "be57b703-3b55-555d-9685-dceb45522d66"
-        },
-        "source": "mlmd.events[id=13]",
-        "target_uuid": "be57b703-3b55-555d-9685-dceb45522d66"
-      },
-      {
-        "fields": {
-          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
-          "ArtifactKey": "dataset",
           "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
           "TaskID": "7b6503f5-a0f8-5321-9856-04b93302de08",
           "Type": 9,
-          "UUID": "bf7da61f-a7e2-56d6-8a6f-c12ea7f18415"
+          "UUID": "1a6e0366-36b7-52ad-b827-e3702621d927"
         },
-        "source": "mlmd.events[id=1]",
-        "target_uuid": "bf7da61f-a7e2-56d6-8a6f-c12ea7f18415"
+        "source": "mlmd.events[id=3]",
+        "target_uuid": "1a6e0366-36b7-52ad-b827-e3702621d927"
       },
       {
         "fields": {
@@ -93332,46 +92916,22 @@
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "TaskID": "7baf75ce-2ffa-5f1a-b6dc-b7ff8b6b29df",
           "Type": 9,
-          "UUID": "cc7982b8-ea16-5e81-9636-c60eae9c3b71"
+          "UUID": "20f58f10-e8fc-521e-9f44-6e5ee7f38f27"
         },
         "source": "mlmd.events[id=1015]",
-        "target_uuid": "cc7982b8-ea16-5e81-9636-c60eae9c3b71"
+        "target_uuid": "20f58f10-e8fc-521e-9f44-6e5ee7f38f27"
       },
       {
         "fields": {
-          "ArtifactID": "ebcbbc82-99f9-56af-ab54-6df0cd3b0608",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
-          "TaskID": "7b6503f5-a0f8-5321-9856-04b93302de08",
+          "ArtifactID": "02eb7193-b031-5e4a-bd09-a55639ff21f0",
+          "ArtifactKey": "dataset",
+          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
+          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
           "Type": 9,
-          "UUID": "ce755f09-4bb3-5e20-8cd1-52cbc479635e"
+          "UUID": "2f2d56ab-343b-54d0-9993-3c483e7a86d0"
         },
-        "source": "mlmd.events[id=2]",
-        "target_uuid": "ce755f09-4bb3-5e20-8cd1-52cbc479635e"
-      },
-      {
-        "fields": {
-          "ArtifactID": "6ee5f579-4b77-5c95-9ebb-03e60dde8c8a",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
-          "TaskID": "be2b8a9a-df89-5525-b567-761d76e29337",
-          "Type": 9,
-          "UUID": "d7873251-5886-5af6-b6a5-d1af06925eb9"
-        },
-        "source": "mlmd.events[id=1011]",
-        "target_uuid": "d7873251-5886-5af6-b6a5-d1af06925eb9"
-      },
-      {
-        "fields": {
-          "ArtifactID": "a4f85da5-b9d1-5314-bc2a-3608b9b07767",
-          "ArtifactKey": "executor-logs",
-          "RunUUID": "589c5e8a-cafd-4061-b177-72d9fd2fea00",
-          "TaskID": "3e995d5a-15b7-5b15-834d-3c7a7238232e",
-          "Type": 9,
-          "UUID": "e52ab074-2a50-5cb8-bb08-59e6fd53a8ee"
-        },
-        "source": "mlmd.events[id=1017]",
-        "target_uuid": "e52ab074-2a50-5cb8-bb08-59e6fd53a8ee"
+        "source": "mlmd.events[id=16]",
+        "target_uuid": "2f2d56ab-343b-54d0-9993-3c483e7a86d0"
       },
       {
         "fields": {
@@ -93380,22 +92940,274 @@
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "TaskID": "31347e95-fc05-537a-801e-d09b929e1bb8",
           "Type": 9,
-          "UUID": "eeeb762b-3e69-55f0-a07f-47a180bbabd5"
+          "UUID": "300bbe7d-109a-59d9-804e-08c88d60af25"
         },
         "source": "mlmd.events[id=1014]",
-        "target_uuid": "eeeb762b-3e69-55f0-a07f-47a180bbabd5"
+        "target_uuid": "300bbe7d-109a-59d9-804e-08c88d60af25"
+      },
+      {
+        "fields": {
+          "ArtifactID": "99f53189-5a4a-58fc-aa61-8864c57a894f",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
+          "TaskID": "c498105d-7cf2-5ef9-bcc3-ae040a83c6a5",
+          "Type": 9,
+          "UUID": "311fa699-7ac1-5310-92f7-baf17b4e22c3"
+        },
+        "source": "mlmd.events[id=1004]",
+        "target_uuid": "311fa699-7ac1-5310-92f7-baf17b4e22c3"
+      },
+      {
+        "fields": {
+          "ArtifactID": "9aafec59-c4ae-5c18-ad88-a72a9a73f434",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
+          "TaskID": "e94aacfe-4c2a-5207-b7e7-fd4567142728",
+          "Type": 9,
+          "UUID": "3352bb11-7deb-5384-8855-9bb1de4233ab"
+        },
+        "source": "mlmd.events[id=21]",
+        "target_uuid": "3352bb11-7deb-5384-8855-9bb1de4233ab"
+      },
+      {
+        "fields": {
+          "ArtifactID": "a512bae6-07b6-5f2e-b960-d492bd102102",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
+          "TaskID": "070db099-d1bc-5c60-9ac1-7d6707b83a96",
+          "Type": 9,
+          "UUID": "3e65cdc0-53cf-5f5a-9476-23bdfd136e85"
+        },
+        "source": "mlmd.events[id=24]",
+        "target_uuid": "3e65cdc0-53cf-5f5a-9476-23bdfd136e85"
+      },
+      {
+        "fields": {
+          "ArtifactID": "f6d50e83-baf5-58c7-97c4-a0eaf17169f5",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
+          "TaskID": "d7ea1d3f-78be-5e29-abee-d2b72a0e0b92",
+          "Type": 9,
+          "UUID": "41fc9e35-8f94-5298-82d0-21cc24eeaef5"
+        },
+        "source": "mlmd.events[id=25]",
+        "target_uuid": "41fc9e35-8f94-5298-82d0-21cc24eeaef5"
+      },
+      {
+        "fields": {
+          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
+          "ArtifactKey": "dataset",
+          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
+          "TaskID": "7b6503f5-a0f8-5321-9856-04b93302de08",
+          "Type": 9,
+          "UUID": "44417bc0-7139-50ab-b0c4-809fcb6af170"
+        },
+        "source": "mlmd.events[id=1]",
+        "target_uuid": "44417bc0-7139-50ab-b0c4-809fcb6af170"
+      },
+      {
+        "fields": {
+          "ArtifactID": "a4f85da5-b9d1-5314-bc2a-3608b9b07767",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "589c5e8a-cafd-4061-b177-72d9fd2fea00",
+          "TaskID": "3e995d5a-15b7-5b15-834d-3c7a7238232e",
+          "Type": 9,
+          "UUID": "4f42e907-fec2-5cbe-99dd-50c3f0e26ed6"
+        },
+        "source": "mlmd.events[id=1017]",
+        "target_uuid": "4f42e907-fec2-5cbe-99dd-50c3f0e26ed6"
+      },
+      {
+        "fields": {
+          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
+          "ArtifactKey": "dataset",
+          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
+          "TaskID": "1b18689d-0cb8-556a-8437-2c19e3ac8fda",
+          "Type": 9,
+          "UUID": "53cce477-435c-5b5d-9631-519a6ee4c844"
+        },
+        "source": "mlmd.events[id=6]",
+        "target_uuid": "53cce477-435c-5b5d-9631-519a6ee4c844"
+      },
+      {
+        "fields": {
+          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
+          "ArtifactKey": "dataset",
+          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
+          "TaskID": "d7ae219d-9d1f-5862-acd4-d4e53a3dff33",
+          "Type": 2,
+          "UUID": "580271e9-2bcd-585a-a1d1-f4cf7de3814d"
+        },
+        "source": "mlmd.events[id=4]",
+        "target_uuid": "580271e9-2bcd-585a-a1d1-f4cf7de3814d"
+      },
+      {
+        "fields": {
+          "ArtifactID": "057a7c8e-ab63-53f2-9ba4-3342ab18da80",
+          "ArtifactKey": "dataset",
+          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
+          "TaskID": "da2d5baf-b047-519b-b208-f4dcae55ab1b",
+          "Type": 2,
+          "UUID": "60ee57c6-fdd0-5122-9493-cdd847aacbd9"
+        },
+        "source": "mlmd.events[id=14]",
+        "target_uuid": "60ee57c6-fdd0-5122-9493-cdd847aacbd9"
+      },
+      {
+        "fields": {
+          "ArtifactID": "80c3b5a7-a897-5f51-bce5-d96151df0ed3",
+          "ArtifactKey": "metrics",
+          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
+          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
+          "Type": 9,
+          "UUID": "6e35b883-42a8-520c-b22d-2f0eef767ee8"
+        },
+        "source": "mlmd.events[id=18]",
+        "target_uuid": "6e35b883-42a8-520c-b22d-2f0eef767ee8"
+      },
+      {
+        "fields": {
+          "ArtifactID": "b6bfcccf-a737-5394-977e-ab1a5431723a",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
+          "TaskID": "3c536bb2-cc81-575c-8c64-a062d38eefce",
+          "Type": 9,
+          "UUID": "6fb1d0a1-1fd4-5e77-b176-3a42d8da915f"
+        },
+        "source": "mlmd.events[id=1010]",
+        "target_uuid": "6fb1d0a1-1fd4-5e77-b176-3a42d8da915f"
+      },
+      {
+        "fields": {
+          "ArtifactID": "c09e4b7b-3782-522a-8c6c-6067f394c722",
+          "ArtifactKey": "metrics",
+          "RunUUID": "589c5e8a-cafd-4061-b177-72d9fd2fea00",
+          "TaskID": "3e995d5a-15b7-5b15-834d-3c7a7238232e",
+          "Type": 9,
+          "UUID": "7543bd6b-1fb8-580b-a647-516fc71aae12"
+        },
+        "source": "mlmd.events[id=1018]",
+        "target_uuid": "7543bd6b-1fb8-580b-a647-516fc71aae12"
+      },
+      {
+        "fields": {
+          "ArtifactID": "057a7c8e-ab63-53f2-9ba4-3342ab18da80",
+          "ArtifactKey": "dataset",
+          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
+          "TaskID": "dcd6faf2-96e2-5a15-8df9-bc2cf48ab20e",
+          "Type": 9,
+          "UUID": "778dbf39-886b-590e-9d04-31abe8f9f371"
+        },
+        "source": "mlmd.events[id=11]",
+        "target_uuid": "778dbf39-886b-590e-9d04-31abe8f9f371"
       },
       {
         "fields": {
           "ArtifactID": "aa95be70-c1dd-5ac2-b814-0d719478c7b2",
           "ArtifactKey": "executor-logs",
-          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
-          "TaskID": "1866b144-f3cf-5c73-a38f-97d002629cca",
+          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
+          "TaskID": "d7ae219d-9d1f-5862-acd4-d4e53a3dff33",
           "Type": 9,
-          "UUID": "f6f0acbf-490f-5786-8198-c18ac27a0698"
+          "UUID": "780f08ab-31b9-5024-b153-a51fe28289f0"
         },
-        "source": "mlmd.events[id=10]",
-        "target_uuid": "f6f0acbf-490f-5786-8198-c18ac27a0698"
+        "source": "mlmd.events[id=5]",
+        "target_uuid": "780f08ab-31b9-5024-b153-a51fe28289f0"
+      },
+      {
+        "fields": {
+          "ArtifactID": "b6bfcccf-a737-5394-977e-ab1a5431723a",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
+          "TaskID": "d18a5b39-ce0c-52d3-b36d-3c6cd3cc3f3b",
+          "Type": 9,
+          "UUID": "88fe3070-ca99-52d4-9fde-6402013a189b"
+        },
+        "source": "mlmd.events[id=1016]",
+        "target_uuid": "88fe3070-ca99-52d4-9fde-6402013a189b"
+      },
+      {
+        "fields": {
+          "ArtifactID": "950547c9-d359-5d05-8c76-017935cd415f",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
+          "TaskID": "570c46bb-59dc-5877-898e-a2beae1622cf",
+          "Type": 9,
+          "UUID": "8b6bdfc6-da85-5316-8b26-8df54031f2eb"
+        },
+        "source": "mlmd.events[id=19]",
+        "target_uuid": "8b6bdfc6-da85-5316-8b26-8df54031f2eb"
+      },
+      {
+        "fields": {
+          "ArtifactID": "f57209b6-6758-5dc6-9c3d-0bd6b66e8ba8",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
+          "TaskID": "5fd688cd-21b9-54c7-aa27-4cdd02cdb863",
+          "Type": 9,
+          "UUID": "8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2"
+        },
+        "source": "mlmd.events[id=1009]",
+        "target_uuid": "8e4d3881-66a2-5bba-87f0-fe9f98cd6ae2"
+      },
+      {
+        "fields": {
+          "ArtifactID": "bf5e8afc-f1fc-5ccd-9216-8e66b18f9fa0",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
+          "TaskID": "1ff19799-5756-52ff-9358-4ba5e2abd0f8",
+          "Type": 9,
+          "UUID": "93e7d0be-a809-5e86-8aab-3f0f3874ef23"
+        },
+        "source": "mlmd.events[id=23]",
+        "target_uuid": "93e7d0be-a809-5e86-8aab-3f0f3874ef23"
+      },
+      {
+        "fields": {
+          "ArtifactID": "f57209b6-6758-5dc6-9c3d-0bd6b66e8ba8",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
+          "TaskID": "1bc0dba0-5832-5b14-8d52-acdd66b4a639",
+          "Type": 9,
+          "UUID": "9805c75b-1995-5e93-aa07-31ea6533f1c2"
+        },
+        "source": "mlmd.events[id=1012]",
+        "target_uuid": "9805c75b-1995-5e93-aa07-31ea6533f1c2"
+      },
+      {
+        "fields": {
+          "ArtifactID": "d3bd8282-4cd3-5db2-81ff-6e1959517143",
+          "ArtifactKey": "dataset",
+          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
+          "TaskID": "e819bc1e-0274-5dc4-8fd9-a2f499798817",
+          "Type": 9,
+          "UUID": "98a21062-4e6b-5819-b08c-714167a84b30"
+        },
+        "source": "mlmd.events[id=1000]",
+        "target_uuid": "98a21062-4e6b-5819-b08c-714167a84b30"
+      },
+      {
+        "fields": {
+          "ArtifactID": "8f264ee4-c48b-56dc-ac2c-0a33cafec423",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
+          "TaskID": "f60af71f-3c29-5941-ad1a-1ec33060ed46",
+          "Type": 9,
+          "UUID": "9d50ef84-b145-5b8a-9e47-801d3ac3512a"
+        },
+        "source": "mlmd.events[id=1013]",
+        "target_uuid": "9d50ef84-b145-5b8a-9e47-801d3ac3512a"
+      },
+      {
+        "fields": {
+          "ArtifactID": "212567bd-031c-5749-8e9b-6e52af127e1e",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "c826cb4d-47ab-4335-985a-4d973eb51862",
+          "TaskID": "07d71166-b77e-50a0-880e-2ee731a8f6cf",
+          "Type": 9,
+          "UUID": "a71d69b1-460b-55b8-b7a6-e2197f562668"
+        },
+        "source": "mlmd.events[id=17]",
+        "target_uuid": "a71d69b1-460b-55b8-b7a6-e2197f562668"
       },
       {
         "fields": {
@@ -93404,10 +93216,178 @@
           "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
           "TaskID": "dcd6faf2-96e2-5a15-8df9-bc2cf48ab20e",
           "Type": 9,
-          "UUID": "fa7487d3-e398-57dc-a455-a0857ed4350b"
+          "UUID": "b12f9add-3588-5cc7-9baf-4ede732835e4"
         },
         "source": "mlmd.events[id=12]",
-        "target_uuid": "fa7487d3-e398-57dc-a455-a0857ed4350b"
+        "target_uuid": "b12f9add-3588-5cc7-9baf-4ede732835e4"
+      },
+      {
+        "fields": {
+          "ArtifactID": "ebcbbc82-99f9-56af-ab54-6df0cd3b0608",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
+          "TaskID": "7b6503f5-a0f8-5321-9856-04b93302de08",
+          "Type": 9,
+          "UUID": "c22edd71-e354-54e7-8fe3-e8b326dea38d"
+        },
+        "source": "mlmd.events[id=2]",
+        "target_uuid": "c22edd71-e354-54e7-8fe3-e8b326dea38d"
+      },
+      {
+        "fields": {
+          "ArtifactID": "f8157217-356e-596f-9585-9251787714d7",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
+          "TaskID": "e819bc1e-0274-5dc4-8fd9-a2f499798817",
+          "Type": 9,
+          "UUID": "c28cec75-cf1a-52dc-98e7-262b9201eb32"
+        },
+        "source": "mlmd.events[id=1001]",
+        "target_uuid": "c28cec75-cf1a-52dc-98e7-262b9201eb32"
+      },
+      {
+        "fields": {
+          "ArtifactID": "aa95be70-c1dd-5ac2-b814-0d719478c7b2",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
+          "TaskID": "1866b144-f3cf-5c73-a38f-97d002629cca",
+          "Type": 9,
+          "UUID": "cf16fdf7-c593-5f84-9109-a929ad7a6af5"
+        },
+        "source": "mlmd.events[id=10]",
+        "target_uuid": "cf16fdf7-c593-5f84-9109-a929ad7a6af5"
+      },
+      {
+        "fields": {
+          "ArtifactID": "d3bd8282-4cd3-5db2-81ff-6e1959517143",
+          "ArtifactKey": "dataset",
+          "RunUUID": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
+          "TaskID": "c498105d-7cf2-5ef9-bcc3-ae040a83c6a5",
+          "Type": 2,
+          "UUID": "d3005cc8-2463-56c6-bc9f-5ceba2406b5e"
+        },
+        "source": "mlmd.events[id=1003]",
+        "target_uuid": "d3005cc8-2463-56c6-bc9f-5ceba2406b5e"
+      },
+      {
+        "fields": {
+          "ArtifactID": "4f690094-87b7-530b-82a0-a5a69df814fa",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
+          "TaskID": "bfa92b6f-8877-539d-a526-4b4d14bf06d8",
+          "Type": 9,
+          "UUID": "d7a7dfaa-91da-52d2-87a2-d90618d1547f"
+        },
+        "source": "mlmd.events[id=1005]",
+        "target_uuid": "d7a7dfaa-91da-52d2-87a2-d90618d1547f"
+      },
+      {
+        "fields": {
+          "ArtifactID": "701c329c-a956-566a-866e-c6fa4a5e0aa8",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
+          "TaskID": "a63ea40d-26d9-5e25-8863-4379126acf16",
+          "Type": 9,
+          "UUID": "d9241f66-115c-589f-9960-b7301f267545"
+        },
+        "source": "mlmd.events[id=1006]",
+        "target_uuid": "d9241f66-115c-589f-9960-b7301f267545"
+      },
+      {
+        "fields": {
+          "ArtifactID": "2a43c672-15bd-5e38-9c59-19fb594e8c98",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
+          "TaskID": "da2d5baf-b047-519b-b208-f4dcae55ab1b",
+          "Type": 9,
+          "UUID": "dbf2cc48-b125-58df-85c7-ebe7647ebc3c"
+        },
+        "source": "mlmd.events[id=15]",
+        "target_uuid": "dbf2cc48-b125-58df-85c7-ebe7647ebc3c"
+      },
+      {
+        "fields": {
+          "ArtifactID": "77447452-30fa-5967-b0a6-fa0269f1c28f",
+          "ArtifactKey": "metrics",
+          "RunUUID": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
+          "TaskID": "dcd6faf2-96e2-5a15-8df9-bc2cf48ab20e",
+          "Type": 9,
+          "UUID": "e13d872f-2029-533e-b124-870485c34ae9"
+        },
+        "source": "mlmd.events[id=13]",
+        "target_uuid": "e13d872f-2029-533e-b124-870485c34ae9"
+      },
+      {
+        "fields": {
+          "ArtifactID": "ebcbbc82-99f9-56af-ab54-6df0cd3b0608",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
+          "TaskID": "1b18689d-0cb8-556a-8437-2c19e3ac8fda",
+          "Type": 9,
+          "UUID": "e26afbe2-cbe5-5dd1-a048-03b86ec23d7c"
+        },
+        "source": "mlmd.events[id=8]",
+        "target_uuid": "e26afbe2-cbe5-5dd1-a048-03b86ec23d7c"
+      },
+      {
+        "fields": {
+          "ArtifactID": "20ca2f7d-bb0f-591b-a6e3-d7f1c2e344cd",
+          "ArtifactKey": "dataset",
+          "RunUUID": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
+          "TaskID": "1866b144-f3cf-5c73-a38f-97d002629cca",
+          "Type": 2,
+          "UUID": "ed77ac97-3621-570b-8f44-5a099bddf265"
+        },
+        "source": "mlmd.events[id=9]",
+        "target_uuid": "ed77ac97-3621-570b-8f44-5a099bddf265"
+      },
+      {
+        "fields": {
+          "ArtifactID": "6ee5f579-4b77-5c95-9ebb-03e60dde8c8a",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
+          "TaskID": "be2b8a9a-df89-5525-b567-761d76e29337",
+          "Type": 9,
+          "UUID": "edb953fd-18dc-5e94-953d-966cd1434c91"
+        },
+        "source": "mlmd.events[id=1011]",
+        "target_uuid": "edb953fd-18dc-5e94-953d-966cd1434c91"
+      },
+      {
+        "fields": {
+          "ArtifactID": "ef3c3791-4ac9-5241-b84d-dae9b98a34c8",
+          "ArtifactKey": "artifact",
+          "RunUUID": "50582c9a-85e0-4932-83d9-350a6618555f",
+          "TaskID": "56a3ba28-57cd-539b-bc53-5a45dfc4a01f",
+          "Type": 9,
+          "UUID": "edef750b-451d-5b02-a256-510f8f49496d"
+        },
+        "source": "mlmd.events[id=22]",
+        "target_uuid": "edef750b-451d-5b02-a256-510f8f49496d"
+      },
+      {
+        "fields": {
+          "ArtifactID": "d22e345d-8635-50ec-9489-7190b73ae180",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "9e743f36-9499-4ecc-a5bf-affa3250de5c",
+          "TaskID": "d12bcf5b-0e3a-5d9b-8928-5fdb5d307126",
+          "Type": 9,
+          "UUID": "f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3"
+        },
+        "source": "mlmd.events[id=26]",
+        "target_uuid": "f5d9b18d-9d77-52b9-93ec-f1a402b4e4d3"
+      },
+      {
+        "fields": {
+          "ArtifactID": "cb7ebcab-ac38-52d0-b653-3c7ec31386c8",
+          "ArtifactKey": "executor-logs",
+          "RunUUID": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
+          "TaskID": "100872cc-c03d-53ab-b674-fb87e1c89368",
+          "Type": 9,
+          "UUID": "f7cd5860-49df-564d-acd9-d264b88dc35f"
+        },
+        "source": "mlmd.events[id=1008]",
+        "target_uuid": "f7cd5860-49df-564d-acd9-d264b88dc35f"
       }
     ],
     "artifacts": [
