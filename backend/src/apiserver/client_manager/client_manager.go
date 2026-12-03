@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/dbcreds"
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
@@ -305,7 +307,7 @@ func (c *ClientManager) init(options *Options) error {
 	}
 	glog.Info("Initializing client manager")
 	glog.Info("Initializing DB client...")
-	db, backfillDB, dbDialect, gcIndexChecker := initDBClient(common.GetDurationConfig(initConnectionTimeout))
+	db, backfillDB, dbDialect, gcIndexChecker := initDBClient(options.Context, common.GetDurationConfig(initConnectionTimeout))
 	db.SetConnMaxLifetime(common.GetDurationConfig(dbConMaxLifeTime))
 	c.dbDialect = dbDialect
 	glog.Info("DB client initialized successfully")
@@ -512,11 +514,14 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 }
 
 func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialect, func() bool) {
-	pool, _, dbDialect, gcIndexChecker := initDBClient(initConnectionTimeout)
+	pool, _, dbDialect, gcIndexChecker := initDBClient(context.Background(), initConnectionTimeout)
 	return pool, dbDialect, gcIndexChecker
 }
 
-func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Allowed driverName values:
 	// 1) To use MySQL, use `mysql`
 	// 2) To use PostgreSQL, use `pgx`
@@ -556,19 +561,21 @@ func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldr
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	util.TerminateIfError(err)
 	dbDialect := sqldrv.NewDBDialect(driverName)
-
-	legacy, err := isLegacySchema(db)
-	if err != nil {
-		glog.Fatalf("failed to detect schema version: %v", err)
-	}
-	if legacy {
-		// Legacy schema (pre-2.15): run the one-time legacy upgrade to shrink columns,
-		// clean up legacy indexes/constraints, and perform backfills.
-		util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
-	} else {
-		// Non-legacy schema (>=2.15): run autoMigrate for both first-time installs and
-		// upgrades between >=2.15 versions.
-		util.TerminateIfError(autoMigrate(db))
+	sqlDB, err := db.DB()
+	util.TerminateIfError(err)
+	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
+	util.TerminateIfError(err)
+	if !bootstrapped {
+		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName))
+		legacy, err := isLegacySchema(db)
+		if err != nil {
+			glog.Fatalf("failed to detect schema version: %v", err)
+		}
+		if legacy {
+			util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
+		} else {
+			util.TerminateIfError(autoMigrate(db))
+		}
 	}
 
 	createExpressionIndexes(db, dbDialect)
@@ -914,7 +921,22 @@ func autoMigrate(db *gorm.DB) error {
 
 	reconcileDB := db.Session(&gorm.Session{})
 	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
-	if err := reconcileDB.AutoMigrate(model.AllModels()...); err != nil {
+	models := model.AllModels()
+	if db.Name() == "mysql" {
+		layout, err := transfer.InspectMySQLReceiptLayout(db)
+		if err != nil {
+			return err
+		}
+		if layout.SourceWidth != 0 {
+			// Both receipt layouts are usable. Reconciliation can rebuild the
+			// released table solely to match the native model's Source width.
+			models = slices.DeleteFunc(models, func(entry any) bool {
+				_, receipt := entry.(*model.TransferReceipt)
+				return receipt
+			})
+		}
+	}
+	if err := reconcileDB.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
 	}
 	if err := reconcileNativeCacheColumn(db); err != nil {

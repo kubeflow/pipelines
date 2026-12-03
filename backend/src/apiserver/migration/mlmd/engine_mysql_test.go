@@ -21,12 +21,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +37,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
@@ -48,6 +51,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/yaml"
 )
 
 type fixtureClient struct {
@@ -103,6 +108,10 @@ type fixtureServer struct {
 	fixtureClient
 }
 
+func (server fixtureServer) GetExecutionTypes(context.Context, *pb.GetExecutionTypesRequest) (*pb.GetExecutionTypesResponse, error) {
+	return &pb.GetExecutionTypesResponse{}, nil
+}
+
 func (server fixtureServer) GetExecutions(ctx context.Context, request *pb.GetExecutionsRequest) (*pb.GetExecutionsResponse, error) {
 	return server.fixtureClient.GetExecutions(ctx, request)
 }
@@ -154,7 +163,7 @@ func sourceWithUnsupportedExecution(t *testing.T) fixtureClient {
 	source.executions.Executions = append(source.executions.Executions, &pb.Execution{
 		Id: proto.Int64(unsupportedExecutionID), Type: proto.String("unsupported.Execution"),
 	})
-	source.contexts[unsupportedExecutionID] = source.contexts[2]
+	source.contexts[unsupportedExecutionID] = source.contexts[releasedProducerID]
 	return source
 }
 
@@ -180,11 +189,18 @@ func TestReaderFollowsPagesAndSortsSparseIDs(t *testing.T) {
 	require.Equal(t, int64(3), snapshot.Executions[1].GetId())
 }
 
+func TestPagedClientRejectsUnexpectedToken(t *testing.T) {
+	client := pagedClient{fixtureClient: sourceClient(t)}
+	_, err := client.GetExecutions(t.Context(), &pb.GetExecutionsRequest{
+		Options: &pb.ListOperationOptions{NextPageToken: proto.String("wrong")},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
 var fixtureMigrationOptions = mlmd.MigrationOptions{DiskBudget: mlmd.DiskBudget{AvailableBytes: 1 << 30, MLMDDatabaseBytes: 1 << 20}}
 
 type largePageFixture struct {
 	fixtureServer
-	calls      []int32
 	eventCalls []int
 }
 
@@ -210,7 +226,6 @@ func (server *largePageFixture) GetEventsByExecutionIDs(_ context.Context, reque
 func (server *largePageFixture) GetExecutions(_ context.Context, request *pb.GetExecutionsRequest) (*pb.GetExecutionsResponse, error) {
 	options := request.GetOptions()
 	size := options.GetMaxResultSize()
-	server.calls = append(server.calls, size)
 	token := options.GetNextPageToken()
 	start, end := 1, 1
 	if token != "" {
@@ -243,14 +258,42 @@ func TestReaderRecoversBatchSizeAfterOversizedMLMDReply(t *testing.T) {
 	pb.RegisterMetadataStoreServiceServer(server, fixture)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
+	type pageCall struct {
+		token string
+		size  int32
+		code  codes.Code
+	}
+	var pages []pageCall
 	conn, err := grpc.NewClient("passthrough:///mlmd", grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<10)),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, options ...grpc.CallOption) error {
+			err := invoke(ctx, method, req, reply, conn, options...)
+			if request, ok := req.(*pb.GetExecutionsRequest); ok {
+				pages = append(pages, pageCall{
+					token: request.GetOptions().GetNextPageToken(),
+					size:  request.GetOptions().GetMaxResultSize(),
+					code:  status.Code(err),
+				})
+			}
+			return err
+		}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	snapshot, err := mlmd.ReadSnapshot(context.Background(), pb.NewMetadataStoreServiceClient(conn))
+	snapshot, err := mlmd.ReadSnapshot(t.Context(), pb.NewMetadataStoreServiceClient(conn))
 	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(pages), 10)
+	require.Empty(t, pages[0].token)
+	require.Equal(t, codes.OK, pages[0].code)
+	require.Equal(t, "1", pages[1].token)
+	for _, page := range pages[1:8] {
+		require.Equal(t, pages[1].token, page.token)
+		require.Equal(t, codes.ResourceExhausted, page.code)
+	}
+	require.Equal(t, pages[1].token, pages[8].token)
+	require.EqualValues(t, 1, pages[8].size)
+	require.Equal(t, codes.OK, pages[8].code)
 	require.Len(t, snapshot.Executions, recoveryFixtureExecutions)
 	for i, execution := range snapshot.Executions {
 		require.Equal(t, int64(i+1), execution.GetId())
@@ -259,12 +302,15 @@ func TestReaderRecoversBatchSizeAfterOversizedMLMDReply(t *testing.T) {
 	for i, event := range snapshot.Events {
 		require.Equal(t, snapshot.Executions[i].GetId(), event.GetExecutionId())
 	}
-	t.Logf("source RPCs: %d execution pages, %d event batches", len(fixture.calls), len(fixture.eventCalls))
-	require.GreaterOrEqual(t, len(fixture.calls), 10)
+	t.Logf("source RPCs: %d execution pages, %d event batches", len(pages), len(fixture.eventCalls))
 	require.GreaterOrEqual(t, len(fixture.eventCalls), 8)
-	assert.Equal(t, []int32{100, 100, 50, 25, 12, 6, 3, 1, 1, 2}, fixture.calls[:10])
+	pageSizes := make([]int32, 10)
+	for index, page := range pages[:10] {
+		pageSizes[index] = page.size
+	}
+	assert.Equal(t, []int32{100, 100, 50, 25, 12, 6, 3, 1, 1, 2}, pageSizes)
 	assert.Equal(t, []int{50, 25, 12, 6, 3, 1, 1, 2}, fixture.eventCalls[:8])
-	assert.Less(t, len(fixture.calls), 40, "execution page RPCs after the oversized reply")
+	assert.Less(t, len(pages), 40, "execution page RPCs after the oversized reply")
 	assert.Less(t, len(fixture.eventCalls), 40, "event RPCs after the oversized reply")
 }
 
@@ -330,6 +376,9 @@ func releasedDatabase(t *testing.T) (*sql.DB, *sql.DB, mysqlDriver.Config, strin
 
 func TestMySQLReleasedSchemaMigration(t *testing.T) {
 	db, _, config, _ := releasedDatabase(t)
+	required, err := mlmd.NeedsMigration(t.Context(), db)
+	require.NoError(t, err)
+	require.True(t, required)
 	fixture := readMigrationFixture(t)
 	client := pinnedReleaseClient(t, fixture)
 	options := fixtureMigrationOptions
@@ -339,6 +388,25 @@ func TestMySQLReleasedSchemaMigration(t *testing.T) {
 	require.Equal(t, fixture.Assertions.Counts.Target["tasks"], report.Tasks)
 	require.Equal(t, fixture.Assertions.Counts.Target["artifacts"], report.Artifacts)
 	require.Equal(t, fixture.Assertions.Counts.Target["artifact_tasks"], report.Links)
+	required, err = mlmd.NeedsMigration(context.Background(), db)
+	require.NoError(t, err)
+	require.False(t, required)
+	_, err = db.Exec("RENAME TABLE artifact_tasks TO missing_artifact_tasks")
+	require.NoError(t, err)
+	_, err = mlmd.NeedsMigration(context.Background(), db)
+	require.ErrorContains(t, err, "validation marker conflicts")
+	_, err = mlmd.Migrate(context.Background(), client, db, fixtureMigrationOptions)
+	require.ErrorContains(t, err, "validation marker conflicts")
+	_, err = db.Exec("RENAME TABLE missing_artifact_tasks TO artifact_tasks")
+	require.NoError(t, err)
+	_, err = db.Exec("DELETE FROM mlmd_migration_complete WHERE ID=1")
+	require.NoError(t, err)
+	_, err = mlmd.NeedsMigration(context.Background(), db)
+	require.ErrorContains(t, err, "without a validation record or legacy task backup")
+	_, err = mlmd.Migrate(context.Background(), client, db, fixtureMigrationOptions)
+	require.ErrorContains(t, err, "without a validation record or legacy task backup")
+	_, err = db.Exec("INSERT INTO mlmd_migration_complete (ID) VALUES (1)")
+	require.NoError(t, err)
 	var backupCount int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks_pre_migration'").Scan(&backupCount))
 	require.Zero(t, backupCount)
@@ -353,11 +421,15 @@ func TestMySQLReleasedSchemaMigration(t *testing.T) {
 	require.Equal(t, report.Links, repeated.Links)
 }
 
-func TestMySQLMigrationLoadsPayloadsOnlyForRetainedRuns(t *testing.T) {
+func TestMySQLMigrationSkipsWorkflowManifestsForIneligibleRuns(t *testing.T) {
 	db, _, _, _ := releasedDatabase(t)
 	db.SetMaxOpenConns(1)
 	const unusedRun, prunedRun = "unused-run", "pruned-run"
+	fixture := readMigrationFixture(t)
+	retainedRun := releasedRunID(t, fixture, "intentional-failure")
 	const manifestBytes = 2 << 20
+	_, err := db.Exec("UPDATE run_details SET WorkflowRuntimeManifest=REPEAT('x', ?) WHERE UUID=?", manifestBytes, retainedRun)
+	require.NoError(t, err)
 	for _, runID := range []string{unusedRun, prunedRun} {
 		_, err := db.Exec(`INSERT INTO run_details (
 			UUID, DisplayName, Name, Description, Namespace, ExperimentUUID,
@@ -390,9 +462,14 @@ func TestMySQLMigrationLoadsPayloadsOnlyForRetainedRuns(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT CONNECTION_ID()").Scan(&finalConnectionID))
 	require.Equal(t, connectionID, finalConnectionID, "measure the same migration session")
 	require.Equal(t, releasedTaskCount, report.Tasks)
+	var retainedTasks, retainedManifestBytes int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks WHERE RunUUID=?", retainedRun).Scan(&retainedTasks))
+	require.Positive(t, retainedTasks)
+	require.NoError(t, db.QueryRow("SELECT OCTET_LENGTH(WorkflowRuntimeManifest) FROM run_details WHERE UUID=?", retainedRun).Scan(&retainedManifestBytes))
+	require.Equal(t, manifestBytes, retainedManifestBytes)
 	require.Contains(t, report.Skipped, mlmd.Skip{Kind: "execution", ID: prunedExecution, Reason: "parent execution 9999 is absent from the same run"})
 	t.Logf("MySQL sent %d bytes during migration", after-before)
-	require.Less(t, after-before, int64(manifestBytes), "migration fetched a manifest from an unused or pruned run")
+	require.Less(t, after-before, int64(manifestBytes), "migration fetched a manifest from a cache-ineligible run")
 }
 
 func TestArtifactTaskSQLDoesNotIndexMissingTimestamp(t *testing.T) {
@@ -422,6 +499,13 @@ func assertFreshNativeMigrationSchema(t *testing.T, migrated *sql.DB) {
 	native, err := gorm.Open(mysql.New(mysql.Config{Conn: nativeDB}), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, native.AutoMigrate(model.AllModels()...))
+	t.Run("native no-op", func(t *testing.T) {
+		report, err := mlmd.MigrateFenced(context.Background(), nil, nativeDB, mlmd.MigrationOptions{}, mlmd.DrainGate{})
+		require.NoError(t, err)
+		require.Zero(t, report.Tasks)
+		require.Zero(t, report.Artifacts)
+		require.Zero(t, report.Links)
+	})
 	for _, table := range []string{"tasks", "artifacts", "artifact_tasks"} {
 		t.Run("schema/"+table, func(t *testing.T) {
 			var tableName, migratedDDL, nativeDDL string
@@ -437,6 +521,59 @@ type nativeFixture struct {
 	Tasks     []model.Task
 	Artifacts []model.Artifact
 	Links     []model.ArtifactTask
+}
+
+func TestMySQLStartupClassificationWaitsForMigrationRename(t *testing.T) {
+	db, _, _, _ := releasedDatabase(t)
+	createStagedTasks(t, db)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	state, err := mlmd.ClassifyStartup(ctx, db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.MigrationRequired, state)
+	owner, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer owner.Close()
+	release, err := mlmd.AcquireMigrationLock(ctx, owner)
+	require.NoError(t, err)
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	type classification struct {
+		state mlmd.StartupState
+		err   error
+	}
+	classified := make(chan classification, 1)
+	go func() {
+		state, err := mlmd.ClassifyStartup(ctx, db, "mysql")
+		classified <- classification{state, err}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := owner.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+			WHERE DB=DATABASE() AND ID<>CONNECTION_ID() AND STATE='User lock' AND INFO LIKE 'SELECT GET_LOCK(%'`).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 2*time.Second, 20*time.Millisecond, "classification must wait for the migration's advisory lock")
+	_, err = owner.ExecContext(ctx, "RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks")
+	require.NoError(t, err)
+	_, err = owner.ExecContext(ctx, `CREATE TABLE artifacts (id int); CREATE TABLE artifact_tasks (id int);
+		CREATE TABLE mlmd_migration_complete (ID int PRIMARY KEY); INSERT INTO mlmd_migration_complete VALUES (1)`)
+	require.NoError(t, err)
+	release()
+	release = nil
+	select {
+	case result := <-classified:
+		require.NoError(t, result.err)
+		require.Equal(t, mlmd.CleanupPending, result.state, "classification must see the completed catalog transition")
+	case <-ctx.Done():
+		t.Fatal("classification did not return after migration released the lock")
+	}
+	_, err = db.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN MLMDExecutionID varchar(191)")
+	require.NoError(t, err)
+	_, err = mlmd.ClassifyStartup(ctx, db, "mysql")
+	require.ErrorContains(t, err, "cannot be classified safely", "an actual mixed catalog must still be refused")
 }
 
 func readNativeRows(t *testing.T, db *sql.DB) nativeFixture {
@@ -498,6 +635,9 @@ func TestMySQLResumeAfterInterruptedTaskCopy(t *testing.T) {
 	var count int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks_migration_tmp'").Scan(&count))
 	require.Equal(t, 1, count)
+	required, err := mlmd.NeedsMigration(context.Background(), db)
+	require.NoError(t, err)
+	require.True(t, required, "a partial task copy must resume before serving")
 	report, err := mlmd.Migrate(context.Background(), client, db, fixtureMigrationOptions)
 	require.NoError(t, err)
 	require.Equal(t, releasedTaskCount, report.Tasks)
@@ -546,38 +686,121 @@ func TestMySQLBatchesMigrationInserts(t *testing.T) {
 	before := inserts()
 	_, err := mlmd.Migrate(context.Background(), sourceClient(t), db, fixtureMigrationOptions)
 	require.NoError(t, err)
-	// One state row plus one INSERT per target table for this fixture.
-	require.Equal(t, 4, inserts()-before)
+	// One state row, one INSERT per target table, and one completion record.
+	require.Equal(t, 5, inserts()-before)
 }
 
 func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
-	t.Setenv("MULTIUSER", "")
 	db, _, config, _ := releasedDatabase(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	server := grpc.NewServer()
-	pb.RegisterMetadataStoreServiceServer(server, fixtureServer{fixtureClient: sourceWithUnsupportedExecution(t)})
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
+	runID := releasedRunID(t, readMigrationFixture(t), "success-first")
+	var releasedState string
+	var releasedFinish int64
+	require.NoError(t, db.QueryRow("SELECT State, FinishedAtInSec FROM run_details WHERE UUID=?", runID).Scan(&releasedState, &releasedFinish))
+	installDrainFixtureFence(t, db)
+	var oldPodPresent atomic.Bool
+	oldPodPresent.Store(true)
+	var unreportedWorkflow atomic.Bool
+	var activeWorkflow atomic.Bool
+	kubeconfig := mlmdfixture.ServeKubernetes(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/apps/v1/namespaces/kubeflow/deployments/ml-pipeline-scheduledworkflow":
+			_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"ml-pipeline-scheduledworkflow","namespace":"kubeflow","uid":"ml-pipeline-scheduledworkflow","generation":1},"spec":{"replicas":0,"selector":{"matchLabels":{"app":"ml-pipeline-scheduledworkflow"}}},"status":{"observedGeneration":1}}`))
+		case "/apis/apps/v1/namespaces/kubeflow/deployments/ml-pipeline":
+			_, _ = w.Write([]byte(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"ml-pipeline","namespace":"kubeflow","uid":"ml-pipeline","generation":1},"spec":{"replicas":0,"selector":{"matchLabels":{"app":"ml-pipeline"}}},"status":{"observedGeneration":1}}`))
+		case "/api/v1/namespaces/kubeflow/pods":
+			if r.URL.Query().Get("labelSelector") == "app=ml-pipeline-scheduledworkflow" {
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
+				return
+			}
+			if oldPodPresent.Load() {
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"old-api"}}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
+			}
+		case "/apis/argoproj.io/v1alpha1/workflows":
+			switch {
+			case activeWorkflow.Load():
+				_, _ = w.Write([]byte(`{"apiVersion":"argoproj.io/v1alpha1","kind":"WorkflowList","items":[{"metadata":{"namespace":"kubeflow","name":"active","labels":{"pipeline/runid":"` + runID + `","pipeline/persistedFinalState":"true"}},"status":{"phase":"Running"}}]}`))
+			case unreportedWorkflow.Load():
+				_, _ = w.Write([]byte(`{"apiVersion":"argoproj.io/v1alpha1","kind":"WorkflowList","items":[{"metadata":{"namespace":"kubeflow","name":"unfinished","labels":{"pipeline/runid":"` + runID + `"}},"status":{"phase":"Succeeded"}}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"apiVersion":"argoproj.io/v1alpha1","kind":"WorkflowList","items":[{"metadata":{"namespace":"another-installation","name":"unrelated","labels":{"pipeline/runid":"` + runID + `"}},"status":{"phase":"Running"}}]}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: sourceWithUnsupportedExecution(t)})
 	binary := filepath.Join(t.TempDir(), "mlmd-migrate")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/mlmd-migrate")
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, string(output))
+	t.Run("candidate image preflight", func(t *testing.T) {
+		fixture := newCutoverImageFixture()
+		makeCandidate := func(index string) []byte {
+			t.Helper()
+			candidate := fencedDeployment("kubeflow", "candidate-api")
+			candidate.APIVersion, candidate.Kind = "apps/v1", "Deployment"
+			candidate.Annotations = map[string]string{cutoverImageAnnotation: cutoverImageEvidence(t, index, nil)}
+			candidate.Spec.Template.Spec.Containers = []corev1.Container{{Name: apiImageContainerName, Image: fixture.image}}
+			data, err := json.Marshal(candidate)
+			require.NoError(t, err)
+			data, err = yaml.JSONToYAML(data)
+			require.NoError(t, err)
+			return data
+		}
+		run := func(data []byte) ([]byte, error) {
+			command := exec.Command(binary, "validate-candidate")
+			command.Env = append(os.Environ(), "KFP_MLMD_MYSQL_DSN=", "KUBECONFIG="+filepath.Join(t.TempDir(), "missing-kubeconfig"))
+			command.Stdin = bytes.NewReader(data)
+			return command.CombinedOutput()
+		}
+		candidate := makeCandidate(fixture.index)
+		output, err := run(candidate)
+		require.NoError(t, err, string(output))
+		output, err = run(makeCandidate(fixture.index + " "))
+		require.Error(t, err, string(output))
+		require.Contains(t, string(output), "image index digest")
+		twoDeployments := bytes.Join([][]byte{candidate, candidate}, []byte("---\n"))
+		output, err = run(twoDeployments)
+		require.Error(t, err, string(output))
+		require.Contains(t, string(output), "exactly one candidate API Deployment")
+	})
+	t.Run("empty database", func(t *testing.T) {
+		empty, _, emptyConfig, _ := scratchMySQLDatabase(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, binary, "--mysql-dsn="+emptyConfig.FormatDSN(), "--mlmd-address=")
+		command.Env = append(os.Environ(), "MULTIUSER=", "KUBERNETES_SERVICE_HOST=", "KUBERNETES_SERVICE_PORT=",
+			"KUBECONFIG="+filepath.Join(t.TempDir(), "missing-kubeconfig"))
+		output, err := command.CombinedOutput()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr, string(output))
+		require.Equal(t, 1, exitErr.ExitCode(), string(output))
+		require.Contains(t, string(output), "KFP tasks table is missing. Verify the destination database. For a fresh installation, start the KFP API server to initialize the schema")
+		var tables int
+		require.NoError(t, empty.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()").Scan(&tables))
+		require.Zero(t, tables)
+	})
+	oldPodPresent.Store(false)
+	var migrationObjects int
 	assertNoMigrationObjects := func() {
 		t.Helper()
-		var migrationObjects int
-		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES
-			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
-			('mlmd_migration_state','tasks_migration_tmp','tasks_pre_migration','artifacts','artifact_tasks')`).Scan(&migrationObjects))
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+			AND TABLE_NAME IN ('mlmd_migration_state','mlmd_migration_complete','tasks_migration_tmp','tasks_pre_migration','artifacts','artifact_tasks')`).Scan(&migrationObjects))
 		require.Zero(t, migrationObjects)
 	}
 	var tableName, legacyDDL, afterDDL string
 	require.NoError(t, db.QueryRow("SHOW CREATE TABLE tasks").Scan(&tableName, &legacyDDL))
 	var legacyChecksum, afterChecksum uint64
 	require.NoError(t, db.QueryRow("CHECKSUM TABLE tasks EXTENDED").Scan(&tableName, &legacyChecksum))
-	missingMode := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+config.FormatDSN(),
-		"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576")
-	output, err = missingMode.CombinedOutput()
+	runWithoutMode := func() ([]byte, error) {
+		command := exec.Command(binary, "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN(),
+			"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576")
+		command.Env = append(os.Environ(), "MULTIUSER=true", "KUBECONFIG="+kubeconfig)
+		return command.CombinedOutput()
+	}
+	output, err = runWithoutMode()
 	require.Error(t, err, string(output))
 	require.Contains(t, string(output), "--multi-user=true or --multi-user=false")
 	require.NoError(t, db.QueryRow("SHOW CREATE TABLE tasks").Scan(&tableName, &afterDDL))
@@ -585,8 +808,9 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NoError(t, db.QueryRow("CHECKSUM TABLE tasks EXTENDED").Scan(&tableName, &afterChecksum))
 	require.Equal(t, legacyChecksum, afterChecksum)
 	assertNoMigrationObjects()
-	missingCapacity := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+config.FormatDSN(),
+	missingCapacity := exec.Command(binary, "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN(),
 		"--multi-user=true")
+	missingCapacity.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 	output, err = missingCapacity.CombinedOutput()
 	require.Error(t, err, string(output))
 	require.Contains(t, string(output), "supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
@@ -595,8 +819,9 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NoError(t, db.QueryRow("CHECKSUM TABLE tasks EXTENDED").Scan(&tableName, &afterChecksum))
 	require.Equal(t, legacyChecksum, afterChecksum)
 
-	insufficient := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+config.FormatDSN(),
+	insufficient := exec.Command(binary, "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN(),
 		"--available-disk-bytes=1", "--mlmd-database-bytes=1024", "--multi-user=true")
+	insufficient.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 	output, err = insufficient.CombinedOutput()
 	require.Error(t, err, string(output))
 	require.Contains(t, string(output), "insufficient MySQL disk capacity")
@@ -612,16 +837,85 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 
 	capacityFlags := []string{"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576"}
 	runMigration := func(database mysqlDriver.Config, multiUser bool, capacityFlags ...string) ([]byte, string, error) {
-		args := []string{"--mlmd-address=" + listener.Addr().String(), "--mysql-dsn=" + database.FormatDSN(),
+		args := []string{"--mlmd-address=" + endpoint, "--mysql-dsn=" + database.FormatDSN(),
 			"--multi-user=" + strconv.FormatBool(multiUser)}
 		command := exec.Command(binary, append(args, capacityFlags...)...)
 		var diagnostics bytes.Buffer
+		command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 		command.Stderr = &diagnostics
 		stdout, err := command.Output()
 		return stdout, diagnostics.String(), err
 	}
-	output, diagnostics, err := runMigration(config, true, capacityFlags...)
-	require.NoError(t, err, diagnostics)
+	oldPodPresent.Store(true)
+	validate := func(endpoint string) ([]byte, error) {
+		command := exec.Command(binary, "validate", "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN())
+		command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+		return command.CombinedOutput()
+	}
+	output, err = validate(endpoint)
+	require.NoError(t, err, string(output))
+	require.Contains(t, string(output), `"status":"validated"`)
+	_, err = db.Exec("UPDATE run_details SET FinishedAtInSec=NULL WHERE UUID=?", runID)
+	require.NoError(t, err)
+	activeWorkflow.Store(true)
+	output, err = validate(endpoint)
+	require.Error(t, err)
+	require.Contains(t, string(output), "no persisted finish time")
+	require.Contains(t, string(output), "Workflow kubeflow/active is not terminal")
+	activeWorkflow.Store(false)
+	_, err = db.Exec("UPDATE run_details SET FinishedAtInSec=? WHERE UUID=?", releasedFinish, runID)
+	require.NoError(t, err)
+	output, err = validate("127.0.0.1:1")
+	require.ErrorContains(t, err, "exit status 1")
+	require.Contains(t, string(output), "read MLMD execution types")
+	_, err = db.Exec("ALTER TABLE tasks RENAME COLUMN PodName TO UnknownPodName")
+	require.NoError(t, err)
+	output, err = validate(endpoint)
+	require.Error(t, err)
+	require.Contains(t, string(output), "unqualified schema")
+	_, err = db.Exec("ALTER TABLE tasks RENAME COLUMN UnknownPodName TO PodName")
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+		AND TABLE_NAME IN ('mlmd_migration_state','mlmd_migration_complete','tasks_migration_tmp','tasks_pre_migration','artifacts','artifact_tasks')`).Scan(&migrationObjects))
+	require.Zero(t, migrationObjects, "preflight must not write")
+	check := exec.Command(binary, "--drain-check", "--mysql-dsn="+config.FormatDSN())
+	check.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+	output, err = check.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.Contains(t, string(output), `"status":"drained"`)
+	command := exec.Command(binary, "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN())
+	command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+	output, err = command.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "no remaining pods")
+	oldPodPresent.Store(false)
+	check = exec.Command(binary, "--gate-only", "--mysql-dsn="+config.FormatDSN())
+	check.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+	output, err = check.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.Contains(t, string(output), `"status":"fenced"`)
+	_, err = db.Exec("UPDATE run_details SET State='RUNNING', FinishedAtInSec=0 WHERE UUID=?", runID)
+	require.NoError(t, err)
+	var diagnostics string
+	_, diagnostics, err = runMigration(config, true, capacityFlags...)
+	require.Error(t, err)
+	require.Contains(t, diagnostics, "lacks a stored terminal report")
+	_, err = db.Exec("UPDATE run_details SET State=?, FinishedAtInSec=? WHERE UUID=?", releasedState, releasedFinish, runID)
+	require.NoError(t, err)
+	unreportedWorkflow.Store(true)
+	_, diagnostics, err = runMigration(config, true, capacityFlags...)
+	require.Error(t, err)
+	require.Contains(t, diagnostics, "no stored terminal report")
+	unreportedWorkflow.Store(false)
+	activeWorkflow.Store(true)
+	_, diagnostics, err = runMigration(config, true, capacityFlags...)
+	require.Error(t, err)
+	require.Contains(t, diagnostics, "is not terminal")
+	activeWorkflow.Store(false)
+	_, err = db.Exec("CREATE TABLE released_tasks LIKE tasks; INSERT INTO released_tasks SELECT * FROM tasks")
+	require.NoError(t, err)
+	output, diagnostics, err = runMigration(config, true, capacityFlags...)
+	require.NoError(t, err, string(output))
 	var report struct {
 		Status string
 		mlmd.Report
@@ -634,8 +928,6 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NotNil(t, report.DiskCapacity)
 	require.False(t, report.DiskCapacitySkipped)
 	require.NotNil(t, report.CacheKeysWritten, "CLI report must include cache_keys_written")
-	require.NotNil(t, report.DiskCapacity)
-	require.False(t, report.DiskCapacitySkipped)
 	require.NotNil(t, report.CacheKeysPreserved, "CLI report must include cache_keys_preserved")
 	require.Equal(t, 1, report.SkippedByKind["execution"])
 	require.Contains(t, report.Skipped, mlmd.Skip{
@@ -669,8 +961,34 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	assertArtifactNamespace(db, "kubeflow")
 	// Compare the CLI output before any startup reconciliation can alter it.
 	assertFreshNativeMigrationSchema(t, db)
+	beforeRecovery := readNativeRows(t, db)
+	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration; DELETE FROM artifact_tasks ORDER BY UUID LIMIT 1")
+	require.NoError(t, err)
+	cleanup := exec.Command(binary, "--mlmd-address=", "--mysql-dsn="+config.FormatDSN())
+	cleanup.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+	output, err = cleanup.CombinedOutput()
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "cleanup evidence mismatch for artifact_tasks")
+	state, err := mlmd.ClassifyStartup(context.Background(), db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.CleanupPending, state)
+	beforeRefusal := readNativeRows(t, db)
+	output, err = runWithoutMode()
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "--multi-user=true or --multi-user=false")
+	require.Equal(t, beforeRefusal, readNativeRows(t, db))
+	state, err = mlmd.ClassifyStartup(context.Background(), db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.CleanupPending, state)
+	_, diagnostics, err = runMigration(config, true, capacityFlags...)
+	require.NoError(t, err, diagnostics)
+	require.Equal(t, beforeRecovery, readNativeRows(t, db))
+	state, err = mlmd.ClassifyStartup(context.Background(), db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.Native, state)
 
 	resumed, _, resumeConfig, _ := releasedDatabase(t)
+	installDrainFixtureFence(t, resumed)
 	resumeTaskCopy := interruptTaskCopy(t, resumed)
 	_, diagnostics, err = runMigration(resumeConfig, true, capacityFlags...)
 	require.Error(t, err)
@@ -702,6 +1020,7 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.Equal(t, releasedTaskCount, report.Tasks)
 
 	singleUser, _, singleUserConfig, _ := releasedDatabase(t)
+	installDrainFixtureFence(t, singleUser)
 	_, diagnostics, err = runMigration(singleUserConfig, false, "--skip-capacity-check=false")
 	require.Error(t, err, diagnostics)
 	require.Contains(t, diagnostics, "supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
@@ -743,6 +1062,8 @@ func TestMySQLMigrationRefusesActiveRunBeforeDDL(t *testing.T) {
 	require.NoError(t, err)
 	_, err = mlmd.Migrate(context.Background(), sourceClient(t), db, fixtureMigrationOptions)
 	require.ErrorContains(t, err, "drain runs before migration")
+	_, err = mlmd.Migrate(context.Background(), sourceClient(t), db, fixtureMigrationOptions)
+	require.ErrorContains(t, err, "is not terminal")
 	var temporaryTables int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks_migration_tmp'").Scan(&temporaryTables))
 	require.Zero(t, temporaryTables)
@@ -904,7 +1225,7 @@ func TestMySQLRejectsNarrowedMigrationColumn(t *testing.T) {
 func TestMySQLCutoverRespectsSessionLockTimeout(t *testing.T) {
 	db, _, config, _ := releasedDatabase(t)
 	db.SetMaxOpenConns(1)
-	_, err := db.Exec("SET SESSION lock_wait_timeout=1")
+	_, err := db.Exec("SET SESSION lock_wait_timeout=3")
 	require.NoError(t, err)
 	blocker, err := sql.Open("mysql", config.FormatDSN())
 	require.NoError(t, err)
@@ -918,11 +1239,42 @@ func TestMySQLCutoverRespectsSessionLockTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	client := sourceClient(t)
-	_, err = mlmd.Migrate(ctx, client, db, fixtureMigrationOptions)
-	require.ErrorContains(t, err, "MySQL lock wait expired during MLMD migration")
+	migrationResult := make(chan error, 1)
+	go func() {
+		_, err := mlmd.Migrate(ctx, client, db, fixtureMigrationOptions)
+		migrationResult <- err
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := blocker.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO LIKE 'RENAME TABLE tasks %'`, config.DBName).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 5*time.Second, 25*time.Millisecond, "the swap must be waiting on the old tasks table")
+	readWriteContext, cancelReadWrite := context.WithTimeout(ctx, time.Second)
+	defer cancelReadWrite()
+	var runID, experimentID string
+	require.NoError(t, blocker.QueryRowContext(readWriteContext, "SELECT UUID, ExperimentUUID FROM run_details LIMIT 1").Scan(&runID, &experimentID))
+	write, err := blocker.ExecContext(readWriteContext, "UPDATE experiments SET Description='concurrent update' WHERE UUID=?", experimentID)
+	require.NoError(t, err, "unrelated writes must complete while the swap waits")
+	rows, err := write.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows)
+	select {
+	case err := <-migrationResult:
+		t.Fatalf("migration ended before the concurrent read and write: %v", err)
+	default:
+	}
+
+	// MySQL also locks the parent of the task table's foreign key. A write to
+	// run_details can wait, but must be allowed through when the DDL gives up.
+	relatedWriteContext, cancelRelatedWrite := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelRelatedWrite()
+	_, err = blocker.ExecContext(relatedWriteContext, "UPDATE run_details SET DisplayName='concurrent update' WHERE UUID=?", runID)
+	require.NoError(t, err, "the related write must survive the bounded DDL wait")
+	require.ErrorContains(t, <-migrationResult, "MySQL lock wait expired during MLMD migration")
 	var timeout int
 	require.NoError(t, db.QueryRow("SELECT @@SESSION.lock_wait_timeout").Scan(&timeout))
-	require.Equal(t, 1, timeout)
+	require.Equal(t, 3, timeout)
 	var legacyID string
 	require.NoError(t, db.QueryRow("SELECT MLMDExecutionID FROM tasks WHERE UUID=?", taskID).Scan(&legacyID))
 
@@ -930,4 +1282,113 @@ func TestMySQLCutoverRespectsSessionLockTimeout(t *testing.T) {
 	report, err := mlmd.Migrate(context.Background(), client, db, fixtureMigrationOptions)
 	require.NoError(t, err)
 	require.Equal(t, releasedTaskCount, report.Tasks)
+}
+
+func TestMySQLCutoverForegroundWriteQualificationControl(t *testing.T) {
+	// This short control deadline is below the rename timeout. It is not a
+	// proposed production latency budget.
+	results := probePendingRenameWrites(t, 250*time.Millisecond)
+	require.NoError(t, results["experiments"].err)
+	require.EqualValues(t, 1, results["experiments"].rows)
+	require.ErrorIs(t, results["run_details"].err, context.DeadlineExceeded, "the availability check must catch the known blocking control")
+}
+
+func TestMySQLCutoverForegroundWriteQualification(t *testing.T) {
+	const budgetEnv = "KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET"
+	value := os.Getenv(budgetEnv)
+	if value == "" {
+		t.Skip("set " + budgetEnv + " to the agreed foreground write budget to run production qualification")
+	}
+	require.NotEmpty(t, os.Getenv("KFP_MLMD_MYSQL_TEST_DSN"), "qualification requires disposable MySQL")
+	budget, err := time.ParseDuration(value)
+	require.NoError(t, err, budgetEnv)
+	require.Positive(t, budget, budgetEnv)
+
+	results := probePendingRenameWrites(t, budget)
+	for _, table := range []string{"experiments", "tasks", "run_details"} {
+		result := results[table]
+		if result.err != nil || result.rows != 1 || result.elapsed > budget {
+			t.Errorf("%s must commit one foreground update within %s while the rename is pending; elapsed=%s rows=%d error=%v",
+				table, budget, result.elapsed, result.rows, result.err)
+		}
+	}
+}
+
+type foregroundWriteResult struct {
+	table   string
+	elapsed time.Duration
+	rows    int64
+	err     error
+}
+
+func probePendingRenameWrites(t *testing.T, budget time.Duration) map[string]foregroundWriteResult {
+	t.Helper()
+	db, _, config, _ := releasedDatabase(t)
+	foreground, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, foreground.Close()) })
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var experimentID string
+	require.NoError(t, foreground.QueryRowContext(ctx, "SELECT UUID FROM experiments ORDER BY UUID LIMIT 1").Scan(&experimentID))
+	reader, err := foreground.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer reader.Rollback()
+	var taskID, runID string
+	require.NoError(t, reader.QueryRowContext(ctx, "SELECT UUID, RunUUID FROM tasks ORDER BY UUID LIMIT 1").Scan(&taskID, &runID))
+	probes := []struct {
+		table, query, id string
+		conn             *sql.Conn
+	}{
+		{table: "experiments", query: "UPDATE experiments SET Description='foreground qualification' WHERE UUID=?", id: experimentID},
+		{table: "tasks", query: "UPDATE tasks SET Name='foreground qualification' WHERE UUID=?", id: taskID},
+		{table: "run_details", query: "UPDATE run_details SET DisplayName='foreground qualification' WHERE UUID=?", id: runID},
+	}
+	for i := range probes {
+		conn, err := foreground.Conn(ctx)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, conn.Close()) })
+		probes[i].conn = conn
+	}
+
+	client := sourceClient(t)
+	migration := make(chan error, 1)
+	go func() {
+		_, err := mlmd.Migrate(ctx, client, db, fixtureMigrationOptions)
+		migration <- err
+	}()
+	defer func() {
+		cancel()
+		<-migration
+	}()
+	waitingForRename := func() bool {
+		var waiting int
+		err := foreground.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO LIKE 'RENAME TABLE tasks %'`, config.DBName).Scan(&waiting)
+		return err == nil && waiting == 1
+	}
+	require.Eventually(t, waitingForRename, 5*time.Second, 20*time.Millisecond, "the writes must start with the task rename pending")
+
+	completed := make(chan foregroundWriteResult, len(probes))
+	for _, probe := range probes {
+		go func() {
+			writeCtx, cancelWrite := context.WithTimeout(ctx, budget)
+			defer cancelWrite()
+			started := time.Now()
+			write, err := probe.conn.ExecContext(writeCtx, probe.query, probe.id)
+			result := foregroundWriteResult{table: probe.table, elapsed: time.Since(started), err: err}
+			if err == nil {
+				result.rows, result.err = write.RowsAffected()
+			}
+			completed <- result
+		}()
+	}
+	results := make(map[string]foregroundWriteResult, len(probes))
+	for range probes {
+		result := <-completed
+		t.Logf("%s foreground update: elapsed=%s rows=%d error=%v", result.table, result.elapsed, result.rows, result.err)
+		results[result.table] = result
+	}
+	require.True(t, waitingForRename(), "the rename ended before the writes were verified; post-timeout writes cannot qualify")
+	return results
 }

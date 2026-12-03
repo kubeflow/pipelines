@@ -5,10 +5,12 @@ for the [KFP 2.18 to 3.0 upgrade](../../../../../proposals/12147-mlmd-removal/da
 The engine and CLI tests restore the captured KFP tables and serve the captured
 MLMD records through a test client.
 
-**`mlmd-migrate` is an expert preview.** Use a disposable database for
-evaluation. Do not use it for production migration.
+## Upgrade procedure
 
-When migrating a disposable database, pass the destination's deployment mode
+Use a planned maintenance window and back up the KFP database before migration.
+Rehearse the cutover on a disposable installation.
+
+Pass the destination's deployment mode
 explicitly. For a single-user installation, including one where the destination
 omits `MULTIUSER`, use `--multi-user=false`.
 
@@ -53,7 +55,7 @@ measurement flags. The CLI warns on stderr and sets `disk_capacity_skipped` to
 this explicit waiver. Already-native reports need neither. Recheck capacity
 before resuming an interrupted migration.
 
-The preview checks the final migration plan before writing. Each source
+The CLI checks the final migration plan before writing. Each source
 artifact must fit in one transaction of at most 100 destination rows and
 16 MiB of estimated payload. The usual batch target is 1 MiB. An artifact
 above that target gets its own transaction so its metric rows commit together.
@@ -65,12 +67,12 @@ older migrator already committed.
 
 ## Run from the API-server image
 
-The `kfp-api-server` image includes `/bin/mlmd-migrate`. To run the preview as a
+The `kfp-api-server` image includes `/bin/mlmd-migrate`. To run the CLI as a
 Kubernetes Job, use the API-server image for the target version. In the Job's
 namespace, create a Secret named `mlmd-migrate-credentials` with a `mysql-dsn`
-key containing the disposable KFP database's DSN. Include `tls=true` in the DSN
+key containing the KFP database's DSN. Include `tls=true` in the DSN
 for a remote database. Replace the image tag, MLMD endpoint, and disk estimates
-with the values for your test installation. Add `--mlmd-tls` if the MLMD
+with the values for your installation. Add `--mlmd-tls` if the MLMD
 endpoint uses TLS.
 
 ```yaml

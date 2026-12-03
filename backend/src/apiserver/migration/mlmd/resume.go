@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -255,7 +256,7 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect mig
 	}
 
 	for start < len(stream.records) {
-		recordCount, _ := migrationTransactionSize(stream.records[start:])
+		recordCount, estimatedBytes := migrationTransactionSize(stream.records[start:])
 		expected := migrationRows(stream.records[start : start+recordCount])
 		start += recordCount
 		missing, err := check(db, expected)
@@ -264,6 +265,11 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect mig
 		}
 		if len(missing) == 0 {
 			continue
+		}
+		if len(expected) > migrationBatchRows || estimatedBytes > migrationBatchBytes {
+			id := expected[0].values[0].(string)
+			log.Printf("MLMD migration: isolated oversized record table=%s source=%q destination_rows=%d estimated_bytes=%d",
+				stream.table, sourceByUUID[id], len(expected), estimatedBytes)
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			for len(missing) > 0 {
@@ -308,10 +314,20 @@ func encodeMigrationJSON(values ...any) ([]string, error) {
 	return encoded, nil
 }
 
+// Keep the fields inspected during source-backed validation and cleanup aligned.
+var (
+	taskMigrationColumns     = strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ",")
+	taskMigrationJSON        = map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true}
+	artifactMigrationColumns = strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ",")
+	artifactMigrationJSON    = map[string]bool{"Metadata": true}
+	linkMigrationColumns     = strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ",")
+	linkMigrationJSON        = map[string]bool{"Producer": true}
+)
+
 func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: table,
-		columns: strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ","),
-		json:    map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true},
+		columns: taskMigrationColumns,
+		json:    taskMigrationJSON,
 	}
 	for _, task := range plan.Tasks {
 		pods, attrs := task.Pods, task.TypeAttrs
@@ -336,8 +352,8 @@ func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, tabl
 
 func artifactMigrationStream() migrationStream {
 	return migrationStream{table: "artifacts",
-		columns: strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ","),
-		json:    map[string]bool{"Metadata": true},
+		columns: artifactMigrationColumns,
+		json:    artifactMigrationJSON,
 	}
 }
 
@@ -403,8 +419,8 @@ func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, 
 
 func (dialect migrationDialect) syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: "artifact_tasks",
-		columns: strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ","),
-		json:    map[string]bool{"Producer": true},
+		columns: linkMigrationColumns,
+		json:    linkMigrationJSON,
 	}
 	for _, link := range plan.Links {
 		var producer any

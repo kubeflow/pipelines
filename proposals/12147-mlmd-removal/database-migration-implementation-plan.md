@@ -186,11 +186,10 @@ approved lookup rules. Production CLI and startup migration wait for PR 3.
 **Exit gate.** Both paths pass upgrade and API checks, rollback works, and a
 completed installation restarts without MLMD.
 
-### Additional work for production cutover
+### Production cutover qualification
 
-PR 3 includes the qualification required to lift the production legacy cutover
-hold. Keep the hold in place until qualification covers the complete API startup
-sequence and writes to tables related by foreign keys at increasing history sizes.
+PR 3 qualifies the complete API startup sequence and writes to tables related
+by foreign keys at increasing history sizes.
 [PR review comment 58](https://github.com/kubeflow/pipelines/pull/15418#pullrequestreview-6116310517)
 
 ## Design feasibility checks before implementation

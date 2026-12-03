@@ -27,7 +27,7 @@
      - [Error Handling](#error-handling)
 5. [Risks and Mitigations](#risks-and-mitigations)
 6. [Test Plan](#test-plan)
-    - [When to lift the production cutover hold](#when-to-lift-the-production-cutover-hold)
+    - [Production cutover qualification](#production-cutover-qualification)
 7. [Implementation Plan](#implementation-plan)
 
 ---
@@ -351,7 +351,7 @@ Use one MySQL advisory lock per destination database. Derive the lock name from 
 
 **Mode 1 — Standalone CLI (manual)**
 
-Follow the [CLI procedure](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+Follow the [CLI procedure](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
 Pass `--multi-user=true` or `--multi-user=false` to match the destination API
 server's configuration whenever the CLI needs to build a migration plan.
 
@@ -404,9 +404,8 @@ Pipelines that are already running before the upgrade cannot safely keep going o
 Rolling upgrades across the MLMD migration boundary are unsupported. The administrator must complete steps 1–3 before starting either migration path.
 
 Before draining, run `mlmd-migrate --check-release-eligibility` from the
-intended release. If held, keep services running. `validate` is read-only.
-Use write-enabled test builds only for
-[disposable upgrades](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+intended release. If the check fails, keep services running. `validate` is read-only.
+Rehearse the upgrade on a disposable installation.
 
 Recommended upgrade flow:
 
@@ -514,10 +513,10 @@ artifacts and use the results to size the maintenance window.
 - Recovery path is restore from a pre-migration DB backup plus the previous API server image.
 - For both entry points, verify the service stays offline through migration and validation. Exercise rollback before reopening and verify legacy run and task reads before restoring traffic.
 
-### When to lift the production cutover hold
+### Production cutover qualification
 
-Lift the hold only when an approved [nonblocking design](../../docs/agents/database-migrations.md#required-availability-boundary)
-passes both CLI-first and startup-only qualification on the same release candidate.
+Exercise the [nonblocking design](../../docs/agents/database-migrations.md#required-availability-boundary)
+in both CLI-first and startup-only CI on the same release candidate.
 
 1. **Startup DDL.** Upgrade a populated KFP 2.18 fixture. Capture DDL through API
    readiness and restart without MLMD. Compare schemas and InnoDB table IDs,
@@ -531,7 +530,7 @@ passes both CLI-first and startup-only qualification on the same release candida
    committed writes.
 
 Manually triggered CI runs provide startup and fixture rollback evidence. Review
-that evidence alongside concurrent-write and scale results before lifting the hold.
+that evidence alongside concurrent-write and scale results during release qualification.
 
 ---
 

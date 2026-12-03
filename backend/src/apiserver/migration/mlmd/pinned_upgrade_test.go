@@ -30,6 +30,7 @@ import (
 	apiservercommon "github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/server"
@@ -70,121 +71,14 @@ func releasedRunID(t *testing.T, fixture migrationFixture, name string) string {
 
 func pinnedReleaseClient(t *testing.T, fixture migrationFixture) fixtureClient {
 	t.Helper()
-	source := fixture.Source["mlmd"]
-	id := func(value any) int64 {
-		number, _ := value.(float64)
-		return int64(number)
-	}
-	str := func(value any) string {
-		text, _ := value.(string)
-		return text
-	}
-	properties := func(table, fk string, owner int64) map[string]*pb.Value {
-		result := map[string]*pb.Value{}
-		for _, row := range source[table] {
-			if id(row[fk]) != owner || id(row["is_custom_property"]) == 0 {
-				continue
-			}
-			value := &pb.Value{}
-			switch {
-			case row["string_value"] != nil:
-				value.Value = &pb.Value_StringValue{StringValue: str(row["string_value"])}
-			case row["int_value"] != nil:
-				value.Value = &pb.Value_IntValue{IntValue: id(row["int_value"])}
-			case row["double_value"] != nil:
-				value.Value = &pb.Value_DoubleValue{DoubleValue: row["double_value"].(float64)}
-			case row["bool_value"] != nil:
-				value.Value = &pb.Value_BoolValue{BoolValue: id(row["bool_value"]) != 0}
-			default:
-				t.Fatalf("unsupported captured property %s.%s", table, row["name"])
-			}
-			result[str(row["name"])] = value
-		}
-		return result
-	}
-	typeNames := map[int64]string{}
-	for _, row := range source["types"] {
-		typeNames[id(row["id"])] = str(row["name"])
-	}
-	client := fixtureClient{
-		executions: &pb.GetExecutionsResponse{}, artifacts: &pb.GetArtifactsResponse{},
-		events: &pb.GetEventsByExecutionIDsResponse{}, contexts: map[int64]*pb.GetContextsByExecutionResponse{},
-		attributions: map[int64][]*pb.Context{},
-	}
-	contexts := map[int64]*pb.Context{}
-	for _, row := range source["contexts"] {
-		contextID := id(row["id"])
-		contexts[contextID] = &pb.Context{
-			Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			CustomProperties: properties("context_properties", "context_id", contextID),
-		}
-	}
-	for _, row := range source["attributions"] {
-		artifactID := id(row["artifact_id"])
-		client.attributions[artifactID] = append(client.attributions[artifactID], contexts[id(row["context_id"])])
-	}
-	for _, row := range source["executions"] {
-		executionID := id(row["id"])
-		client.executions.Executions = append(client.executions.Executions, &pb.Execution{
-			Id: proto.Int64(executionID), Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			LastKnownState:       pb.Execution_State(id(row["last_known_state"])).Enum(),
-			CreateTimeSinceEpoch: proto.Int64(id(row["create_time_since_epoch"])),
-			CustomProperties:     properties("execution_properties", "execution_id", executionID),
-		})
-		client.contexts[executionID] = &pb.GetContextsByExecutionResponse{}
-	}
-	for _, row := range source["associations"] {
-		response := client.contexts[id(row["execution_id"])]
-		response.Contexts = append(response.Contexts, contexts[id(row["context_id"])])
-	}
-	for _, row := range source["artifacts"] {
-		artifactID := id(row["id"])
-		client.artifacts.Artifacts = append(client.artifacts.Artifacts, &pb.Artifact{
-			Id: proto.Int64(artifactID), Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			Uri: proto.String(str(row["uri"])), CreateTimeSinceEpoch: proto.Int64(id(row["create_time_since_epoch"])),
-			LastUpdateTimeSinceEpoch: proto.Int64(id(row["last_update_time_since_epoch"])),
-			CustomProperties:         properties("artifact_properties", "artifact_id", artifactID),
-		})
-	}
-	paths := map[int64][]*pb.Event_Path_Step{}
-	for _, row := range source["event_paths"] {
-		eventID := id(row["event_id"])
-		step := &pb.Event_Path_Step{Value: &pb.Event_Path_Step_Key{Key: str(row["step_key"])}}
-		if id(row["is_index_step"]) != 0 {
-			step.Value = &pb.Event_Path_Step_Index{Index: id(row["step_index"])}
-		}
-		paths[eventID] = append(paths[eventID], step)
-	}
-	for _, row := range source["events"] {
-		client.events.Events = append(client.events.Events, &pb.Event{
-			ExecutionId: proto.Int64(id(row["execution_id"])), ArtifactId: proto.Int64(id(row["artifact_id"])),
-			Type: pb.Event_Type(id(row["type"])).Enum(), Path: &pb.Event_Path{Steps: paths[id(row["id"])]},
-			MillisecondsSinceEpoch: proto.Int64(id(row["milliseconds_since_epoch"])),
-		})
-	}
-	return client
+	captured := mlmdfixture.ReadCapturedGraph(t, fixture.Source["mlmd"])
+	return fixtureClient{executions: captured.Executions, artifacts: captured.Artifacts,
+		events: captured.Events, contexts: captured.Contexts, attributions: captured.Attributions}
 }
 
 func restorePinnedReleaseDatabase(t *testing.T, db *sql.DB) {
 	t.Helper()
-	restoreReleasedKFPDatabase(t, db, string(releaseFixtureFile(t, "source.sql")))
-}
-
-func restoreReleasedKFPDatabase(t *testing.T, db *sql.DB, dump string) {
-	t.Helper()
-	prelude, remainder, found := strings.Cut(dump, "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `mlpipeline`")
-	require.True(t, found)
-	_, source, found := strings.Cut(remainder, "USE `mlpipeline`;")
-	require.True(t, found)
-	source, remainder, found = strings.Cut(source, "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `metadb`")
-	require.True(t, found)
-	// Restore the session settings from the dump footer even though the MLMD
-	// tables are served through a fixture client.
-	const footerStart = "/*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;"
-	_, footer, found := strings.Cut(remainder, footerStart)
-	require.True(t, found)
-	_, err := db.Exec(prelude + source + footerStart + footer)
-	require.NoError(t, err)
+	mlmdfixture.RestoreReleasedKFPDatabase(t, db, string(releaseFixtureFile(t, "source.sql")))
 }
 
 func loadPinnedReleaseDatabase(t *testing.T, db *sql.DB, fixture migrationFixture) {
