@@ -233,20 +233,23 @@ on the corresponding list item.
 This feature will ship as a coordinated SDK, pipeline specification, backend,
 and local execution change in KFP v3.
 
-Existing pipelines require no migration:
+Existing compiled pipeline specifications require no migration. Specifications
+containing placeholder-lowered lists remain valid and execute as they do today.
+
+Existing pipeline source continues to compile:
 
 - `dsl.Collected(task.output)` remains unchanged;
-- existing compiled pipeline specifications, including those containing
-  placeholder-lowered lists, remain valid and execute as they do today;
 - scalar inputs and Python lists containing only ordinary values are unchanged;
 - every list argument that compiles today continues to compile; and
 - component interfaces continue to use `List[T]` and
   `Input[List[ArtifactType]]`.
 
-Recompiling a pipeline changes the lowering of parameter lists whose members
-are all scalar channels or constants. Their components receive typed values
-rather than textually substituted strings. A component that parses stringified
-numbers from such a list must accept the declared element type.
+Recompiling an affected pipeline can require component changes. Parameter lists
+whose members are all scalar channels or constants are lowered to typed list
+items, so their elements are passed as typed values rather than textually
+substituted strings. For example, a number arrives as a number, so a component
+that calls `int(value, 10)` on an element raises `TypeError`. Such a component
+must accept the declared element type.
 
 Pipelines that use the new list variants require a backend that supports them.
 An older API server rejects them during upload because pipeline specifications
@@ -426,7 +429,7 @@ model trainers and one `Input[List[Model]]` evaluator.
 2. Two lowerings coexist for parameter lists until the placeholder lowering
    warning can become an error in a future breaking release.
 3. Recompiled pipelines that use static parameter lists require an upgraded
-   backend.
+   backend, and their components receive typed list elements.
 4. The feature requires coordinated SDK, pipeline specification, backend, and
    local execution changes.
 
