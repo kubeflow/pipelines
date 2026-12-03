@@ -79,7 +79,7 @@ def is_pending_merge_queue_check(
         # it enqueues a PR. It carries no CI result.
         target = check.get('targetUrl')
         return merged_pr_url is not None and (
-            target is None
+            not target
             or re.fullmatch(
                 rf'https://github\.com/{REPO}/actions/runs/[1-9][0-9]*'
                 r'#queue-admission-time=[0-9a-f]{64}:[!-~]+',

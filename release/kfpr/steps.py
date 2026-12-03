@@ -570,8 +570,12 @@ def step_merge_version_pr(context: ReleaseContext) -> None:
         existing = [
             candidate
             for candidate in existing
-            if (candidate.get('headRepositoryOwner') or {}).get('login')
-            == owner
+            # GitHub logins are case-insensitive, and a remote URL need not
+            # use the canonical spelling.
+            if (
+                (candidate.get('headRepositoryOwner') or {}).get('login') or ''
+            ).lower()
+            == owner.lower()
         ]
         if len(existing) > 1:
             raise RuntimeError(

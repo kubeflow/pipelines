@@ -152,8 +152,13 @@ class ReleaseGatesTest(unittest.TestCase):
         }
         self.pr(statusCheckRollup=[green, receipt])
         self.assertEqual(steps.validate_release_pr(self.context), SHA)
-        self.pr(statusCheckRollup=[green, {**receipt, 'targetUrl': None}])
-        self.assertEqual(steps.validate_release_pr(self.context), SHA)
+        # gh exports a status without a target URL as either null or ''.
+        for absent in (None, ''):
+            with self.subTest(target=absent):
+                self.pr(
+                    statusCheckRollup=[green, {**receipt, 'targetUrl': absent}]
+                )
+                self.assertEqual(steps.validate_release_pr(self.context), SHA)
         for problem in (
             {**receipt, 'state': 'FAILURE'},
             {**receipt, 'state': 'ERROR'},
@@ -702,7 +707,9 @@ class ReleaseGatesTest(unittest.TestCase):
         self.runner.run.return_value = subprocess.CompletedProcess([], 1)
         self.runner.capture.return_value = json.dumps(
             [
-                {'url': url, 'headRepositoryOwner': {'login': 'user'}},
+                # GitHub logins are case-insensitive; the remote URL may be
+                # spelled differently from the canonical login.
+                {'url': url, 'headRepositoryOwner': {'login': 'User'}},
                 {
                     'url': 'https://github.com/kubeflow/pipelines/pull/9',
                     'headRepositoryOwner': {'login': 'someone-else'},
