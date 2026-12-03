@@ -56,7 +56,7 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
 function getRegisterHandler(app: Application, basePath: string) {
   return (
     func: (name: string | string[], handler: express.Handler) => express.Application,
-    route: string | string[],
+    route: string,
     handler: express.Handler,
   ) => {
     func.call(app, route, handler);
