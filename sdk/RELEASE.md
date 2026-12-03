@@ -101,6 +101,11 @@
 * Fields of `dsl.ParallelFor` dict items (for example `item.greeting`) can be used inside
   `dsl.If`/`dsl.Elif`/`dsl.Else` groups and nested loops within the loop, and no longer leak
   into an enclosing `dsl.ExitHandler`, which failed at runtime.
+* A `dsl.ParallelFor` over a field of a pipeline-input or task-output loop item
+  (for example `dsl.ParallelFor(item.children)`) now compiles when its item is
+  used inside a `dsl.If` in the inner loop. A `dsl.If` inside a loop also keeps
+  a pipeline input or task output that the loop iterates over, or whose name
+  is part of the loop item's name, when the task below uses it.
 
 * `kfp.kubernetes.set_image_pull_secrets`, `add_init_container` (`command` and `args`) and
   `add_ephemeral_volume` (`access_modes`) now raise `TypeError` when given a plain string
