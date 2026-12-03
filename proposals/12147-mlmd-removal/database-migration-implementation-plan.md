@@ -25,7 +25,7 @@ defines initial migration expectations and cutover checks.
     cache lineage, and event links.
   - **Legacy rows.** The 359 Workflow reports add no task rows. Saved manifests
     preserve Workflow history at snapshot granularity. The 20 cache rows resolve
-    to existing execution identities.
+    to existing execution identities.readme.md
   - **Expected counts.** 66 tasks, 35 artifacts after metric splits, and 45 links,
     including five dataset inputs.
   - **Cache fingerprints.** Preserve the captured hashes for `COMPLETE` and
@@ -189,14 +189,5 @@ completed installation restarts without MLMD.
 ### Production cutover qualification
 
 PR 3 qualifies the complete API startup sequence and writes to tables related
-by foreign keys at increasing history sizes.
+by foreign keys.
 [PR review comment 58](https://github.com/kubeflow/pipelines/pull/15418#pullrequestreview-6116310517)
-
-## Design feasibility checks before implementation
-
-| Check | Required proof |
-|---|---|
-| Resume and idempotency | Verify which event IDs the MLMD read path exposes and how equivalent links replay. Prove ordered commits leave a complete prefix for binary search, including atomic metric splits. |
-| Schema | Qualify copy and rename under the [nonblocking database policy](../../docs/agents/database-migrations.md) or agree on a nonblocking design before production use. |
-| Drain | Prove both entry points reject active KFP runs, matching Workflows, missing final reports, and reachable old writers. The capture includes `RUNNING` MLMD DAG executions in completed runs. |
-| Cache | Reproduce the 2.18 hash from captured inputs and verify the backfilled key matches native lookup. |

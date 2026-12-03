@@ -126,7 +126,13 @@ Schema changes are handled differently depending on whether a table is new or pr
 - **Modified existing table** (`tasks` only): migrated via a table-copy-and-rename workflow. The legacy table includes cache entries and Workflow node reports (see [schema_changes.sql](./schema_changes.sql)):
   1. Create a temporary copy of the table (`tasks_migration_tmp`) with the target schema, using manually written SQL (not `AutoMigrate`) as the source of truth for the DDL. Give its run foreign key a distinct name while the legacy constraint exists and preserve the proposed `ON DELETE CASCADE` and `ON UPDATE CASCADE` actions.
   2. Identify legacy cache rows for Phase 3. Skip legacy Workflow node reports with a blank `MLMDExecutionID`, regardless of their reported state. Preserve each run's existing `run_details.WorkflowRuntimeManifest` as-is. The [run reporting design](design-details.md#run-reporting) retires the persistence agent's per-node task writes.
-  3. Within a single transaction: rename the existing table to a backup name (`tasks_pre_migration`), rename the temporary table to `tasks`.
+  3. On the migration connection, check for conflicting metadata locks on the
+     tables involved in the swap, including the foreign-key parent `run_details`.
+     If a blocker is visible, keep the staged rows and ask the operator to
+     release the blocker and retry. Otherwise, rename the existing table to
+     `tasks_pre_migration` and the temporary table to `tasks` in one statement.
+     Keep the bounded metadata-lock timeout for transactions that acquire locks
+     after the check.
   4. After migration completes successfully, drop `tasks_pre_migration` (see [Backup and Recovery](#backup-and-recovery)).
 
 **Schema verification (CI safeguard):** To confirm the manual SQL scripts and `AutoMigrate` never diverge for the *new*-table schemas, CI generates a schema dump after running the manual migration SQL, generates a second dump after running `GORM.AutoMigrate()` against a clean database, and diffs the two. A non-empty diff fails CI. `AutoMigrate` is used here as a schema check only, not to migrate production databases. For `tasks`: **new installs** still rely on `AutoMigrate` to create the post-MLMD `tasks` table from the GORM model, the table-copy-and-rename path above applies only when upgrading an existing pre-migration `tasks` table.
@@ -404,15 +410,16 @@ Pipelines that are already running before the upgrade cannot safely keep going o
 Rolling upgrades across the MLMD migration boundary are unsupported. The administrator must complete steps 1–3 before starting either migration path.
 
 Before draining, run `mlmd-migrate --check-release-eligibility` from the
-intended release. If the check fails, keep services running. `validate` is read-only.
-Rehearse the upgrade on a disposable installation.
+intended release. If the check fails, keep services running. `validate` is
+read-only. Rehearse the upgrade on a
+[disposable installation](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
 
 Recommended upgrade flow:
 
 1. Enter maintenance mode (block new user submissions, keep persistence agent / driver / launcher working so the current step can still finish and report).
 2. Wait for all KFP runs and Argo Workflows to reach terminal state and confirm their final reports are stored. If any remain active, do not migrate.
    Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new work blocked.
-   Verify disk capacity before shutdown. The [capacity guide](../../backend/src/apiserver/migration/mlmd/README.md#verify-disk-capacity) explains how to measure available space and run `mlmd-migrate --check-capacity` with both byte counts. Reuse those measurements in the migration configuration.
+   Before shutdown, pass `mlmd-migrate --check-capacity` and reuse both measured byte counts in the [CLI flags or API startup environment](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
 3. Drain and terminate every old API replica; verify none can still serve requests or write to the database, then recheck that no run or Workflow became active. Keep the upgraded API in maintenance mode.
    To terminate the old replicas, scale the old API Deployment to zero and wait for all its Pods to terminate before starting the upgraded API.
 4. Back up the KFP database, then run schema and data migration (Phases 2–3). Refuse startup only if migration cannot proceed.
@@ -523,14 +530,13 @@ in both CLI-first and startup-only CI on the same release candidate.
    including transfer tables, and verify bounded metadata-lock waits.
 2. **Concurrent writes.** Use independent connections to exercise reads and
    writes on `tasks`, its foreign-key parent `run_details`, and an unrelated
-   table. Require operations to finish within an agreed latency budget while
-   migration is active, before releasing the blocker or the DDL times out.
-3. **Scale and recovery.** Repeat at increasing history sizes. Publish latency,
-   lock waits, and resource use. Verify interruption, retry, and rollback preserve
+   table. Start operations while migration is active and require them to finish
+   within an agreed latency budget before releasing any blocker.
+   When the pre-swap check sees a blocker, verify that it refuses before
+   submitting the rename and that foreground operations can still finish
+   while the blocking transaction remains open.
+3. **Fixture recovery.** Verify interruption, retry, and rollback preserve
    committed writes.
-
-Manually triggered CI runs provide startup and fixture rollback evidence. Review
-that evidence alongside concurrent-write and scale results during release qualification.
 
 ---
 

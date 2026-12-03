@@ -9,6 +9,7 @@ evidence="${2:?expected an evidence directory}"
 mkdir -p "$(dirname "$binary")" "$evidence"
 CGO_ENABLED=0 go build -buildvcs=true -mod=readonly -tags= -o "$binary" ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
 
+# Preserve the release archive's filename for existing consumers.
 "$binary" --check-release-eligibility > "$evidence/cli-release-eligibility.log" 2>&1
 
 status=0

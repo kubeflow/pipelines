@@ -22,12 +22,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,6 +116,82 @@ func TestMySQLMigrationRetriesLostDropResponse(t *testing.T) {
 	testMigrationLostDDLResponse(t, "DROP TABLE tasks_pre_migration")
 }
 
+func TestMySQLCutoverLateMetadataLock(t *testing.T) {
+	const budgetEnv = "KFP_MLMD_MYSQL_LATE_LOCK_WRITE_BUDGET"
+	var budget time.Duration
+	if value := os.Getenv(budgetEnv); value != "" {
+		var err error
+		budget, err = time.ParseDuration(value)
+		require.NoError(t, err, budgetEnv)
+		require.Positive(t, budget, budgetEnv)
+	}
+
+	db, _, config, schema := releasedDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var taskID, runID, experimentID string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT UUID, RunUUID FROM tasks ORDER BY UUID LIMIT 1").Scan(&taskID, &runID))
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT ExperimentUUID FROM run_details WHERE UUID=?", runID).Scan(&experimentID))
+	reader, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer reader.Rollback()
+
+	fault := &ddlResponseFault{
+		statement: "RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks",
+		beforeStatement: func() error {
+			// The engine has already checked metadata locks. Acquire the
+			// blocker before the driver sends the rename packet to MySQL.
+			var id string
+			return reader.QueryRowContext(ctx, "SELECT UUID FROM tasks WHERE UUID=?", taskID).Scan(&id)
+		},
+	}
+	migrationDB := openDDLTestDatabase(t, config, fault)
+	source := sourceClient(t)
+	finished := make(chan struct{})
+	var migrationErr error
+	go func() {
+		defer close(finished)
+		_, migrationErr = mlmd.Migrate(ctx, source, migrationDB, fixtureMigrationOptions)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	require.Eventually(t, func() bool {
+		var pending int
+		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO=?`, schema, fault.statement).Scan(&pending)
+		return err == nil && pending == 1
+	}, 10*time.Second, 10*time.Millisecond, "the real migration must send the rename after the blocker is acquired")
+
+	// Allow the writes to complete after the bounded DDL wait so the test
+	// records their actual latency, even when qualification misses its budget.
+	results := probeForegroundCutoverWrites(t, ctx, db, 5*time.Second, experimentID, taskID, runID)
+	<-finished
+	require.ErrorContains(t, migrationErr, "MySQL lock wait expired during MLMD migration")
+	require.Equal(t, 1, fault.statements, "the migrator must leave retry to the operator")
+	var staged int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks_migration_tmp").Scan(&staged))
+	require.Equal(t, releasedTaskCount, staged)
+	state, err := mlmd.ClassifyStartup(ctx, db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.MigrationRequired, state)
+	require.NoError(t, reader.Rollback())
+
+	report, err := mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	require.NoError(t, err)
+	require.Equal(t, releasedTaskCount, report.Tasks)
+	for _, table := range []string{"experiments", "tasks", "run_details"} {
+		result := results[table]
+		assert.NoError(t, result.err, "%s update must finish while the blocker is still open", table)
+		assert.EqualValues(t, 1, result.rows, table)
+		if budget > 0 {
+			assert.LessOrEqual(t, result.elapsed, budget, "%s update exceeded the late-lock qualification budget", table)
+		}
+	}
+}
+
 func testMigrationLostDDLResponse(t *testing.T, statement string) {
 	t.Helper()
 	clean, _, _, _ := releasedDatabase(t)
@@ -133,25 +211,7 @@ func testMigrationLostDDLResponse(t *testing.T, statement string) {
 		t.Run(test.name, func(t *testing.T) {
 			db, _, config, _ := releasedDatabase(t)
 			fault := &ddlResponseFault{statement: statement, applied: test.applied}
-			originalNetwork := config.Net
-			config.Net = "kfp-test-lost-ddl-response"
-			config.InterpolateParams = true
-			require.NoError(t, config.Apply(mysql.EnableCompression(false)))
-			config.TLS, config.TLSConfig = nil, ""
-			mysql.RegisterDialContext(config.Net, func(ctx context.Context, addr string) (net.Conn, error) {
-				var dialer net.Dialer
-				conn, err := dialer.DialContext(ctx, originalNetwork, addr)
-				if err != nil {
-					return nil, err
-				}
-				fault.connections++
-				return &ddlTestConn{Conn: conn, fault: fault, connectionID: fault.connections}, nil
-			})
-			t.Cleanup(func() { mysql.DeregisterDialContext(config.Net) })
-			connector, err := mysql.NewConnector(&config)
-			require.NoError(t, err)
-			retryingDB := sql.OpenDB(connector)
-			t.Cleanup(func() { require.NoError(t, retryingDB.Close()) })
+			retryingDB := openDDLTestDatabase(t, config, fault)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -176,14 +236,39 @@ func testMigrationLostDDLResponse(t *testing.T, statement string) {
 	}
 }
 
+func openDDLTestDatabase(t *testing.T, config mysql.Config, fault *ddlResponseFault) *sql.DB {
+	t.Helper()
+	originalNetwork := config.Net
+	config.Net = "kfp-test-ddl-" + t.Name()
+	config.InterpolateParams = true
+	require.NoError(t, config.Apply(mysql.EnableCompression(false)))
+	config.TLS, config.TLSConfig = nil, ""
+	mysql.RegisterDialContext(config.Net, func(ctx context.Context, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, originalNetwork, addr)
+		if err != nil {
+			return nil, err
+		}
+		fault.connections++
+		return &ddlTestConn{Conn: conn, fault: fault, connectionID: fault.connections}, nil
+	})
+	t.Cleanup(func() { mysql.DeregisterDialContext(config.Net) })
+	connector, err := mysql.NewConnector(&config)
+	require.NoError(t, err)
+	db := sql.OpenDB(connector)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return db
+}
+
 type ddlResponseFault struct {
-	statement    string
-	applied      bool
-	injected     bool
-	injectErr    error
-	connections  int
-	statements   int
-	lockSessions []int
+	statement       string
+	beforeStatement func() error
+	applied         bool
+	injected        bool
+	injectErr       error
+	connections     int
+	statements      int
+	lockSessions    []int
 }
 
 type ddlTestConn struct {
@@ -203,6 +288,12 @@ func (c *ddlTestConn) Write(packet []byte) (int, error) {
 		}
 		if string(query) == c.fault.statement {
 			c.fault.statements++
+			if c.fault.beforeStatement != nil {
+				if err := c.fault.beforeStatement(); err != nil {
+					return 0, err
+				}
+				return c.Conn.Write(packet)
+			}
 			if !c.fault.injected {
 				c.fault.injected = true
 				c.dropResponse = true

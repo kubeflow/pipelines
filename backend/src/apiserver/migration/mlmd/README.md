@@ -1,14 +1,17 @@
 # Upgrade a KFP 2.18.0 installation from MLMD to native metadata
 
-The captured KFP 2.18.0 database and its migration contract provide the baseline
-for the [KFP 2.18 to 3.0 upgrade](../../../../../proposals/12147-mlmd-removal/database-migration-implementation-plan.md).
-The engine and CLI tests restore the captured KFP tables and serve the captured
-MLMD records through a test client.
+This guide is for KFP administrators rehearsing the upgrade from KFP 2.18.0
+with MySQL and ML Metadata (MLMD) to native metadata. Plan a maintenance
+window that covers the drain, migration, verification, and possible rollback.
+Legacy PostgreSQL installations must stay on the old release. Fresh and
+already-native installations start without MLMD.
 
 ## Production cutover
 
-Use the released CLI or API startup during a planned maintenance window.
-Rehearse the cutover with the same release on a disposable installation.
+Use the released CLI or API startup to migrate an MLMD-backed MySQL database
+during a planned maintenance window. Rehearse with the same release on a
+disposable installation. Keep the KFP API offline from shutdown through
+migration and validation or rollback.
 
 ### Read-only preflight
 
@@ -21,9 +24,14 @@ includes the binary's source revision, checksum, and release eligibility check. 
 matching API-server image also includes the CLI at `/bin/mlmd-migrate`.
 
 ```sh
-tar -xzf mlmd-migrate-linux-amd64.tar.gz
-sha256sum -c SHA256SUMS
+tar -xzf mlmd-migrate-linux-amd64.tar.gz &&
+  sha256sum -c SHA256SUMS &&
+  ./mlmd-migrate --check-release-eligibility
 ```
+
+Use the `arm64` archive on ARM64. If the eligibility check fails, limit your
+work to read-only preflight. If extraction or checksum verification fails,
+obtain the archive again before using the binary.
 
 Set `KFP_MYSQL_DSN_FILE` to the path of an owner-only regular file (mode `0400`
 or `0600`) containing one MySQL driver DSN for the KFP database. For remote
@@ -31,7 +39,9 @@ MySQL, use `tls=true` with plaintext fallback disabled. Set `KFP_MLMD_ADDRESS`
 to your installation's MLMD `host:port` as reached from the workstation. Use
 `--mlmd-tls` for a TLS endpoint. For credential headers, use `--mlmd-tls` with
 `--mlmd-header-file` pointing to an owner-only file with one `key:value` header
-per line.
+per line. Both MLMD clients default to a 100 MiB receive limit. If the old
+installation used a different limit, set `METADATA_GRPC_MESSAGE_SIZE` on the
+workstation and in the candidate API container.
 
 ```sh
 ./mlmd-migrate validate \
@@ -39,14 +49,18 @@ per line.
   --mlmd-address="$KFP_MLMD_ADDRESS"
 ```
 
-When preparing an API-startup migration, run `validate` with the same MLMD
-endpoint, TLS mode, and headers planned for the upgrade boot. The CLI rejects
-headers without `--mlmd-tls`. Reuse the validated settings on the upgrade boot.
+When preparing an API-startup migration, run `validate` with the candidate API's
+MySQL account and the same MLMD endpoint, TLS mode, and headers planned for the
+upgrade boot. For CLI-first, use the MySQL account that will run the migration.
+The CLI rejects headers without `--mlmd-tls`. Reuse the validated settings on
+the upgrade boot.
 If validation used `--mlmd-tls`, set `MLMD_MIGRATION_TLS=true`. If it used
 `--mlmd-header-file`, supply the same headers in `MLMD_MIGRATION_HEADERS_JSON`.
 
 Preflight checks MySQL connectivity and schema support, probes MLMD gRPC, and
 reports active runs and owned Workflows that are active or lack final reports.
+For legacy MySQL schemas awaiting a table swap, it also verifies access to
+metadata-lock information and checks that instrumentation is enabled.
 It exits nonzero on blockers or failed checks. Success reflects a point in
 time.
 
@@ -62,66 +76,118 @@ immutable ConfigMap. Apply it to the source Deployment and wait for its rollout
 before draining. A mounted configuration alone supplies no environment evidence
 for the fallback.
 
-## Upgrade procedure
+### Check disk capacity
 
-Use a maintenance window for this MySQL upgrade. Legacy PostgreSQL installations
-must stay on the old release. Fresh and already-native PostgreSQL installations
-start without MLMD.
+Allow temporary disk space for a second `tasks` table and new artifact tables.
+The task-table swap and cleanup use a short MySQL metadata-lock timeout.
+A transaction on a table related by a foreign key, such as `run_details`,
+can delay the swap and a queued swap can briefly delay writes to that table.
+If the lock timeout expires, close the blocking transaction before retrying.
+The candidate API adds missing `EnableCaching` columns on the released
+`jobs` and `run_details` tables using MySQL `ALGORITHM=INSTANT` with a bounded
+metadata-lock wait. Startup fails if MySQL cannot apply the instant change.
 
-The standalone CLI and API startup use the same [migration engine](../../../../../proposals/12147-mlmd-removal/database-migration-design.md).
+Measure the bytes available on the destination MySQL data volume, for example
+with `df -B1` on that volume or the database provider's free-storage metric.
+Measure the allocated bytes of the source MLMD database, including indexes. For
+an MLMD MySQL database, use the sum of `DATA_LENGTH + INDEX_LENGTH` in
+`information_schema.TABLES` restricted to the MLMD schema. The CLI estimates
+required space as twice the MLMD database size plus the estimated size of the
+legacy KFP tasks table and its indexes. Refresh the measurements before retrying.
 
-Build from the repository root:
+Set `KFP_MYSQL_FREE_BYTES` and `MLMD_DATABASE_BYTES` to the measured byte
+counts and check capacity. If you verify capacity independently, pass
+`--skip-capacity-check` without measurement flags. The CLI logs a warning and
+sets `disk_capacity_skipped` in the report. Already-native reports require neither
+measurements nor a waiver.
 
 ```sh
-go build -o mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
+./mlmd-migrate --check-capacity \
+  --mysql-dsn-file="$KFP_MYSQL_DSN_FILE" \
+  --available-disk-bytes="$KFP_MYSQL_FREE_BYTES" \
+  --mlmd-database-bytes="$MLMD_DATABASE_BYTES"
 ```
 
-1. Block user API traffic while preserving internal runtime reporting. Pause
-   recurring triggers and wait for all KFP runs and owned Argo Workflows to
-   finish and for their final reports to be stored. Run `validate` immediately
-   before scaling down the old API. Keep submissions and retries blocked.
-2. Scale the old API Deployment to zero and confirm its processes and database
-   connections have stopped. A force-deleted Pod can disappear before its process
-   exits. Confirm shutdown independently in that case. Prevent controllers from
-   restoring old replicas or recurring triggers and recheck the drain conditions.
-3. [Establish the writer fence](#establish-the-writer-fence) and verify it with
-   `mlmd-migrate --gate-only`. Back up the KFP MySQL database before running
-   either migration path. Preserve the paired MLMD store and old API image.
-4. Keep the ingress gate in place through migration and validation. Readiness
-   stays false during migration and liveness remains on port 8889. Verify
-   migration completion and native API reads before restoring traffic or
-   recurring triggers. To rehearse rollback, keep the public gate in place.
+## Upgrade procedure
+
+### 1. Prepare the workstation and candidate
+
+Rehearse on a fresh disposable KFP 2.18.0 cluster and databases. For production,
+use the released CLI from [preflight](#read-only-preflight). Use Bash on a
+workstation with `kubectl`, `curl`, and access to the intended cluster, KFP MySQL
+database, and original MLMD gRPC endpoint. Verify your Kubernetes context and put
+the CLI on `PATH` for `cutover.sh`. To build the CLI for a rehearsal:
+
+```bash
+kubectl config current-context
+go build -o mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
+export PATH="$PWD:$PATH"
+mlmd-migrate --check-release-eligibility
+```
+
+For both execution paths, use an API image from the same release as the CLI.
+The [upgrade workflow](../../../../../.github/workflows/upgrade-test.yml) uses
+the normal API image and CLI build for both paths. Make the image available to
+the cluster. Prepare the candidate Deployment with
+zero replicas and MySQL credentials distinct from the old API's dedicated
+writer account. The CLI needs schema and data write access for CLI-first, and
+the new API needs it for startup and normal operation. Prepare the target API's
+ServiceAccount, standard RBAC, and referenced configuration from your overlay.
+Keep the candidate pointed at the existing KFP database and storage. The
+target startup and liveness probes use port 8889 while API readiness stays
+false during migration. See [mixed-platform image verification](#prepare-a-mixed-platform-candidate)
+if starting multiple candidate replicas that can report different runtime image IDs.
+
+Save the source API and runtime manifests used by your installation,
+including its old images, controller replica counts, and ingress rules for
+rollback. Save the old API and recurring-run controller Deployment UIDs
+and their Pods' UIDs and nodes before scaling down. Keep the paired MLMD store
+available. Identify representative historical runs and save their run, task,
+artifact, and lineage details to compare after migration.
+
+Use the installation's values for [preflight](#read-only-preflight)
+and [disk capacity](#check-disk-capacity). Keep using the same source endpoint,
+TLS mode, and credentials throughout the procedure. Set the names below to
+match your installation. If you reuse the API Deployment, update it in place
+to preserve its UID. For a separate target Deployment, choose pod selectors
+that match only its own Pods. The historical single-user fallback at startup
+requires a separate target Deployment.
+
+```bash
+kfp_namespace=kubeflow
+old_api_deployment=ml-pipeline
+target_api_deployment=ml-pipeline
+recurring_deployment=ml-pipeline-scheduledworkflow
+
+deployment_args=(
+  --namespace="$kfp_namespace"
+  --deployment="$old_api_deployment"
+  --recurring-deployment="$recurring_deployment"
+)
+mysql_args=(--mysql-dsn-file="$KFP_MYSQL_DSN_FILE")
+source_args=(--mlmd-address="$KFP_MLMD_ADDRESS")
+```
+
+Append `--mlmd-tls` and, if needed, `--mlmd-header-file` to `source_args`.
+For the historical single-user fallback, append `--source-single-user` to
+`deployment_args` and prepare the source Deployment as described in preflight.
 
 For `--gate-only` and migration, the CLI operator also needs `get` on the API
 and recurring-run controller Deployments and `list` on Pods in the installation
-namespace. The cutover script separately needs permission to scale both
-Deployments. Use `--namespace`, `--deployment`, and `--recurring-deployment`
-to match the installation. The advisory lock coordinates the two migration
-entry points. Old writers do not acquire it.
+namespace. The cutover script also needs permission to scale both Deployments.
+The CLI and API migration database accounts need `SELECT` on
+`performance_schema.metadata_locks` and `performance_schema.setup_instruments`.
+Keep MySQL's `wait/lock/metadata/sql/mdl` instrumentation enabled for the
+destination tables so the migrator can check for locks before swapping `tasks`.
+Run read-only validation before blocking traffic. Active runs and Workflows may
+still be reported at this point. Address connectivity and configuration errors
+before starting the maintenance window.
 
-Apply the candidate API Deployment at zero replicas after draining the old
-API. Before the candidate's first upgrade boot, render and apply its temporary
-migration grant. Startup can need the grant after either migration path
-because it may still need to reconcile the legacy transfer identity.
-
-```sh
-bash manifests/kustomize/components/mlmd-maintenance/render-migration-rbac.sh \
-  kubeflow ml-pipeline ml-pipeline-scheduledworkflow > migration-rbac.yaml &&
-  kubectl apply -f migration-rbac.yaml
+```bash
+mlmd-migrate validate "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
 ```
 
-For a custom install, pass the actual namespace, candidate API Deployment,
-and recurring controller Deployment names. If the released API has a separate
-Deployment in that namespace, pass its name as the fourth argument. The
-renderer reads the ServiceAccount from the live candidate Deployment's pod
-template and verifies that the account exists. The grant allows
-that account to list Workflows cluster-wide and read only the named Deployments.
-Save the generated file and revoke that grant after startup validation,
-after rollback, or when abandoning the attempt.
-
-```sh
-kubectl delete --ignore-not-found -f migration-rbac.yaml
-```
+### 2. Block public traffic and drain
 
 `cutover.sh` performs the drain and scale-down sequence after the operator
 has installed a public ingress gate that returns HTTP 503 with a maintenance
@@ -130,26 +196,33 @@ response and block public gRPC access. Keep the old internal `ml-pipeline`
 Service reachable by the persistence agent, driver, and launcher during drain.
 Keep the public gate in place through validation or rollback.
 
-After routing public traffic, set
-`KFP_MLMD_MAINTENANCE_URL`, `KFP_MLMD_MYSQL_DSN`, and
-`KFP_MLMD_ADDRESS`, then run the script from an operator workstation
-with `kubectl`, `curl`, and the test-built `mlmd-migrate` on `PATH`. Pass
-`--mlmd-tls` and `--mlmd-header-file` if required by the MLMD endpoint.
-It pauses recurring triggers, waits for terminal reports, runs `validate`,
-scales the old API Deployment to zero and waits on both Deployment selectors.
-For renamed Deployments, pass the existing `--deployment` and
-`--recurring-deployment` flags. If draining times out, investigate the active
-run or Workflow before proceeding.
+Suspend any automation that could restore the old replicas or recurring
+triggers. Set `KFP_MLMD_MAINTENANCE_URL` to the public KFP API base URL, without
+the `/apis/v2/runs` suffix. Run the drain script from the repository root.
+The script requires `KFP_MLMD_MYSQL_DSN` even when you pass a DSN file. The
+example sets it only for the script invocation.
 
-### Establish the writer fence
+```bash
+KFP_MLMD_MAINTENANCE_URL="$KFP_MLMD_MAINTENANCE_URL" \
+KFP_MLMD_MYSQL_DSN="$(cat "$KFP_MYSQL_DSN_FILE")" \
+  bash backend/src/apiserver/migration/mlmd/cutover.sh \
+  "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
+```
 
-Use a dedicated MySQL username for the
-released API and a separate account for the CLI and candidate API. Before
-scaling down, record the released API and recurring Deployment UIDs and
-their pods' UIDs and nodes. After scaling down, confirm the old processes
-have stopped, using node or runtime evidence if a pod disappeared without a
-confirmed shutdown. Prevent controllers from restoring legacy writers and
-keep MLMD writers stopped while retaining the migrator's read access.
+The script pauses recurring triggers, waits for terminal reports, runs
+`validate`, and scales the old API Deployment to zero. It waits for Pods from
+both Deployments to terminate. If the script fails, inspect the output and
+resolve the blockers before proceeding. If you abandon the attempt before any
+migration writes, verify the old API and MLMD are healthy before restoring the
+original routing and controller replicas.
+
+### 3. Establish the writer fence
+
+Confirm the old API and recurring controller processes have stopped. If a Pod
+was force-deleted or disappeared without a confirmed shutdown, inspect its
+node or container runtime. Stop MLMD writers, including the legacy
+`metadata-writer` Deployment if your installation uses it, and leave the
+original MLMD gRPC endpoint reachable for reads.
 
 Have the database administrator lock every MySQL account entry for the
 legacy username and close any remaining sessions. Confirm old clients have
@@ -164,15 +237,213 @@ set the following session values before sourcing the file.
 | `@scheduler`, `@scheduler_uid` | Name selected by `--recurring-deployment` and UID of that stopped Deployment |
 | `@legacy_writer` | Dedicated legacy MySQL username |
 
+In that same MySQL session, run `SOURCE` with the path to `writer-fence.sql`.
 Startup uses this record for scheduler discovery, including after a CLI-first
 upgrade.
 
-Grant the migration account `SELECT` access to the view. The view's definer needs
-visibility into `mysql.user` and `performance_schema.processlist`, including the
-legacy account's sessions. Once `--gate-only` passes, take the KFP backup and
-exclude the cutover view from it. Keep the fence active through API startup
-reconciliation and validation. Resume public traffic after verification
-and leave the legacy account locked on successful upgrade.
+Grant the CLI and candidate API accounts `SELECT` access to the view. Its
+definer needs visibility into `mysql.user` and `performance_schema.processlist`,
+including the legacy account's sessions. From the workstation, verify the fence.
+
+```bash
+mlmd-migrate --gate-only "${deployment_args[@]}" "${mysql_args[@]}"
+```
+
+After the command reports `{"status":"fenced"}`, take a restorable backup of the
+KFP MySQL database. Exclude `mlmd_cutover_fence` from the backup. For a logical
+dump, use `mysqldump --ignore-table=<kfp-schema>.mlmd_cutover_fence` with your
+installation's connection settings. Keep the fence active through API startup
+and validation. Keep the original MLMD store or its backup for recovery.
+
+### 4. Choose an execution path
+
+For **startup-only**, proceed to [the first upgraded API boot](#5-deploy-and-start-the-upgraded-api).
+For **CLI-first**, keep both APIs stopped and run the command below. Both paths
+use the same [migration engine](../../../../../proposals/12147-mlmd-removal/database-migration-design.md)
+and the same MySQL advisory lock.
+
+The engine repeats the preliminary check, then reserves additional space for
+split metric rows before writing. The migration can require more free space
+than the standalone check reports. Check the destination API server's
+`MULTIUSER` configuration. Pass `--multi-user=true` for multi-user or
+`--multi-user=false` for single-user, including when the destination leaves
+`MULTIUSER` unset. Use the same flag when resuming a migration that needs to
+rebuild its plan. The example uses a single-user target. Save diagnostics for
+each attempt.
+
+```bash
+attempt_dir=$(mktemp -d)
+printf 'Migration diagnostics are in %s\n' "$attempt_dir"
+mlmd-migrate "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}" \
+  --multi-user=false \
+  --available-disk-bytes="$KFP_MYSQL_FREE_BYTES" \
+  --mlmd-database-bytes="$MLMD_DATABASE_BYTES" \
+  > "$attempt_dir/report.json" 2> "$attempt_dir/migration.log"
+```
+
+The CLI preserves eligible MLMD fingerprints in task status metadata and puts
+only verified native keys in `tasks.Fingerprint`. It fixes the 90-day cutoff
+in `mlmd_migration_state` on the first migration attempt. A producer whose
+inputs cannot reproduce its source fingerprint gets an error log and a
+`cache_key` entry in the report's skipped list; that skip does not block
+migration completion. Custom keys are also skipped because the native lookup
+does not retain their legacy pipeline scope. Cached reuse rows are never native
+lookup targets.
+
+The report counts verified cache candidates, newly written keys, and candidates
+whose existing keys were preserved. Copied and skipped counts group source
+entities by kind. The separate table totals include each row from a metric split.
+
+Successful CLI attempts write `status: complete`, row counts, warnings, and
+skipped source entities to the JSON report. Incomplete attempts exit nonzero
+and write errors and any available skip diagnostics to standard error.
+
+### 5. Deploy and start the upgraded API
+
+For **startup-only**, set these environment variables in the candidate's API
+container. Use the same MLMD store as validation and use a host and port
+reachable from inside the Pod.
+
+| Environment variable | Value |
+| --- | --- |
+| `METADATA_GRPC_SERVICE_HOST`, `METADATA_GRPC_SERVICE_PORT` | Original MLMD gRPC host and port |
+| `MLMD_MIGRATION_AVAILABLE_DISK_BYTES`, `MLMD_MIGRATION_DATABASE_BYTES` | The byte counts from the capacity check |
+| `MLMD_MIGRATION_TLS` | `true` when the MLMD endpoint uses TLS |
+| `MLMD_MIGRATION_HEADERS_JSON` | JSON object with one string value per gRPC header. Use a Secret for credentials. |
+
+If your MLMD endpoint requires repeated header names, use CLI-first with the
+header file.
+
+For either path, keep the `POD_NAME` and `POD_NAMESPACE` downward API entries
+from the standard Deployment. Set `KFP_MLMD_API_DEPLOYMENT` on the target if its
+Deployment name differs from `ml-pipeline`. For the historical single-user
+fallback, set `MLMD_MIGRATION_SOURCE_SINGLE_USER=true` on a single-user target.
+Retain the released source Deployment in the same namespace, scaled to zero
+with no remaining Pods, and set `MLMD_MIGRATION_SOURCE_DEPLOYMENT` to its name.
+Allow the target to read
+the source Deployment and any ConfigMaps consulted for `MULTIUSER`. Keep the
+released Deployment until startup has finished, including any transfer identity
+reconciliation after a CLI-first upgrade.
+
+Set `KFP_CANDIDATE_MANIFEST` to your prepared zero-replica manifest. Install the
+target API's standard RBAC and required config first. Apply the manifest and
+grant temporary permissions before starting the candidate. Startup can need
+the grant after either path to reconcile the legacy transfer identity. Apply
+only the API and its prerequisites at this point so the recurring controller
+stays stopped and the migration keeps access to the existing databases. Run
+these commands from the repository root.
+
+```bash
+kubectl -n "$kfp_namespace" apply -f "$KFP_CANDIDATE_MANIFEST" &&
+  bash manifests/kustomize/components/mlmd-maintenance/render-migration-rbac.sh \
+    "$kfp_namespace" "$target_api_deployment" "$recurring_deployment" \
+    "$old_api_deployment" > migration-rbac.yaml &&
+  kubectl apply -f migration-rbac.yaml
+```
+
+The renderer reads the ServiceAccount from the live candidate Deployment.
+The grant allows that account to list Workflows cluster-wide and read the
+named Deployments. The API also needs permission to list Pods in its namespace,
+which the standard API role provides. Save the generated grant for cleanup.
+
+Keep the public gate in place. Start one candidate replica and monitor its logs
+and readiness. Set `KFP_ROLLOUT_TIMEOUT` to the wait budget planned for the
+rehearsal, for example `30m`, and allow that time in the candidate Deployment's
+`progressDeadlineSeconds`. If readiness times out, inspect the logs and
+follow [Retry and rollback](#retry-and-rollback).
+
+```bash
+kubectl -n "$kfp_namespace" scale "deployment/$target_api_deployment" --replicas=1
+kubectl -n "$kfp_namespace" rollout status "deployment/$target_api_deployment" \
+  --timeout="$KFP_ROLLOUT_TIMEOUT"
+kubectl -n "$kfp_namespace" logs "deployment/$target_api_deployment" -c ml-pipeline-api-server
+```
+
+### 6. Validate and reopen
+
+1. Confirm the candidate is Ready. For startup-only, review the logs from the
+   migration attempt and look for `MLMD startup migration complete`. If the
+   container restarted after migrating, the line may be in its previous logs.
+   For CLI-first, check that `status` is `complete` in the saved CLI report.
+   Review skipped records and warnings. Retain the original MLMD store or backup
+   for recovery.
+2. From an authenticated internal route, read the historical runs you saved
+   before migration. Use `GET /apis/v2/runs/<run-id>?view=FULL` and
+   `GET /apis/v2/runs/<run-id>/tasks` to compare run and task status and inspect
+   task links to artifacts. Verify representative artifacts with
+   `GET /apis/v2/artifacts/<artifact-id>` and lineage with
+   `GET /apis/v2/artifact_tasks?run_ids=<run-id>`. Keep the public gate in place
+   if validation fails.
+3. Remove the upgrade-only MLMD settings and revoke the grant with
+   `kubectl delete --ignore-not-found -f migration-rbac.yaml`. Make the old MLMD
+   endpoint unavailable to the candidate while retaining the store for rollback.
+   Restart the API and repeat the historical reads to verify it can now serve
+   without MLMD.
+4. With public traffic still blocked, apply the target release's workflow
+   controller, executor plugin, persistence agent, and recurring-run controller
+   configuration from your installation overlay. Verify that the internal
+   `ml-pipeline` Service routes to the target API. Keep the recurring controller
+   scaled to zero until you intend schedules to resume. Use an internal route
+   to run a disposable pipeline that produces an artifact, with caching disabled.
+   Verify that native task and artifact data and the final Workflow report are
+   stored. Restore the intended API and controller replicas and the public
+   routes. Leave the old MySQL account locked.
+   The [disposable CI runner](../../../../../.github/resources/scripts/run-mlmd-upgrade.sh)
+   exercises the restart, native runtime, and one-off and recurring run checks.
+
+### Retry and rollback
+
+The task, artifact, and lineage copy streams group whole source records into
+transactions of up to 100 destination rows and 1 MiB of estimated encoded data.
+If a single source record exceeds either budget, the migrator logs its source
+identity, row count, and estimated size, then gives it a dedicated transaction.
+A split metrics artifact commits as a unit even when it spans several SQL
+statements. The byte estimate sizes batches. Transaction duration and MySQL
+resource use depend on the data and database configuration.
+
+Before writing, the engine checks that each source artifact fits in a
+transaction of at most 100 destination rows and 16 MiB of estimated payload.
+The estimate counts metadata for every destination row. The limit also applies
+when the CLI uses `--skip-capacity-check`. If a source artifact exceeds either
+limit, preserve the source and use a migrator that supports larger records.
+A retry can validate and reuse a complete oversized record that an older
+migrator already committed.
+
+If migration fails, keep the API traffic gate in place. Fix the cause and rerun
+the CLI or restart the new API. If the metadata lock check refuses the table
+swap, have the database administrator release the blocking transaction before
+retrying. The migrator retains the staged rows. If the old writer could have
+changed either store while the fence was lost, reconcile the data or roll back
+before retrying.
+Reuse the original installation's MLMD endpoint
+for every retry that still needs to validate data. Pending cleanup can finish
+without MLMD if the destination still matches the counts and content hashes
+recorded at validation. If evidence is missing or differs, cleanup retains
+`tasks_pre_migration`. Supply the original MLMD endpoint and current disk
+measurements to revalidate and repair with either entry point. Save the CLI
+report and error log or the API server logs for each attempt before retrying.
+For a restarted container, collect its previous logs before deleting the Pod. Keep the original
+MLMD store or a backup available until you have reviewed skip diagnostics and
+validated the upgraded installation.
+
+To roll back before reopening traffic, keep the maintenance gate and recurring
+triggers paused throughout the restore.
+
+1. If you staged the target runtime, stop its controllers and quiesce any smoke
+   runs. Scale the upgraded API to zero and verify its processes and database
+   sessions have stopped. Revoke the temporary grant with
+   `kubectl delete --ignore-not-found -f migration-rbac.yaml` if you applied it.
+2. Restore the pre-upgrade KFP MySQL backup into a clean schema, or use a
+   snapshot restore that replaces the migrated schema. Then re-enable the
+   legacy MySQL account, restore access to the preserved MLMD endpoint, and
+   restore the saved KFP 2.18 API and runtime configuration. Connect the old API
+   to the restored database. Keep recurring runs paused through validation.
+3. Point the internal Service back to the old API if its routing changed. Verify
+   legacy run and task reads through that Service. Restore the original public
+   routing, recurring-run controller, and deployment automation.
+
+**After traffic reopens, restoring the backup is disaster recovery and can
+discard writes accepted since the backup.**
 
 ### Prepare a mixed-platform candidate
 
@@ -220,139 +491,7 @@ validates it before migration writes. At startup, the annotation is needed
 when the API replicas' runtime IDs differ. The guard verifies each replica's
 image against the pinned index and still rejects old or terminating pods.
 
-Allow temporary disk space for a second `tasks` table and new artifact tables.
-The task-table swap and cleanup use a short MySQL metadata-lock timeout.
-A transaction on a table related by a foreign key, such as `run_details`,
-can delay the swap and a queued swap can briefly delay writes to that table.
-If the lock timeout expires, close the blocking transaction before retrying.
-
-Measure the bytes available on the destination MySQL data volume, for example
-with `df -B1` on that volume or the database provider's free-storage metric.
-Measure the allocated bytes of the source MLMD database, including indexes. For
-an MLMD MySQL database, use the sum of `DATA_LENGTH + INDEX_LENGTH` in
-`information_schema.TABLES` restricted to the MLMD schema. The CLI estimates
-required space as twice the MLMD database size plus the estimated size of the
-legacy KFP tasks table and its indexes. Refresh the measurements before retrying.
-
-Both MLMD clients default to a 100 MiB receive limit. Set
-`METADATA_GRPC_MESSAGE_SIZE` if the released installation used a different
-limit.
-
-Set `KFP_MYSQL_DSN_FILE` and `KFP_MLMD_ADDRESS` for the installation.
-Use the same TLS and header flags for preflight and migration. Check capacity
-using the measured byte counts:
-
-```sh
-./mlmd-migrate --check-capacity \
-  --mysql-dsn-file="$KFP_MYSQL_DSN_FILE" \
-  --available-disk-bytes="$KFP_MYSQL_FREE_BYTES" \
-  --mlmd-database-bytes="$MLMD_DATABASE_BYTES"
-```
-
-After confirming shutdown and taking the backup, run the test-built CLI.
-The engine repeats the preliminary check, then reserves additional space for
-split metric rows before writing. The migration can require more free space
-than the standalone check reports. Check the destination API server's
-`MULTIUSER` configuration. Pass `--multi-user=true` for multi-user or
-`--multi-user=false` for single-user, including when the destination leaves
-`MULTIUSER` unset. Use the same flag when resuming a migration that needs to
-rebuild its plan.
-
-Supply both disk measurements as positive values. If you verify capacity
-independently for a CLI migration, pass `--skip-capacity-check`
-without measurement flags. The CLI logs a warning and sets
-`disk_capacity_skipped` in the report. Already-native reports require neither
-measurements nor a waiver.
-
-The CLI checks the final migration plan before writing. Each source
-artifact must fit in one transaction of at most 100 destination rows and
-16 MiB of estimated payload. The usual batch target is 1 MiB. An artifact
-above that target gets its own transaction so its metric rows commit together.
-The estimate counts metadata for every destination row. More free disk space
-or a disk-capacity waiver does not override the transaction limit. If a source
-artifact exceeds it, preserve the source and use a migrator that supports larger
-records. A retry can validate and reuse a complete oversized record that an
-older migrator already committed.
-
-Save diagnostics for each attempt:
-
-```sh
-attempt_dir=$(mktemp -d)
-printf 'Migration diagnostics are in %s\n' "$attempt_dir"
-./mlmd-migrate \
-  --multi-user=false \
-  --mysql-dsn-file="$KFP_MYSQL_DSN_FILE" \
-  --available-disk-bytes="$KFP_MYSQL_FREE_BYTES" \
-  --mlmd-database-bytes="$MLMD_DATABASE_BYTES" \
-  --mlmd-address="$KFP_MLMD_ADDRESS" \
-  > "$attempt_dir/report.json" 2> "$attempt_dir/migration.log"
-```
-
-The CLI preserves eligible MLMD fingerprints in task status metadata and puts
-only verified native keys in `tasks.Fingerprint`. It fixes the 90-day cutoff
-in `mlmd_migration_state` on the first migration attempt. A producer whose
-inputs cannot reproduce its source fingerprint gets an error log and a
-`cache_key` entry in the report's skipped list; that skip does not block
-migration completion. Custom keys are also skipped because the native lookup
-does not retain their legacy pipeline scope. Cached reuse rows are never native
-lookup targets.
-
-The report counts verified cache candidates, newly written keys, and candidates
-whose existing keys were preserved. Copied and skipped counts group source
-entities by kind. The separate table totals include each row from a metric split.
-
-Successful CLI attempts write `status: complete`, row counts, warnings, and
-skipped source entities to the JSON report. Incomplete attempts exit nonzero
-and write errors and any available skip diagnostics to standard error.
-
-For API-only migration, set `METADATA_GRPC_SERVICE_HOST`,
-`METADATA_GRPC_SERVICE_PORT`, `MLMD_MIGRATION_AVAILABLE_DISK_BYTES`, and
-`MLMD_MIGRATION_DATABASE_BYTES` on the upgrade boot. Use the same measured
-byte values as the CLI disk check. Optional
-`MLMD_MIGRATION_TLS=true` enables TLS, and `MLMD_MIGRATION_HEADERS_JSON`
-contains a JSON object of gRPC request headers. The Deployment must expose
-`POD_NAME` through the downward API. For the historical single-user fallback,
-set `MLMD_MIGRATION_SOURCE_SINGLE_USER=true` on a single-user target. Before
-starting the target, retain the released source Deployment in the same namespace,
-scaled to zero with no remaining Pods. Set `MLMD_MIGRATION_SOURCE_DEPLOYMENT` to
-that Deployment's name. Set `KFP_MLMD_API_DEPLOYMENT` on the target if its
-Deployment name differs from `ml-pipeline`. The two Deployments need distinct
-pod selectors so the startup check can verify both. Allow the target to read
-the source Deployment and any ConfigMaps consulted for `MULTIUSER`. Keep the
-released Deployment until startup has finished, including any transfer identity
-reconciliation after a CLI-first upgrade. Startup preserves the
-released 2.18 `transfer_identities` installation UUID. A completed installation
-starts without MLMD settings.
-
-### Retry and rollback
-
-The task, artifact, and lineage copy streams group whole source records into
-transactions of up to 100 destination rows and 1 MiB of estimated encoded data.
-If a single source record exceeds either budget, the migrator logs its source
-identity, row count, and estimated size, then gives it a dedicated transaction.
-A split metrics artifact commits as a unit even when it spans several SQL
-statements. The byte estimate sizes batches. Transaction duration and MySQL
-resource use depend on the data and database configuration.
-
-If migration fails, keep the API traffic gate in place. Fix the cause and rerun
-the CLI or restart the new API. If the old writer could have changed either
-store while the fence was lost, reconcile the data or roll back before retrying.
-Reuse the original installation's MLMD endpoint
-for every retry that still needs to validate data. Pending cleanup can finish
-without MLMD if the destination still matches the counts and content hashes
-recorded at validation. If evidence is missing or differs, cleanup retains
-`tasks_pre_migration`. Supply the original MLMD endpoint and current disk
-measurements to revalidate and repair with either entry point. Save the CLI
-report and error log or the API server logs for each attempt before retrying.
-For a restarted container, collect its previous logs before deleting the Pod. Keep the original
-MLMD store or a backup available until you have reviewed skip diagnostics and
-validated the upgraded installation.
-
-To roll back before reopening traffic, stop the upgraded API and restore the
-pre-upgrade KFP database backup. Re-enable the legacy MySQL account after
-the restore. Start the 2.18 API server with the preserved MLMD store, verify run and task reads, then restore traffic and recurring
-triggers. **After traffic reopens, restoring the backup is disaster recovery
-and can discard writes accepted since the backup.**
+## Verify the implementation
 
 The MySQL regression suite uses `KFP_MLMD_MYSQL_TEST_DSN` pointing to a
 disposable loopback server. Set `KFP_MYSQL_TEST_DSN_FILE` to the path of an
@@ -456,18 +595,17 @@ handshakes, and MLMD RPCs are outside these SQL counts.
 
 From the repository root, use a fresh disposable Kind cluster named
 `kfp-mlmd-upgrade`. Follow the [upgrade workflow](../../../../../.github/workflows/upgrade-test.yml)
-to deploy the pinned 2.18.0 release, build the tagged test CLI, and build and
-load the tagged API image. The shell runner needs `kubectl`, Docker, Python
+to deploy the pinned 2.18.0 release, build the release CLI, and load the
+matching API image. The shell runner needs `kubectl`, Docker, Python
 with the [fixture dependencies](fixturetools/requirements.txt), `jq`, and GNU
-`time`. Set `RUNNER_TEMP` to the local directory used to build the test CLI.
+`time`. Set `RUNNER_TEMP` to the local directory used to build the release CLI.
 
 ```bash
 mode=cli-first
 evidence_dir="$(mktemp -d)"
 MLMD_UPGRADE_SCALE_EXECUTIONS=1000 \
   bash .github/resources/scripts/run-mlmd-upgrade.sh "$mode" \
-  kfp-api-server:mlmd-cutover-test "$RUNNER_TEMP/mlmd-migrate-test" \
-  kfp-api-server:upgrade-ci "$evidence_dir"
+  kfp-api-server:upgrade-ci "$RUNNER_TEMP/mlmd-migrate-release" "$evidence_dir"
 jq . "$evidence_dir/scale-summary.json"
 ```
 
@@ -479,9 +617,9 @@ For a local resume sample, set `MLMD_UPGRADE_SCENARIO=resume` on the runner
 invocation. Keep `completion-evidence.json` from a clean run with the same size,
 entry point, and candidate. Compare the two files with `diff -u`.
 
-If you already ran the [standalone CLI](#prepare-a-mixed-platform-candidate),
+If you already ran the [standalone CLI](#4-choose-an-execution-path),
 read its saved diagnostics to retrieve engine timings and row counts.
-`attempt_dir` is the directory printed by the CLI procedure.
+`attempt_dir` is the directory printed by the disposable CLI procedure.
 
 ```bash
 grep -E 'MLMD migration (phase=|source method=)' "$attempt_dir/migration.log"
@@ -510,9 +648,9 @@ cutover preparation. Disk growth is measured per filesystem and includes CI
 logging overhead. If the data and temporary directories share a filesystem,
 their growth figures refer to the same space. Container working-set and disk
 peaks are sampled values. Repeat each size on comparable runners and report
-the range alongside the MySQL settings and input sizes. Qualification for
-production also requires the concurrent-write evidence in the
-[migration design](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#production-cutover-qualification).
+the range alongside the MySQL settings and input sizes. Use these measurements
+to size the maintenance window. The migration design lists the
+[release qualification criteria](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#production-cutover-qualification).
 
 ## KFP 2.18.0 migration fixtures
 
@@ -545,8 +683,9 @@ applies to the migrator's MLMD gRPC endpoint.
 
 Backend presubmit also runs the migration engine against MariaDB 10.11. To
 run that coverage locally, point `KFP_MLMD_MARIADB_TEST_DSN` at a disposable
-MariaDB server over loopback. Use an account with `PROCESS` and permission to
-create and drop test databases.
+MariaDB server over loopback. Start it with `--performance-schema=ON` and
+enable the `wait/lock/metadata/sql/mdl` instrument. Use an account with
+`PROCESS` and permission to create and drop test databases.
 
 ```bash
 export KFP_MLMD_MARIADB_TEST_DSN='root:kfp_test@tcp(127.0.0.1:3307)/?parseTime=true'

@@ -114,6 +114,47 @@ func (dialect migrationDialect) rejectInboundLegacyForeignKeys(ctx context.Conte
 	}
 }
 
+func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, db *gorm.DB) error {
+	// MySQL can queue writes behind a waiting rename, including on the
+	// foreign-key parent. Check immediately before DDL, with the bounded
+	// metadata lock timeout still in place for locks acquired after the check.
+	lockedTable, err := dialect.findTaskSwapMetadataLock(ctx, db)
+	if err != nil {
+		return err
+	}
+	if lockedTable != "" {
+		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", lockedTable)
+	}
+	return nil
+}
+
+func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
+		SELECT 1 FROM performance_schema.setup_instruments
+		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
+	), (
+		SELECT OBJECT_NAME FROM performance_schema.metadata_locks
+		WHERE OBJECT_TYPE='TABLE' AND OBJECT_SCHEMA=DATABASE()
+			AND OBJECT_NAME IN ('tasks', 'tasks_migration_tmp', 'tasks_pre_migration', 'run_details')
+			AND LOCK_STATUS IN ('GRANTED', 'PENDING')
+			AND NOT (OWNER_THREAD_ID <=> PS_CURRENT_THREAD_ID())
+		ORDER BY OBJECT_NAME LIMIT 1
+	)`
+	if dialect == mariaDBMigration {
+		query = strings.Replace(query, "PS_CURRENT_THREAD_ID()",
+			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
+	}
+	var enabled bool
+	var lockedTable sql.NullString
+	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &lockedTable); err != nil {
+		return "", fmt.Errorf("check metadata locks before swapping tasks: the migration account needs SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments (also performance_schema.threads on MariaDB): %w", err)
+	}
+	if !enabled {
+		return "", errors.New("cannot check metadata locks before swapping tasks: enable Performance Schema metadata-lock instrumentation")
+	}
+	return lockedTable.String, nil
+}
+
 // DiskBudget records operator measurements for the two database hosts.
 // MeasuredLegacyTasksBytes supplies a MariaDB table size when the catalog
 // cannot size the table independently of its tablespace.

@@ -847,30 +847,52 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 		return stdout, diagnostics.String(), err
 	}
 	oldPodPresent.Store(true)
-	validate := func(endpoint string) ([]byte, error) {
+	validate := func(endpoint string) *exec.Cmd {
 		command := exec.Command(binary, "validate", "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN())
 		command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
-		return command.CombinedOutput()
+		return command
 	}
-	output, err = validate(endpoint)
+	output, err = validate(endpoint).CombinedOutput()
 	require.NoError(t, err, string(output))
 	require.Contains(t, string(output), `"status":"validated"`)
+	t.Run("validate rejects a running SQL row", func(t *testing.T) {
+		// Keep the finish time so the run's state alone blocks preflight.
+		_, err := db.Exec("UPDATE run_details SET State='Running' WHERE UUID=?", runID)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := db.Exec("UPDATE run_details SET State=? WHERE UUID=?", releasedState, runID)
+			require.NoError(t, err)
+		})
+
+		stdout, err := validate(endpoint).Output()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr, "stdout: %s", stdout)
+		require.NotZero(t, exitErr.ExitCode())
+		var preflight struct {
+			Status   string   `json:"status"`
+			Blockers []string `json:"blockers"`
+		}
+		require.NoError(t, json.Unmarshal(stdout, &preflight), "stdout: %s, stderr: %s", stdout, exitErr.Stderr)
+		require.Equal(t, "blocked", preflight.Status)
+		require.Len(t, preflight.Blockers, 1)
+		require.Contains(t, preflight.Blockers[0], fmt.Sprintf("KFP run %s is not terminal (%q)", runID, "Running"))
+	})
 	_, err = db.Exec("UPDATE run_details SET FinishedAtInSec=NULL WHERE UUID=?", runID)
 	require.NoError(t, err)
 	activeWorkflow.Store(true)
-	output, err = validate(endpoint)
+	output, err = validate(endpoint).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "no persisted finish time")
 	require.Contains(t, string(output), "Workflow kubeflow/active is not terminal")
 	activeWorkflow.Store(false)
 	_, err = db.Exec("UPDATE run_details SET FinishedAtInSec=? WHERE UUID=?", releasedFinish, runID)
 	require.NoError(t, err)
-	output, err = validate("127.0.0.1:1")
+	output, err = validate("127.0.0.1:1").CombinedOutput()
 	require.ErrorContains(t, err, "exit status 1")
 	require.Contains(t, string(output), "read MLMD execution types")
 	_, err = db.Exec("ALTER TABLE tasks RENAME COLUMN PodName TO UnknownPodName")
 	require.NoError(t, err)
-	output, err = validate(endpoint)
+	output, err = validate(endpoint).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "unqualified schema")
 	_, err = db.Exec("ALTER TABLE tasks RENAME COLUMN UnknownPodName TO PodName")
@@ -1222,64 +1244,57 @@ func TestMySQLRejectsNarrowedMigrationColumn(t *testing.T) {
 	require.Positive(t, legacyRows)
 }
 
-func TestMySQLCutoverRespectsSessionLockTimeout(t *testing.T) {
+func TestMySQLCutoverRefusesConflictingMetadataLock(t *testing.T) {
+	verifyGuardedTaskSwap(t, "tasks", time.Second)
+}
+
+func verifyGuardedTaskSwap(t *testing.T, lockedTable string, budget time.Duration) {
+	t.Helper()
 	db, _, config, _ := releasedDatabase(t)
+	createStagedTasks(t, db)
 	db.SetMaxOpenConns(1)
-	_, err := db.Exec("SET SESSION lock_wait_timeout=3")
+	foreground, err := sql.Open("mysql", config.FormatDSN())
 	require.NoError(t, err)
-	blocker, err := sql.Open("mysql", config.FormatDSN())
-	require.NoError(t, err)
-	defer blocker.Close()
-	tx, err := blocker.Begin()
+	defer foreground.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	var taskID, runID, experimentID string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT UUID, RunUUID FROM tasks ORDER BY UUID LIMIT 1").Scan(&taskID, &runID))
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT ExperimentUUID FROM run_details WHERE UUID=?", runID).Scan(&experimentID))
+	tx, err := foreground.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer tx.Rollback()
-	var taskID string
-	require.NoError(t, tx.QueryRow("SELECT UUID FROM tasks LIMIT 1").Scan(&taskID))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	client := sourceClient(t)
-	migrationResult := make(chan error, 1)
-	go func() {
-		_, err := mlmd.Migrate(ctx, client, db, fixtureMigrationOptions)
-		migrationResult <- err
-	}()
-	require.Eventually(t, func() bool {
-		var waiting int
-		err := blocker.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
-			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO LIKE 'RENAME TABLE tasks %'`, config.DBName).Scan(&waiting)
-		return err == nil && waiting == 1
-	}, 5*time.Second, 25*time.Millisecond, "the swap must be waiting on the old tasks table")
-	readWriteContext, cancelReadWrite := context.WithTimeout(ctx, time.Second)
-	defer cancelReadWrite()
-	var runID, experimentID string
-	require.NoError(t, blocker.QueryRowContext(readWriteContext, "SELECT UUID, ExperimentUUID FROM run_details LIMIT 1").Scan(&runID, &experimentID))
-	write, err := blocker.ExecContext(readWriteContext, "UPDATE experiments SET Description='concurrent update' WHERE UUID=?", experimentID)
-	require.NoError(t, err, "unrelated writes must complete while the swap waits")
-	rows, err := write.RowsAffected()
-	require.NoError(t, err)
-	require.EqualValues(t, 1, rows)
-	select {
-	case err := <-migrationResult:
-		t.Fatalf("migration ended before the concurrent read and write: %v", err)
-	default:
+	var lockedID string
+	if lockedTable == "run_details" {
+		require.NoError(t, tx.QueryRowContext(ctx, "SELECT UUID FROM run_details WHERE UUID=?", runID).Scan(&lockedID))
+	} else {
+		require.NoError(t, tx.QueryRowContext(ctx, "SELECT UUID FROM tasks WHERE UUID=?", taskID).Scan(&lockedID))
 	}
 
-	// MySQL also locks the parent of the task table's foreign key. A write to
-	// run_details can wait, but must be allowed through when the DDL gives up.
-	relatedWriteContext, cancelRelatedWrite := context.WithTimeout(ctx, 2*time.Second)
-	defer cancelRelatedWrite()
-	_, err = blocker.ExecContext(relatedWriteContext, "UPDATE run_details SET DisplayName='concurrent update' WHERE UUID=?", runID)
-	require.NoError(t, err, "the related write must survive the bounded DDL wait")
-	require.ErrorContains(t, <-migrationResult, "MySQL lock wait expired during MLMD migration")
-	var timeout int
-	require.NoError(t, db.QueryRow("SELECT @@SESSION.lock_wait_timeout").Scan(&timeout))
-	require.Equal(t, 3, timeout)
+	var stat string
+	var renamesBefore, renamesAfter int
+	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesBefore))
+
+	source := sourceClient(t)
+	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	require.ErrorContains(t, err, "conflicting MySQL metadata lock on "+lockedTable)
+	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesAfter))
+	require.Equal(t, renamesBefore, renamesAfter, "the guarded attempt must not submit the rename")
+	var staged int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks_migration_tmp").Scan(&staged))
+	require.Equal(t, releasedTaskCount, staged)
 	var legacyID string
-	require.NoError(t, db.QueryRow("SELECT MLMDExecutionID FROM tasks WHERE UUID=?", taskID).Scan(&legacyID))
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT MLMDExecutionID FROM tasks WHERE UUID=?", taskID).Scan(&legacyID))
+
+	for table, result := range probeForegroundCutoverWrites(t, ctx, foreground, budget, experimentID, taskID, runID) {
+		require.NoError(t, result.err, "%s write must complete while the blocker is still held", table)
+		require.EqualValues(t, 1, result.rows, table)
+		require.LessOrEqual(t, result.elapsed, budget, table)
+	}
 
 	require.NoError(t, tx.Rollback())
-	report, err := mlmd.Migrate(context.Background(), client, db, fixtureMigrationOptions)
+	report, err := mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
 	require.NoError(t, err)
 	require.Equal(t, releasedTaskCount, report.Tasks)
 }
@@ -1304,13 +1319,10 @@ func TestMySQLCutoverForegroundWriteQualification(t *testing.T) {
 	require.NoError(t, err, budgetEnv)
 	require.Positive(t, budget, budgetEnv)
 
-	results := probePendingRenameWrites(t, budget)
-	for _, table := range []string{"experiments", "tasks", "run_details"} {
-		result := results[table]
-		if result.err != nil || result.rows != 1 || result.elapsed > budget {
-			t.Errorf("%s must commit one foreground update within %s while the rename is pending; elapsed=%s rows=%d error=%v",
-				table, budget, result.elapsed, result.rows, result.err)
-		}
+	for _, table := range []string{"tasks", "run_details"} {
+		t.Run(table, func(t *testing.T) {
+			verifyGuardedTaskSwap(t, table, budget)
+		})
 	}
 }
 
@@ -1324,6 +1336,7 @@ type foregroundWriteResult struct {
 func probePendingRenameWrites(t *testing.T, budget time.Duration) map[string]foregroundWriteResult {
 	t.Helper()
 	db, _, config, _ := releasedDatabase(t)
+	createStagedTasks(t, db)
 	foreground, err := sql.Open("mysql", config.FormatDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, foreground.Close()) })
@@ -1336,6 +1349,43 @@ func probePendingRenameWrites(t *testing.T, budget time.Duration) map[string]for
 	defer reader.Rollback()
 	var taskID, runID string
 	require.NoError(t, reader.QueryRowContext(ctx, "SELECT UUID, RunUUID FROM tasks ORDER BY UUID LIMIT 1").Scan(&taskID, &runID))
+	// Exercise the unguarded DDL as the blocking control and timeout backstop.
+	connection, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer connection.Close()
+	_, err = connection.ExecContext(ctx, "SET SESSION lock_wait_timeout=3")
+	require.NoError(t, err)
+	restore, err := mlmd.BoundMetadataLockWait(ctx, connection)
+	require.NoError(t, err)
+	migration := make(chan error, 1)
+	go func() {
+		_, err := connection.ExecContext(ctx, "RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks")
+		migration <- err
+	}()
+
+	waitingForRename := func() bool {
+		var waiting int
+		err := foreground.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO LIKE 'RENAME TABLE tasks %'`, config.DBName).Scan(&waiting)
+		return err == nil && waiting == 1
+	}
+	require.Eventually(t, waitingForRename, 5*time.Second, 20*time.Millisecond, "the writes must start with the task rename pending")
+
+	results := probeForegroundCutoverWrites(t, ctx, foreground, budget, experimentID, taskID, runID)
+	require.True(t, waitingForRename(), "the writes must be measured while the unguarded rename is pending")
+	err = <-migration
+	var mysqlError *mysqlDriver.MySQLError
+	require.ErrorAs(t, err, &mysqlError)
+	require.EqualValues(t, 1205, mysqlError.Number)
+	restore()
+	var timeout int
+	require.NoError(t, connection.QueryRowContext(ctx, "SELECT @@SESSION.lock_wait_timeout").Scan(&timeout))
+	require.Equal(t, 3, timeout)
+	return results
+}
+
+func probeForegroundCutoverWrites(t *testing.T, ctx context.Context, foreground *sql.DB, budget time.Duration, experimentID, taskID, runID string) map[string]foregroundWriteResult {
+	t.Helper()
 	probes := []struct {
 		table, query, id string
 		conn             *sql.Conn
@@ -1347,27 +1397,9 @@ func probePendingRenameWrites(t *testing.T, budget time.Duration) map[string]for
 	for i := range probes {
 		conn, err := foreground.Conn(ctx)
 		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, conn.Close()) })
+		defer conn.Close()
 		probes[i].conn = conn
 	}
-
-	client := sourceClient(t)
-	migration := make(chan error, 1)
-	go func() {
-		_, err := mlmd.Migrate(ctx, client, db, fixtureMigrationOptions)
-		migration <- err
-	}()
-	defer func() {
-		cancel()
-		<-migration
-	}()
-	waitingForRename := func() bool {
-		var waiting int
-		err := foreground.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
-			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO LIKE 'RENAME TABLE tasks %'`, config.DBName).Scan(&waiting)
-		return err == nil && waiting == 1
-	}
-	require.Eventually(t, waitingForRename, 5*time.Second, 20*time.Millisecond, "the writes must start with the task rename pending")
 
 	completed := make(chan foregroundWriteResult, len(probes))
 	for _, probe := range probes {
@@ -1389,6 +1421,5 @@ func probePendingRenameWrites(t *testing.T, budget time.Duration) map[string]for
 		t.Logf("%s foreground update: elapsed=%s rows=%d error=%v", result.table, result.elapsed, result.rows, result.err)
 		results[result.table] = result
 	}
-	require.True(t, waitingForRename(), "the rename ended before the writes were verified; post-timeout writes cannot qualify")
 	return results
 }

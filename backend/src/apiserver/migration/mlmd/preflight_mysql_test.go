@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
@@ -40,6 +41,52 @@ func assertLegacyTasksUnchanged(t *testing.T, db *sql.DB, expectedRows int) {
 		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
 		('mlmd_migration_state','tasks_migration_tmp','tasks_pre_migration','artifacts','artifact_tasks')`).Scan(&count))
 	require.Zero(t, count, "preflight must fail before the first persistent write")
+}
+
+func TestMySQLMigrationPreflightChecksTaskSwapPermissions(t *testing.T) {
+	ctx := t.Context()
+	db, admin, config, schema := releasedDatabase(t)
+	username, password := "mlmd_"+schema[len(schema)-12:], uuid.NewString()
+	account := "'" + username + "'@'%'"
+	_, err := admin.Exec("CREATE USER " + account + " IDENTIFIED BY '" + password + "'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec("DROP USER " + account)
+		require.NoError(t, err)
+	})
+	_, err = admin.Exec("GRANT ALL ON `" + schema + "`.* TO " + account)
+	require.NoError(t, err)
+	_, err = admin.Exec("GRANT PROCESS ON *.* TO " + account)
+	require.NoError(t, err)
+
+	config.User, config.Passwd = username, password
+	migrationDB, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer migrationDB.Close()
+	fixture := sourceClient(t)
+	endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: fixture})
+	conn, err := mlmd.DialSource(endpoint, false)
+	require.NoError(t, err)
+	defer conn.Close()
+	source := pb.NewMetadataStoreServiceClient(conn)
+
+	const missingGrants = "SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments"
+	require.ErrorContains(t, mlmd.ValidateSource(ctx, migrationDB, source), missingGrants)
+	_, err = mlmd.Migrate(ctx, fixture, migrationDB, fixtureMigrationOptions)
+	require.ErrorContains(t, err, missingGrants)
+	assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
+
+	for _, table := range []string{"metadata_locks", "setup_instruments"} {
+		_, err := admin.Exec("GRANT SELECT ON performance_schema." + table + " TO " + account)
+		require.NoError(t, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	var taskID string
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT UUID FROM tasks LIMIT 1").Scan(&taskID))
+	require.NoError(t, mlmd.ValidateSource(ctx, migrationDB, source), "preflight must allow locks held by the live service")
+	require.NoError(t, tx.Rollback())
 }
 
 func TestMySQLMigrationPreflightCatalog(t *testing.T) {

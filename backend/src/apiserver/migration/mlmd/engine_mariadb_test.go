@@ -68,6 +68,16 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 	_, err = db.Exec("INSERT INTO released_tasks SELECT * FROM tasks")
 	require.NoError(t, err)
 
+	// A reader on the foreign-key parent must block the swap without queuing DDL.
+	reader, err := db.Begin()
+	require.NoError(t, err)
+	defer reader.Rollback()
+	var runs int
+	require.NoError(t, reader.QueryRow("SELECT COUNT(*) FROM run_details").Scan(&runs))
+	_, err = mlmd.Migrate(ctx, client, db, options)
+	require.ErrorContains(t, err, "metadata lock on run_details")
+	require.NoError(t, reader.Rollback())
+
 	report, err := mlmd.Migrate(ctx, client, db, options)
 	require.NoError(t, err)
 	require.Equal(t, fixture.Assertions.Counts.Target["tasks"], report.Tasks)

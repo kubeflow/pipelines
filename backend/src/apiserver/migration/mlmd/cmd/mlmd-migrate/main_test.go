@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestHelpDocumentsMigrationRequirements(t *testing.T) {
+func TestHelpDescribesMigrationPrerequisites(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, runTestCLI(t, &output, "--help"))
 	for _, want := range []string{"planned maintenance window", "back up the KFP database", "-mysql-dsn"} {

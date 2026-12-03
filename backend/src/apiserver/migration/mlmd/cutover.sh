@@ -36,7 +36,8 @@ while (( $# )); do
   esac
   shift
 done
-cli_args=(--namespace="$namespace" --deployment="$api_deployment" --recurring-deployment="$recurring_deployment" "${cli_args[@]}")
+# Bash 3.2 treats an empty array as unset under nounset.
+cli_args=(--namespace="$namespace" --deployment="$api_deployment" --recurring-deployment="$recurring_deployment" ${cli_args[@]+"${cli_args[@]}"})
 
 response_file="$(mktemp)"
 trap 'rm -f "$response_file"' EXIT

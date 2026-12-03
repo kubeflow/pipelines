@@ -41,11 +41,21 @@ if [[ " $* " == *" get pods "* ]]; then exit 0; fi
 echo "kubectl $*" >> "$KFP_TEST_LOG"
 `,
 		"mlmd-migrate": `#!/bin/bash
-	if [[ "$1" == "--wait-for-deployment-pods" ]]; then
-	  echo "mlmd-migrate $*" >> "$KFP_TEST_LOG"
-	else
-	  echo "mlmd-migrate $1" >> "$KFP_TEST_LOG"
-	fi
+case "$1" in
+  --wait-for-deployment-pods)
+    echo "mlmd-migrate $*" >> "$KFP_TEST_LOG"
+    ;;
+  --drain-check|validate)
+    {
+      printf 'mlmd-migrate'
+      printf ' <%s>' "$@"
+      printf '\n'
+    } >> "$KFP_TEST_LOG"
+    ;;
+  *)
+    echo "mlmd-migrate $1" >> "$KFP_TEST_LOG"
+    ;;
+esac
 if [[ "$1" == "validate" && "$KFP_TEST_FAIL_VALIDATE" == "true" ]]; then exit 1; fi
 echo '{"status":"ok"}'
 `,
@@ -53,8 +63,8 @@ echo '{"status":"ok"}'
 	for name, source := range programs {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(source), 0700))
 	}
-	run := func(code string, failValidation string) (string, error) {
-		command := exec.Command("bash", "cutover.sh", "--recurring-deployment", "stage-ml-pipeline-scheduledworkflow", "--deployment=stage-ml-pipeline")
+	run := func(code string, failValidation string, args ...string) (string, error) {
+		command := exec.Command("bash", append([]string{"cutover.sh"}, args...)...)
 		command.Env = append(os.Environ(),
 			"PATH="+dir+":"+os.Getenv("PATH"),
 			"KFP_TEST_CURL_STATUS="+code,
@@ -73,25 +83,28 @@ echo '{"status":"ok"}'
 	require.NoError(t, err)
 	require.Equal(t, "mlmd-migrate --check-release-eligibility\n", string(log))
 	require.NoError(t, os.Truncate(logFile, 0))
-	output, err = run("503", "true")
+	deploymentArgs := []string{"--recurring-deployment", "stage-ml-pipeline-scheduledworkflow", "--deployment=stage-ml-pipeline"}
+	const deploymentFlags = " <--namespace=kubeflow> <--deployment=stage-ml-pipeline> <--recurring-deployment=stage-ml-pipeline-scheduledworkflow>"
+	output, err = run("503", "true", deploymentArgs...)
 	require.Error(t, err, output)
 	log, err = os.ReadFile(logFile)
 	require.NoError(t, err)
-	require.Contains(t, string(log), "mlmd-migrate validate")
+	require.Contains(t, string(log), "mlmd-migrate <validate>"+deploymentFlags+"\n")
 	require.NotContains(t, string(log), "scale deployment/stage-ml-pipeline --replicas=0")
 	require.NoError(t, os.Truncate(logFile, 0))
-	output, err = run("503", "false")
+	output, err = run("503", "false", append(deploymentArgs, "--mysql-dsn-file", "path with spaces")...)
 	require.NoError(t, err, output)
 	require.Contains(t, output, "establish the database writer fence")
 	log, err = os.ReadFile(logFile)
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	const passthroughFlags = " <--mysql-dsn-file> <path with spaces>"
 	require.Equal(t, []string{
 		"mlmd-migrate --check-release-eligibility",
 		"kubectl -n kubeflow scale deployment/stage-ml-pipeline-scheduledworkflow --replicas=0",
 		"mlmd-migrate --wait-for-deployment-pods --namespace=kubeflow --deployment=stage-ml-pipeline-scheduledworkflow",
-		"mlmd-migrate --drain-check",
-		"mlmd-migrate validate",
+		"mlmd-migrate <--drain-check>" + deploymentFlags + passthroughFlags,
+		"mlmd-migrate <validate>" + deploymentFlags + passthroughFlags,
 		"kubectl -n kubeflow scale deployment/stage-ml-pipeline --replicas=0",
 		"mlmd-migrate --wait-for-deployment-pods --namespace=kubeflow --deployment=stage-ml-pipeline",
 	}, lines)
