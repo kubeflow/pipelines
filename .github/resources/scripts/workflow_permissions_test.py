@@ -32,10 +32,11 @@ WRITE_PERMISSIONS = {
     'third-party-image-scanning.yml': {'upload': {'security-events'}},
     'release-promote-latest.yml': {'promote': {'packages'}},
     'ai-analyzer.lock.yml': {
-        'activation': {'issues'},
+        # gh-aw v1.4.0 reserves OIDC for admission and its completion callback.
+        'activation': {'id-token', 'issues'},
         'agent': {'copilot-requests'},
         'classify_title_event': {'actions'},
-        'conclusion': {'issues'},
+        'conclusion': {'id-token', 'issues'},
         'detection': {'copilot-requests'},
         'pre_activation': {'actions', 'issues'},
         'safe_outputs': {'issues'},
