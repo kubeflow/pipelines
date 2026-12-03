@@ -244,12 +244,13 @@ Existing pipeline source continues to compile:
 - component interfaces continue to use `List[T]` and
   `Input[List[ArtifactType]]`.
 
-Recompiling an affected pipeline can require component changes. Parameter lists
-whose members are all scalar channels or constants are lowered to typed list
-items, so their elements are passed as typed values rather than textually
-substituted strings. For example, a number arrives as a number, so a component
-that calls `int(value, 10)` on an element raises `TypeError`. Such a component
-must accept the declared element type.
+Recompiling an affected pipeline can require component changes. A parameter
+list that contains at least one scalar channel, and whose other members are
+constants, is lowered to typed list items. Its channel elements are passed as
+typed values rather than textually substituted strings. For example, a number
+arrives as a number, so a component that calls `int(value, 10)` on such an
+element raises `TypeError`. Such a component must accept the declared element
+type. Lists containing only constants are unaffected.
 
 Pipelines that use the new list variants require a backend that supports them.
 An older API server rejects them during upload because pipeline specifications
@@ -429,7 +430,7 @@ model trainers and one `Input[List[Model]]` evaluator.
 2. Two lowerings coexist for parameter lists until the placeholder lowering
    warning can become an error in a future breaking release.
 3. Recompiled pipelines that use static parameter lists require an upgraded
-   backend, and their components receive typed list elements.
+   backend, and their channel elements arrive as typed values.
 4. The feature requires coordinated SDK, pipeline specification, backend, and
    local execution changes.
 
