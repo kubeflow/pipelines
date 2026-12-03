@@ -20,9 +20,6 @@ import (
 	"fmt"
 )
 
-// CutoverHoldMessage explains why production binaries refuse the legacy upgrade.
-const CutoverHoldMessage = "production MLMD migration is disabled pending nonblocking database cutover qualification; keep the installation on KFP 2.18"
-
 // StartupState describes work that must finish before native schema reconciliation.
 type StartupState int
 

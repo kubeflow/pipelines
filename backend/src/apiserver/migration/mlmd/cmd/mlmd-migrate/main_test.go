@@ -28,14 +28,13 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/stretchr/testify/require"
 )
 
-func TestHelpLabelsMigrationExpertPreview(t *testing.T) {
+func TestHelpDescribesMigrationPrerequisites(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, runTestCLI(t, &output, "--help"))
-	for _, want := range []string{"Expert preview", "Do not use for production migration", "-mysql-dsn"} {
+	for _, want := range []string{"planned maintenance window", "back up the KFP database", "-mysql-dsn"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("help does not contain %q", want)
 		}
@@ -286,18 +285,8 @@ func writeCredentialTestFile(t *testing.T, content string) string {
 	return path
 }
 
-func TestProductionCLIRefusesCutover(t *testing.T) {
-	if mlmd.CutoverEnabled {
-		t.Skip("only the production build is held")
-	}
-	t.Setenv("MULTIUSER", "")
-	original := os.Args
-	t.Cleanup(func() { os.Args = original })
-	for _, args := range [][]string{
-		{"mlmd-migrate"},
-		{"mlmd-migrate", "--check-release-eligibility"},
-	} {
-		os.Args = args
-		require.ErrorContains(t, run(), mlmd.CutoverHoldMessage)
-	}
+func TestReleaseCLIAllowsCutover(t *testing.T) {
+	t.Setenv("KFP_MLMD_MYSQL_DSN", "")
+	require.NoError(t, runTestCLI(t, io.Discard, "--check-release-eligibility"))
+	require.ErrorContains(t, runTestCLI(t, io.Discard), "KFP_MLMD_MYSQL_DSN is required")
 }

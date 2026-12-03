@@ -35,7 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allowCutover bool) error {
+func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string) error {
 	state, err := mlmd.ClassifyStartup(ctx, db, dialect)
 	if err != nil {
 		return err
@@ -49,10 +49,10 @@ func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allow
 		return err
 	}
 	if !migrationPending && !transferPending {
-		return nil
-	}
-	if !allowCutover {
-		return fmt.Errorf("%s", mlmd.CutoverHoldMessage)
+		pending, err := pendingCutoverCachingColumns(ctx, db)
+		if err != nil || len(pending) == 0 {
+			return err
+		}
 	}
 	host, port := os.Getenv("METADATA_GRPC_SERVICE_HOST"), os.Getenv("METADATA_GRPC_SERVICE_PORT")
 	if state == mlmd.MigrationRequired && (host == "" || port == "") {
@@ -148,11 +148,72 @@ func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allow
 			return err
 		}
 	}
+	if err := reconcileCutoverCachingColumns(ctx, db, gate); err != nil {
+		return err
+	}
 	if transferPending {
 		if err := reconcileLegacyTransferIdentity(ctx, db, &gate); err != nil {
 			return fmt.Errorf("reconcile released transfer identity before AutoMigrate: %w", err)
 		}
 		glog.Info("Released transfer identity reconciled before native startup")
+	}
+	return nil
+}
+
+func pendingCutoverCachingColumns(ctx context.Context, db transferSQL) ([]string, error) {
+	complete, err := transferTableExists(ctx, db, "mlmd_migration_complete")
+	if err != nil || !complete {
+		return nil, err
+	}
+	var pending []string
+	for _, table := range []string{"jobs", "run_details"} {
+		exists, err := transferTableExists(ctx, db, table)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			continue // AutoMigrate creates missing tables with the native schema.
+		}
+		hasCaching, err := transferColumnExists(ctx, db, table, "EnableCaching")
+		if err != nil {
+			return nil, err
+		}
+		if !hasCaching {
+			pending = append(pending, table)
+		}
+	}
+	return pending, nil
+}
+
+func reconcileCutoverCachingColumns(ctx context.Context, db *sql.DB, gate mlmd.DrainGate) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	release, err := mlmd.AcquireMigrationLock(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer release()
+	restore, err := mlmd.BoundMetadataLockWait(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	pending, err := pendingCutoverCachingColumns(ctx, conn)
+	if err != nil {
+		return err
+	}
+	gate.Database = conn
+	for _, table := range pending {
+		if err := gate.Check(ctx); err != nil {
+			return fmt.Errorf("caching column migration refused: %w", err)
+		}
+		// AutoMigrate's implicit algorithm can rebuild these released tables.
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN EnableCaching BOOLEAN NULL, ALGORITHM=INSTANT"); err != nil {
+			return fmt.Errorf("add %s.EnableCaching with MySQL ALGORITHM=INSTANT: %w", table, err)
+		}
 	}
 	return nil
 }

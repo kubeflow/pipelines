@@ -44,7 +44,6 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	commonsql "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
@@ -520,10 +519,6 @@ func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialec
 }
 
 func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
-	return initDBClientWithMigration(ctx, initConnectionTimeout, mlmd.CutoverEnabled)
-}
-
-func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.Duration, allowCutover bool) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -571,7 +566,7 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
 	util.TerminateIfError(err)
 	if !bootstrapped {
-		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover))
+		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName))
 		legacy, err := isLegacySchema(db)
 		if err != nil {
 			glog.Fatalf("failed to detect schema version: %v", err)
@@ -672,7 +667,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 	// Refer to manifests/kustomize/third-party/postgresql/base/pg-secret.yaml
 	drvDialect := sqldrv.NewDBDialect(driverName)
 	operation = func() error {
-		_, err = db.Exec(fmt.Sprintf("CREATE DATABASE %s", drvDialect.QuoteIdentifier(dbName)))
+		err = dbcreds.CreateDatabaseIfMissing(context.Background(), db, driverName, dbName, drvDialect.QuoteIdentifier(dbName))
 		if ignoreAlreadyExistError(drvDialect, err) != nil {
 			return err
 		}

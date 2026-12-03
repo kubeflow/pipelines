@@ -653,6 +653,9 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, "tasks"); err != nil {
 				return report, err
 			}
+			if err := dialect.checkTaskSwapMetadataLocks(ctx, db); err != nil {
+				return report, err
+			}
 			if err := db.WithContext(ctx).Exec("RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks").Error; err != nil {
 				return report, err
 			}
@@ -824,6 +827,13 @@ func (dialect migrationDialect) inspectMigrationSchema(ctx context.Context, db *
 	runCollation, err := dialect.qualifyLegacyCutover(ctx, db, legacyTable)
 	if err != nil {
 		return migrationSchema{}, err
+	}
+	if legacySchema {
+		// Verify visibility before downtime or staging. Only the check at the
+		// rename acts on locks, which the live API can legitimately hold now.
+		if _, err := dialect.findTaskSwapMetadataLock(ctx, db); err != nil {
+			return migrationSchema{}, err
+		}
 	}
 	return migrationSchema{legacyTable, runCollation, legacySchema, backupExists, nativeTablesPresent, temporaryExists}, nil
 }

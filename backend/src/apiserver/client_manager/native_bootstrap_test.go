@@ -148,7 +148,7 @@ func TestNativeStartupRefusesMissingRunDetails(t *testing.T) {
 		DROP TABLE run_details;
 		SET FOREIGN_KEY_CHECKS=1`)
 	require.NoError(t, err)
-	output, err := runReleasedStartup(t, settings, 30*time.Second, "KFP_MLMD_TEST_ALLOW_CUTOVER=", "GOTRACEBACK=none")
+	output, err := runReleasedStartup(t, settings, 30*time.Second, "GOTRACEBACK=none")
 	require.Error(t, err, string(output))
 	require.Contains(t, string(output), "run_details table is missing from an existing KFP schema")
 	require.False(t, db.Migrator().HasTable(&model.Run{}))

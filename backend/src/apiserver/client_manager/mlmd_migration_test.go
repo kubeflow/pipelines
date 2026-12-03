@@ -66,7 +66,7 @@ func runMigrationStartup(t *testing.T, settings map[string]any, timeout time.Dur
 		require.NoError(t, err)
 	}
 	env := []string{
-		"KFP_MLMD_TEST_ALLOW_CUTOVER=true", "KUBECONFIG=" + kubeconfig, "POD_NAME=new-api",
+		"KUBECONFIG=" + kubeconfig, "POD_NAME=new-api",
 		"MLMD_MIGRATION_AVAILABLE_DISK_BYTES=1073741824", "MLMD_MIGRATION_DATABASE_BYTES=1048576",
 		"METADATA_GRPC_SERVICE_HOST=" + host, "METADATA_GRPC_SERVICE_PORT=" + port,
 	}
@@ -221,6 +221,14 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 				return tableID
 			}
 			receiptTableID := checkReceipt()
+			readCachingTableIDs := func() [2]int64 {
+				var ids [2]int64
+				for i, table := range []string{"jobs", "run_details"} {
+					require.NoError(t, db.QueryRow("SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(), '/', ?)", table).Scan(&ids[i]))
+				}
+				return ids
+			}
+			cachingTableIDs := readCachingTableIDs()
 			source := mlmdfixture.ReadCapturedGraph(t, fixture.Source["mlmd"]).Source()
 			endpoint := mlmdfixture.ServeMLMD(t, mlmdfixture.Server{Source: source})
 			var apiPodPresent atomic.Bool
@@ -260,7 +268,7 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 			}
 			if mode == "CLI" {
 				binary := filepath.Join(t.TempDir(), "mlmd-migrate")
-				build := exec.Command("go", "build", "-tags=mlmd_migration_test", "-o", binary, "github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate")
+				build := exec.Command("go", "build", "-o", binary, "github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate")
 				output, err := build.CombinedOutput()
 				require.NoError(t, err, string(output))
 				ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
@@ -281,6 +289,16 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 				require.NoError(t, err, string(output))
 				assertReleasedNativeRows(t, db, fixture.Expected)
 				apiPodPresent.Store(true)
+				blocker, err := db.Begin()
+				require.NoError(t, err)
+				defer blocker.Rollback()
+				var jobs int
+				require.NoError(t, blocker.QueryRow("SELECT COUNT(*) FROM jobs").Scan(&jobs))
+				output, err = runMigrationStartup(t, settings, 25*time.Second, kubeconfig, endpoint, false)
+				require.Error(t, err, string(output))
+				require.Contains(t, string(output), "add jobs.EnableCaching with MySQL ALGORITHM=INSTANT")
+				require.Contains(t, string(output), "Error 1205")
+				require.NoError(t, blocker.Rollback())
 				start(false)
 			} else {
 				start(true)
@@ -293,8 +311,11 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 			require.NoError(t, db.QueryRow("SELECT UUID FROM transfer_identities WHERE `Key`='installation'").Scan(&transferredUUID))
 			require.Equal(t, installationUUID, transferredUUID)
 			require.Equal(t, receiptTableID, checkReceipt(), "startup must preserve the physical receipt table")
+			require.Equal(t, cachingTableIDs, readCachingTableIDs(), "adding EnableCaching must not rebuild jobs or run_details")
 			start(false)
+			assertReleasedNativeRows(t, db, fixture.Expected)
 			require.Equal(t, receiptTableID, checkReceipt(), "native restart must preserve the physical receipt table")
+			require.Equal(t, cachingTableIDs, readCachingTableIDs(), "native restart must preserve the caching tables")
 		})
 	}
 }
