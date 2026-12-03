@@ -26,7 +26,7 @@ fi
 
 # Many matrix jobs reach this barrier together. Conditional artifact reads avoid
 # charging unchanged inventories against their shared primary API rate limit.
-# Forty attempts at the default interval form a roughly 20-minute wait window.
+# Forty base intervals at the default cadence form a roughly 20-minute wait window.
 # If that window expires while a missing artifact still has an active producer
 # job, start another window instead of racing the producer upload.
 WAIT_ATTEMPTS="${WAIT_ATTEMPTS:-40}"
@@ -42,6 +42,7 @@ if ! [[ "$WAIT_INTERVAL_SECONDS" =~ ^[0-9]+$ ]]; then
   echo "WAIT_INTERVAL_SECONDS must be a non-negative integer, got: ${WAIT_INTERVAL_SECONDS}" >&2
   exit 2
 fi
+WAIT_INTERVAL_SECONDS=$((10#$WAIT_INTERVAL_SECONDS))
 if ! [[ "$PUBLICATION_GRACE_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   echo "PUBLICATION_GRACE_ATTEMPTS must be a positive integer, got: ${PUBLICATION_GRACE_ATTEMPTS}" >&2
   exit 2
@@ -125,7 +126,9 @@ classify_missing_producers() {
 }
 
 missing_artifacts=()
-attempt=0
+window_attempt=0
+poll_intervals=1
+previous_missing=""
 publication_grace_remaining=0
 producer_state_unavailable_extensions=0
 artifact_api_deadline=0
@@ -157,8 +160,6 @@ while true; do
     if (( artifact_api_retry_delay > 300 )); then artifact_api_retry_delay=300; fi
     continue
   fi
-  attempt=$((attempt + 1))
-  window_attempt=$((((attempt - 1) % WAIT_ATTEMPTS) + 1))
 
   missing_artifacts=()
   for artifact in "${required_artifacts[@]}"; do
@@ -172,19 +173,18 @@ while true; do
     exit 0
   fi
 
+  if (( publication_grace_remaining == 0 )); then
+    window_attempt=$((window_attempt + poll_intervals))
+  fi
   if (( publication_grace_remaining > 0 )); then
-    publication_grace_remaining=$((publication_grace_remaining - 1))
+    publication_grace_remaining=$((publication_grace_remaining - poll_intervals))
     if (( publication_grace_remaining == 0 )); then
       echo "Missing branch image artifacts after producer completion grace: ${missing_artifacts[*]}" >&2
       exit 1
     fi
     echo "Waiting for completed producers' artifacts to become visible;" \
-      "remaining grace attempts: ${publication_grace_remaining}"
-    sleep "$WAIT_INTERVAL_SECONDS"
-    continue
-  fi
-
-  if (( window_attempt == WAIT_ATTEMPTS )); then
+      "remaining grace intervals: ${publication_grace_remaining}"
+  elif (( window_attempt == WAIT_ATTEMPTS )); then
     if classify_missing_producers; then
       if (( ${#failed_missing_producers[@]} > 0 )); then
         echo "Image producers completed without publishing required artifacts: ${failed_missing_producers[*]}" >&2
@@ -194,7 +194,7 @@ while true; do
         echo "Extending image artifact wait; active producers: ${active_missing_producers[*]}"
       else
         publication_grace_remaining=$PUBLICATION_GRACE_ATTEMPTS
-        echo "Allowing ${PUBLICATION_GRACE_ATTEMPTS} publication grace attempts;" \
+        echo "Allowing ${PUBLICATION_GRACE_ATTEMPTS} publication grace intervals;" \
           "successful producers: ${successful_missing_producers[*]:-none};" \
           "unknown producers: ${unknown_missing_producers[*]:-none}"
       fi
@@ -209,6 +209,21 @@ while true; do
     fi
   fi
 
-  echo "Waiting for branch image artifacts (${window_attempt}/${WAIT_ATTEMPTS}); missing: ${missing_artifacts[*]}"
-  sleep "$WAIT_INTERVAL_SECONDS"
+  if (( publication_grace_remaining == 0 )); then
+    echo "Waiting for branch image artifacts (${window_attempt}/${WAIT_ATTEMPTS}); missing: ${missing_artifacts[*]}"
+  fi
+  # Count base intervals so a skipped poll never moves a producer check or
+  # the final publication deadline. Resume the shorter interval on progress.
+  if (( window_attempt >= WAIT_ATTEMPTS )); then window_attempt=0; fi
+  intervals_left=$((WAIT_ATTEMPTS - window_attempt))
+  if (( publication_grace_remaining > 0 )); then
+    intervals_left=$publication_grace_remaining
+  fi
+  poll_intervals=1
+  if [[ "${missing_artifacts[*]}" == "$previous_missing" ]] &&
+      (( WAIT_INTERVAL_SECONDS > 0 && intervals_left >= 2 )); then
+    poll_intervals=2
+  fi
+  previous_missing="${missing_artifacts[*]}"
+  sleep "$((poll_intervals * WAIT_INTERVAL_SECONDS))"
 done

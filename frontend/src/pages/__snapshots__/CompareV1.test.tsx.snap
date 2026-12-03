@@ -704,7 +704,7 @@ exports[`CompareV1 > creates a map of viewers 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1680,7 +1680,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1793,7 +1793,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -1906,7 +1906,7 @@ exports[`CompareV1 > creates an extra aggregation plot for compatible viewers 1`
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -6383,7 +6383,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -6496,7 +6496,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
@@ -6609,7 +6609,7 @@ exports[`CompareV1 > expands all sections if they were collapsed 1`] = `
                         class="MuiSelect-nativeInput css-yf8vq0-MuiSelect-nativeInput"
                         id="viewer-tb-image-select"
                         tabindex="-1"
-                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.2"
+                        value="ghcr.io/kubeflow/kfp-tensorboard:2.18.3"
                       />
                       <svg
                         aria-hidden="true"
