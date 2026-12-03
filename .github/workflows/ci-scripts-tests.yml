@@ -215,6 +215,7 @@ jobs:
           kfpr.local_images_test kfpr.packages_test
           kfpr.patch_publication_test kfpr.promotion_dispatch_test
           kfpr.promotion_test kfpr.sdk_publication_test kfpr.smoke_test
+          kfpr.workflow_runs_test
       - name: Run repo-local workflow script unit tests
         working-directory: .github/scripts
         run: python3 -m unittest discover -v -p '*_test.py'
