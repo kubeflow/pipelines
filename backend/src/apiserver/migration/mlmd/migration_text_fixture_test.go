@@ -30,7 +30,11 @@ import (
 
 	"github.com/google/uuid"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 type fixtureRow struct {
@@ -646,6 +650,8 @@ func assertArtifactMappings(t *testing.T, fixture migrationFixture) {
 			wantReason = "artifact event path must contain one nonempty named step"
 		case utf8.RuneCountInString(key) > 191:
 			wantReason = "artifact key exceeds native width"
+		case skipped && reason == "equivalent event already produced the same native link":
+			wantReason = reason
 		case eventType == 3 && skipped:
 			// The release-specific contract separately checks known producer-backed inputs.
 			require.Contains(t, []string{
@@ -663,7 +669,6 @@ func assertArtifactMappings(t *testing.T, fixture migrationFixture) {
 		require.False(t, skipped, ref)
 		row, ok := links[ref]
 		require.True(t, ok, ref)
-		require.Equal(t, migrationUUID(fmt.Sprintf("event:%v", id)), row.TargetUUID)
 		require.Equal(t, row.TargetUUID, row.Fields["UUID"])
 		linkType := row.Fields["Type"]
 		if eventType == 3 {
@@ -683,27 +688,37 @@ func assertArtifactMappings(t *testing.T, fixture migrationFixture) {
 		require.Equal(t, task.Fields["RunUUID"], row.Fields["RunUUID"], ref)
 		require.Equal(t, artifactID, row.Fields["ArtifactID"], ref)
 		require.Equal(t, key, row.Fields["ArtifactKey"], ref)
+		iteration := model.ArtifactTaskNoIteration
+		if index, ok := row.Fields["Iteration"].(float64); ok {
+			iteration = int64(index)
+		}
+		require.Equal(t, fixtureArtifactLinkUUID(t, artifactID, taskID, int32(linkType.(float64)), iteration, key), row.TargetUUID, ref)
 	}
 	require.Len(t, links, len(mlmd["events"])-skippedEvents)
+}
+
+func fixtureArtifactLinkUUID(t *testing.T, artifactID, taskID string, linkType int32, iteration int64, key string) string {
+	t.Helper()
+	tuple, err := json.Marshal([]any{"artifact-task", artifactID, taskID, linkType, iteration, key})
+	require.NoError(t, err)
+	return migrationUUID(string(tuple))
 }
 
 func TestTaskMappingsWithCrossRunParent(t *testing.T) {
 	fixture := readMigrationFixture(t)
 	properties := fixture.Source["mlmd"]["execution_properties"]
 	parentIndex := slices.IndexFunc(properties, func(row map[string]any) bool {
-		return row["execution_id"] == float64(2) && row["name"] == "parent_dag_id"
+		return row["execution_id"] == float64(releasedProducerID) && row["name"] == "parent_dag_id"
 	})
 	require.NotEqual(t, -1, parentIndex)
 	properties[parentIndex]["int_value"] = float64(5)
 
-	const childRef = "mlmd.executions[id=2]"
+	childRef := fmt.Sprintf("mlmd.executions[id=%d]", releasedProducerID)
 	childIndex := slices.IndexFunc(fixture.Expected.Tasks, func(row fixtureRow) bool {
 		return row.Source == childRef
 	})
 	require.NotEqual(t, -1, childIndex)
 	fixture.Expected.Tasks[childIndex].Fields["ParentTaskUUID"] = nil
-	// The captured condition requires a root parent in the same run.
-	fixture.Expected.Tasks[childIndex].Fields["Type"] = float64(apiv2.PipelineTask_DAG)
 	fixture.Expected.Diagnostics = append(fixture.Expected.Diagnostics, fixtureRow{
 		Source: childRef, Severity: "warning", Reason: "ignored cross-run parent execution:5",
 	})
@@ -753,7 +768,16 @@ func TestArtifactMappingsWithSkippedEvents(t *testing.T) {
 			require.NotEqual(t, -1, linkIndex)
 			link := fixture.Expected.ArtifactTasks[linkIndex]
 			if test.reason == "" {
+				iteration := model.ArtifactTaskNoIteration
+				if index, ok := link.Fields["Iteration"].(float64); ok {
+					iteration = int64(index)
+				}
+				link.TargetUUID = fixtureArtifactLinkUUID(t,
+					link.Fields["ArtifactID"].(string), link.Fields["TaskID"].(string),
+					int32(link.Fields["Type"].(float64)), iteration, test.key)
+				link.Fields["UUID"] = link.TargetUUID
 				link.Fields["ArtifactKey"] = test.key
+				fixture.Expected.ArtifactTasks[linkIndex] = link
 			} else {
 				fixture.Expected.ArtifactTasks = slices.Delete(fixture.Expected.ArtifactTasks, linkIndex, linkIndex+1)
 				fixture.Expected.Skips = append(fixture.Expected.Skips, fixtureRow{
@@ -908,7 +932,16 @@ func TestMigrationTextCases(t *testing.T) {
 		links := objects(t, metricExpected["artifact_tasks"])
 		require.Len(t, links, 1)
 		require.Equal(t, artifacts[0]["uuid"], links[0]["artifact_id"])
-		require.Equal(t, uuidFor("event", 40), links[0]["uuid"])
+		source := metrics["source"].(map[string]any)["event"].(map[string]any)
+		event := &pb.Event{
+			ArtifactId:  proto.Int64(int64(source["artifact_id"].(float64))),
+			ExecutionId: proto.Int64(int64(source["execution_id"].(float64))),
+			Type:        pb.Event_OUTPUT.Enum(),
+		}
+		edge, err := mlmd.TransformEvent(event, "run-id", source["path_key"].(string), nil)
+		require.NoError(t, err)
+		require.Equal(t, links[0]["uuid"], edge.UUID)
+		require.Equal(t, links[0]["artifact_id"], edge.ArtifactID)
 	})
 
 	t.Run("missing_optional_and_source_error", func(t *testing.T) {
