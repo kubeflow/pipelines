@@ -67,7 +67,7 @@ func openResumeVerificationDatabase(t *testing.T, dsnVariable string) (*sql.DB, 
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, connection.Close()) })
 	connection.SetMaxOpenConns(1)
-	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	return connection, db
 }
@@ -116,6 +116,64 @@ func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
 			require.NoError(t, db.Exec("UPDATE resume_target SET Name='conflicting' WHERE UUID=?", gap).Error)
 			err := stream.sync(ctx, db, mysqlMigration, sources, false)
 			require.ErrorContains(t, err, "MLMD execution 17 has conflicting migrated fields: Name")
+		})
+	}
+}
+
+func TestMySQLMigrationTransactionBudgets(t *testing.T) {
+	connection, db := openResumeVerificationDatabase(t, "KFP_MLMD_MYSQL_TEST_DSN")
+	for _, scenario := range []struct {
+		name          string
+		firstRows     int
+		secondRows    int
+		payloadBytes  int
+		failingOffset int
+		committedRows int
+	}{
+		{name: "records within budget share a transaction", firstRows: 60, secondRows: 40},
+		{name: "destination row budget", firstRows: 60, secondRows: 41, committedRows: 60},
+		{name: "encoded byte budget", firstRows: 1, secondRows: 1, payloadBytes: 320 << 10, committedRows: 1},
+		{name: "oversized row split rolls back atomically", firstRows: 1, secondRows: 101, failingOffset: 100, committedRows: 1},
+		{name: "oversized byte split rolls back atomically", firstRows: 1, secondRows: 2, payloadBytes: 320 << 10, failingOffset: 1, committedRows: 1},
+		{name: "oversized split commits before the next record", firstRows: 101, secondRows: 1, committedRows: 101},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			require.NoError(t, db.Exec("CREATE TABLE transaction_target (UUID CHAR(36) PRIMARY KEY, Payload MEDIUMTEXT NOT NULL) ENGINE=InnoDB").Error)
+			t.Cleanup(func() { require.NoError(t, db.Exec("DROP TABLE transaction_target").Error) })
+			stream := migrationStream{table: "transaction_target", columns: []string{"UUID", "Payload"}}
+			payload := strings.Repeat("x", scenario.payloadBytes)
+			sources := map[string]string{}
+			nextID := int64(1)
+			for index, size := range []int{scenario.firstRows, scenario.secondRows} {
+				record := make([]migrationRow, 0, size)
+				for range size {
+					id := ArtifactUUID(nextID)
+					nextID++
+					sources[id] = fmt.Sprintf("source record %d", index+1)
+					record = append(record, migrationRow{values: []any{id, payload}})
+				}
+				stream.records = append(stream.records, record)
+			}
+			failID := stream.records[1][scenario.failingOffset].values[0].(string)
+			require.NoError(t, db.Exec(fmt.Sprintf(`CREATE TRIGGER interrupt_transaction BEFORE INSERT ON transaction_target FOR EACH ROW
+				BEGIN IF NEW.UUID = '%s' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'transaction interrupted'; END IF; END`, failID)).Error)
+
+			require.ErrorContains(t, stream.sync(ctx, db, mysqlMigration, sources, false), "transaction interrupted")
+			var count int
+			require.NoError(t, connection.QueryRowContext(ctx, "SELECT COUNT(*) FROM transaction_target").Scan(&count))
+			require.Equal(t, scenario.committedRows, count, "rows committed before interruption")
+			if count > 0 {
+				prefix := stream
+				prefix.records = stream.records[:1]
+				require.NoError(t, prefix.sync(ctx, db, mysqlMigration, sources, true))
+			}
+
+			require.NoError(t, db.Exec("DROP TRIGGER interrupt_transaction").Error)
+			require.NoError(t, stream.sync(ctx, db, mysqlMigration, sources, false))
+			require.NoError(t, stream.sync(ctx, db, mysqlMigration, sources, true))
+			require.NoError(t, connection.QueryRowContext(ctx, "SELECT COUNT(*) FROM transaction_target").Scan(&count))
+			require.Equal(t, scenario.firstRows+scenario.secondRows, count)
 		})
 	}
 }

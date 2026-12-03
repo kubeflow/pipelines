@@ -247,14 +247,46 @@ func ValidateNamespace(b *NamespaceBundle, namespace, runtimeNamespace string) e
 // TransferPlan contains only mapped, validated resources. Stagers replace
 // predicted IDs with the Kubernetes UIDs before the final SQL commit.
 type TransferPlan struct {
-	Bundle          *NamespaceBundle
-	Receipts        []model.TransferReceipt
-	Existing        map[string]bool
-	ExternalCatalog bool
-	Summary         transfer.Summary
+	Bundle            *NamespaceBundle
+	Receipts          []model.TransferReceipt
+	Existing          map[string]bool
+	ExternalCatalog   bool
+	Summary           transfer.Summary
+	receiptNamePrefix *string
 }
 
+// releasedTransferReceipt is used for writes to catalogs with the required
+// NamePrefix column. Fresh native tables still use the native receipt model.
+type releasedTransferReceipt struct {
+	model.TransferReceipt `gorm:"embedded"`
+	NamePrefix            string `gorm:"column:NamePrefix"`
+}
+
+func (releasedTransferReceipt) TableName() string { return "transfer_receipts" }
+
 func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts transfer.ImportOptions) (*TransferPlan, error) {
+	if !sourcePattern.MatchString(b.Source) {
+		return nil, util.NewInvalidInputError("Unsupported source installation ID")
+	}
+	var receiptNamePrefix *string
+	if db.Name() == "mysql" {
+		layout, err := transfer.InspectMySQLReceiptLayout(db.WithContext(ctx))
+		if err != nil {
+			return nil, err
+		}
+		if layout.SourceWidth == 0 {
+			return nil, errors.New("transfer_receipts is missing from the destination catalog")
+		}
+		if len(b.Source) > layout.SourceWidth {
+			return nil, util.NewInvalidInputError("Source installation ID exceeds transfer_receipts.Source width of %d characters", layout.SourceWidth)
+		}
+		if layout.NamePrefixWidth > 0 {
+			if !utf8.ValidString(opts.NamePrefix) || utf8.RuneCountInString(opts.NamePrefix) > layout.NamePrefixWidth {
+				return nil, util.NewInvalidInputError("Name prefix exceeds transfer_receipts.NamePrefix capacity")
+			}
+			receiptNamePrefix = &opts.NamePrefix
+		}
+	}
 	var destination string
 	var err error
 	if opts.DryRun {
@@ -273,6 +305,7 @@ func PrepareTransfer(ctx context.Context, db *gorm.DB, b *NamespaceBundle, opts 
 		return nil, err
 	}
 	p := &TransferPlan{Bundle: b, Existing: map[string]bool{}, Summary: transfer.Summary{DryRun: opts.DryRun, Counts: transfer.Counts{Experiments: len(b.Experiments), Pipelines: len(b.Pipelines), PipelineVersions: len(b.Versions), Runs: len(b.Entries), Schedules: len(b.Schedules)}}}
+	p.receiptNamePrefix = receiptNamePrefix
 	if len(b.Pipelines) > 0 {
 		p.Summary.Warnings = append(p.Summary.Warnings, "Existing explicit Kubernetes pipeline defaults are retained. SQL catalogs continue to select the newest version, including newly imported versions.")
 	}
@@ -536,7 +569,11 @@ func CommitTransfer(ctx context.Context, db *gorm.DB, p *TransferPlan, dryRun bo
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Unique receipts reject conflicting concurrent imports of a source resource.
 		for _, r := range p.Receipts {
-			if err := insertOrCheck(tx, &r); err != nil {
+			if p.receiptNamePrefix != nil {
+				if err := insertOrCheck(tx, &releasedTransferReceipt{TransferReceipt: r, NamePrefix: *p.receiptNamePrefix}); err != nil {
+					return err
+				}
+			} else if err := insertOrCheck(tx, &r); err != nil {
 				return err
 			}
 		}

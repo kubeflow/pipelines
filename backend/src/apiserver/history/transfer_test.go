@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -159,6 +160,46 @@ func TestNamespaceTransferDatabaseEngines(t *testing.T) {
 				t.Skip("set " + tc.env + " to run database integration tests")
 			}
 			exerciseNamespaceTransfer(t, externalDatabase(t, tc.driver, dsn), externalDatabase(t, tc.driver, dsn))
+		})
+	}
+}
+
+func TestNamespaceTransferReleasedReceiptLayout(t *testing.T) {
+	dsn := os.Getenv("KFP_HISTORY_MYSQL_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set KFP_HISTORY_MYSQL_TEST_DSN to run the MySQL integration test")
+	}
+	for _, width := range []string{"36", "64"} {
+		t.Run(width, func(t *testing.T) {
+			dest := externalDatabase(t, "mysql", dsn)
+			require.NoError(t, dest.Exec(`ALTER TABLE transfer_receipts MODIFY Source VARCHAR(`+width+`) NOT NULL,
+				ADD COLUMN NamePrefix VARCHAR(128) NOT NULL,
+				ADD COLUMN LocalNote VARCHAR(16) NULL,
+				ADD COLUMN LocalClass INT NOT NULL DEFAULT 0,
+				ADD COLUMN LocalKindWidth INT GENERATED ALWAYS AS (CHAR_LENGTH(Kind)) STORED NOT NULL`).Error)
+			if width == "36" {
+				b := namespaceFixture(t, database(t))
+				b.Source = strings.Repeat("a", 37)
+				_, err := PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{})
+				require.ErrorContains(t, err, "transfer_receipts.Source")
+				require.Zero(t, count(t, dest, &model.TransferIdentity{}))
+			}
+			exerciseNamespaceTransfer(t, externalDatabase(t, "mysql", dsn), dest)
+			var prefixes []string
+			require.NoError(t, dest.Table("transfer_receipts").Distinct("NamePrefix").Pluck("NamePrefix", &prefixes).Error)
+			require.Equal(t, []string{"old-"}, prefixes)
+			var unexpected int64
+			require.NoError(t, dest.Table("transfer_receipts").Where("LocalNote IS NOT NULL OR LocalClass <> 0 OR LocalKindWidth <> CHAR_LENGTH(Kind)").Count(&unexpected).Error)
+			require.Zero(t, unexpected)
+			if width == "64" {
+				b := namespaceFixture(t, database(t))
+				b.Source = strings.Repeat("a", 63)
+				_, err := PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{DryRun: true})
+				require.NoError(t, err)
+				require.NoError(t, dest.Exec("ALTER TABLE transfer_receipts ADD COLUMN LocalRequired INT NOT NULL").Error)
+				_, err = PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{DryRun: true})
+				require.ErrorContains(t, err, "cannot omit extra transfer_receipts.LocalRequired")
+			}
 		})
 	}
 }

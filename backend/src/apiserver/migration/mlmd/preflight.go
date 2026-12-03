@@ -125,9 +125,10 @@ type DiskBudget struct {
 
 type CapacityReport struct {
 	DiskBudget
-	LegacyTasksBytes uint64 `json:"legacy_tasks_bytes"`
-	RequiredBytes    uint64 `json:"required_bytes"`
-	CleanupOnly      bool   `json:"cleanup_only,omitempty"`
+	LegacyTasksBytes        uint64 `json:"legacy_tasks_bytes"`
+	RequiredBytes           uint64 `json:"required_bytes"`
+	SplitMetricReserveBytes uint64 `json:"split_metric_reserve_bytes,omitempty"`
+	CleanupOnly             bool   `json:"cleanup_only,omitempty"`
 }
 
 var errInsufficientDisk = errors.New("insufficient MySQL disk capacity")
@@ -223,4 +224,52 @@ func (dialect migrationDialect) checkDiskCapacity(ctx context.Context, connectio
 		return report, fmt.Errorf("%w: %d bytes available, at least %d bytes required", errInsufficientDisk, budget.AvailableBytes, report.RequiredBytes)
 	}
 	return report, nil
+}
+
+func (dialect migrationDialect) checkSplitMetricCapacity(ctx context.Context, connection *sql.Conn, report *CapacityReport, plan Plan) error {
+	// Allow for fixed row fields, record headers and secondary index entries.
+	const rowAndIndexBytes = 2 << 10
+	// Reserve an extra copy of the estimated bytes for write overhead.
+	const writeFactor = 2
+	required := report.RequiredBytes
+	artifacts := plan.Artifacts
+	for _, size := range plan.artifactSizes {
+		rows := artifacts[:size]
+		artifacts = artifacts[size:]
+		if size < 2 {
+			continue
+		}
+		// A multi-row group is a split metric artifact. All rows share the
+		// primary row's metadata, but MySQL stores the JSON on each row.
+		primary := rows[0]
+		source := plan.sourceByUUID[primary.UUID]
+		metadata, err := encodeMigrationJSON(primary.Metadata)
+		if err != nil {
+			return fmt.Errorf("encode metadata for %s disk estimate: %w", source, err)
+		}
+		// MariaDB stores JSON as UTF-8 text. MySQL uses a binary encoding.
+		metadataBytes := uint64(len(metadata[0]))
+		if dialect == mysqlMigration {
+			if err := connection.QueryRowContext(ctx, "SELECT JSON_STORAGE_SIZE(CAST(? AS JSON))", metadata[0]).Scan(&metadataBytes); err != nil {
+				return fmt.Errorf("size metadata for %s: %w", source, err)
+			}
+		}
+		for _, row := range rows {
+			rowBytes := uint64(rowAndIndexBytes + len(row.Name) + len(row.Description))
+			if row.URI != nil {
+				rowBytes += uint64(len(*row.URI))
+			}
+			if metadataBytes > math.MaxUint64-rowBytes || metadataBytes+rowBytes > (math.MaxUint64-required)/writeFactor {
+				return fmt.Errorf("migration disk estimate exceeds the supported byte range while sizing %s", source)
+			}
+			required += writeFactor * (metadataBytes + rowBytes)
+		}
+	}
+	report.SplitMetricReserveBytes = required - report.RequiredBytes
+	report.RequiredBytes = required
+	if report.AvailableBytes < required {
+		return fmt.Errorf("%w: %d bytes available, at least %d bytes required including %d bytes reserved for split metrics",
+			errInsufficientDisk, report.AvailableBytes, required, report.SplitMetricReserveBytes)
+	}
+	return nil
 }

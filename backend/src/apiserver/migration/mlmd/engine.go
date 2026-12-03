@@ -254,6 +254,27 @@ func migrationLockName(ctx context.Context, connection *sql.Conn) (string, error
 	return fmt.Sprintf("kfp:mlmd-migration:%x", sum[:20]), nil
 }
 
+// AcquireMigrationLock serializes cutover work for the selected MySQL database.
+func AcquireMigrationLock(ctx context.Context, connection *sql.Conn) (func(), error) {
+	lockName, err := migrationLockName(ctx, connection)
+	if err != nil {
+		return nil, err
+	}
+	var locked sql.NullInt64
+	if err := connection.QueryRowContext(ctx, "SELECT GET_LOCK(?, 10)", lockName).Scan(&locked); err != nil {
+		// The server may have acquired the lock before the reply was lost.
+		_ = connection.Raw(func(any) error { return driver.ErrBadConn })
+		return nil, fmt.Errorf("acquire MLMD migration lock: %w", err)
+	}
+	if locked.Valid && locked.Int64 == 0 {
+		return nil, fmt.Errorf("MLMD migration already in progress")
+	}
+	if !locked.Valid || locked.Int64 != 1 {
+		return nil, fmt.Errorf("could not acquire MySQL advisory lock for MLMD migration")
+	}
+	return func() { releaseMigrationLock(connection, lockName) }, nil
+}
+
 func releaseMigrationLock(connection *sql.Conn, name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -262,6 +283,30 @@ func releaseMigrationLock(connection *sql.Conn, name string) {
 	if err != nil || !released.Valid || released.Int64 != 1 {
 		_ = connection.Raw(func(any) error { return driver.ErrBadConn })
 	}
+}
+
+// BoundMetadataLockWait limits how long a migration's DDL can queue on its dedicated connection.
+// The caller must defer the returned cleanup before returning the connection to its pool.
+func BoundMetadataLockWait(ctx context.Context, connection *sql.Conn) (func(), error) {
+	var lockWait int
+	if err := connection.QueryRowContext(ctx, "SELECT @@SESSION.lock_wait_timeout").Scan(&lockWait); err != nil {
+		return nil, err
+	}
+	if lockWait > 1 {
+		if _, err := connection.ExecContext(ctx, "SET SESSION lock_wait_timeout=1"); err != nil {
+			// The setting may have changed if the server's reply was lost.
+			_ = connection.Raw(func(any) error { return driver.ErrBadConn })
+			return nil, err
+		}
+		return func() {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := connection.ExecContext(restoreCtx, fmt.Sprintf("SET SESSION lock_wait_timeout=%d", lockWait)); err != nil {
+				_ = connection.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}, nil
+	}
+	return func() {}, nil
 }
 
 // MigrationOptions holds the disk budget and deployment mode for the migration.
@@ -277,6 +322,15 @@ type MigrationOptions struct {
 // Migrate copies a stable MLMD snapshot to the native MySQL schema. The caller
 // is responsible for quiescing writers and backing up the KFP database first.
 func Migrate(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions) (report Report, err error) {
+	return migrate(ctx, source, database, options, nil)
+}
+
+// MigrateFenced verifies the cluster's writer fence under the database lock before writing.
+func MigrateFenced(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions, gate DrainGate) (Report, error) {
+	return migrate(ctx, source, database, options, &gate)
+}
+
+func migrate(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions, gate *DrainGate) (report Report, err error) {
 	if _, ok := database.Driver().(*mysqlDriver.MySQLDriver); !ok {
 		return Report{}, fmt.Errorf("legacy MLMD migration requires MySQL; PostgreSQL upgrades are unsupported")
 	}
@@ -296,7 +350,7 @@ func Migrate(ctx context.Context, source pb.MetadataStoreServiceClient, database
 	var startedAt int64
 	var pendingFinalReport *Report
 	for attempt := 0; attempt < 3; attempt++ {
-		report, err = migrateOnce(ctx, source, database, options, &startedAt, attempt+1)
+		report, err = migrateOnce(ctx, source, database, options, &startedAt, attempt+1, gate)
 		var mysqlError *mysqlDriver.MySQLError
 		if errors.As(err, &mysqlError) && mysqlError.Number == 1205 {
 			return report, fmt.Errorf("MySQL lock wait expired during MLMD migration; release the blocking database transaction before retrying: %w", err)
@@ -353,7 +407,7 @@ func (p *migrationPhase) finish(err error) {
 	log.Printf("MLMD migration phase=%s attempt=%d outcome=%s elapsed=%s", p.name, p.attempt, outcome, time.Since(p.started))
 }
 
-func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions, startedAt *int64, attempt int) (report Report, err error) {
+func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions, startedAt *int64, attempt int, gate *DrainGate) (report Report, err error) {
 	phase := migrationPhase{attempt: attempt}
 	phase.next("preflight")
 	defer func() { phase.finish(err) }()
@@ -362,43 +416,23 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 		return report, err
 	}
 	defer connection.Close()
-	lockName, err := migrationLockName(ctx, connection)
+	releaseLock, err := AcquireMigrationLock(ctx, connection)
 	if err != nil {
 		return report, err
 	}
-	var locked sql.NullInt64
-	if err := connection.QueryRowContext(ctx, "SELECT GET_LOCK(?, 10)", lockName).Scan(&locked); err != nil {
-		// The server may have acquired the lock before the reply was lost.
-		_ = connection.Raw(func(any) error { return driver.ErrBadConn })
-		return report, fmt.Errorf("acquire MLMD migration lock: %w", err)
-	}
-	if locked.Valid && locked.Int64 == 0 {
-		return report, fmt.Errorf("MLMD migration already in progress")
-	}
-	if !locked.Valid || locked.Int64 != 1 {
-		return report, fmt.Errorf("could not acquire MySQL advisory lock for MLMD migration")
-	}
-	defer releaseMigrationLock(connection, lockName)
-	var lockWait int
+	defer releaseLock()
 	var lockAcquiredAt int64
-	if err := connection.QueryRowContext(ctx, "SELECT @@SESSION.lock_wait_timeout, UNIX_TIMESTAMP()").Scan(&lockWait, &lockAcquiredAt); err != nil {
+	if err := connection.QueryRowContext(ctx, "SELECT UNIX_TIMESTAMP()").Scan(&lockAcquiredAt); err != nil {
 		return report, err
 	}
 	if *startedAt == 0 {
 		*startedAt = lockAcquiredAt
 	}
-	if lockWait > 10 {
-		if _, err := connection.ExecContext(ctx, "SET SESSION lock_wait_timeout=10"); err != nil {
-			return report, err
-		}
-		defer func() {
-			restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := connection.ExecContext(restoreCtx, fmt.Sprintf("SET SESSION lock_wait_timeout=%d", lockWait)); err != nil {
-				_ = connection.Raw(func(any) error { return driver.ErrBadConn })
-			}
-		}()
+	restoreLockWait, err := BoundMetadataLockWait(ctx, connection)
+	if err != nil {
+		return report, err
 	}
+	defer restoreLockWait()
 	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		return report, err
@@ -407,97 +441,61 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	if err != nil {
 		return report, err
 	}
-	exists, err := tableExists(ctx, db, "tasks")
+	catalog, err := classifyStartup(ctx, connection, "mysql")
 	if err != nil {
 		return report, err
 	}
-	if !exists {
-		return report, fmt.Errorf("KFP tasks table is missing; select the database of a released KFP installation on MySQL or MariaDB")
-	}
-	legacySchema, err := columnExists(ctx, db, "tasks", "MLMDExecutionID")
+	schema, err := dialect.inspectMigrationSchema(ctx, db, catalog)
 	if err != nil {
 		return report, err
 	}
-	backupExists, err := tableExists(ctx, db, "tasks_pre_migration")
-	if err != nil {
-		return report, err
-	}
-	if err := dialect.qualifyTaskSchema(ctx, db, "tasks", legacySchema, !legacySchema && !backupExists); err != nil {
-		return report, err
-	}
-	if legacySchema && backupExists {
-		return report, fmt.Errorf("both legacy tasks and tasks_pre_migration exist; restore the backup before retrying")
-	}
-	nativeTablesPresent := true
-	for _, table := range []string{"artifacts", "artifact_tasks"} {
-		present, err := tableExists(ctx, db, table)
-		if err != nil {
-			return report, err
-		}
-		switch {
-		case legacySchema && present:
-			return report, fmt.Errorf("legacy tasks coexist with %s; refusing unqualified partial schema", table)
-		case present:
-			if err := dialect.qualifyArtifactTable(ctx, db, table); err != nil {
-				return report, err
-			}
-			if table == "artifact_tasks" {
-				if err := dialect.qualifyRunForeignKeyCollations(ctx, db, table); err != nil {
-					return report, err
-				}
-			}
-		case !legacySchema && !backupExists:
-			return report, fmt.Errorf("native tasks has no %s table and no legacy backup", table)
-		default:
-			nativeTablesPresent = false
-		}
-	}
-	if !legacySchema {
-		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks"); err != nil {
-			return report, err
-		}
-	}
-	if !legacySchema && !backupExists {
-		temporaryExists, err := tableExists(ctx, db, "tasks_migration_tmp")
-		if err != nil {
-			return report, err
-		}
-		if temporaryExists {
-			return report, fmt.Errorf("native tasks still has a staging table and no legacy backup")
-		}
+	if catalog.state == Native {
 		phase.next("validate")
 		err = countNativeRows(ctx, db, &report)
 		return report, err
 	}
+	checkFence := func() error {
+		if gate != nil {
+			gate.Database = connection
+			if err := gate.Check(ctx); err != nil {
+				return fmt.Errorf("migration refused: %w", err)
+			}
+		}
+		return nil
+	}
+	if err := checkFence(); err != nil {
+		return report, err
+	}
+	if catalog.state == CleanupPending {
+		phase.next("verify_cleanup")
+		evidenceErr := verifyRecordedCompletion(ctx, db, &report)
+		switch {
+		case evidenceErr == nil:
+			phase.next("finalize")
+			if err := checkFence(); err != nil {
+				return report, err
+			}
+			if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, schema.legacyTable); err != nil {
+				return report, err
+			}
+			if err := db.WithContext(ctx).Exec("DROP TABLE tasks_pre_migration").Error; err != nil {
+				return report, fmt.Errorf("%w: %w", errUnconfirmedBackupDrop, err)
+			}
+			return report, nil
+		case !errors.Is(evidenceErr, errCleanupEvidence):
+			return report, evidenceErr
+		case source == nil:
+			return report, fmt.Errorf("%w; tasks_pre_migration retained, retry with the original MLMD endpoint and disk measurements", evidenceErr)
+		}
+		phase.finish(evidenceErr)
+		phase.name = ""
+		log.Printf("MLMD migration: %v; revalidating against the original source", evidenceErr)
+	}
 	if options.DestinationModeUnspecified {
 		return report, fmt.Errorf("specify the destination deployment mode with --multi-user=true or --multi-user=false")
 	}
-	legacyTable := "tasks"
-	if backupExists {
-		legacyTable = "tasks_pre_migration"
-		if err := dialect.qualifyTaskSchema(ctx, db, legacyTable, true, false); err != nil {
-			return report, err
-		}
-	}
-	temporaryExists, err := tableExists(ctx, db, "tasks_migration_tmp")
-	if err != nil {
-		return report, err
-	}
-	if temporaryExists {
-		if !legacySchema {
-			return report, fmt.Errorf("native tasks and the staging table coexist; refusing unqualified partial schema")
-		}
-		if err := dialect.qualifyTaskSchema(ctx, db, "tasks_migration_tmp", false, false); err != nil {
-			return report, err
-		}
-		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks_migration_tmp"); err != nil {
-			return report, err
-		}
-	}
-	runCollation, err := dialect.qualifyLegacyCutover(ctx, db, legacyTable)
-	if err != nil {
-		return report, err
-	}
+	legacyTable, legacySchema := schema.legacyTable, schema.legacy
+	backupExists, nativeTablesPresent, temporaryExists := schema.backup, schema.nativeTables, schema.staging
 	var capacityErr error
 	if options.SkipCapacityCheck {
 		log.Print("WARNING: disk capacity check skipped; verify available space on the destination database volume")
@@ -510,7 +508,9 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 		capacity, capacityErr = dialect.checkDiskCapacity(ctx, connection, options.DiskBudget)
 		report.DiskCapacity = &capacity
 	}
-	cleanupOnly := errors.Is(capacityErr, errInsufficientDisk) && backupExists && nativeTablesPresent
+	canVerifyCleanup := backupExists && nativeTablesPresent
+	belowBaseline := errors.Is(capacityErr, errInsufficientDisk)
+	cleanupOnly := belowBaseline && canVerifyCleanup
 	if capacityErr != nil && !cleanupOnly {
 		return report, capacityErr
 	}
@@ -523,6 +523,12 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	runs, terminalRuns, err := loadRuns(ctx, db)
 	if err != nil {
 		return report, err
+	}
+	if gate != nil && gate.SourceSingleUser {
+		runs, err = loadRunNamespaces(ctx, connection, true)
+		if err != nil {
+			return report, err
+		}
 	}
 	legacyCandidates, skippedLegacy, err := loadLegacyTasks(ctx, db, legacyTable)
 	if err != nil {
@@ -554,6 +560,23 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	plan.Skipped = append(plan.Skipped, skippedLegacy...)
 	plan.Skipped = append(plan.Skipped, skippedCandidates...)
 	projectParameterOrigins(plan.Tasks, cacheRuns)
+	if gate != nil {
+		for _, task := range plan.Tasks {
+			if task.Namespace == "" {
+				return report, fmt.Errorf("cannot verify the persisted namespace of KFP run %s; resolve its Workflow ownership before migrating", task.RunUUID)
+			}
+		}
+	}
+	if !cleanupOnly && report.DiskCapacity != nil {
+		capacityErr = dialect.checkSplitMetricCapacity(ctx, connection, report.DiskCapacity, plan)
+		cleanupOnly = errors.Is(capacityErr, errInsufficientDisk) && canVerifyCleanup
+		if capacityErr != nil && !cleanupOnly {
+			return report, capacityErr
+		}
+	}
+	if err := checkFence(); err != nil {
+		return report, err
+	}
 	var cutoff int64
 	if cleanupOnly {
 		cutoff, err = readCacheCutoff(ctx, db)
@@ -569,7 +592,13 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			return report, err
 		}
 	}
-	report.CacheKeysVerified = backfillNativeCacheKeys(&plan, snapshot, legacy, cacheRuns, cutoff)
+	loadManifests := func(runIDs []string, visit func(string, string)) error {
+		return loadWorkflowManifests(ctx, db, runIDs, visit)
+	}
+	report.CacheKeysVerified, err = backfillNativeCacheKeys(&plan, snapshot, legacy, cacheRuns, cutoff, loadManifests)
+	if err != nil {
+		return report, err
+	}
 	sort.Slice(plan.Skipped, func(i, j int) bool {
 		left, right := plan.Skipped[i], plan.Skipped[j]
 		switch {
@@ -597,7 +626,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	}
 	if !cleanupOnly {
 		phase.next("copy_tasks")
-		statements := dialect.schemaStatements(runCollation)
+		statements := dialect.schemaStatements(schema.runCollation)
 		if len(statements) != 3 {
 			return report, fmt.Errorf("migration schema has %d statements, want three", len(statements))
 		}
@@ -617,6 +646,9 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			}
 			if staged != len(plan.Tasks) {
 				return report, fmt.Errorf("staged task count %d does not match %d verified source tasks", staged, len(plan.Tasks))
+			}
+			if err := checkFence(); err != nil {
+				return report, err
 			}
 			if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, "tasks"); err != nil {
 				return report, err
@@ -665,13 +697,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	}
 	report.CacheKeysPreserved = report.CacheKeysVerified - report.CacheKeysWritten
 	phase.next("validate")
-	if err := dialect.verifyMigratedFields(ctx, db, plan); err != nil {
-		if cleanupOnly {
-			return report, fmt.Errorf("%v; cleanup requires a complete target: %w", capacityErr, err)
-		}
-		return report, err
-	}
-	if err := verifyParents(ctx, db, plan); err != nil {
+	if err := checkFence(); err != nil {
 		return report, err
 	}
 	temporaryExists, err = tableExists(ctx, db, "tasks_migration_tmp")
@@ -681,14 +707,34 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	if temporaryExists {
 		return report, fmt.Errorf("tasks_migration_tmp remains after task cutover; inspect the partial migration before cleanup")
 	}
-	if err := countNativeRows(ctx, db, &report); err != nil {
+	evidence, err := dialect.validateCompletion(ctx, db, plan, &report)
+	if err != nil {
+		if cleanupOnly {
+			if belowBaseline {
+				// If cleanup cannot finish, report the budget for retrying the copy.
+				estimateErr := ctx.Err()
+				if estimateErr == nil {
+					estimateErr = dialect.checkSplitMetricCapacity(ctx, connection, report.DiskCapacity, plan)
+				}
+				switch {
+				case errors.Is(estimateErr, errInsufficientDisk):
+					capacityErr = estimateErr
+				case estimateErr != nil:
+					capacityErr = fmt.Errorf("%v (baseline only); split-metric reserve unavailable: %v", capacityErr, estimateErr)
+				}
+			}
+			return report, fmt.Errorf("%v; cleanup requires a complete target: %w", capacityErr, err)
+		}
 		return report, err
 	}
-	if report.Tasks != len(plan.Tasks) || report.Artifacts != len(plan.Artifacts) || report.Links != len(plan.Links) {
-		return report, fmt.Errorf("migrated table counts do not match the verified source graph")
-	}
 	phase.next("finalize")
+	if err := checkFence(); err != nil {
+		return report, err
+	}
 	if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, "tasks_pre_migration"); err != nil {
+		return report, err
+	}
+	if err := markMigrationComplete(ctx, db, evidence); err != nil {
 		return report, err
 	}
 	if cleanupOnly {
@@ -717,6 +763,112 @@ func (dialect migrationDialect) verifyMigratedFields(ctx context.Context, db *go
 		}
 	}
 	return nil
+}
+
+type migrationSchema struct {
+	legacyTable, runCollation             string
+	legacy, backup, nativeTables, staging bool
+}
+
+func (dialect migrationDialect) inspectMigrationSchema(ctx context.Context, db *gorm.DB, catalog startupCatalog) (migrationSchema, error) {
+	if catalog.state == Fresh {
+		return migrationSchema{}, errors.New("KFP tasks table is missing. Verify the destination database. For a fresh installation, start the KFP API server to initialize the schema")
+	}
+	legacySchema := catalog.legacyTasks
+	backupExists, temporaryExists := catalog.tables["tasks_pre_migration"], catalog.tables["tasks_migration_tmp"]
+	if err := dialect.qualifyTaskSchema(ctx, db, "tasks", legacySchema, !legacySchema && !backupExists); err != nil {
+		return migrationSchema{}, err
+	}
+	nativeTablesPresent := true
+	for _, table := range []string{"artifacts", "artifact_tasks"} {
+		present := catalog.tables[table]
+		switch {
+		case legacySchema && present:
+			return migrationSchema{}, fmt.Errorf("legacy tasks coexist with %s; refusing unqualified partial schema", table)
+		case present:
+			if err := dialect.qualifyArtifactTable(ctx, db, table); err != nil {
+				return migrationSchema{}, err
+			}
+			if table == "artifact_tasks" {
+				if err := dialect.qualifyRunForeignKeyCollations(ctx, db, table); err != nil {
+					return migrationSchema{}, err
+				}
+			}
+		default:
+			nativeTablesPresent = false
+		}
+	}
+	if !legacySchema {
+		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks"); err != nil {
+			return migrationSchema{}, err
+		}
+	}
+	if catalog.state == Native {
+		return migrationSchema{}, nil
+	}
+	legacyTable := "tasks"
+	if backupExists {
+		legacyTable = "tasks_pre_migration"
+		if err := dialect.qualifyTaskSchema(ctx, db, legacyTable, true, false); err != nil {
+			return migrationSchema{}, err
+		}
+	}
+	if temporaryExists {
+		if err := dialect.qualifyTaskSchema(ctx, db, "tasks_migration_tmp", false, false); err != nil {
+			return migrationSchema{}, err
+		}
+		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks_migration_tmp"); err != nil {
+			return migrationSchema{}, err
+		}
+	}
+	runCollation, err := dialect.qualifyLegacyCutover(ctx, db, legacyTable)
+	if err != nil {
+		return migrationSchema{}, err
+	}
+	return migrationSchema{legacyTable, runCollation, legacySchema, backupExists, nativeTablesPresent, temporaryExists}, nil
+}
+
+// ValidateSource qualifies the target SQL schema and verifies the configured MLMD endpoint.
+func ValidateSource(ctx context.Context, database *sql.DB, source pb.MetadataStoreServiceClient) error {
+	if source == nil {
+		return fmt.Errorf("--mlmd-address is required for validation")
+	}
+	if err := validateMigrationCatalog(ctx, database); err != nil {
+		return err
+	}
+	callContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := source.GetExecutionTypes(callContext, &pb.GetExecutionTypesRequest{}); err != nil {
+		return fmt.Errorf("read MLMD execution types: %w", err)
+	}
+	return nil
+}
+
+func validateMigrationCatalog(ctx context.Context, database *sql.DB) error {
+	connection, err := database.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("connect to KFP database: %w", err)
+	}
+	defer connection.Close()
+	release, err := AcquireMigrationLock(ctx, connection)
+	if err != nil {
+		return err
+	}
+	defer release()
+	dialect, err := detectMigrationDialect(ctx, connection)
+	if err != nil {
+		return err
+	}
+	catalog, err := classifyStartup(ctx, connection, "mysql")
+	if err != nil {
+		return err
+	}
+	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		return err
+	}
+	_, err = dialect.inspectMigrationSchema(ctx, db, catalog)
+	return err
 }
 
 func countNativeRows(ctx context.Context, db *gorm.DB, report *Report) error {

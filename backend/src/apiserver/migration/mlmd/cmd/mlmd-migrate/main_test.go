@@ -28,14 +28,13 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHelpLabelsMigrationExpertPreview(t *testing.T) {
 	var output bytes.Buffer
-
-	if err := runTestCLI(t, &output, "--help"); !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("run() = %v, want flag.ErrHelp", err)
-	}
+	require.NoError(t, runTestCLI(t, &output, "--help"))
 	for _, want := range []string{"Expert preview", "Do not use for production migration", "-mysql-dsn"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("help does not contain %q", want)
@@ -55,26 +54,26 @@ func TestRunRejectsUnsafeConnections(t *testing.T) {
 	}{
 		{
 			name: "remote MySQL without TLS",
-			args: []string{"--mysql-dsn=operator@tcp(192.0.2.1:3306)/kfp",
+			args: []string{"validate", "--mysql-dsn=operator@tcp(192.0.2.1:3306)/kfp",
 				"--mlmd-address=127.0.0.1:1", "--mlmd-tls", "--mlmd-header=invalid"},
 			want: "remote MySQL requires verified TLS",
 		},
 		{
 			name: "MLMD headers without TLS",
-			args: []string{"--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-header=authorization:synthetic-token", "--mlmd-header=invalid"},
 			want: "require --mlmd-tls",
 			hide: "synthetic-token",
 		},
 		{
 			name: "DSN file reaches header validation",
-			args: []string{"--mysql-dsn-file=" + dsnFile, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn-file=" + dsnFile, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-tls", "--mlmd-header=invalid"},
 			want: "invalid --mlmd-header",
 		},
 		{
 			name: "header flags are mutually exclusive",
-			args: []string{"--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-header=invalid", "--mlmd-header-file=" + headerFile},
 			want: "mutually exclusive",
 			hide: "synthetic-token",
@@ -285,4 +284,20 @@ func writeCredentialTestFile(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestProductionCLIRefusesCutover(t *testing.T) {
+	if mlmd.CutoverEnabled {
+		t.Skip("only the production build is held")
+	}
+	t.Setenv("MULTIUSER", "")
+	original := os.Args
+	t.Cleanup(func() { os.Args = original })
+	for _, args := range [][]string{
+		{"mlmd-migrate"},
+		{"mlmd-migrate", "--check-release-eligibility"},
+	} {
+		os.Args = args
+		require.ErrorContains(t, run(), mlmd.CutoverHoldMessage)
+	}
 }

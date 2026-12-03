@@ -17,17 +17,45 @@ package mlmd
 import (
 	"context"
 	"fmt"
+	"log"
+	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
+
+// DialSource preserves the released MLMD client's receive limit for historical data.
+func DialSource(address string, useTLS bool, options ...grpc.DialOption) (*grpc.ClientConn, error) {
+	limit := 100 * 1024 * 1024
+	if raw := os.Getenv("METADATA_GRPC_MESSAGE_SIZE"); raw != "" {
+		size, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || size <= 0 {
+			return nil, fmt.Errorf("METADATA_GRPC_MESSAGE_SIZE must be a positive byte count up to %d", 1<<31-1)
+		}
+		limit = int(size)
+	}
+	transport := insecure.NewCredentials()
+	if useTLS {
+		transport = credentials.NewTLS(nil)
+	}
+	options = append(options, grpc.WithTransportCredentials(transport),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(limit)))
+	conn, err := grpc.NewClient(address, options...)
+	if err != nil {
+		return nil, fmt.Errorf("connect to MLMD: %w", err)
+	}
+	return conn, nil
+}
 
 // Snapshot is an ordered MLMD source graph and its execution-to-context links.
 type Snapshot struct {
@@ -124,6 +152,7 @@ func ReadSnapshot(ctx context.Context, client pb.MetadataStoreServiceClient) (*S
 		}
 	}
 	ids := make([]int64, 0, len(snapshot.Executions))
+	contextReadStarted := time.Now()
 	for _, execution := range snapshot.Executions {
 		id := execution.GetId()
 		ids = append(ids, id)
@@ -135,6 +164,7 @@ func ReadSnapshot(ctx context.Context, client pb.MetadataStoreServiceClient) (*S
 		}
 		snapshot.Contexts[id] = response.GetContexts()
 	}
+	log.Printf("MLMD migration source method=GetContextsByExecution lookups=%d elapsed=%s", len(ids), time.Since(contextReadStarted))
 	for start, batchSize := 0, maxMLMDEventBatch; start < len(ids); {
 		end := min(start+batchSize, len(ids))
 		request := &pb.GetEventsByExecutionIDsRequest{ExecutionIds: ids[start:end]}

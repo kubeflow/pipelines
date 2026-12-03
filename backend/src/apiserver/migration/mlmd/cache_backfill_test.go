@@ -16,8 +16,11 @@ package mlmd
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -83,9 +86,11 @@ func TestBackfillProducerEligibility(t *testing.T) {
 	}
 	require.NotEmpty(t, legacy.RunUUID)
 	var run cacheRun
+	var manifest string
 	for _, row := range fixture.Source.KFP.Runs {
 		if row.UUID == legacy.RunUUID {
-			run = cacheRun{spec: row.PipelineSpecManifest, workflow: row.WorkflowRuntimeManifest}
+			run = cacheRun{spec: row.PipelineSpecManifest}
+			manifest = row.WorkflowRuntimeManifest
 		}
 	}
 	require.NotEmpty(t, run.spec)
@@ -99,28 +104,31 @@ func TestBackfillProducerEligibility(t *testing.T) {
 
 	const cutoff int64 = 1796070000
 	for _, scenario := range []struct {
-		name    string
-		created int64
-		wantKey bool
-		skip    string
+		name         string
+		created      int64
+		wantKey      bool
+		wantManifest bool
+		skip         string
 	}{
-		{name: "within window", created: cutoff - 1, wantKey: true},
-		{name: "at lower bound", created: cutoff - cacheBackfillWindowSeconds, wantKey: true},
+		{name: "within window", created: cutoff - 1, wantKey: true, wantManifest: true},
+		{name: "at lower bound", created: cutoff - cacheBackfillWindowSeconds, wantKey: true, wantManifest: true},
 		{name: "older than window", created: cutoff - cacheBackfillWindowSeconds - 1},
 		{name: "after cutoff", created: cutoff + 1},
-		{name: "mismatched recomputed hash", created: cutoff - 1, skip: "do not reproduce source fingerprint"},
+		{name: "mismatched recomputed hash", created: cutoff - 1, wantManifest: true, skip: "do not reproduce source fingerprint"},
 		{name: "mismatched row hash", created: cutoff - 1, skip: "row does not verify the captured fingerprint"},
 		{name: "mismatched pipeline", created: cutoff - 1, skip: "row does not verify the producer pipeline"},
 		{name: "other namespace", created: cutoff - 1, skip: "does not belong to the producer run and namespace"},
 		{name: "missing output", created: cutoff - 1, skip: "captured outputs are unavailable"},
 		{name: "missing artifact link", created: cutoff - 1, skip: "has no unambiguous migrated lineage"},
-		{name: "missing driver evidence", created: cutoff - 1, skip: "saved driver configuration is unverified"},
+		{name: "missing driver evidence", created: cutoff - 1, wantManifest: true, skip: "saved driver configuration is unverified"},
+		{name: "malformed workflow", created: cutoff - 1, wantManifest: true, skip: "saved driver configuration is unverified"},
+		{name: "manifest read fails", created: cutoff - 1, wantManifest: true},
 		{name: "imported run", created: cutoff - 1, skip: "native cache lookup excludes imported runs"},
 		{name: "cached reuse", created: cutoff - 1},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			candidate := proto.Clone(execution).(*pb.Execution)
-			row, savedRun, taskLinks := legacy, run, links
+			row, savedRun, taskLinks, savedManifest := legacy, run, links, manifest
 			row.CreatedAtInSec = scenario.created
 			switch scenario.name {
 			case "mismatched recomputed hash":
@@ -136,8 +144,8 @@ func TestBackfillProducerEligibility(t *testing.T) {
 				delete(candidate.CustomProperties, "outputs")
 			case "missing artifact link":
 				taskLinks = nil
-			case "missing driver evidence":
-				savedRun.workflow = ""
+			case "malformed workflow":
+				savedManifest = "{invalid:"
 			case "imported run":
 				savedRun.importedFrom = "transfer-source"
 			case "cached reuse":
@@ -150,8 +158,30 @@ func TestBackfillProducerEligibility(t *testing.T) {
 			rootID := ExecutionUUID(1)
 			task.ParentTaskUUID = &rootID
 			plan := Plan{Tasks: []model.Task{task, {UUID: rootID, RunUUID: task.RunUUID, Type: model.TaskType(apiv2.PipelineTask_ROOT)}}, Links: taskLinks}
-			count := backfillNativeCacheKeys(&plan, &Snapshot{Executions: []*pb.Execution{candidate}},
-				map[int64]LegacyTask{producerID: row}, map[string]*cacheRun{task.RunUUID: &savedRun}, cutoff)
+			var requestedRuns []string
+			loadManifests := func(ids []string, visit func(string, string)) error {
+				requestedRuns = append(requestedRuns, ids...)
+				switch scenario.name {
+				case "manifest read fails":
+					return errors.New("connection lost")
+				case "missing driver evidence":
+					return nil
+				}
+				visit(task.RunUUID, savedManifest)
+				return nil
+			}
+			count, err := backfillNativeCacheKeys(&plan, &Snapshot{Executions: []*pb.Execution{candidate}},
+				map[int64]LegacyTask{producerID: row}, map[string]*cacheRun{task.RunUUID: &savedRun}, cutoff, loadManifests)
+			if scenario.wantManifest {
+				require.Equal(t, []string{task.RunUUID}, requestedRuns)
+			} else {
+				require.Empty(t, requestedRuns)
+			}
+			if scenario.name == "manifest read fails" {
+				require.ErrorContains(t, err, "read saved Workflows for cache verification: connection lost")
+			} else {
+				require.NoError(t, err)
+			}
 			if scenario.wantKey {
 				require.Equal(t, 1, count)
 				require.Equal(t, wantKey, plan.Tasks[0].Fingerprint)
@@ -168,4 +198,99 @@ func TestBackfillProducerEligibility(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("manifest batches", func(t *testing.T) {
+		var plan Plan
+		var snapshot Snapshot
+		runs := map[string]*cacheRun{}
+		rows := map[int64]LegacyTask{}
+		runExecutions := map[string][]int64{}
+		const invalidWorkflowRun = "run-099"
+		for index := range cacheRunBatchSize + 1 {
+			runID := fmt.Sprintf("run-%03d", index)
+			rootID := ExecutionUUID(int64(index)*3 + 10)
+			plan.Tasks = append(plan.Tasks, model.Task{UUID: rootID, RunUUID: runID, Type: model.TaskType(apiv2.PipelineTask_ROOT)})
+			runs[runID] = &cacheRun{spec: run.spec}
+			producerCount := 1
+			if index == 0 {
+				producerCount = 2
+			}
+			for producer := range producerCount {
+				executionID := int64(index)*3 + 11 + int64(producer)
+				candidate := proto.Clone(execution).(*pb.Execution)
+				candidate.Id = proto.Int64(executionID)
+				snapshot.Executions = append(snapshot.Executions, candidate)
+				task, _, err := TransformExecution(candidate, runID, legacy.Namespace)
+				require.NoError(t, err)
+				task.ParentTaskUUID = &rootID
+				plan.Tasks = append(plan.Tasks, task)
+				for _, link := range links {
+					link.TaskID = task.UUID
+					plan.Links = append(plan.Links, link)
+				}
+				row := legacy
+				row.RunUUID, row.CreatedAtInSec = runID, cutoff-1
+				rows[executionID] = row
+				runExecutions[runID] = append(runExecutions[runID], executionID)
+			}
+		}
+		var batchSizes []int
+		requested := map[string]int{}
+		loadManifests := func(ids []string, visit func(string, string)) error {
+			batchSizes = append(batchSizes, len(ids))
+			for _, runID := range ids {
+				requested[runID]++
+				if runID == invalidWorkflowRun {
+					visit(runID, "{invalid:")
+					continue
+				}
+				visit(runID, cacheTestWorkflow(runExecutions[runID]))
+			}
+			return nil
+		}
+		count, err := backfillNativeCacheKeys(&plan, &snapshot, rows, runs, cutoff, loadManifests)
+		require.NoError(t, err)
+		require.Equal(t, []int{cacheRunBatchSize, 1}, batchSizes)
+		require.Len(t, requested, len(runs))
+		for runID := range runs {
+			require.Equal(t, 1, requested[runID], runID)
+		}
+		require.Equal(t, len(snapshot.Executions)-1, count)
+		require.Equal(t, []Skip{{Kind: "cache_key", ID: runExecutions[invalidWorkflowRun][0], Reason: "saved driver configuration is unverified"}}, plan.Skipped)
+		for _, task := range plan.Tasks {
+			if task.Type == model.TaskType(apiv2.PipelineTask_ROOT) || task.RunUUID == invalidWorkflowRun {
+				require.Empty(t, task.Fingerprint)
+				continue
+			}
+			require.Equal(t, wantKey, task.Fingerprint, task.UUID)
+		}
+	})
+}
+
+func cacheTestWorkflow(executions []int64) string {
+	var workflow strings.Builder
+	workflow.WriteString(`spec:
+  templates:
+  - name: system-container-driver
+    container:
+      args: ["--publish_logs", "true"]
+status:
+  nodes:
+`)
+	for _, id := range executions {
+		fmt.Fprintf(&workflow, `    driver-%d:
+      templateName: system-container-driver
+      type: Pod
+      phase: Succeeded
+      inputs:
+        parameters:
+        - name: kubernetes-config
+          value: ""
+      outputs:
+        parameters:
+        - name: pod-spec-patch
+          value: '{"containers":[{"name":"main","command":["/kfp-launcher/launch","--execution_id","%d","--"]}]}'
+`, id, id)
+	}
+	return workflow.String()
 }

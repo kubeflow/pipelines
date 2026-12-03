@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -41,7 +42,7 @@ func releasedMariaDB(t *testing.T, dsnVariable string) (*sql.DB, string) {
 	_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
 	require.NoError(t, err)
 	dump := string(releaseFixtureFile(t, "source.sql"))
-	restoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
+	mlmdfixture.RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
 	return db, schema
 }
 
@@ -120,6 +121,9 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 	require.Equal(t, releasedLegacyTaskCount, legacyCount)
 
 	_, err = db.Exec("UPDATE tasks SET pods=? WHERE UUID=?", "  "+pods+"  ", taskID)
+	require.NoError(t, err)
+	// Simulate an interrupted migration before completion evidence was recorded.
+	_, err = db.Exec("DELETE FROM mlmd_migration_complete")
 	require.NoError(t, err)
 	resumed, err := mlmd.Migrate(ctx, client, db, lowCapacity)
 	require.NoError(t, err)

@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -39,32 +40,65 @@ type migrationStream struct {
 	records [][]migrationRow
 }
 
+const (
+	migrationBatchRows  = 100
+	migrationBatchBytes = 1 << 20
+)
+
+func (row migrationRow) estimatedBytes() uint64 {
+	size := uint64(256)
+	for _, value := range row.values {
+		switch value := value.(type) {
+		case string:
+			size += 2 * uint64(len(value))
+		case *string:
+			if value != nil {
+				size += 2 * uint64(len(*value))
+			}
+		default:
+			size += 32
+		}
+	}
+	return size
+}
+
 // Limit the size of an individual SQL statement. A single legacy row can
 // exceed the soft byte limit and is sent alone. A split artifact still commits
 // atomically even if it needs several statements.
 func migrationStatementSize(rows []migrationRow, sqlBytesPerRow int) int {
-	const maxRows, maxBytes = 100, 1 << 20
-	bytes := 0
-	for i, row := range rows[:min(len(rows), maxRows)] {
-		size := sqlBytesPerRow + 256
-		for _, value := range row.values {
-			switch value := value.(type) {
-			case string:
-				size += 2 * len(value)
-			case *string:
-				if value != nil {
-					size += 2 * len(*value)
-				}
-			default:
-				size += 32
-			}
-		}
-		bytes += size
-		if bytes > maxBytes {
+	var bytes uint64
+	for i, row := range rows[:min(len(rows), migrationBatchRows)] {
+		bytes += row.estimatedBytes() + uint64(sqlBytesPerRow)
+		if bytes > migrationBatchBytes {
 			return max(1, i)
 		}
 	}
-	return min(len(rows), maxRows)
+	return min(len(rows), migrationBatchRows)
+}
+
+// Size a transaction by destination work while keeping each source record atomic.
+func migrationTransactionSize(records [][]migrationRow) (int, uint64) {
+	var rows int
+	var bytes uint64
+	for i, record := range records {
+		if i > 0 && len(record) > migrationBatchRows-rows {
+			return i, bytes
+		}
+		var recordBytes uint64
+		for _, row := range record {
+			recordBytes += row.estimatedBytes()
+		}
+		if i > 0 && recordBytes > migrationBatchBytes-bytes {
+			return i, bytes
+		}
+		rows += len(record)
+		bytes += recordBytes
+		if rows >= migrationBatchRows || bytes >= migrationBatchBytes {
+			// A single oversized record consumes the entire transaction.
+			return i + 1, bytes
+		}
+	}
+	return len(records), bytes
 }
 
 func migrationRows(records [][]migrationRow) []migrationRow {
@@ -213,14 +247,21 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect mig
 		offset += len(batch)
 	}
 
-	for batch := range slices.Chunk(stream.records[start:], 100) {
-		expected := migrationRows(batch)
+	for start < len(stream.records) {
+		recordCount, estimatedBytes := migrationTransactionSize(stream.records[start:])
+		expected := migrationRows(stream.records[start : start+recordCount])
+		start += recordCount
 		missing, err := check(db, expected)
 		if err != nil {
 			return err
 		}
 		if len(missing) == 0 {
 			continue
+		}
+		if len(expected) > migrationBatchRows || estimatedBytes > migrationBatchBytes {
+			id := expected[0].values[0].(string)
+			log.Printf("MLMD migration: isolated oversized record table=%s source=%q destination_rows=%d estimated_bytes=%d",
+				stream.table, sourceByUUID[id], len(expected), estimatedBytes)
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			for len(missing) > 0 {
@@ -265,10 +306,20 @@ func encodeMigrationJSON(values ...any) ([]string, error) {
 	return encoded, nil
 }
 
+// Keep the fields inspected during source-backed validation and cleanup aligned.
+var (
+	taskMigrationColumns     = strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ",")
+	taskMigrationJSON        = map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true}
+	artifactMigrationColumns = strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ",")
+	artifactMigrationJSON    = map[string]bool{"Metadata": true}
+	linkMigrationColumns     = strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ",")
+	linkMigrationJSON        = map[string]bool{"Producer": true}
+)
+
 func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: table,
-		columns: strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ","),
-		json:    map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true},
+		columns: taskMigrationColumns,
+		json:    taskMigrationJSON,
 	}
 	for _, task := range plan.Tasks {
 		pods, attrs := task.Pods, task.TypeAttrs
@@ -293,8 +344,8 @@ func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, tabl
 
 func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: "artifacts",
-		columns: strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ","),
-		json:    map[string]bool{"Metadata": true},
+		columns: artifactMigrationColumns,
+		json:    artifactMigrationJSON,
 	}
 	artifacts := plan.Artifacts
 	for _, size := range plan.artifactSizes {
@@ -315,8 +366,8 @@ func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, 
 
 func (dialect migrationDialect) syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: "artifact_tasks",
-		columns: strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ","),
-		json:    map[string]bool{"Producer": true},
+		columns: linkMigrationColumns,
+		json:    linkMigrationJSON,
 	}
 	for _, link := range plan.Links {
 		var producer any
