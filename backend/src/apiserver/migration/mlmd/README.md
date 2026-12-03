@@ -1,8 +1,25 @@
 # KFP 2.18.0 migration tests
 
-PR 1 prepares and verifies the fixtures for the
-[KFP 2.18 to 3.0 upgrade](../../../../../proposals/12147-mlmd-removal/database-migration-implementation-plan.md).
-PRs 2 and 3 will use them to verify the migration engine and both upgrade paths.
+The captured KFP 2.18.0 database and its migration contract provide the baseline
+for the [KFP 2.18 to 3.0 upgrade](../../../../../proposals/12147-mlmd-removal/database-migration-implementation-plan.md).
+The engine and CLI tests restore the captured KFP tables and serve the captured
+MLMD records through a test client.
+
+**`mlmd-migrate` is an expert preview.** Use a disposable database for
+evaluation. Do not use it for production migration.
+
+When migrating a disposable database, pass the destination's deployment mode
+explicitly. For a single-user installation, including one where the destination
+omits `MULTIUSER`, use `--multi-user=false`.
+
+```sh
+./mlmd-migrate --multi-user=false --mysql-dsn-file=/path/to/mysql-dsn \
+  --mlmd-address=localhost:8080 --available-disk-bytes=1073741824 \
+  --mlmd-database-bytes=1048576
+```
+
+Use `--multi-user=true` for a multi-user installation, and keep the same mode on
+resume. Capacity checks and already-native reports do not require this flag.
 
 ## Validate the fixture
 

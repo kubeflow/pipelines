@@ -1,0 +1,301 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mlmd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"gorm.io/gorm"
+)
+
+// A record can map to several rows, as with a split metrics artifact.
+type migrationRow struct {
+	values []any
+}
+
+type migrationStream struct {
+	table   string
+	columns []string
+	json    map[string]bool
+	records [][]migrationRow
+}
+
+// Limit the size of an individual SQL statement. A single legacy row can
+// exceed the soft byte limit and is sent alone. A split artifact still commits
+// atomically even if it needs several statements.
+func migrationStatementSize(rows []migrationRow) int {
+	const maxRows, maxBytes = 100, 1 << 20
+	bytes := 0
+	for i, row := range rows[:min(len(rows), maxRows)] {
+		size := 256
+		for _, value := range row.values {
+			switch value := value.(type) {
+			case string:
+				size += 2 * len(value)
+			case *string:
+				if value != nil {
+					size += 2 * len(*value)
+				}
+			default:
+				size += 32
+			}
+		}
+		bytes += size
+		if bytes > maxBytes {
+			return max(1, i)
+		}
+	}
+	return min(len(rows), maxRows)
+}
+
+func migrationRows(records [][]migrationRow) []migrationRow {
+	var rows []migrationRow
+	for _, record := range records {
+		rows = append(rows, record...)
+	}
+	return rows
+}
+
+func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, sourceByUUID map[string]string, verifyOnly bool) error {
+	table := "`" + stream.table + "`"
+	var mismatchFields, placeholders []string
+	for _, name := range stream.columns {
+		column := "`" + name + "`"
+		var predicate string
+		switch {
+		case stream.json[name]:
+			predicate = column + " <=> CAST(? AS JSON)"
+			placeholders = append(placeholders, "CAST(? AS JSON)")
+		case name == "Fingerprint":
+			// Cache backfill owns this field and preserves pre-existing native keys.
+			predicate = "(? IS NULL OR " + column + " IS NOT NULL)"
+			placeholders = append(placeholders, "?")
+		default:
+			predicate = "BINARY " + column + " <=> BINARY ?"
+			placeholders = append(placeholders, "?")
+		}
+		mismatchFields = append(mismatchFields, "IF("+predicate+", NULL, '"+name+"')")
+	}
+	// Each UNION branch probes the indexed UUID and retains MySQL's exact
+	// field comparisons. Return only the mismatch labels, never field values.
+	checkSQL := "SELECT UUID, CONCAT_WS(', ', " + strings.Join(mismatchFields, ", ") + ") FROM " + table + " WHERE UUID=?"
+	insertSQL := "INSERT IGNORE INTO " + table + " (" + strings.Join(stream.columns, ",") + ") VALUES "
+	valueSQL := "(" + strings.Join(placeholders, ",") + ")"
+	db = db.WithContext(ctx)
+
+	check := func(tx *gorm.DB, expected []migrationRow) ([]migrationRow, error) {
+		var missing []migrationRow
+		for len(expected) > 0 {
+			n := migrationStatementSize(expected)
+			batch := expected[:n]
+			args := make([]any, 0, n*(len(stream.columns)+1))
+			for _, row := range batch {
+				args = append(args, row.values...)
+				args = append(args, row.values[0])
+			}
+			query := checkSQL + strings.Repeat(" UNION ALL "+checkSQL, n-1)
+			rows, err := tx.Raw(query, args...).Rows()
+			if err != nil {
+				return nil, err
+			}
+			found := make(map[string]bool, n)
+			for rows.Next() {
+				var id, fields string
+				if err := rows.Scan(&id, &fields); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if fields != "" {
+					rows.Close()
+					return nil, fmt.Errorf("%s UUID %s for %s has conflicting migrated fields: %s", stream.table, id, sourceByUUID[id], fields)
+				}
+				found[id] = true
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range batch {
+				if !found[row.values[0].(string)] {
+					missing = append(missing, row)
+				}
+			}
+			expected = expected[n:]
+		}
+		return missing, nil
+	}
+
+	start := len(stream.records)
+	if !verifyOnly {
+		var probeErr error
+		start = sort.Search(len(stream.records), func(index int) bool {
+			if probeErr != nil {
+				return true
+			}
+			missing, err := check(db, stream.records[index])
+			probeErr = err
+			return err != nil || len(missing) != 0
+		})
+		if probeErr != nil {
+			return probeErr
+		}
+	}
+
+	// Binary search is a hint. Verify the presumed prefix to detect a hole
+	// or conflicting fields after a restore. Cleanup checks the entire stream.
+	offset := 0
+	for batch := range slices.Chunk(stream.records[:start], 100) {
+		missing, err := check(db, migrationRows(batch))
+		if err != nil {
+			return err
+		}
+		if len(missing) != 0 {
+			if verifyOnly {
+				id := missing[0].values[0].(string)
+				return fmt.Errorf("%s UUID %s for %s is missing during cleanup validation", stream.table, id, sourceByUUID[id])
+			}
+			start = offset
+			break
+		}
+		offset += len(batch)
+	}
+
+	for batch := range slices.Chunk(stream.records[start:], 100) {
+		expected := migrationRows(batch)
+		missing, err := check(db, expected)
+		if err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			for len(missing) > 0 {
+				n := migrationStatementSize(missing)
+				args := make([]any, 0, n*len(stream.columns))
+				for _, row := range missing[:n] {
+					args = append(args, row.values...)
+				}
+				if err := tx.Exec(insertSQL+valueSQL+strings.Repeat(","+valueSQL, n-1), args...).Error; err != nil {
+					return err
+				}
+				if err := rejectInsertWarnings(tx); err != nil {
+					return err
+				}
+				missing = missing[n:]
+			}
+			unwritten, err := check(tx, expected)
+			if err != nil {
+				return err
+			}
+			if len(unwritten) > 0 {
+				id := unwritten[0].values[0].(string)
+				return fmt.Errorf("%s UUID %s for %s is missing after inserting", stream.table, id, sourceByUUID[id])
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func encodeMigrationJSON(values ...any) ([]string, error) {
+	encoded := make([]string, len(values))
+	for i, value := range values {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		encoded[i] = string(data)
+	}
+	return encoded, nil
+}
+
+func syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verifyOnly bool) error {
+	stream := migrationStream{table: table,
+		columns: strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ","),
+		json:    map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true},
+	}
+	for _, task := range plan.Tasks {
+		pods, attrs := task.Pods, task.TypeAttrs
+		if pods == nil {
+			pods = model.JSONSlice{}
+		}
+		if attrs == nil {
+			attrs = model.JSONData{}
+		}
+		values, err := encodeMigrationJSON(pods, task.StateHistory, task.InputParameters, task.OutputParameters, attrs, task.StatusMetadata)
+		if err != nil {
+			return err
+		}
+		stream.records = append(stream.records, []migrationRow{{[]any{
+			task.UUID, task.Namespace, task.RunUUID, values[0], task.CreatedAtInSec, task.StartedInSec,
+			task.FinishedInSec, "", task.CachedTaskUUID, task.Name, task.DisplayName, int32(task.State),
+			values[1], values[2], values[3], int32(task.Type), values[4], values[5],
+		}}})
+	}
+	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+}
+
+func syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
+	stream := migrationStream{table: "artifacts",
+		columns: strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ","),
+		json:    map[string]bool{"Metadata": true},
+	}
+	artifacts := plan.Artifacts
+	for _, size := range plan.artifactSizes {
+		record := make([]migrationRow, 0, size)
+		for _, artifact := range artifacts[:size] {
+			metadata, err := encodeMigrationJSON(artifact.Metadata)
+			if err != nil {
+				return err
+			}
+			record = append(record, migrationRow{[]any{artifact.UUID, artifact.Namespace, int32(artifact.Type), artifact.URI,
+				artifact.URIHash, artifact.Name, artifact.Description, artifact.CreatedAtInSec, artifact.LastUpdateInSec, metadata[0], artifact.NumberValue}})
+		}
+		stream.records = append(stream.records, record)
+		artifacts = artifacts[size:]
+	}
+	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+}
+
+func syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
+	stream := migrationStream{table: "artifact_tasks",
+		columns: strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ","),
+		json:    map[string]bool{"Producer": true},
+	}
+	for _, link := range plan.Links {
+		var producer any
+		if link.Producer != nil {
+			encoded, err := encodeMigrationJSON(link.Producer)
+			if err != nil {
+				return err
+			}
+			producer = encoded[0]
+		}
+		stream.records = append(stream.records, []migrationRow{{[]any{
+			link.UUID, link.ArtifactID, link.TaskID, int32(link.Type), link.Iteration, link.RunUUID, producer, link.ArtifactKey,
+		}}})
+	}
+	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+}
