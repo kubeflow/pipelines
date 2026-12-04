@@ -214,6 +214,75 @@ func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
 	assert.Equal(t, "artifact-2", resolved.GetArtifacts()[2].GetArtifactId())
 }
 
+func TestResolveArtifacts_StaticCollectionPreservesOrderAndDuplicates(t *testing.T) {
+	inputArtifact := func(key, artifactID, producer string) *apiv2.PipelineTask_InputOutputs_IOArtifact {
+		return &apiv2.PipelineTask_InputOutputs_IOArtifact{
+			ArtifactKey: key,
+			Type:        apiv2.IOType_TASK_OUTPUT_INPUT,
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: artifactID}},
+			Producer:    &apiv2.IOProducer{TaskName: producer},
+		}
+	}
+	item := func(key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_ComponentInputArtifact{
+				ComponentInputArtifact: key,
+			},
+		}
+	}
+
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+					inputArtifact("first", "artifact-a", "producer-a"),
+					inputArtifact("second", "artifact-b", "producer-b"),
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+					"models": {
+						Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+							ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{
+								Items: []*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+									item("first"),
+									item("second"),
+									item("first"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+					"models": {IsArtifactList: true},
+				},
+			},
+		},
+	}
+
+	artifacts, err := resolveArtifacts(opts)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Equal(t, []string{"artifact-a", "artifact-b", "artifact-a"}, []string{
+		artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[1].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[2].GetArtifactId(),
+	})
+	require.Len(t, artifacts[0].ArtifactProducers, 3)
+	assert.Equal(t, []string{"producer-a", "producer-b", "producer-a"}, []string{
+		artifacts[0].ArtifactProducers[0].GetTaskName(),
+		artifacts[0].ArtifactProducers[1].GetTaskName(),
+		artifacts[0].ArtifactProducers[2].GetTaskName(),
+	})
+	assert.Equal(t, []int{0, 1, 2}, artifacts[0].MemberIndexes)
+}
+
 func iteratorArtifact(
 	key string,
 	iteration int64,
@@ -228,4 +297,235 @@ func iteratorArtifact(
 			Iteration: util.Int64Pointer(iteration),
 		},
 	}
+}
+
+func staticListOptions(parentArtifacts []*apiv2.PipelineTask_InputOutputs_IOArtifact, spec *pipelinespec.TaskInputsSpec_InputArtifactSpec) common.Options {
+	return common.Options{
+		Run: &apiv2.Run{RunId: "run"},
+		ParentTask: &apiv2.PipelineTask{
+			TaskId: "parent",
+			Inputs: &apiv2.PipelineTask_InputOutputs{Artifacts: parentArtifacts},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"models": spec},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+					"models": {IsArtifactList: true},
+				},
+			},
+		},
+	}
+}
+
+func componentInputListSpec(keys ...string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+	items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(keys))
+	for _, key := range keys {
+		items = append(items, &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_ComponentInputArtifact{
+				ComponentInputArtifact: key,
+			},
+		})
+	}
+	return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+			ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+		},
+	}
+}
+
+func TestResolveArtifacts_StaticCollectionGroupsMetricsMembers(t *testing.T) {
+	metric := func(id string) *apiv2.Artifact {
+		return &apiv2.Artifact{ArtifactId: id, Type: apiv2.Artifact_Metric}
+	}
+	parentArtifacts := []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+		{
+			ArtifactKey: "metrics-a",
+			Artifacts:   []*apiv2.Artifact{metric("accuracy-a"), metric("loss-a")},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-a"},
+		},
+		{
+			ArtifactKey: "metrics-b",
+			Artifacts:   []*apiv2.Artifact{metric("accuracy-b")},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-b"},
+		},
+		{
+			ArtifactKey: "models",
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: "model-a"}, {ArtifactId: "model-b"}},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-c"},
+		},
+	}
+
+	opts := staticListOptions(parentArtifacts, componentInputListSpec("metrics-a", "metrics-b"))
+	artifacts, err := resolveArtifacts(opts)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Len(t, artifacts[0].ArtifactIO.GetArtifacts(), 3)
+	assert.Equal(t, []int{0, 0, 1}, artifacts[0].MemberIndexes)
+	assert.Equal(t, "producer-a", artifacts[0].ArtifactProducers[1].GetTaskName())
+
+	opts = staticListOptions(parentArtifacts, componentInputListSpec("models"))
+	_, err = resolveArtifacts(opts)
+	require.ErrorContains(t, err, "expected one scalar artifact, got 2")
+}
+
+// forwardedListFixture models root -> outer (static list) -> inner (forwards
+// "models" as "inner_models") -> consume, with producers train and train-2.
+type forwardedListFixture struct {
+	scopePath util.ScopePath
+	run       *apiv2.Run
+	inner     *apiv2.PipelineTask
+	consume   *pipelinespec.PipelineTaskSpec
+}
+
+func newForwardedListFixture(t *testing.T, outerModels *pipelinespec.TaskInputsSpec_InputArtifactSpec) forwardedListFixture {
+	t.Helper()
+	componentInput := func(key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ComponentInputArtifact{ComponentInputArtifact: key},
+		}
+	}
+	dagTask := func(component, inputKey string, input *pipelinespec.TaskInputsSpec_InputArtifactSpec) *pipelinespec.PipelineTaskSpec {
+		return &pipelinespec.PipelineTaskSpec{
+			ComponentRef: &pipelinespec.ComponentRef{Name: component},
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{inputKey: input},
+			},
+		}
+	}
+	dag := func(tasks map[string]*pipelinespec.PipelineTaskSpec) *pipelinespec.ComponentSpec {
+		return &pipelinespec.ComponentSpec{
+			Implementation: &pipelinespec.ComponentSpec_Dag{Dag: &pipelinespec.DagSpec{Tasks: tasks}},
+		}
+	}
+	consume := dagTask("comp-consume", "xs", componentInput("inner_models"))
+	spec := &pipelinespec.PipelineSpec{
+		Root: dag(map[string]*pipelinespec.PipelineTaskSpec{
+			"outer": dagTask("comp-outer", "models", outerModels),
+		}),
+		Components: map[string]*pipelinespec.ComponentSpec{
+			"comp-outer":   dag(map[string]*pipelinespec.PipelineTaskSpec{"inner": dagTask("comp-inner", "inner_models", componentInput("models"))}),
+			"comp-inner":   dag(map[string]*pipelinespec.PipelineTaskSpec{"consume": consume}),
+			"comp-consume": {},
+		},
+	}
+	producer := func(name, artifactID string) *apiv2.PipelineTask {
+		return &apiv2.PipelineTask{
+			TaskId:       name + "-id",
+			Name:         name,
+			ParentTaskId: util.StringPointer("root-id"),
+			Type:         apiv2.PipelineTask_RUNTIME,
+			Outputs: &apiv2.PipelineTask_InputOutputs{
+				Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+					ArtifactKey: "model",
+					Type:        apiv2.IOType_OUTPUT,
+					Artifacts:   []*apiv2.Artifact{{ArtifactId: artifactID}},
+					Producer:    &apiv2.IOProducer{TaskName: name},
+				}},
+			},
+		}
+	}
+	// Hydrated nested DAG inputs carry one same-key entry per producer and lose list order.
+	inner := &apiv2.PipelineTask{
+		TaskId:       "inner-id",
+		Name:         "inner",
+		ParentTaskId: util.StringPointer("outer-id"),
+		ScopePath:    "root.outer.inner",
+		Type:         apiv2.PipelineTask_DAG,
+		Inputs: &apiv2.PipelineTask_InputOutputs{
+			Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+				{ArtifactKey: "inner_models", Type: apiv2.IOType_COMPONENT_INPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: "artifact-b"}}, Producer: &apiv2.IOProducer{TaskName: "train-2"}},
+				{ArtifactKey: "inner_models", Type: apiv2.IOType_COMPONENT_INPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: "artifact-a"}}, Producer: &apiv2.IOProducer{TaskName: "train"}},
+			},
+		},
+	}
+	run := &apiv2.Run{Tasks: []*apiv2.PipelineTask{
+		{TaskId: "root-id", Name: "root", ScopePath: "root", Type: apiv2.PipelineTask_ROOT},
+		{TaskId: "outer-id", Name: "outer", ParentTaskId: util.StringPointer("root-id"), ScopePath: "root.outer", Type: apiv2.PipelineTask_DAG},
+		inner,
+		producer("train", "artifact-a"),
+		producer("train-2", "artifact-b"),
+	}}
+	return forwardedListFixture{
+		scopePath: util.NewScopePath(spec, nil),
+		run:       run,
+		inner:     inner,
+		consume:   consume,
+	}
+}
+
+func (f forwardedListFixture) resolve() ([]ArtifactMetadata, error) {
+	return resolveArtifacts(common.Options{
+		Run:            f.run,
+		ParentTask:     f.inner,
+		ScopePath:      f.scopePath,
+		IterationIndex: -1,
+		Task:           f.consume,
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"xs": {IsArtifactList: true}},
+			},
+		},
+	})
+}
+
+func TestResolveArtifacts_ForwardedStaticCollectionUsesOuterSpecOrder(t *testing.T) {
+	taskOutput := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask:      producer,
+					OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+			ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{
+				Items: []*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+					taskOutput("train"), taskOutput("train-2"), taskOutput("train"),
+				},
+			},
+		},
+	})
+
+	artifacts, err := fixture.resolve()
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	forwarded := artifacts[0]
+	assert.Equal(t, "xs", forwarded.Key)
+	assert.Equal(t, apiv2.IOType_COMPONENT_INPUT, forwarded.ArtifactIO.GetType())
+	var ids, producers []string
+	for index, artifact := range forwarded.ArtifactIO.GetArtifacts() {
+		ids = append(ids, artifact.GetArtifactId())
+		producers = append(producers, forwarded.ArtifactProducers[index].GetTaskName())
+	}
+	assert.Equal(t, []string{"artifact-a", "artifact-b", "artifact-a"}, ids)
+	assert.Equal(t, []string{"train", "train-2", "train"}, producers)
+	assert.Equal(t, []int{0, 1, 2}, forwarded.MemberIndexes)
+}
+
+func TestResolveArtifacts_ForwardedNonStaticCollectionFallsBack(t *testing.T) {
+	// A dsl.Collected output forwarded into a nested DAG is bound by task output, not a static list.
+	fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+			TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+				ProducerTask:      "train",
+				OutputArtifactKey: "model",
+			},
+		},
+	})
+
+	artifacts, err := fixture.resolve()
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Nil(t, artifacts[0].MemberIndexes)
+	assert.ElementsMatch(t, []string{"artifact-a", "artifact-b"}, []string{
+		artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[1].GetArtifactId(),
+	})
 }

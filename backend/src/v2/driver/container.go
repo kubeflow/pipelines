@@ -673,7 +673,7 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 	}
 
 	for _, a := range inputMetadata.Artifacts {
-		artifactsList, err := convertArtifactsToArtifactList(a.ArtifactIO.GetArtifacts(), a.DownloadedToWorkSpace)
+		artifactsList, err := convertArtifactMetadataToArtifactList(a)
 		if err != nil {
 			return nil, err
 		}
@@ -687,6 +687,37 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 		},
 	}
 	return executorInput, nil
+}
+
+// convertArtifactMetadataToArtifactList converts a static artifact list one
+// member at a time, so each Metrics member becomes its own runtime artifact
+// and workspace residency applies only to members that are in the workspace.
+func convertArtifactMetadataToArtifactList(metadata resolver.ArtifactMetadata) (*pipelinespec.ArtifactList, error) {
+	artifacts := metadata.ArtifactIO.GetArtifacts()
+	memberIndexes := metadata.MemberIndexes
+	if len(memberIndexes) == 0 {
+		return convertArtifactsToArtifactList(artifacts, metadata.DownloadedToWorkSpace)
+	}
+	if len(memberIndexes) != len(artifacts) {
+		return nil, fmt.Errorf("artifact input %q has %d member indexes for %d artifacts", metadata.Key, len(memberIndexes), len(artifacts))
+	}
+
+	artifactList := &pipelinespec.ArtifactList{}
+	for start := 0; start < len(artifacts); {
+		end := start + 1
+		for end < len(artifacts) && memberIndexes[end] == memberIndexes[start] {
+			end++
+		}
+		downloadedToWorkspace := start < len(metadata.ArtifactDownloadedToWorkSpace) &&
+			metadata.ArtifactDownloadedToWorkSpace[start]
+		member, err := convertArtifactsToArtifactList(artifacts[start:end], downloadedToWorkspace)
+		if err != nil {
+			return nil, err
+		}
+		artifactList.Artifacts = append(artifactList.Artifacts, member.GetArtifacts()...)
+		start = end
+	}
+	return artifactList, nil
 }
 
 func convertArtifactsToArtifactList(artifacts []*apiV2.Artifact, downloadedToWorkspace bool) (*pipelinespec.ArtifactList, error) {

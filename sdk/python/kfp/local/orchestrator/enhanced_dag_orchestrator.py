@@ -21,7 +21,7 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
@@ -51,12 +51,22 @@ class TaskKind(str, enum.Enum):
     REGULAR = 'regular'
 
 
+class ConditionInputError(Exception):
+    """A condition task's input binding could not be resolved.
+
+    The backend fails the condition task in this case, so this is not
+    treated as a false condition.
+    """
+
+
 class ConditionEvaluator:
     """Evaluates condition expressions for dsl.Condition support."""
 
     @staticmethod
     def _prepare_condition(
-        condition: str, io_store: io.IOStore
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Bind channel values and preserve compiler-emitted string data."""
         expression = []
@@ -75,7 +85,7 @@ class ConditionEvaluator:
                 else:
                     reference = direct.group(0)
                 value = ConditionEvaluator._resolve_pipeline_channel(
-                    reference, io_store
+                    reference, io_store, task_inputs
                 )
                 if value is None:
                     raise ValueError(f'Could not resolve channel: {reference}')
@@ -127,17 +137,32 @@ class ConditionEvaluator:
 
     @staticmethod
     def _resolve_pipeline_channel(
-        channel_ref: str, io_store: io.IOStore
+        channel_ref: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
     ) -> Any:
         """Resolve a pipeline channel reference to its actual value.
 
         Args:
             channel_ref: The pipeline channel reference string
             io_store: IOStore containing values
+            task_inputs: The condition task's inputs. The backend evaluates
+                conditions against these resolved inputs, so a channel bound
+                there resolves through its binding.
 
         Returns:
             The resolved value
         """
+        if task_inputs is not None and channel_ref in task_inputs.parameters:
+            try:
+                return OrchestratorUtils._resolve_parameter_input_strictly(
+                    channel_ref, task_inputs.parameters[channel_ref], io_store
+                )
+            except (ValueError, KeyError, IndexError, TypeError) as e:
+                raise ConditionInputError(
+                    f'Failed to resolve condition input {channel_ref}: {e}'
+                ) from e
+
         # Remove the pipelinechannel-- prefix
         actual_ref = channel_ref.replace('pipelinechannel--', '')
 
@@ -178,7 +203,11 @@ class ConditionEvaluator:
             return None
 
     @staticmethod
-    def evaluate_condition(condition: str, io_store: io.IOStore) -> bool:
+    def evaluate_condition(
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
+    ) -> bool:
         """Evaluate a condition without turning task outputs into Python
         code."""
         if not condition or not condition.strip():
@@ -186,7 +215,7 @@ class ConditionEvaluator:
 
         try:
             expression, values = ConditionEvaluator._prepare_condition(
-                condition, io_store
+                condition, io_store, task_inputs
             )
             tree = ast.parse(expression, mode='eval')
             return bool(ConditionEvaluator._evaluate_node(tree.body, values))
@@ -464,12 +493,30 @@ def _run_parallel_for_task(
     iterator = task_spec.WhichOneof('iterator')
     artifact_item_input = None
 
+    def fail(message: str) -> bool:
+        logging.error(message)
+        fail_stack.append(task_name)
+        return True
+
     if iterator == 'parameter_iterator':
         param_iter = task_spec.parameter_iterator
         items_spec = param_iter.items
         if items_spec.HasField('input_parameter'):
             param_name = items_spec.input_parameter
-            if param_name.startswith('pipelinechannel--'):
+            if param_name in task_spec.inputs.parameters:
+                # Follow the loop task's binding, which can be a task output
+                # with any key, a parent input, or an outer loop's item.
+                try:
+                    items = OrchestratorUtils._resolve_parameter_input_strictly(
+                        param_name,
+                        task_spec.inputs.parameters[param_name],
+                        io_store,
+                    )
+                except (ValueError, KeyError, IndexError, TypeError) as e:
+                    return fail(
+                        f'Failed to get loop items for task {task_name}: {e}'
+                    )
+            elif param_name.startswith('pipelinechannel--'):
                 actual_param = param_name.replace(
                     'pipelinechannel--', ''
                 ).replace('-loop-item', '')
@@ -490,8 +537,11 @@ def _run_parallel_for_task(
 
             items = json.loads(items_spec.raw)
         else:
-            logging.warning(f'Unknown items type for task {task_name}')
-            return False
+            return fail(f'Unknown items type for task {task_name}.')
+        try:
+            items = OrchestratorUtils._iterable_loop_items(items)
+        except ValueError as e:
+            return fail(f'Failed to get loop items for task {task_name}: {e}')
         parallelism_limit = 0
         if task_spec.HasField('iterator_policy'):
             parallelism_limit = task_spec.iterator_policy.parallelism_limit
@@ -503,13 +553,12 @@ def _run_parallel_for_task(
                 )
             )
         except ValueError as e:
-            logging.warning(f'Failed to get artifact iterator items: {e}')
-            return False
+            return fail(
+                f'Failed to get artifact iterator items for task '
+                f'{task_name}: {e}'
+            )
     else:
-        logging.warning(
-            f'Unknown iterator type for task {task_name}: {iterator}'
-        )
-        return False
+        return fail(f'Unknown iterator type for task {task_name}: {iterator}')
 
     loop_tasks = []
     for i, item in enumerate(items):
@@ -517,7 +566,7 @@ def _run_parallel_for_task(
         if iterator == 'artifact_iterator':
             iteration_task_spec = (
                 task_spec_utils.create_artifact_loop_iteration_task_spec(
-                    task_spec, i, task_name, artifact_item_input
+                    task_spec, i, artifact_item_input
                 )
             )
             iteration_key = f'{artifact_item_input}-iteration-{i}'
@@ -715,9 +764,16 @@ def run_enhanced_dag(
 
             elif kind == TaskKind.CONDITION:
                 condition_expr = task_spec.trigger_policy.condition
-                should_execute = condition_evaluator.evaluate_condition(
-                    condition_expr, io_store
-                )
+                try:
+                    should_execute = condition_evaluator.evaluate_condition(
+                        condition_expr, io_store, task_spec.inputs
+                    )
+                except ConditionInputError as e:
+                    logging.error(f'Condition task {task_name} failed: {e}')
+                    fail_stack.append(task_name)
+                    failed_tasks.add(task_name)
+                    body_failed = True
+                    continue
 
                 if not should_execute:
                     logging.info(

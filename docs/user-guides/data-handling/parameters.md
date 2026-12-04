@@ -101,6 +101,33 @@ def my_pipeline(
     )
 ```
 
+### Lists of task output parameters
+
+A list-typed component input can receive an ordered, compile-time-known list of
+scalar outputs from independently instantiated tasks:
+
+```python
+@dsl.pipeline
+def comparison_pipeline():
+    first = produce_score(model='first')
+    second = produce_score(model='second')
+
+    compare_scores(scores=[first.output, second.output, 0.5])
+```
+
+Each member must be either a scalar task output or pipeline input, or an
+ordinary Python value. For a `List[T]` input, channel members must be
+compatible with `T`; ordinary values are passed as authored and are not
+checked against `T`. Components receive typed values in the authored order,
+including repeated members. A list containing only ordinary Python values keeps
+its existing constant-list behavior.
+
+Other lists that contain pipeline channels, such as lists with channels inside
+f-strings or dictionaries, list-valued channels, `dsl.Collected` members, or
+channels incompatible with `T`, keep their earlier behavior: the list is
+compiled as a constant containing placeholder strings, and the compiler emits a
+warning. Those items reach the component as untyped strings.
+
 ### Output parameters
 
 For Python Components and pipelines, output parameters are indicated via return annotations:

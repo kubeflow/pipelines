@@ -41,6 +41,12 @@ type ParameterMetadata struct {
 type ArtifactMetadata struct {
 	Key                   string
 	DownloadedToWorkSpace bool
+	// The following slices are set for static artifact lists and align with
+	// ArtifactIO.Artifacts. A Metrics member contributes one artifact per
+	// logged metric, all sharing that member's index.
+	ArtifactProducers             []*apiV2.IOProducer
+	MemberIndexes                 []int
+	ArtifactDownloadedToWorkSpace []bool
 	// InputArtifactSpec is mutually exclusive with ArtifactIterator
 	InputArtifactSpec *pipelinespec.TaskInputsSpec_InputArtifactSpec
 	ArtifactIterator  *pipelinespec.ArtifactIteratorSpec

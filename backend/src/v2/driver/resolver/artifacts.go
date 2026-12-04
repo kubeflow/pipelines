@@ -32,17 +32,42 @@ func resolveArtifacts(opts common.Options) ([]ArtifactMetadata, error) {
 	var artifacts []ArtifactMetadata
 
 	for key, artifactSpec := range opts.Task.GetInputs().GetArtifacts() {
+		componentArtifact := opts.Component.GetInputDefinitions().GetArtifacts()[key]
+		if artifactSpec.GetArtifactList() != nil {
+			if componentArtifact == nil {
+				return nil, fmt.Errorf("static artifact collection %q has no destination input definition", key)
+			}
+			if !componentArtifact.GetIsArtifactList() {
+				return nil, fmt.Errorf("static artifact collection %q requires an artifact-list destination", key)
+			}
+			members, err := resolveArtifactListMembers(opts, key, artifactSpec.GetArtifactList(), opts.ParentTask.Inputs.GetArtifacts())
+			if err != nil {
+				return nil, err
+			}
+			artifacts = append(artifacts, members.metadata(key, artifactSpec, apiv2.IOType_COLLECTED_INPUTS))
+			continue
+		}
+
+		if artifactSpec.GetComponentInputArtifact() != "" && componentArtifact.GetIsArtifactList() {
+			forwarded, found, err := resolveForwardedArtifactList(opts, key, artifactSpec)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				artifacts = append(artifacts, forwarded)
+				continue
+			}
+		}
+
 		producerTask, v, ioType, err := resolveInputArtifact(opts, key, artifactSpec, opts.ParentTask.Inputs.GetArtifacts())
 		if err != nil {
-			componentArtifactDef := opts.Component.GetInputDefinitions().GetArtifacts()[key]
-			if errors.Is(err, ErrResolvedArtifactNull) && componentArtifactDef != nil && componentArtifactDef.GetIsOptional() {
+			if errors.Is(err, ErrResolvedArtifactNull) && componentArtifact != nil && componentArtifact.GetIsOptional() {
 				continue
 			}
 			return nil, err
 		}
 
-		producer := v.GetProducer()
-		if producer == nil {
+		if v.GetProducer() == nil {
 			return nil, fmt.Errorf("producer cannot be nil")
 		}
 
@@ -70,6 +95,182 @@ func resolveArtifacts(opts common.Options) ([]ArtifactMetadata, error) {
 	}
 
 	return artifacts, nil
+}
+
+// resolveArtifactListMembers resolves each item of a static artifact list in
+// spec order. inputArtifacts are the inputs of opts.ParentTask, the task whose
+// scope the items reference.
+func resolveArtifactListMembers(
+	opts common.Options,
+	inputName string,
+	listSpec *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec,
+	inputArtifacts []*apiv2.PipelineTask_InputOutputs_IOArtifact,
+) (staticArtifactListMembers, error) {
+	if len(listSpec.GetItems()) == 0 {
+		return staticArtifactListMembers{}, fmt.Errorf("static artifact collection %q must contain at least one item", inputName)
+	}
+	members := staticArtifactListMembers{}
+
+	for index, item := range listSpec.GetItems() {
+		scalarSpec := &pipelinespec.TaskInputsSpec_InputArtifactSpec{}
+		switch item.GetKind().(type) {
+		case *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact:
+			scalarSpec.Kind = &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+				TaskOutputArtifact: item.GetTaskOutputArtifact(),
+			}
+		case *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_ComponentInputArtifact:
+			scalarSpec.Kind = &pipelinespec.TaskInputsSpec_InputArtifactSpec_ComponentInputArtifact{
+				ComponentInputArtifact: item.GetComponentInputArtifact(),
+			}
+		default:
+			return staticArtifactListMembers{}, fmt.Errorf("resolving artifact %q list item %d: unsupported item kind %T", inputName, index, item.GetKind())
+		}
+
+		producerTask, resolved, _, err := resolveInputArtifact(opts, inputName, scalarSpec, inputArtifacts)
+		if err != nil {
+			return staticArtifactListMembers{}, fmt.Errorf("resolving artifact %q list item %d: %w", inputName, index, err)
+		}
+		if err := validateScalarArtifactMember(resolved.GetArtifacts()); err != nil {
+			return staticArtifactListMembers{}, fmt.Errorf("resolving artifact %q list item %d: %w", inputName, index, err)
+		}
+		if resolved.GetProducer() == nil {
+			return staticArtifactListMembers{}, fmt.Errorf("resolving artifact %q list item %d: producer cannot be nil", inputName, index)
+		}
+
+		downloadedToWorkspace := producerTask != nil && producerTask.GetType() == apiv2.PipelineTask_IMPORTER &&
+			producerTask.GetTypeAttributes().GetDownloadToWorkspace()
+		for _, artifact := range resolved.GetArtifacts() {
+			members.add(artifact, resolved.GetProducer(), index, downloadedToWorkspace)
+		}
+	}
+	return members, nil
+}
+
+// validateScalarArtifactMember checks that a static list member resolved to
+// one scalar artifact. A Metrics output is stored as one artifact per logged
+// metric, so several Metric artifacts still form one member.
+func validateScalarArtifactMember(artifacts []*apiv2.Artifact) error {
+	if len(artifacts) == 0 {
+		return errors.New("expected one scalar artifact, got 0")
+	}
+	if len(artifacts) == 1 {
+		return nil
+	}
+	for _, artifact := range artifacts {
+		if artifact.GetType() != apiv2.Artifact_Metric {
+			return fmt.Errorf("expected one scalar artifact, got %d", len(artifacts))
+		}
+	}
+	return nil
+}
+
+// resolveForwardedArtifactList resolves a component input that enclosing DAGs
+// forward from a static artifact list. Stored links do not record list order
+// or repeated members, so it follows the binding up through the pipeline spec
+// to the static list and resolves the list's items again in that scope. It
+// reports false when the binding does not come from a static list.
+func resolveForwardedArtifactList(
+	opts common.Options,
+	inputName string,
+	artifactSpec *pipelinespec.TaskInputsSpec_InputArtifactSpec,
+) (ArtifactMetadata, bool, error) {
+	if opts.ScopePath.GetPipelineSpec() == nil {
+		return ArtifactMetadata{}, false, nil
+	}
+	key := artifactSpec.GetComponentInputArtifact()
+	// scopeTask is the DAG task whose input key is being traced.
+	scopeTask := opts.ParentTask
+	for scopeTask != nil && scopeTask.GetScopePath() != "" {
+		scopePath, err := opts.ScopePath.WithDotNotation(scopeTask.GetScopePath())
+		if err != nil {
+			return ArtifactMetadata{}, false, fmt.Errorf("resolving forwarded artifact list %q: %w", inputName, err)
+		}
+		// The root DAG has no task spec, so tracing stops there.
+		scopeInput := scopePath.GetLast().GetTaskSpec().GetInputs().GetArtifacts()[key]
+		if scopeInput == nil {
+			return ArtifactMetadata{}, false, nil
+		}
+		outerTask := findRunTask(opts.Run.GetTasks(), scopeTask.GetParentTaskId())
+
+		if listSpec := scopeInput.GetArtifactList(); listSpec != nil {
+			if outerTask == nil {
+				return ArtifactMetadata{}, false, fmt.Errorf(
+					"resolving forwarded artifact list %q: parent of task %q not found", inputName, scopeTask.GetTaskId())
+			}
+			outerOpts := opts
+			outerOpts.ParentTask = outerTask
+			outerOpts.IterationIndex = taskIterationIndex(scopeTask)
+			members, err := resolveArtifactListMembers(outerOpts, inputName, listSpec, outerTask.GetInputs().GetArtifacts())
+			if err != nil {
+				return ArtifactMetadata{}, false, fmt.Errorf("resolving forwarded artifact list %q: %w", inputName, err)
+			}
+			return members.metadata(inputName, artifactSpec, apiv2.IOType_COMPONENT_INPUT), true, nil
+		}
+
+		key = scopeInput.GetComponentInputArtifact()
+		if key == "" {
+			return ArtifactMetadata{}, false, nil
+		}
+		scopeTask = outerTask
+	}
+	return ArtifactMetadata{}, false, nil
+}
+
+func findRunTask(tasks []*apiv2.PipelineTask, taskID string) *apiv2.PipelineTask {
+	if taskID == "" {
+		return nil
+	}
+	for _, task := range tasks {
+		if task.GetTaskId() == taskID {
+			return task
+		}
+	}
+	return nil
+}
+
+// taskIterationIndex returns the loop iteration the task's driver ran with, or
+// -1 outside a loop.
+func taskIterationIndex(task *apiv2.PipelineTask) int {
+	if task.GetTypeAttributes() == nil || task.GetTypeAttributes().IterationIndex == nil {
+		return -1
+	}
+	return int(task.GetTypeAttributes().GetIterationIndex())
+}
+
+// staticArtifactListMembers accumulates the flattened artifacts of a static
+// list with their aligned per-member metadata.
+type staticArtifactListMembers struct {
+	artifacts             []*apiv2.Artifact
+	producers             []*apiv2.IOProducer
+	memberIndexes         []int
+	downloadedToWorkspace []bool
+}
+
+func (m *staticArtifactListMembers) add(artifact *apiv2.Artifact, producer *apiv2.IOProducer, memberIndex int, downloadedToWorkspace bool) {
+	m.artifacts = append(m.artifacts, artifact)
+	m.producers = append(m.producers, producer)
+	m.memberIndexes = append(m.memberIndexes, memberIndex)
+	m.downloadedToWorkspace = append(m.downloadedToWorkspace, downloadedToWorkspace)
+}
+
+func (m *staticArtifactListMembers) metadata(
+	inputName string,
+	artifactSpec *pipelinespec.TaskInputsSpec_InputArtifactSpec,
+	ioType apiv2.IOType,
+) ArtifactMetadata {
+	return ArtifactMetadata{
+		Key:                           inputName,
+		ArtifactProducers:             m.producers,
+		MemberIndexes:                 m.memberIndexes,
+		ArtifactDownloadedToWorkSpace: m.downloadedToWorkspace,
+		InputArtifactSpec:             artifactSpec,
+		ArtifactIO: &apiv2.PipelineTask_InputOutputs_IOArtifact{
+			Artifacts:   m.artifacts,
+			Type:        ioType,
+			ArtifactKey: inputName,
+			Producer:    m.producers[0],
+		},
+	}
 }
 
 // resolveInputArtifact resolves the input artifact based on its specification and returns details about its type and producer.

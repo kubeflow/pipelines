@@ -297,6 +297,180 @@ func TestResolveParameters_AppliesSelectorAndStringCoercion(t *testing.T) {
 	assert.Equal(t, "42", parameters[0].ParameterIO.GetValue().GetStringValue())
 }
 
+func TestResolveParameters_StaticCollectionPreservesOrderAndSelectors(t *testing.T) {
+	first, err := structpb.NewValue(map[string]interface{}{"name": "first"})
+	require.NoError(t, err)
+	second, err := structpb.NewValue(map[string]interface{}{"name": "second"})
+	require.NoError(t, err)
+
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{ParameterKey: "first", Value: first},
+					{ParameterKey: "second", Value: second},
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"names": {
+						Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
+							ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{
+								Items: []*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "first",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "second",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "first",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"names": {ParameterType: pipelinespec.ParameterType_LIST},
+				},
+			},
+		},
+	}
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, parameters[0].ParameterIO.GetType())
+	values := parameters[0].ParameterIO.GetValue().GetListValue().GetValues()
+	require.Len(t, values, 3)
+	assert.Equal(t, []string{"first", "second", "first"}, []string{
+		values[0].GetStringValue(),
+		values[1].GetStringValue(),
+		values[2].GetStringValue(),
+	})
+}
+
+func staticParameterListOptions(
+	t *testing.T,
+	parentInputs map[string]interface{},
+	items ...*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec,
+) common.Options {
+	t.Helper()
+	parameters := make([]*apiv2.PipelineTask_InputOutputs_IOParameter, 0, len(parentInputs))
+	for key, raw := range parentInputs {
+		value, err := structpb.NewValue(raw)
+		require.NoError(t, err)
+		parameters = append(parameters, &apiv2.PipelineTask_InputOutputs_IOParameter{ParameterKey: key, Value: value})
+	}
+	return common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{Parameters: parameters},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"values": {
+						Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
+							ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{Items: items},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"values": {ParameterType: pipelinespec.ParameterType_LIST},
+				},
+			},
+		},
+	}
+}
+
+func referenceItem(name, selector string) *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec {
+	return &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+			ComponentInputParameter: name,
+		},
+		ParameterExpressionSelector: selector,
+	}
+}
+
+func constantItem(t *testing.T, raw interface{}) *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec {
+	t.Helper()
+	value, err := structpb.NewValue(raw)
+	require.NoError(t, err)
+	return &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_Constant{Constant: value},
+	}
+}
+
+func TestResolveParameters_StaticListPreservesTypedReferencesAndConstants(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"count": 3.0, "enabled": true, "text": `say "hi" \ bye`},
+		referenceItem("count", ""),
+		constantItem(t, `a "quoted" \ constant`),
+		referenceItem("enabled", ""),
+		constantItem(t, []interface{}{1.0, "nested"}),
+		referenceItem("text", ""),
+		constantItem(t, false),
+	)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	got := parameters[0].ParameterIO.GetValue().AsInterface()
+	assert.Equal(t, []interface{}{
+		3.0,
+		`a "quoted" \ constant`,
+		true,
+		[]interface{}{1.0, "nested"},
+		`say "hi" \ bye`,
+		false,
+	}, got)
+}
+
+func TestResolveParameters_StaticListRejectsNonScalarSelectorResult(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"config": `{"items": [1, 2]}`},
+		referenceItem("config", `parseJson(string_value)["items"]`),
+	)
+
+	_, err := resolveParameters(opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must resolve to scalar values")
+}
+
+func TestResolveParameters_StaticListRejectsSelectorOnConstant(t *testing.T) {
+	constant := constantItem(t, "value")
+	constant.ParameterExpressionSelector = "string_value"
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"name": "first"},
+		referenceItem("name", ""),
+		constant,
+	)
+
+	_, err := resolveParameters(opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "selector is invalid on a constant item")
+}
+
 func TestResolveParameters_ValidatesLiterals(t *testing.T) {
 	parentTask := &apiv2.PipelineTask{
 		TaskId: "parent-task",
