@@ -53,20 +53,39 @@ func run() error {
 	flag.BoolVar(&options.MultiUser, "multi-user", false, "destination deployment mode (set true or false explicitly for migration)")
 	flag.Uint64Var(&options.DiskBudget.AvailableBytes, "available-disk-bytes", 0, "free bytes on the destination MySQL data volume")
 	flag.Uint64Var(&options.DiskBudget.MLMDDatabaseBytes, "mlmd-database-bytes", 0, "allocated bytes of the source MLMD database")
+	flag.Uint64Var(&options.DiskBudget.MeasuredLegacyTasksBytes, "legacy-tasks-bytes", 0, "measured bytes of the legacy MariaDB tasks table when its allocation cannot be read separately")
 	flag.BoolVar(&capacityOnly, "check-capacity", false, "report the read-only destination disk capacity check")
+	flag.BoolVar(&options.SkipCapacityCheck, "skip-capacity-check", false, "skip the migration disk capacity check after verifying capacity independently")
 	flag.CommandLine.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: mlmd-migrate [options]")
 		fmt.Fprintln(flag.CommandLine.Output(), "Expert preview. Use a disposable database for evaluation. Do not use for production migration.")
+		fmt.Fprintln(flag.CommandLine.Output(), "For migration, supply both disk measurements or omit both and verify capacity independently.")
 		flag.PrintDefaults()
 	}
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		return err
 	}
+	var capacityMeasurementsProvided, skipCapacitySpecified bool
 	flag.CommandLine.Visit(func(option *flag.Flag) {
-		if option.Name == "multi-user" {
+		switch option.Name {
+		case "multi-user":
 			options.DestinationModeUnspecified = false
+		case "skip-capacity-check":
+			skipCapacitySpecified = true
+		case "available-disk-bytes", "mlmd-database-bytes", "legacy-tasks-bytes":
+			capacityMeasurementsProvided = true
 		}
 	})
+	if capacityOnly || capacityMeasurementsProvided {
+		if options.SkipCapacityCheck {
+			return fmt.Errorf("--skip-capacity-check cannot be combined with --check-capacity or disk size flags")
+		}
+		if options.DiskBudget.AvailableBytes == 0 || options.DiskBudget.MLMDDatabaseBytes == 0 {
+			return fmt.Errorf("supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
+		}
+	} else if !skipCapacitySpecified {
+		options.SkipCapacityCheck = true
+	}
 	config, err := mysqlConfig(dsn, dsnFile)
 	if err != nil {
 		return err

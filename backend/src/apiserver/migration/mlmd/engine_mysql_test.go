@@ -287,9 +287,14 @@ func TestReaderDoesNotRetryUnrelatedResourceExhaustion(t *testing.T) {
 
 func scratchMySQLDatabase(t *testing.T) (*sql.DB, *sql.DB, mysqlDriver.Config, string) {
 	t.Helper()
-	dsn := os.Getenv("KFP_MLMD_MYSQL_TEST_DSN")
+	return scratchMigrationDatabase(t, "KFP_MLMD_MYSQL_TEST_DSN")
+}
+
+func scratchMigrationDatabase(t *testing.T, variable string) (*sql.DB, *sql.DB, mysqlDriver.Config, string) {
+	t.Helper()
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Skip("set KFP_MLMD_MYSQL_TEST_DSN to a disposable loopback MySQL service")
+		t.Skipf("set %s to a disposable loopback database service", variable)
 	}
 	config, err := mysqlDriver.ParseDSN(dsn)
 	require.NoError(t, err)
@@ -595,15 +600,17 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.Equal(t, 2*fixtureMigrationOptions.DiskBudget.MLMDDatabaseBytes+measured.LegacyTasksBytes, measured.RequiredBytes)
 	assertNoMigrationObjects()
 
-	runMigration := func(database mysqlDriver.Config, multiUser bool) ([]byte, string, error) {
-		command := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+database.FormatDSN(),
-			"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576", "--multi-user="+strconv.FormatBool(multiUser))
+	capacityFlags := []string{"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576"}
+	runMigration := func(database mysqlDriver.Config, multiUser bool, capacityFlags ...string) ([]byte, string, error) {
+		args := []string{"--mlmd-address=" + listener.Addr().String(), "--mysql-dsn=" + database.FormatDSN(),
+			"--multi-user=" + strconv.FormatBool(multiUser)}
+		command := exec.Command(binary, append(args, capacityFlags...)...)
 		var diagnostics bytes.Buffer
 		command.Stderr = &diagnostics
 		stdout, err := command.Output()
 		return stdout, diagnostics.String(), err
 	}
-	output, diagnostics, err := runMigration(config, true)
+	output, diagnostics, err := runMigration(config, true, capacityFlags...)
 	require.NoError(t, err, diagnostics)
 	var report struct {
 		Status string
@@ -614,7 +621,11 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NoError(t, json.Unmarshal(output, &report))
 	require.Equal(t, "complete", report.Status)
 	require.Equal(t, releasedTaskCount, report.Tasks)
+	require.NotNil(t, report.DiskCapacity)
+	require.False(t, report.DiskCapacitySkipped)
 	require.NotNil(t, report.CacheKeysWritten, "CLI report must include cache_keys_written")
+	require.NotNil(t, report.DiskCapacity)
+	require.False(t, report.DiskCapacitySkipped)
 	require.NotNil(t, report.CacheKeysPreserved, "CLI report must include cache_keys_preserved")
 	require.Equal(t, 1, report.SkippedByKind["execution"])
 	require.Contains(t, report.Skipped, mlmd.Skip{
@@ -651,7 +662,7 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 
 	resumed, _, resumeConfig, _ := releasedDatabase(t)
 	resumeTaskCopy := interruptTaskCopy(t, resumed)
-	_, diagnostics, err = runMigration(resumeConfig, true)
+	_, diagnostics, err = runMigration(resumeConfig, true, capacityFlags...)
 	require.Error(t, err)
 	require.Contains(t, diagnostics, taskCopyInterrupted)
 	require.Contains(t, diagnostics, "MLMD migration phase=copy_tasks attempt=1 outcome=failure elapsed=")
@@ -662,7 +673,7 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	var cutoff int64
 	require.NoError(t, resumed.QueryRow("SELECT CacheCutoffInSec FROM mlmd_migration_state WHERE ID=1").Scan(&cutoff))
 	resumeTaskCopy()
-	output, diagnostics, err = runMigration(resumeConfig, true)
+	output, diagnostics, err = runMigration(resumeConfig, true, capacityFlags...)
 	require.NoError(t, err, diagnostics)
 	require.NoError(t, json.Unmarshal(output, &report))
 	require.Equal(t, "complete", report.Status)
@@ -681,8 +692,17 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.Equal(t, releasedTaskCount, report.Tasks)
 
 	singleUser, _, singleUserConfig, _ := releasedDatabase(t)
-	_, diagnostics, err = runMigration(singleUserConfig, false)
+	_, diagnostics, err = runMigration(singleUserConfig, false, "--skip-capacity-check=false")
+	require.Error(t, err, diagnostics)
+	require.Contains(t, diagnostics, "supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
+	output, diagnostics, err = runMigration(singleUserConfig, false)
 	require.NoError(t, err, diagnostics)
+	require.Contains(t, diagnostics, "WARNING: disk capacity check skipped; verify available space on the destination database volume")
+	var skippedCapacityReport mlmd.Report
+	require.NoError(t, json.Unmarshal(output, &skippedCapacityReport))
+	require.True(t, skippedCapacityReport.DiskCapacitySkipped)
+	require.Nil(t, skippedCapacityReport.DiskCapacity)
+	require.Equal(t, releasedTaskCount, skippedCapacityReport.Tasks)
 	assertArtifactNamespace(singleUser, "")
 }
 

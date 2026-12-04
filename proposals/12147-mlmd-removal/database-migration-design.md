@@ -109,7 +109,7 @@ Both entry points use the same migration logic. Only how migration is triggered 
 
 **Phase 1 — Pre-migration validation**
 
-- Classify the KFP database before migration writes or startup schema reconciliation. Legacy MLMD migration supports MySQL only. Reject legacy PostgreSQL with an actionable error before changing its schema or data. Fresh and already-native PostgreSQL follow normal startup without MLMD.
+- Classify the KFP database before migration writes or startup schema reconciliation. The preview migrator supports MySQL and MariaDB 10.8.3 or later, with MariaDB 10.11 covered in backend presubmit. Reject legacy PostgreSQL with an actionable error before changing its schema or data. Fresh and already-native PostgreSQL follow normal startup without MLMD.
 - Verify MLMD gRPC connectivity.
 - Verify KFP database connectivity and sufficient disk space (estimated ~2× MLMD database size).
 - Confirm all MLMD contexts (runs) have a corresponding row in `run_details`. Orphaned MLMD records (contexts without a `run_details` counterpart) are logged as warnings and skipped rather than failing the entire migration. This handles common partial-failure states from past runs.
@@ -414,7 +414,7 @@ Recommended upgrade flow:
 1. Enter maintenance mode (block new user submissions, keep persistence agent / driver / launcher working so the current step can still finish and report).
 2. Wait for all KFP runs and Argo Workflows to reach terminal state and confirm their final reports are stored. If any remain active, do not migrate.
    Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new work blocked.
-   Before shutdown, pass `mlmd-migrate --check-capacity` and reuse both measured byte counts in the [CLI flags or API startup environment](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+   Verify disk capacity before shutdown. The [capacity guide](../../backend/src/apiserver/migration/mlmd/README.md#verify-disk-capacity) explains how to measure available space and run `mlmd-migrate --check-capacity` with both byte counts. Reuse those measurements in the migration configuration.
 3. Drain and terminate every old API replica; verify none can still serve requests or write to the database, then recheck that no run or Workflow became active. Keep the upgraded API in maintenance mode.
    To terminate the old replicas, scale the old API Deployment to zero and wait for all its Pods to terminate before starting the upgraded API.
 4. Back up the KFP database, then run schema and data migration (Phases 2–3). Refuse startup only if migration cannot proceed.

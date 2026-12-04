@@ -21,6 +21,40 @@ omits `MULTIUSER`, use `--multi-user=false`.
 Use `--multi-user=true` for a multi-user installation, and keep the same mode on
 resume. Capacity checks and already-native reports do not require this flag.
 
+## Verify disk capacity
+
+1. Measure free bytes on the destination database's data volume. On the Linux
+   database host, run `df -B1 /path/to/mysql-datadir` and use the `Available`
+   column. For managed storage, use the provider's free-space metric in bytes.
+2. Connect to the source MLMD database, select its schema, and estimate its
+   allocated table and index bytes with this query:
+
+   ```sql
+   SELECT SUM(COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)) AS allocated_bytes
+   FROM information_schema.TABLES
+   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE';
+   ```
+
+3. Compare the destination's free bytes with twice the estimated source MLMD
+   size plus the allocated size of the destination's legacy `tasks` table and
+   its indexes. Use the same query against the destination KFP database with
+   `AND TABLE_NAME = 'tasks'` appended. If `tasks_pre_migration` exists after an
+   interrupted cutover, measure that table instead. Allow additional headroom
+   for database logs and temporary files.
+
+Pass both `--available-disk-bytes` and `--mlmd-database-bytes` with positive
+values to run the check during migration. The CLI rejects a single measurement
+or an explicit zero. To run only the read-only check before migration, use
+`--check-capacity` with both measurements.
+
+If you verify capacity independently, omit both measurements when running the
+migration. The CLI proceeds, warns on stderr, and sets `disk_capacity_skipped`
+to `true` in the completion report. You can also explicitly
+skip the check with `--skip-capacity-check` and no measurement flags. In scripts
+that must require the check for a legacy migration, pass
+`--skip-capacity-check=false`. Recheck capacity before resuming an interrupted
+migration.
+
 ## Run from the API-server image
 
 The `kfp-api-server` image includes `/bin/mlmd-migrate`. To run the preview as a
@@ -88,6 +122,31 @@ disposable MySQL 8.0 server over loopback TCP without TLS. For example, use
 test password. The reproducer covers the original snapshot and a variant with
 a 240-character task name. The [migration TLS setting](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#mlmd-connection-configuration)
 applies to the migrator's MLMD gRPC endpoint.
+
+Backend presubmit also runs the migration engine against MariaDB 10.11. To
+run that coverage locally, point `KFP_MLMD_MARIADB_TEST_DSN` at a disposable
+MariaDB server over loopback. Use an account with `PROCESS` and permission to
+create and drop test databases.
+
+```bash
+export KFP_MLMD_MARIADB_TEST_DSN='root:kfp_test@tcp(127.0.0.1:3307)/?parseTime=true'
+go test ./backend/src/apiserver/migration/mlmd -run '^TestMariaDB' -count=1 -v
+```
+
+The migration requires MariaDB 10.8.3 or later, with InnoDB pages of at least
+16 KiB for the migration indexes. It uses the existing `run_details.UUID`
+collation for the new `RunUUID` foreign-key columns and preserves trailing
+spaces in artifact keys. If a previous preview created `artifact_tasks` with
+an incompatible collation, restore the pre-migration database and rerun with
+the current image.
+
+The MariaDB capacity check accounts for the legacy table's allocation even
+when InnoDB statistics are stale. If the table has no independently measurable
+tablespace, measure its footprint and supply it as `--legacy-tasks-bytes` to
+both `--check-capacity` and the migration. On resume, use the footprint of
+`tasks_pre_migration` when that table exists. Backend presubmit exercises the
+manual measurement path and the page-size rejection on an 8 KiB instance with
+a shared tablespace.
 
 To run the standalone drain checker tests, use
 `python3 backend/src/apiserver/migration/mlmd/check_workflow_drain_test.py`.

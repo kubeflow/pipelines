@@ -16,6 +16,7 @@ package mlmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -41,11 +42,11 @@ type migrationStream struct {
 // Limit the size of an individual SQL statement. A single legacy row can
 // exceed the soft byte limit and is sent alone. A split artifact still commits
 // atomically even if it needs several statements.
-func migrationStatementSize(rows []migrationRow) int {
+func migrationStatementSize(rows []migrationRow, sqlBytesPerRow int) int {
 	const maxRows, maxBytes = 100, 1 << 20
 	bytes := 0
 	for i, row := range rows[:min(len(rows), maxRows)] {
-		size := 256
+		size := sqlBytesPerRow + 256
 		for _, value := range row.values {
 			switch value := value.(type) {
 			case string:
@@ -74,29 +75,38 @@ func migrationRows(records [][]migrationRow) []migrationRow {
 	return rows
 }
 
-func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, sourceByUUID map[string]string, verifyOnly bool) error {
+func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect migrationDialect, sourceByUUID map[string]string, verifyOnly bool) error {
 	table := "`" + stream.table + "`"
-	var mismatchFields, placeholders []string
-	for _, name := range stream.columns {
+	var mismatchFields, placeholders, jsonMismatches []string
+	var checkColumns, jsonColumns []int
+	for index, name := range stream.columns {
 		column := "`" + name + "`"
-		var predicate string
+		predicate, placeholder := "BINARY "+column+" <=> BINARY ?", "?"
 		switch {
+		case stream.json[name] && dialect == mariaDBMigration:
+			// An empty string cannot represent a JSON document.
+			jsonMismatches = append(jsonMismatches, "IF("+predicate+", NULL, BINARY COALESCE("+column+", ''))")
+			jsonColumns = append(jsonColumns, index)
+			placeholders = append(placeholders, placeholder)
+			continue
 		case stream.json[name]:
-			predicate = column + " <=> CAST(? AS JSON)"
-			placeholders = append(placeholders, "CAST(? AS JSON)")
+			placeholder = "CAST(? AS JSON)"
+			predicate = column + " <=> " + placeholder
 		case name == "Fingerprint":
 			// Cache backfill owns this field and preserves pre-existing native keys.
 			predicate = "(? IS NULL OR " + column + " IS NOT NULL)"
-			placeholders = append(placeholders, "?")
-		default:
-			predicate = "BINARY " + column + " <=> BINARY ?"
-			placeholders = append(placeholders, "?")
 		}
+		placeholders = append(placeholders, placeholder)
+		checkColumns = append(checkColumns, index)
 		mismatchFields = append(mismatchFields, "IF("+predicate+", NULL, '"+name+"')")
 	}
-	// Each UNION branch probes the indexed UUID and retains MySQL's exact
-	// field comparisons. Return only the mismatch labels, never field values.
-	checkSQL := "SELECT UUID, CONCAT_WS(', ', " + strings.Join(mismatchFields, ", ") + ") FROM " + table + " WHERE UUID=?"
+	checkColumns = append(checkColumns, jsonColumns...)
+	// Each branch probes one UUID. MariaDB returns JSON only for byte mismatches.
+	checkSQL := "SELECT UUID, CONCAT_WS(', ', " + strings.Join(mismatchFields, ", ") + ")"
+	if len(jsonMismatches) != 0 {
+		checkSQL += ", " + strings.Join(jsonMismatches, ", ")
+	}
+	checkSQL += " FROM " + table + " WHERE UUID=?"
 	insertSQL := "INSERT IGNORE INTO " + table + " (" + strings.Join(stream.columns, ",") + ") VALUES "
 	valueSQL := "(" + strings.Join(placeholders, ",") + ")"
 	db = db.WithContext(ctx)
@@ -104,30 +114,54 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, sourceByUUI
 	check := func(tx *gorm.DB, expected []migrationRow) ([]migrationRow, error) {
 		var missing []migrationRow
 		for len(expected) > 0 {
-			n := migrationStatementSize(expected)
+			n := migrationStatementSize(expected, len(checkSQL)+len(" UNION ALL "))
 			batch := expected[:n]
-			args := make([]any, 0, n*(len(stream.columns)+1))
+			args := make([]any, 0, n*(len(checkColumns)+1))
+			expectedByID := make(map[string][]any, n)
 			for _, row := range batch {
-				args = append(args, row.values...)
-				args = append(args, row.values[0])
+				for _, column := range checkColumns {
+					args = append(args, row.values[column])
+				}
+				id := row.values[0].(string)
+				args = append(args, id)
+				expectedByID[id] = row.values
 			}
 			query := checkSQL + strings.Repeat(" UNION ALL "+checkSQL, n-1)
 			rows, err := tx.Raw(query, args...).Rows()
 			if err != nil {
 				return nil, err
 			}
-			found := make(map[string]bool, n)
+			var id, fields string
+			documents := make([]sql.NullString, len(jsonColumns))
+			destinations := make([]any, 2, 2+len(jsonColumns))
+			destinations[0], destinations[1] = &id, &fields
+			for index := range documents {
+				destinations = append(destinations, &documents[index])
+			}
 			for rows.Next() {
-				var id, fields string
-				if err := rows.Scan(&id, &fields); err != nil {
+				if err := rows.Scan(destinations...); err != nil {
 					rows.Close()
 					return nil, err
+				}
+				if values, found := expectedByID[id]; found {
+					for offset, column := range jsonColumns {
+						if !documents[offset].Valid {
+							continue
+						}
+						expected, hasExpected := values[column].(string)
+						if !hasExpected || !equalMigrationJSON(documents[offset].String, expected) {
+							if fields != "" {
+								fields += ", "
+							}
+							fields += stream.columns[column]
+						}
+					}
 				}
 				if fields != "" {
 					rows.Close()
 					return nil, fmt.Errorf("%s UUID %s for %s has conflicting migrated fields: %s", stream.table, id, sourceByUUID[id], fields)
 				}
-				found[id] = true
+				delete(expectedByID, id)
 			}
 			err = rows.Err()
 			rows.Close()
@@ -135,7 +169,7 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, sourceByUUI
 				return nil, err
 			}
 			for _, row := range batch {
-				if !found[row.values[0].(string)] {
+				if _, missingRow := expectedByID[row.values[0].(string)]; missingRow {
 					missing = append(missing, row)
 				}
 			}
@@ -190,7 +224,7 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, sourceByUUI
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			for len(missing) > 0 {
-				n := migrationStatementSize(missing)
+				n := migrationStatementSize(missing, len(valueSQL)+1)
 				args := make([]any, 0, n*len(stream.columns))
 				for _, row := range missing[:n] {
 					args = append(args, row.values...)
@@ -231,7 +265,7 @@ func encodeMigrationJSON(values ...any) ([]string, error) {
 	return encoded, nil
 }
 
-func syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verifyOnly bool) error {
+func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: table,
 		columns: strings.Split("UUID,Namespace,RunUUID,pods,CreatedAtInSec,StartedInSec,FinishedInSec,Fingerprint,CachedTaskUUID,Name,DisplayName,State,StateHistory,InputParameters,OutputParameters,Type,TypeAttrs,StatusMetadata", ","),
 		json:    map[string]bool{"pods": true, "StateHistory": true, "InputParameters": true, "OutputParameters": true, "TypeAttrs": true, "StatusMetadata": true},
@@ -254,10 +288,10 @@ func syncTasks(ctx context.Context, db *gorm.DB, table string, plan Plan, verify
 			values[1], values[2], values[3], int32(task.Type), values[4], values[5],
 		}}})
 	}
-	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+	return stream.sync(ctx, db, dialect, plan.sourceByUUID, verifyOnly)
 }
 
-func syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
+func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: "artifacts",
 		columns: strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ","),
 		json:    map[string]bool{"Metadata": true},
@@ -276,10 +310,10 @@ func syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool)
 		stream.records = append(stream.records, record)
 		artifacts = artifacts[size:]
 	}
-	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+	return stream.sync(ctx, db, dialect, plan.sourceByUUID, verifyOnly)
 }
 
-func syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
+func (dialect migrationDialect) syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
 	stream := migrationStream{table: "artifact_tasks",
 		columns: strings.Split("UUID,ArtifactID,TaskID,Type,Iteration,RunUUID,Producer,ArtifactKey", ","),
 		json:    map[string]bool{"Producer": true},
@@ -297,5 +331,5 @@ func syncLinks(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) err
 			link.UUID, link.ArtifactID, link.TaskID, int32(link.Type), link.Iteration, link.RunUUID, producer, link.ArtifactKey,
 		}}})
 	}
-	return stream.sync(ctx, db, plan.sourceByUUID, verifyOnly)
+	return stream.sync(ctx, db, dialect, plan.sourceByUUID, verifyOnly)
 }
