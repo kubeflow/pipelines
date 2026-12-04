@@ -105,7 +105,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@storybook/addon-links": "^10.6.9",
-    "@storybook/react-vite": "^10.6.9",
+    "@storybook/react-vite": "^11.0.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
