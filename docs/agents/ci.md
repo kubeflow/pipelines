@@ -372,7 +372,8 @@ and local development tooling, not the package's supported Python range.
 
 The backend, metadata writer and visualization projects select Python 3.11,
 matching their runtime images. SDK and Kubernetes platform development tooling
-also select 3.11: the pinned docformatter 1.4 metadata build fails on Python 3.14.
+also select 3.11. Their dev requirements pin docformatter 1.7.7 to match the
+repository hook and support the SDK formatting lane on Python 3.9.
 The PostgreSQL retained-data harness selects 3.10 for frozen MLMD 1.14. SDK and
 platform package metadata, universal requirements markers and CI retain Python
 3.9 support. MLMD updates remain ignored; package pins are unchanged.
