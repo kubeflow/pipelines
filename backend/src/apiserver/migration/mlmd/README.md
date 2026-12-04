@@ -21,6 +21,47 @@ omits `MULTIUSER`, use `--multi-user=false`.
 Use `--multi-user=true` for a multi-user installation, and keep the same mode on
 resume. Capacity checks and already-native reports do not require this flag.
 
+## Run from the API-server image
+
+The `kfp-api-server` image includes `/bin/mlmd-migrate`. To run the preview as a
+Kubernetes Job, use the API-server image for the target version. In the Job's
+namespace, create a Secret named `mlmd-migrate-credentials` with a `mysql-dsn`
+key containing the disposable KFP database's DSN. Include `tls=true` in the DSN
+for a remote database. Replace the image tag, MLMD endpoint, and disk estimates
+with the values for your test installation. Add `--mlmd-tls` if the MLMD
+endpoint uses TLS.
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mlmd-migrate
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: mlmd-migrate
+          image: ghcr.io/kubeflow/kfp-api-server:TARGET_TAG
+          command: ["/bin/mlmd-migrate"]
+          args:
+            - --multi-user=false
+            - --mysql-dsn-file=/var/run/mlmd-migrate/mysql-dsn
+            - --mlmd-address=metadata-grpc-service:8080
+            - --available-disk-bytes=1073741824
+            - --mlmd-database-bytes=1048576
+          volumeMounts:
+            - name: credentials
+              mountPath: /var/run/mlmd-migrate
+              readOnly: true
+      volumes:
+        - name: credentials
+          secret:
+            secretName: mlmd-migrate-credentials
+            defaultMode: 0400
+```
+
 ## Validate the fixture
 
 | Check | What it verifies | Requirements |
