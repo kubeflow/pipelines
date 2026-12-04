@@ -132,19 +132,19 @@ func TestResolveTaskOutputArtifact_EmptyLoopProducesEmptyCollection(t *testing.T
 		IterationIndex: -1,
 	}
 
-	producer, resolved, err := resolveTaskOutputArtifact(opts, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+	binding, err := resolveTaskOutputArtifact(opts, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
 		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
 			TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
 				ProducerTask:      "loop",
 				OutputArtifactKey: "models",
 			},
 		},
-	})
+	}, newRunIndex(opts.Run))
 	require.NoError(t, err)
-	require.NotNil(t, producer)
-	require.NotNil(t, resolved)
-	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, resolved.GetType())
-	assert.Empty(t, resolved.GetArtifacts())
+	require.NotNil(t, binding.io)
+	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, binding.ioType)
+	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, binding.io.GetType())
+	assert.Empty(t, binding.io.GetArtifacts())
 }
 
 func TestResolveTaskOutputArtifact_CollectionBoundary(t *testing.T) {
@@ -157,27 +157,28 @@ func TestResolveTaskOutputArtifact_CollectionBoundary(t *testing.T) {
 				TypeAttributes: &apiv2.PipelineTask_TypeAttributes{IterationIndex: util.Int64Pointer(0)},
 				Outputs:        &apiv2.PipelineTask_InputOutputs{Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{iteratorArtifact("result", 0, "artifact")}},
 			}
-			_, resolved, ioType, err := resolveInputArtifact(common.Options{
-				ParentTask: parent, IterationIndex: 0, Run: &apiv2.Run{Tasks: []*apiv2.PipelineTask{producer}},
+			run := &apiv2.Run{Tasks: []*apiv2.PipelineTask{producer}}
+			binding, err := resolveInputArtifact(common.Options{
+				ParentTask: parent, IterationIndex: 0, Run: run,
 			}, "input", &pipelinespec.TaskInputsSpec_InputArtifactSpec{
 				Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
 					TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{ProducerTask: "produce", OutputArtifactKey: "result"},
 				},
-			}, nil)
+			}, nil, newRunIndex(run))
 			require.NoError(t, err)
-			require.Len(t, resolved.GetArtifacts(), 1)
-			assert.Equal(t, "artifact", resolved.GetArtifacts()[0].GetArtifactId())
+			require.Len(t, binding.io.GetArtifacts(), 1)
+			assert.Equal(t, "artifact", binding.io.GetArtifacts()[0].GetArtifactId())
 			if taskType == apiv2.PipelineTask_LOOP {
-				assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, ioType)
+				assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, binding.ioType)
 			} else {
-				assert.Equal(t, apiv2.IOType_TASK_OUTPUT_INPUT, ioType)
+				assert.Equal(t, apiv2.IOType_TASK_OUTPUT_INPUT, binding.ioType)
 			}
 		})
 	}
 }
 
 func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing.T) {
-	resolved, err := findArtifactByProducerKeyInList(
+	resolved, _, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -194,7 +195,7 @@ func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing
 }
 
 func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
-	resolved, err := findArtifactByProducerKeyInList(
+	resolved, _, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -214,6 +215,75 @@ func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
 	assert.Equal(t, "artifact-2", resolved.GetArtifacts()[2].GetArtifactId())
 }
 
+func TestResolveArtifacts_StaticCollectionPreservesOrderAndDuplicates(t *testing.T) {
+	inputArtifact := func(key, artifactID, producer string) *apiv2.PipelineTask_InputOutputs_IOArtifact {
+		return &apiv2.PipelineTask_InputOutputs_IOArtifact{
+			ArtifactKey: key,
+			Type:        apiv2.IOType_TASK_OUTPUT_INPUT,
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: artifactID}},
+			Producer:    &apiv2.IOProducer{TaskName: producer},
+		}
+	}
+	item := func(key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_ComponentInputArtifact{
+				ComponentInputArtifact: key,
+			},
+		}
+	}
+
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+					inputArtifact("first", "artifact-a", "producer-a"),
+					inputArtifact("second", "artifact-b", "producer-b"),
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{
+					"models": {
+						Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+							ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{
+								Items: []*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+									item("first"),
+									item("second"),
+									item("first"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+					"models": {IsArtifactList: true},
+				},
+			},
+		},
+	}
+
+	artifacts, err := resolveArtifacts(opts)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Equal(t, []string{"artifact-a", "artifact-b", "artifact-a"}, []string{
+		artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[1].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[2].GetArtifactId(),
+	})
+	require.Len(t, artifacts[0].ArtifactProducers, 3)
+	assert.Equal(t, []string{"producer-a", "producer-b", "producer-a"}, []string{
+		artifacts[0].ArtifactProducers[0].GetTaskName(),
+		artifacts[0].ArtifactProducers[1].GetTaskName(),
+		artifacts[0].ArtifactProducers[2].GetTaskName(),
+	})
+	assert.Equal(t, []int{0, 1, 2}, artifacts[0].MemberIndexes)
+}
+
 func iteratorArtifact(
 	key string,
 	iteration int64,
@@ -228,4 +298,572 @@ func iteratorArtifact(
 			Iteration: util.Int64Pointer(iteration),
 		},
 	}
+}
+
+func staticListOptions(parentArtifacts []*apiv2.PipelineTask_InputOutputs_IOArtifact, spec *pipelinespec.TaskInputsSpec_InputArtifactSpec) common.Options {
+	return common.Options{
+		Run: &apiv2.Run{RunId: "run"},
+		ParentTask: &apiv2.PipelineTask{
+			TaskId: "parent",
+			Inputs: &apiv2.PipelineTask_InputOutputs{Artifacts: parentArtifacts},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"models": spec},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+					"models": {IsArtifactList: true},
+				},
+			},
+		},
+	}
+}
+
+func componentInputListSpec(keys ...string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+	items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(keys))
+	for _, key := range keys {
+		items = append(items, &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_ComponentInputArtifact{
+				ComponentInputArtifact: key,
+			},
+		})
+	}
+	return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+			ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+		},
+	}
+}
+
+func TestResolveArtifacts_StaticCollectionGroupsMetricsMembers(t *testing.T) {
+	metric := func(id string) *apiv2.Artifact {
+		return &apiv2.Artifact{ArtifactId: id, Type: apiv2.Artifact_Metric}
+	}
+	parentArtifacts := []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+		{
+			ArtifactKey: "metrics-a",
+			Artifacts:   []*apiv2.Artifact{metric("accuracy-a"), metric("loss-a")},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-a"},
+		},
+		{
+			ArtifactKey: "metrics-b",
+			Artifacts:   []*apiv2.Artifact{metric("accuracy-b")},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-b"},
+		},
+		{
+			ArtifactKey: "models",
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: "model-a"}, {ArtifactId: "model-b"}},
+			Producer:    &apiv2.IOProducer{TaskName: "producer-c"},
+		},
+	}
+
+	opts := staticListOptions(parentArtifacts, componentInputListSpec("metrics-a", "metrics-b"))
+	artifacts, err := resolveArtifacts(opts)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Len(t, artifacts[0].ArtifactIO.GetArtifacts(), 3)
+	assert.Equal(t, []int{0, 0, 1}, artifacts[0].MemberIndexes)
+	assert.Equal(t, "producer-a", artifacts[0].ArtifactProducers[1].GetTaskName())
+
+	opts = staticListOptions(parentArtifacts, componentInputListSpec("models"))
+	_, err = resolveArtifacts(opts)
+	require.ErrorContains(t, err, "expected one scalar artifact, got 2")
+}
+
+// forwardedListFixture models root -> outer (static list) -> inner (forwards
+// "models" as "inner_models") -> consume, with producers train and train-2.
+type forwardedListFixture struct {
+	scopePath util.ScopePath
+	run       *apiv2.Run
+	inner     *apiv2.PipelineTask
+	consume   *pipelinespec.PipelineTaskSpec
+}
+
+func newForwardedListFixture(t *testing.T, outerModels *pipelinespec.TaskInputsSpec_InputArtifactSpec) forwardedListFixture {
+	t.Helper()
+	componentInput := func(key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ComponentInputArtifact{ComponentInputArtifact: key},
+		}
+	}
+	dagTask := func(component, inputKey string, input *pipelinespec.TaskInputsSpec_InputArtifactSpec) *pipelinespec.PipelineTaskSpec {
+		return &pipelinespec.PipelineTaskSpec{
+			ComponentRef: &pipelinespec.ComponentRef{Name: component},
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{inputKey: input},
+			},
+		}
+	}
+	dag := func(tasks map[string]*pipelinespec.PipelineTaskSpec) *pipelinespec.ComponentSpec {
+		return &pipelinespec.ComponentSpec{
+			Implementation: &pipelinespec.ComponentSpec_Dag{Dag: &pipelinespec.DagSpec{Tasks: tasks}},
+		}
+	}
+	consume := dagTask("comp-consume", "xs", componentInput("inner_models"))
+	spec := &pipelinespec.PipelineSpec{
+		Root: dag(map[string]*pipelinespec.PipelineTaskSpec{
+			"outer": dagTask("comp-outer", "models", outerModels),
+		}),
+		Components: map[string]*pipelinespec.ComponentSpec{
+			"comp-outer":   dag(map[string]*pipelinespec.PipelineTaskSpec{"inner": dagTask("comp-inner", "inner_models", componentInput("models"))}),
+			"comp-inner":   dag(map[string]*pipelinespec.PipelineTaskSpec{"consume": consume}),
+			"comp-consume": {},
+		},
+	}
+	producer := func(name, artifactID string) *apiv2.PipelineTask {
+		return &apiv2.PipelineTask{
+			TaskId:       name + "-id",
+			Name:         name,
+			ParentTaskId: util.StringPointer("root-id"),
+			Type:         apiv2.PipelineTask_RUNTIME,
+			Outputs: &apiv2.PipelineTask_InputOutputs{
+				Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+					ArtifactKey: "model",
+					Type:        apiv2.IOType_OUTPUT,
+					Artifacts:   []*apiv2.Artifact{{ArtifactId: artifactID}},
+					Producer:    &apiv2.IOProducer{TaskName: name},
+				}},
+			},
+		}
+	}
+	// Hydrated nested DAG inputs carry one same-key entry per producer and lose list order.
+	inner := &apiv2.PipelineTask{
+		TaskId:       "inner-id",
+		Name:         "inner",
+		ParentTaskId: util.StringPointer("outer-id"),
+		ScopePath:    "root.outer.inner",
+		Type:         apiv2.PipelineTask_DAG,
+		Inputs: &apiv2.PipelineTask_InputOutputs{
+			Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+				{ArtifactKey: "inner_models", Type: apiv2.IOType_COMPONENT_INPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: "artifact-b"}}, Producer: &apiv2.IOProducer{TaskName: "train-2"}},
+				{ArtifactKey: "inner_models", Type: apiv2.IOType_COMPONENT_INPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: "artifact-a"}}, Producer: &apiv2.IOProducer{TaskName: "train"}},
+			},
+		},
+	}
+	run := &apiv2.Run{Tasks: []*apiv2.PipelineTask{
+		{TaskId: "root-id", Name: "root", ScopePath: "root", Type: apiv2.PipelineTask_ROOT},
+		{TaskId: "outer-id", Name: "outer", ParentTaskId: util.StringPointer("root-id"), ScopePath: "root.outer", Type: apiv2.PipelineTask_DAG},
+		inner,
+		producer("train", "artifact-a"),
+		producer("train-2", "artifact-b"),
+	}}
+	return forwardedListFixture{
+		scopePath: util.NewScopePath(spec, nil),
+		run:       run,
+		inner:     inner,
+		consume:   consume,
+	}
+}
+
+func (f forwardedListFixture) resolve() ([]ArtifactMetadata, error) {
+	return resolveArtifacts(common.Options{
+		Run:            f.run,
+		ParentTask:     f.inner,
+		ScopePath:      f.scopePath,
+		IterationIndex: -1,
+		Task:           f.consume,
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"xs": {IsArtifactList: true}},
+			},
+		},
+	})
+}
+
+func TestResolveArtifacts_ForwardedStaticCollectionUsesOuterSpecOrder(t *testing.T) {
+	taskOutput := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask:      producer,
+					OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+			ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{
+				Items: []*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+					taskOutput("train"), taskOutput("train-2"), taskOutput("train"),
+				},
+			},
+		},
+	})
+
+	artifacts, err := fixture.resolve()
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	forwarded := artifacts[0]
+	assert.Equal(t, "xs", forwarded.Key)
+	assert.Equal(t, apiv2.IOType_COMPONENT_INPUT, forwarded.ArtifactIO.GetType())
+	var ids, producers []string
+	for index, artifact := range forwarded.ArtifactIO.GetArtifacts() {
+		ids = append(ids, artifact.GetArtifactId())
+		producers = append(producers, forwarded.ArtifactProducers[index].GetTaskName())
+	}
+	assert.Equal(t, []string{"artifact-a", "artifact-b", "artifact-a"}, ids)
+	assert.Equal(t, []string{"train", "train-2", "train"}, producers)
+	assert.Equal(t, []int{0, 1, 2}, forwarded.MemberIndexes)
+}
+
+func TestResolveArtifacts_ForwardedNonStaticCollectionFallsBack(t *testing.T) {
+	// A list bound to a task output that is not a loop collection is read from the stored inputs.
+	fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+			TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+				ProducerTask:      "train",
+				OutputArtifactKey: "model",
+			},
+		},
+	})
+
+	artifacts, err := fixture.resolve()
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Nil(t, artifacts[0].MemberIndexes)
+	assert.ElementsMatch(t, []string{"artifact-a", "artifact-b"}, []string{
+		artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId(),
+		artifacts[0].ArtifactIO.GetArtifacts()[1].GetArtifactId(),
+	})
+}
+
+func TestResolveArtifacts_UpstreamFailureOmitsOptionalInputs(t *testing.T) {
+	outputItem := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	listOf := func(items ...*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+				ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+			},
+		}
+	}
+	scalar := &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+			TaskOutputArtifact: outputItem("produce").GetTaskOutputArtifact(),
+		},
+	}
+	list := listOf(outputItem("produce"))
+	produced := func(name string) *apiv2.PipelineTask_InputOutputs {
+		return &apiv2.PipelineTask_InputOutputs{Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+			ArtifactKey: "model",
+			Type:        apiv2.IOType_OUTPUT,
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: "produced"}},
+			Producer:    &apiv2.IOProducer{TaskName: name},
+		}}}
+	}
+	producer := func(state apiv2.PipelineTask_TaskState) []*apiv2.PipelineTask {
+		return []*apiv2.PipelineTask{upstreamProducer("produce", state, nil)}
+	}
+	optional := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsOptional: true}
+	optionalList := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsArtifactList: true, IsOptional: true}
+	const notFound = "artifact with producer key model not found"
+
+	tests := []struct {
+		name                  string
+		input                 *pipelinespec.TaskInputsSpec_InputArtifactSpec
+		destination           *pipelinespec.ComponentInputsSpec_ArtifactSpec
+		producers             []*apiv2.PipelineTask
+		allUpstreamsCompleted bool
+		wantResolved          bool
+		wantErr               string
+	}{
+		{name: "optional scalar from failed producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true},
+		{name: "optional scalar from skipped producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_SKIPPED), allUpstreamsCompleted: true},
+		{name: "required scalar", input: scalar, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{}, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "failed producer with output", input: scalar, destination: optional, producers: []*apiv2.PipelineTask{upstreamProducer("produce", apiv2.PipelineTask_FAILED, produced("produce"))}, allUpstreamsCompleted: true, wantResolved: true},
+		{name: "optional scalar from absent producer", input: scalar, destination: optional, allUpstreamsCompleted: true},
+		{name: "optional scalar from running producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true},
+		{name: "optional scalar from running DAG with a failed child", input: scalar, destination: optional, producers: runningDAGWithFailedChild("produce"), allUpstreamsCompleted: true},
+		{name: "required scalar from running producer", input: scalar, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{}, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "succeeded producer without output", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_SUCCEEDED), allUpstreamsCompleted: true, wantErr: notFound},
+		{name: "scalar for a task that requires upstream success", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_FAILED), wantErr: notFound},
+		{name: "optional list", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true},
+		{name: "required list", input: list, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsArtifactList: true}, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "optional list with a running producer", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true},
+		{name: "list for a task that requires upstream success", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_FAILED), wantErr: notFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root, run := upstreamRun(test.producers...)
+			task := &pipelinespec.PipelineTaskSpec{
+				Inputs: &pipelinespec.TaskInputsSpec{
+					Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": test.input},
+				},
+			}
+			if test.allUpstreamsCompleted {
+				ignoringUpstreamFailures(task)
+			}
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            run,
+				ParentTask:     root,
+				IterationIndex: -1,
+				Task:           task,
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{
+						Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": test.destination},
+					},
+				},
+			})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if !test.wantResolved {
+				assert.Empty(t, artifacts)
+				return
+			}
+			require.Len(t, artifacts, 1)
+			assert.Equal(t, "produced", artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId())
+		})
+	}
+}
+
+func TestResolveArtifacts_UpstreamFailureOmissionNeedsOneUpstreamTask(t *testing.T) {
+	output := func(producer, key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: key,
+				},
+			},
+		}
+	}
+	listOf := func(producers ...string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(producers))
+		for _, producer := range producers {
+			items = append(items, &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+				Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+					TaskOutputArtifact: output(producer, "model").GetTaskOutputArtifact(),
+				},
+			})
+		}
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+				ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+			},
+		}
+	}
+	optional := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsOptional: true}
+	optionalList := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsArtifactList: true, IsOptional: true}
+	succeeded := func(name string) *apiv2.PipelineTask {
+		return upstreamProducer(name, apiv2.PipelineTask_SUCCEEDED, &apiv2.PipelineTask_InputOutputs{
+			Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+				ArtifactKey: "model", Type: apiv2.IOType_OUTPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: name + "-model"}},
+				Producer: &apiv2.IOProducer{TaskName: name},
+			}},
+		})
+	}
+	failed := upstreamProducer("produce", apiv2.PipelineTask_FAILED, nil)
+
+	tests := []struct {
+		name           string
+		inputs         map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec
+		destinations   map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec
+		dependentTasks []string
+		producers      []*apiv2.PipelineTask
+		// wantErr is empty when x is omitted.
+		wantErr string
+	}{
+		{
+			name:           "producer is also the only dependent task",
+			inputs:         map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model")},
+			destinations:   map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optional},
+			dependentTasks: []string{"produce"},
+			producers:      []*apiv2.PipelineTask{failed},
+		},
+		{
+			name:         "second input from another upstream task",
+			inputs:       map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model"), "y": output("other", "model")},
+			destinations: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optional, "y": optional},
+			producers:    []*apiv2.PipelineTask{failed, succeeded("other")},
+			wantErr:      "artifact with producer key model not found",
+		},
+		{
+			name:           "second dependent task",
+			inputs:         map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model")},
+			destinations:   map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optional},
+			dependentTasks: []string{"produce", "other"},
+			producers:      []*apiv2.PipelineTask{failed, succeeded("other")},
+			wantErr:        "artifact with producer key model not found",
+		},
+		{
+			name:         "list item from another upstream task",
+			inputs:       map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": listOf("other", "produce")},
+			destinations: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optionalList},
+			producers:    []*apiv2.PipelineTask{succeeded("other"), failed},
+			wantErr:      "artifact with producer key model not found",
+		},
+		{
+			name:         "running list item producer and another upstream task",
+			inputs:       map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": listOf("other", "produce")},
+			destinations: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optionalList},
+			producers:    []*apiv2.PipelineTask{succeeded("other"), upstreamProducer("produce", apiv2.PipelineTask_RUNNING, nil)},
+			wantErr:      "artifact with producer key model not found",
+		},
+		{
+			name:         "failed DAG with a running child",
+			inputs:       map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("other", "model"), "y": output("sub", "model")},
+			destinations: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optional, "y": optional},
+			producers:    append(failedDAGWithRunningChild("sub"), succeeded("other")),
+			wantErr:      "artifact with producer key model not found",
+		},
+		{
+			name:         "failed loop with a running iteration",
+			inputs:       map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("other", "model"), "y": output("loop", "pipelinechannel--score-model")},
+			destinations: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": optional, "y": optionalList},
+			producers:    append(failedLoopWithRunningIteration("loop"), succeeded("other")),
+			wantErr:      "artifact with producer key pipelinechannel--score-model not found",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root, run := upstreamRun(test.producers...)
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            run,
+				ParentTask:     root,
+				IterationIndex: -1,
+				Task: ignoringUpstreamFailures(&pipelinespec.PipelineTaskSpec{
+					DependentTasks: test.dependentTasks,
+					Inputs:         &pipelinespec.TaskInputsSpec{Artifacts: test.inputs},
+				}),
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{Artifacts: test.destinations},
+				},
+			})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, artifacts)
+		})
+	}
+}
+
+func TestResolveArtifacts_ForwardedListFromDAGIgnoringUpstreamFailures(t *testing.T) {
+	taskOutput := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	stateOf := func(state apiv2.PipelineTask_TaskState) *apiv2.PipelineTask_TaskState { return &state }
+	onlyTrain3 := []string{"train-3", "train-3"}
+
+	tests := []struct {
+		name string
+		// items are the producers of the outer DAG task's static list.
+		items []string
+		// train3 is the state of the train-3 producer; nil means it never ran.
+		train3                *apiv2.PipelineTask_TaskState
+		allUpstreamsCompleted bool
+		optional              bool
+		wantErrIs             error
+		wantErr               string
+	}{
+		{name: "optional input after a failed producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, optional: true},
+		{name: "optional input after a skipped producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_SKIPPED), allUpstreamsCompleted: true, optional: true},
+		{name: "required input after a failed producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErrIs: ErrResolvedArtifactNull},
+		{name: "DAG with two upstream tasks", items: []string{"train", "train-3"}, train3: stateOf(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, optional: true, wantErr: "artifact with producer key model not found"},
+		{name: "DAG that requires upstream success", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), optional: true, wantErr: "artifact with producer key model not found"},
+		{name: "optional input after a running producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true, optional: true},
+		{name: "optional input after an absent producer", items: onlyTrain3, allUpstreamsCompleted: true, optional: true},
+		{name: "succeeded producer without output", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_SUCCEEDED), allUpstreamsCompleted: true, optional: true, wantErr: "artifact with producer key model not found"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(test.items))
+			for _, producer := range test.items {
+				items = append(items, taskOutput(producer))
+			}
+			fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+				Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+					ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+				},
+			})
+			if test.train3 != nil {
+				fixture.run.Tasks = append(fixture.run.Tasks, upstreamProducer("train-3", *test.train3, nil))
+			}
+			// Without train-3's model the outer DAG task stored no models input.
+			fixture.inner.Inputs.Artifacts = nil
+			if test.allUpstreamsCompleted {
+				ignoringUpstreamFailures(fixture.scopePath.GetPipelineSpec().GetRoot().GetDag().GetTasks()["outer"])
+			}
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            fixture.run,
+				ParentTask:     fixture.inner,
+				ScopePath:      fixture.scopePath,
+				IterationIndex: -1,
+				Task:           fixture.consume,
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{
+						Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+							"xs": {IsArtifactList: true, IsOptional: test.optional},
+						},
+					},
+				},
+			})
+			switch {
+			case test.wantErrIs != nil:
+				require.ErrorIs(t, err, test.wantErrIs)
+			case test.wantErr != "":
+				require.ErrorContains(t, err, test.wantErr)
+			default:
+				require.NoError(t, err)
+				assert.Empty(t, artifacts)
+			}
+		})
+	}
+}
+
+func TestResolveArtifacts_StaticCollectionRejectsCollectedItem(t *testing.T) {
+	metric := func(id string) *apiv2.Artifact {
+		return &apiv2.Artifact{ArtifactId: id, Type: apiv2.Artifact_Metric}
+	}
+	loop := &apiv2.PipelineTask{
+		TaskId:       "loop-id",
+		Name:         "loop",
+		ParentTaskId: util.StringPointer("parent"),
+		Type:         apiv2.PipelineTask_LOOP,
+		State:        apiv2.PipelineTask_SUCCEEDED,
+		Outputs: &apiv2.PipelineTask_InputOutputs{Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{
+			{ArtifactKey: "metrics", Type: apiv2.IOType_ITERATOR_OUTPUT, Artifacts: []*apiv2.Artifact{metric("accuracy-0")},
+				Producer: &apiv2.IOProducer{TaskName: "score", Iteration: util.Int64Pointer(0)}},
+			{ArtifactKey: "metrics", Type: apiv2.IOType_ITERATOR_OUTPUT, Artifacts: []*apiv2.Artifact{metric("accuracy-1")},
+				Producer: &apiv2.IOProducer{TaskName: "score", Iteration: util.Int64Pointer(1)}},
+		}},
+	}
+	opts := staticListOptions(nil, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+			ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{
+				Items: []*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{{
+					Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+						TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+							ProducerTask: "loop", OutputArtifactKey: "metrics",
+						},
+					},
+				}},
+			},
+		},
+	})
+	opts.IterationIndex = -1
+	opts.Run.Tasks = []*apiv2.PipelineTask{loop}
+
+	_, err := resolveArtifacts(opts)
+	require.ErrorContains(t, err, "got a collection of several loop iterations")
 }

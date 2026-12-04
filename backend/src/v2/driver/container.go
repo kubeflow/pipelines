@@ -673,7 +673,7 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 	}
 
 	for _, a := range inputMetadata.Artifacts {
-		artifactsList, err := convertArtifactsToArtifactList(a.ArtifactIO.GetArtifacts(), a.DownloadedToWorkSpace)
+		artifactsList, err := convertArtifactMetadataToArtifactList(a)
 		if err != nil {
 			return nil, err
 		}
@@ -689,25 +689,65 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 	return executorInput, nil
 }
 
+// convertArtifactMetadataToArtifactList converts an artifact input one list
+// member at a time, so each Metrics member becomes its own runtime artifact
+// and workspace residency applies only to the artifacts in the workspace.
+func convertArtifactMetadataToArtifactList(metadata resolver.ArtifactMetadata) (*pipelinespec.ArtifactList, error) {
+	artifacts := metadata.ArtifactIO.GetArtifacts()
+	inWorkspace := metadata.ArtifactDownloadedToWorkSpace
+	if len(inWorkspace) != 0 && len(inWorkspace) != len(artifacts) {
+		return nil, fmt.Errorf("artifact input %q has %d workspace flags for %d artifacts", metadata.Key, len(inWorkspace), len(artifacts))
+	}
+	bounds, err := metadata.MemberBounds()
+	if err != nil {
+		return nil, err
+	}
+	if bounds == nil {
+		bounds = [][2]int{{0, len(artifacts)}}
+	}
+
+	artifactList := &pipelinespec.ArtifactList{}
+	for _, bound := range bounds {
+		member := artifacts[bound[0]:bound[1]]
+		if len(member) > 1 && allMetricArtifacts(member) {
+			merged, err := convertArtifactsToArtifactList(member, false)
+			if err != nil {
+				return nil, err
+			}
+			artifactList.Artifacts = append(artifactList.Artifacts, merged.GetArtifacts()...)
+			continue
+		}
+		for i := bound[0]; i < bound[1]; i++ {
+			converted, err := convertArtifactsToArtifactList(artifacts[i:i+1], len(inWorkspace) != 0 && inWorkspace[i])
+			if err != nil {
+				return nil, err
+			}
+			artifactList.Artifacts = append(artifactList.Artifacts, converted.GetArtifacts()...)
+		}
+	}
+	return artifactList, nil
+}
+
+// allMetricArtifacts reports whether every artifact is a logged metric.
+func allMetricArtifacts(artifacts []*apiV2.Artifact) bool {
+	for _, artifact := range artifacts {
+		if artifact.GetType() != apiV2.Artifact_Metric {
+			return false
+		}
+	}
+	return true
+}
+
 func convertArtifactsToArtifactList(artifacts []*apiV2.Artifact, downloadedToWorkspace bool) (*pipelinespec.ArtifactList, error) {
 	if len(artifacts) == 0 {
 		return &pipelinespec.ArtifactList{}, nil
-	}
-
-	// Check if all artifacts are metrics
-	allMetrics := true
-	for _, artifact := range artifacts {
-		if artifact.Type != apiV2.Artifact_Metric {
-			allMetrics = false
-			break
-		}
 	}
 
 	// If all are metrics and there is multiple, merge into ONE RuntimeArtifact.
 	// This is because the KFP sdk expects a single RuntimeArtifact for metrics.
 	// for a given key, and it expects the key/value data to be present in the
 	// metadata.
-	if allMetrics && len(artifacts) > 1 {
+	if allMetricArtifacts(artifacts) && len(artifacts) > 1 {
 		// Merge all metric artifacts into one RuntimeArtifact with combined metadata
 		mergedMetadata := make(map[string]*structpb.Value)
 		var firstName string

@@ -16,7 +16,7 @@
 import io as stdlib_io
 import os
 import unittest
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional
 from unittest import mock
 
 from kfp import dsl, local
@@ -124,6 +124,682 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         task = my_pipeline()
         self.assertEqual(task.output, 'text')
         self.assert_output_dir_contents(1, 2)
+
+    def test_static_artifact_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            models = [
+                make_model(name=name).output for name in ['svc', 'xgb', 'lr']
+            ]
+            return model_names(models=models).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['svc', 'xgb', 'lr'])
+        self.assert_output_dir_contents(1, 4)
+
+    def test_static_artifact_list_into_nested_pipeline(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def nested(models: Input[List[Model]]) -> List[str]:
+            return model_names(models=models).output
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            return nested(models=[b.output, a.output, b.output]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['b', 'a', 'b'])
+
+    def test_parallel_for_keeps_outer_task_outputs(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce() -> str:
+            return 'base'
+
+        @dsl.component
+        def join(values: List[str], extra: str) -> str:
+            return ','.join(values + [extra])
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            base = produce()
+            with dsl.ParallelFor(['x', 'y']) as item:
+                joined = join(values=[item, base.output], extra=base.output)
+            return dsl.Collected(joined.output)
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['x,base,base', 'y,base,base'])
+
+    def test_parallel_for_over_nested_artifact_list_input(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_name(model: Input[Model]) -> str:
+            return model.metadata['name']
+
+        @dsl.pipeline
+        def nested(models: Input[List[Model]]) -> List[str]:
+            with dsl.ParallelFor(models) as model:
+                name = model_name(model=model)
+            return dsl.Collected(name.output)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            return nested(models=[b.output, a.output]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['b', 'a'])
+
+    def test_nested_parallel_for_keeps_outer_item(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def join(values: List[str]) -> str:
+            return ','.join(values)
+
+        @dsl.pipeline
+        def my_pipeline(xs: List[str]) -> List[List[str]]:
+            with dsl.ParallelFor(xs) as outer:
+                with dsl.ParallelFor(['i1', 'i2']) as inner:
+                    joined = join(values=[outer, inner])
+            return dsl.Collected(joined.output)
+
+        task = my_pipeline(xs=['s1', 's2'])
+
+        self.assertEqual(task.output, [['s1,i1', 's1,i2'], ['s2,i1', 's2,i2']])
+
+    def test_parallel_for_resolves_items_through_bindings(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce() -> NamedTuple('Outputs', [('groups', List[List[str]])]):
+            import collections
+
+            outputs = collections.namedtuple('Outputs', ['groups'])
+            return outputs([['a', 'b'], ['c']])
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline
+        def my_pipeline() -> List[List[str]]:
+            produced = produce()
+            with dsl.ParallelFor(produced.outputs['groups']) as group:
+                with dsl.ParallelFor(group) as member:
+                    echoed = echo(value=member)
+            return dsl.Collected(echoed.output)
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, [['a', 'b'], ['c']])
+
+    def test_nested_artifact_parallel_for_keeps_outer_item(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def pair(x: Input[Model], y: Input[Model]) -> str:
+            return f'{x.metadata["name"]},{y.metadata["name"]}'
+
+        @dsl.pipeline
+        def nested(
+            xs: Input[List[Model]], ys: Input[List[Model]]
+        ) -> List[List[str]]:
+            with dsl.ParallelFor(xs) as x:
+                with dsl.ParallelFor(ys) as y:
+                    paired = pair(x=x, y=y)
+            return dsl.Collected(paired.output)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[List[str]]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            c = make_model(name='c')
+            d = make_model(name='d')
+            return nested(
+                xs=[a.output, b.output], ys=[c.output, d.output]
+            ).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, [['a,c', 'a,d'], ['b,c', 'b,d']])
+
+    def test_static_parameter_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def join(values: List[str]) -> str:
+            return ','.join(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> str:
+            values = [
+                produce(value=value).output for value in ['first', 'second']
+            ]
+            return join(values=values + ['third']).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 'first,second,third')
+        self.assert_output_dir_contents(1, 3)
+
+    def test_static_parameter_list_preserves_item_types(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: int) -> int:
+            return value
+
+        @dsl.component
+        def total(values: List[int]) -> int:
+            return sum(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> int:
+            return total(values=[produce(value=1).output, 2]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 3)
+
+    def test_cleanup_reads_final_status_of_failed_and_skipped_loops(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        markers = os.path.abspath('markers')
+        os.makedirs(markers)
+
+        @dsl.component
+        def check(value: str):
+            if value == 'bad':
+                raise ValueError('bad value')
+
+        @dsl.component
+        def report(path: str, status: dsl.PipelineTaskFinalStatus):
+            with open(path, 'w') as f:
+                f.write(f'{status.state}:{status.error_code}')
+
+        @dsl.pipeline
+        def my_pipeline(values: List[str], path: str):
+            with dsl.ParallelFor(values) as value:
+                checked = check(value=value)
+            report(path=path).after(checked).ignore_upstream_failure()
+
+        for values, expected in [
+            (['ok', 'bad'], 'FAILED:2'),
+            ([], 'SKIPPED:None'),
+        ]:
+            with self.subTest(values=values):
+                path = os.path.join(markers, str(len(values)))
+                my_pipeline(values=values, path=path)
+                with open(path) as f:
+                    self.assertEqual(f.read(), expected)
+
+    def test_cleanup_reads_final_status_of_loop_with_missing_items_field(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        markers = os.path.abspath('markers')
+        os.makedirs(markers)
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.component
+        def report(
+            markers: str, name: str, status: dsl.PipelineTaskFinalStatus
+        ):
+            import os
+
+            with open(os.path.join(markers, name), 'w') as f:
+                f.write(f'{status.state}:{status.error_code}')
+
+        @dsl.pipeline
+        def my_pipeline(groups: List[dict], markers: str):
+            with dsl.ParallelFor(groups) as group:
+                with dsl.ParallelFor(group.children) as child:
+                    echoed = echo(value=child)
+                report(markers=markers, name=group.label).after(
+                    echoed
+                ).ignore_upstream_failure()
+
+        my_pipeline(
+            groups=[{'label': 'g1', 'children': ['a']}, {'label': 'g2'}],
+            markers=markers,
+        )
+
+        for name, expected in [('g1', 'SUCCEEDED:None'), ('g2', 'FAILED:2')]:
+            with open(os.path.join(markers, name)) as f:
+                self.assertEqual(f.read(), expected)
+
+    def test_zero_iteration_loop_collects_empty_lists(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.component
+        def count(values: List[str]) -> int:
+            return len(values)
+
+        @dsl.pipeline
+        def my_pipeline(values: List[str]) -> int:
+            with dsl.ParallelFor(values) as value:
+                echoed = echo(value=value)
+            return count(values=dsl.Collected(echoed.output)).output
+
+        self.assertEqual(my_pipeline(values=[]).output, 0)
+
+    def test_condition_compares_backend_float64_values(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+        markers = os.path.abspath('markers')
+        os.makedirs(markers)
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.component
+        def write(path: str, value: str):
+            with open(path, 'w') as f:
+                f.write(value)
+
+        @dsl.pipeline
+        def exact_integer(x: int) -> str:
+            with dsl.If(x == 9007199254740993):
+                exact = echo(value='exact')
+            with dsl.Else():
+                rounded = echo(value='rounded')
+            return dsl.OneOf(exact.output, rounded.output)
+
+        @dsl.pipeline
+        def selected_number(path: str):
+            with dsl.ParallelFor(['{"id": 9007199254740993}']) as item:
+                with dsl.If(item.id == '9007199254740992'):
+                    write(path=path, value=item.id)
+
+        # The backend holds numbers as float64, which rounds 2**53 + 1 down.
+        self.assertEqual(exact_integer(x=9007199254740993).output, 'rounded')
+        path = os.path.join(markers, 'selected')
+        selected_number(path=path)
+        with open(path) as f:
+            self.assertEqual(f.read(), '9007199254740992')
+
+    def test_selected_unpaired_surrogate_reaches_component_as_replacement(
+        self,
+    ):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            with dsl.ParallelFor(['{"s": "\\ud800x"}']) as item:
+                echoed = echo(value=item.s)
+            return dsl.Collected(echoed.output)
+
+        [echo_task] = [
+            component.dag.tasks['echo']
+            for component in my_pipeline.pipeline_spec.components.values()
+            if 'echo' in component.dag.tasks
+        ]
+        self.assertEqual(
+            echo_task.inputs.parameters['value'].parameter_expression_selector,
+            'parseJson(string_value)["s"]',
+        )
+        self.assertEqual(my_pipeline().output, ['\ufffdx'])
+
+    def test_selected_values_reach_string_inputs_as_text(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def produce() -> List[dict]:
+            return [{'a': 5}, {'a': 2.5}, {'a': True}, {'a': [1, 'x']}]
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return str(value)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            with dsl.ParallelFor(produce().output) as item:
+                echoed = echo(value=item.a)
+            return dsl.Collected(echoed.output)
+
+        self.assertEqual(my_pipeline().output, ['5', '2.5', 'true', '[1,"x"]'])
+
+    def test_missing_selected_field_fails_the_task(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=True,
+        )
+
+        @dsl.component
+        def produce() -> List[dict]:
+            return [{'a': 'x'}, {'b': 'y'}]
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return str(value)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            with dsl.ParallelFor(produce().output) as item:
+                echoed = echo(value=item.a)
+            return dsl.Collected(echoed.output)
+
+        with self.assertRaisesRegex(
+            RuntimeError, r"Inner task failed: .*'echo'"
+        ):
+            my_pipeline()
+
+    def test_ignore_upstream_failure_uses_input_defaults(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        markers = os.path.abspath('markers')
+        os.makedirs(markers)
+
+        @dsl.component
+        def fail_op() -> str:
+            raise RuntimeError('failed intentionally')
+
+        @dsl.component
+        def ok_op() -> str:
+            return 'ok'
+
+        @dsl.component
+        def record_default(markers: str, name: str, message: str = 'default'):
+            import os
+
+            with open(os.path.join(markers, name), 'w') as f:
+                f.write(repr(message))
+
+        @dsl.component
+        def record_optional(
+            markers: str, name: str, message: Optional[str] = None
+        ):
+            import os
+
+            with open(os.path.join(markers, name), 'w') as f:
+                f.write(repr(message))
+
+        @dsl.component
+        def record_list(markers: str, name: str, xs: list = []):
+            import os
+
+            with open(os.path.join(markers, name), 'w') as f:
+                f.write(repr(xs))
+
+        @dsl.component
+        def record_list_default(markers: str, name: str, xs: List[str] = ['d']):
+            import os
+
+            with open(os.path.join(markers, name), 'w') as f:
+                f.write(repr(xs))
+
+        @dsl.pipeline
+        def nested(markers: str, message: Optional[str] = None):
+            record_optional(markers=markers, name='nested', message=message)
+
+        @dsl.pipeline
+        def my_pipeline(markers: str):
+            failed = fail_op()
+            ok = ok_op()
+            record_default(
+                markers=markers, name='default', message=failed.output
+            ).ignore_upstream_failure()
+            record_optional(
+                markers=markers, name='optional', message=failed.output
+            ).ignore_upstream_failure()
+            record_list(
+                markers=markers, name='list', xs=[ok.output, failed.output]
+            ).ignore_upstream_failure()
+            record_list_default(
+                markers=markers, name='list_default', xs=[failed.output, 'x']
+            ).ignore_upstream_failure()
+            nested(
+                markers=markers, message=failed.output
+            ).ignore_upstream_failure()
+
+        my_pipeline(markers=markers)
+
+        for name, expected in [
+            ('default', "'default'"),
+            ('optional', 'None'),
+            ('list', '[]'),
+            ('list_default', "['d']"),
+            ('nested', 'None'),
+        ]:
+            with open(os.path.join(markers, name)) as f:
+                self.assertEqual(f.read(), expected, name)
+
+    @mock.patch('sys.stdout', new_callable=stdlib_io.StringIO)
+    def test_unresolvable_input_fails_the_task(self, mock_stdout):
+
+        @dsl.component
+        def produce(out: dsl.OutputPath(str)):
+            pass
+
+        @dsl.component
+        def consume(message: str) -> str:
+            return message
+
+        @dsl.component
+        def consume_with_default(message: str = 'default') -> str:
+            return message
+
+        @dsl.pipeline
+        def without_control_flow():
+            consume(message=produce().outputs['out'])
+
+        @dsl.pipeline
+        def ignoring_upstream_failure():
+            # A producer that succeeded without its output is still an error.
+            consume_with_default(
+                message=produce().outputs['out']
+            ).ignore_upstream_failure()
+
+        for pipeline, task_name in [
+            (without_control_flow, 'consume'),
+            (ignoring_upstream_failure, 'consume-with-default'),
+        ]:
+            with self.subTest(task_name):
+                local.init(
+                    local.SubprocessRunner(use_venv=False),
+                    pipeline_root=ROOT_FOR_TESTING,
+                    raise_on_error=False,
+                )
+                self.assertEqual(pipeline().outputs, {})
+                self.assertIn(
+                    f"Task \x1b[96m'{task_name}'\x1b[0m could not resolve its "
+                    'inputs',
+                    mock_stdout.getvalue(),
+                )
+                local.init(
+                    local.SubprocessRunner(use_venv=False),
+                    pipeline_root=ROOT_FOR_TESTING,
+                    raise_on_error=True,
+                )
+                with self.assertRaisesRegex(
+                    RuntimeError, f"Inner task failed: .*'{task_name}'"
+                ):
+                    pipeline()
+
+    def test_failed_producer_output_does_not_resolve_from_enclosing_pipeline(
+        self,
+    ):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        path = os.path.abspath('consumed')
+
+        @dsl.component
+        def emit(msg: str, fail: bool = False) -> str:
+            if fail:
+                raise RuntimeError('failed intentionally')
+            return msg
+
+        @dsl.component
+        def consume(path: str, x: str = 'default'):
+            with open(path, 'w') as f:
+                f.write(x)
+
+        @dsl.pipeline
+        def inner(path: str):
+            a = emit(msg='inner', fail=True)
+            consume(path=path, x=a.output).ignore_upstream_failure()
+
+        @dsl.pipeline
+        def outer(path: str):
+            e = emit(msg='outer')
+            inner(path=path).after(e)
+
+        outer(path=path)
+
+        # The backend resolves the output among the inner pipeline's tasks.
+        with open(path) as f:
+            self.assertEqual(f.read(), 'default')
+
+    def test_failed_nested_pipeline_keeps_produced_outputs(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        path = os.path.abspath('consumed')
+
+        @dsl.component
+        def produce() -> str:
+            return 'real'
+
+        @dsl.component
+        def fail_op():
+            raise RuntimeError('failed intentionally')
+
+        @dsl.component
+        def consume(path: str, x: str = 'default'):
+            with open(path, 'w') as f:
+                f.write(x)
+
+        @dsl.pipeline
+        def inner() -> str:
+            a = produce()
+            fail_op().after(a)
+            return a.output
+
+        @dsl.pipeline
+        def outer(path: str):
+            consume(path=path, x=inner().output).ignore_upstream_failure()
+
+        outer(path=path)
+
+        with open(path) as f:
+            self.assertEqual(f.read(), 'real')
+
+    def test_failed_loop_keeps_outputs_of_iterations_that_produced_them(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+            raise_on_error=False,
+        )
+        markers = os.path.abspath('markers')
+        os.makedirs(markers)
+
+        @dsl.component
+        def scale(x: int) -> int:
+            if x == 2:
+                raise ValueError('failed intentionally')
+            return x * 10
+
+        @dsl.component
+        def record(path: str, values: List[int] = [-1]):
+            with open(path, 'w') as f:
+                f.write(repr(values))
+
+        @dsl.pipeline
+        def my_pipeline(xs: List[int], path: str):
+            with dsl.ParallelFor(xs) as x:
+                scaled = scale(x=x)
+            record(
+                path=path, values=dsl.Collected(scaled.output)
+            ).ignore_upstream_failure()
+
+        for xs, expected in [
+            ([1, 2, 3], '[10, 30]'),
+            # Missing only when no iteration produced the output.
+            ([2], '[-1]'),
+        ]:
+            with self.subTest(xs=xs):
+                path = os.path.join(markers, str(len(xs)))
+                my_pipeline(xs=xs, path=path)
+                with open(path) as f:
+                    self.assertEqual(f.read(), expected)
 
     def test_can_run_loaded_pipeline(self):
         local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)

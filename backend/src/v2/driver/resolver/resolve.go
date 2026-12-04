@@ -39,12 +39,43 @@ type ParameterMetadata struct {
 }
 
 type ArtifactMetadata struct {
-	Key                   string
-	DownloadedToWorkSpace bool
+	Key string
+	// ArtifactDownloadedToWorkSpace aligns with ArtifactIO.Artifacts and marks
+	// the artifacts that an importer downloaded into this run's workspace. It
+	// is nil when no artifact is in the workspace.
+	ArtifactDownloadedToWorkSpace []bool
+	// MemberIndexes aligns with ArtifactIO.Artifacts for static lists and
+	// collected loop outputs. A Metrics member contributes one artifact per
+	// logged metric, all sharing that member's index.
+	MemberIndexes []int
+	// ArtifactProducers aligns with ArtifactIO.Artifacts for static lists.
+	ArtifactProducers []*apiV2.IOProducer
 	// InputArtifactSpec is mutually exclusive with ArtifactIterator
 	InputArtifactSpec *pipelinespec.TaskInputsSpec_InputArtifactSpec
 	ArtifactIterator  *pipelinespec.ArtifactIteratorSpec
 	ArtifactIO        *apiV2.PipelineTask_InputOutputs_IOArtifact
+}
+
+// MemberBounds returns the [start, end) range of ArtifactIO.Artifacts that
+// each list member occupies, or nil when the input has no member grouping.
+func (m ArtifactMetadata) MemberBounds() ([][2]int, error) {
+	if len(m.MemberIndexes) == 0 {
+		return nil, nil
+	}
+	artifacts := m.ArtifactIO.GetArtifacts()
+	if len(m.MemberIndexes) != len(artifacts) {
+		return nil, fmt.Errorf("artifact input %q has %d member indexes for %d artifacts", m.Key, len(m.MemberIndexes), len(artifacts))
+	}
+	var bounds [][2]int
+	for start := 0; start < len(artifacts); {
+		end := start + 1
+		for end < len(artifacts) && m.MemberIndexes[end] == m.MemberIndexes[start] {
+			end++
+		}
+		bounds = append(bounds, [2]int{start, end})
+		start = end
+	}
+	return bounds, nil
 }
 
 // InputMetadata collects artifacts and parameters as arrays because

@@ -207,8 +207,8 @@ def executor_input_to_dict(
 
     Since protobuf value represents ints and floats the same way, we
     cast ints to their correct type, including whole numbers nested in
-    LIST and STRUCT parameters. This should be called before replacing
-    placeholders with values.
+    LIST, STRUCT and PipelineTaskFinalStatus parameters. This should be
+    called before replacing placeholders with values.
 
     This is consistent with the remote backend behavior.
     """
