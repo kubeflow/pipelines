@@ -38,6 +38,7 @@ from .github_api import (
 )
 from .inventory import build_inventory, release_scaffolding
 from .landed_attestation import (
+    closed_duplicate_pr_statuses,
     superseded_ci_bookkeeping,
     verify_landed_attestation,
 )
@@ -566,15 +567,27 @@ def step_merge_version_pr(context: ReleaseContext) -> None:
                     'all',
                     '--base',
                     metadata.release_branch,
+                    # gh matches --head by branch name only; an owner prefix
+                    # matches nothing, so filter by fork owner afterwards.
                     '--head',
-                    f'{owner}:{version_branch}',
+                    version_branch,
                     '--json',
-                    'url',
+                    'url,headRepositoryOwner',
                     '--limit',
                     '100',
                 ]
             )
         )
+        existing = [
+            candidate
+            for candidate in existing
+            # GitHub logins are case-insensitive, and a remote URL need not
+            # use the canonical spelling.
+            if (
+                (candidate.get('headRepositoryOwner') or {}).get('login') or ''
+            ).lower()
+            == owner.lower()
+        ]
         if len(existing) > 1:
             raise RuntimeError(
                 'Multiple version PRs match; record the intended version_pr_url before continuing.'
@@ -675,10 +688,28 @@ def validate_release_pr(context: ReleaseContext) -> str:
             sha,
         )
     checks = pr.get('statusCheckRollup') or []
+    # The attestation verifies the landed commit on its own, so it also
+    # replaces head statuses that a closed duplicate PR has rewritten.
+    duplicate_statuses = (
+        landed_run is not None
+        and closed_duplicate_pr_statuses(
+            context,
+            checks,
+            pr.get('url'),
+            head,
+            context.metadata.release_branch,
+        )
+    )
     for check in checks:
         # Tide reports merge-queue eligibility, not a CI result. Its pending
         # status can remain on the tested head after the PR has been merged.
         if is_pending_merge_queue_check(check, merged_pr_url=pr.get('url')):
+            continue
+        if (
+            duplicate_statuses
+            and check.get('__typename') == 'StatusContext'
+            and check.get('context') in ('ci-passed', 'merge-queue-admission')
+        ):
             continue
         if landed_run is not None and (
             (

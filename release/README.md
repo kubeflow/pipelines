@@ -287,7 +287,8 @@ Save it as `/tmp/kfp-2.18.1.json`, then run from that release checkout:
 
 A recorded `version_pr_url` resumes CI/merge verification directly: it does not
 push or recreate a version branch, create another PR, or create a tag. The release gate requires a successful `ci-passed` status. After merge, it
-ignores a pending `merge-queue-admission` status pointing to that exact PR.
+ignores a pending `merge-queue-admission` status pointing to that exact PR and
+the pending `queue-admission-attempt` receipt that admission leaves on the head.
 A canonical pending Tide status also represents merge eligibility. The merge
 checkpoint records the actual tested head and merge commit; do not fill those
 SHAs in by hand. Qualification is read-only. Complete the final live acceptance
@@ -354,6 +355,13 @@ attempt-specific artifact. kfpr checks it against current GitHub evidence
 when it validates the release PR. Rerunning a constituent can invalidate
 the receipt. After publication, close the test-only PR and delete its
 temporary refs.
+
+Commit statuses belong to the head commit, not to a PR. If a second PR was
+opened from the merged version PR's head and then closed, it leaves a failed
+`ci-passed` and a `merge-queue-admission` status pointing to itself on that
+head. With `--landed-ci-run`, kfpr accepts those two statuses once it has
+confirmed that the other PR is closed, unmerged, targets the release branch
+and has the same head. Every test check on the head must still be green.
 
 ## Scan an open release candidate before merge
 
