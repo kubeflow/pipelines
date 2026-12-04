@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -26,6 +27,7 @@ import (
 	clientmanager "github.com/kubeflow/pipelines/backend/src/v2/client_manager"
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
+	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/config/proxy"
@@ -638,17 +640,17 @@ func Test_initPodSpecPatch_modelcar_input_artifact(t *testing.T) {
 	assert.NotNil(t, podSpec.Volumes[0].EmptyDir)
 
 	assert.Len(t, podSpec.Containers, 2)
-	assert.Len(t, podSpec.Containers[0].VolumeMounts, 1)
-	assert.Equal(t, podSpec.Containers[0].VolumeMounts[0].Name, "oci-0")
-	assert.Equal(t, podSpec.Containers[0].VolumeMounts[0].MountPath, "/oci/registry.domain.local_my-model:latest")
-	assert.Equal(t, podSpec.Containers[0].VolumeMounts[0].SubPath, "registry.domain.local_my-model:latest")
+	// The main container mounts the modelcar at the current path and at the path older SDKs compute.
+	assert.Equal(t, []k8score.VolumeMount{
+		{Name: "oci-0", MountPath: "/oci-v2/registry.domain.local/my-model:latest/.kfp-modelcar"},
+		{Name: "oci-0", MountPath: "/oci/registry.domain.local_my-model:latest"},
+	}, podSpec.Containers[0].VolumeMounts)
 
 	assert.Equal(t, podSpec.Containers[1].Name, "oci-0")
 	assert.Equal(t, podSpec.Containers[1].Image, "registry.domain.local/my-model:latest")
-	assert.Len(t, podSpec.Containers[1].VolumeMounts, 1)
-	assert.Equal(t, podSpec.Containers[1].VolumeMounts[0].Name, "oci-0")
-	assert.Equal(t, podSpec.Containers[1].VolumeMounts[0].MountPath, "/oci/registry.domain.local_my-model:latest")
-	assert.Equal(t, podSpec.Containers[1].VolumeMounts[0].SubPath, "registry.domain.local_my-model:latest")
+	assert.Equal(t, []k8score.VolumeMount{
+		{Name: "oci-0", MountPath: "/oci-v2/registry.domain.local/my-model:latest/.kfp-modelcar"},
+	}, podSpec.Containers[1].VolumeMounts)
 	// Modelcar sidecar should have security context matching the main container
 	assert.NotNil(t, podSpec.Containers[1].SecurityContext)
 	assert.False(t, *podSpec.Containers[1].SecurityContext.AllowPrivilegeEscalation)
@@ -1026,6 +1028,109 @@ func Test_initPodSpecPatch_inputTaskFinalStatus(t *testing.T) {
 	}
 }
 
+func Test_addModelcarsToPodSpec_repeatedURIReusesMount(t *testing.T) {
+	const uri = "oci://registry.domain.local/my-model:latest"
+	artifacts := map[string]*pipelinespec.ArtifactList{
+		"models": {
+			Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}, {Uri: uri}},
+		},
+	}
+	podSpec := &k8score.PodSpec{Containers: []k8score.Container{{Name: "main"}}}
+
+	require.NoError(t, addModelcarsToPodSpec(artifacts, nil, podSpec))
+
+	assert.Len(t, podSpec.InitContainers, 1)
+	assert.Len(t, podSpec.Volumes, 1)
+	assert.Len(t, podSpec.Containers, 2)
+	assert.Equal(t, []k8score.VolumeMount{
+		{Name: "oci-0", MountPath: "/oci-v2/registry.domain.local/my-model:latest/.kfp-modelcar"},
+		{Name: "oci-0", MountPath: "/oci/registry.domain.local_my-model:latest"},
+	}, podSpec.Containers[0].VolumeMounts)
+	assert.Equal(t, []string{uri, uri}, []string{
+		artifacts["models"].GetArtifacts()[0].GetUri(),
+		artifacts["models"].GetArtifacts()[1].GetUri(),
+	})
+}
+
+func Test_addModelcarsToPodSpec_distinctURIsWithSameLegacyPath(t *testing.T) {
+	artifacts := map[string]*pipelinespec.ArtifactList{
+		"models": {
+			Artifacts: []*pipelinespec.RuntimeArtifact{
+				{Uri: "oci://registry.example/team/a_b:v1"},
+				{Uri: "oci://registry.example/team/a/b:v1"},
+			},
+		},
+	}
+	podSpec := &k8score.PodSpec{Containers: []k8score.Container{{Name: "main"}}}
+
+	require.NoError(t, addModelcarsToPodSpec(artifacts, nil, podSpec))
+
+	// Both images map to /oci/registry.example_team_a_b:v1 in older SDKs, so neither is mounted there.
+	// A shared directory is mounted there instead.
+	const sharedLegacyPath = "/oci/registry.example_team_a_b:v1"
+	assert.Equal(t, []k8score.VolumeMount{
+		{Name: "oci-0", MountPath: "/oci-v2/registry.example/team/a_b:v1/.kfp-modelcar"},
+		{Name: "oci-1", MountPath: "/oci-v2/registry.example/team/a/b:v1/.kfp-modelcar"},
+		{Name: "oci-legacy-0", MountPath: sharedLegacyPath},
+	}, podSpec.Containers[0].VolumeMounts)
+	require.Len(t, podSpec.Volumes, 3)
+	assert.Equal(t, "oci-legacy-0", podSpec.Volumes[2].Name)
+	assert.NotNil(t, podSpec.Volumes[2].EmptyDir)
+	// Each sidecar makes the shared directory's models entry a symlink loop, so a launcher that only
+	// knows /oci paths fails to stat it, and its completion file there also stops the sidecar.
+	for _, sidecar := range podSpec.Containers[1:] {
+		assert.Contains(t, sidecar.VolumeMounts, k8score.VolumeMount{Name: "oci-legacy-0", MountPath: sharedLegacyPath})
+		script := sidecar.Command[2]
+		assert.Contains(t, script, `{ ln -s models "`+sharedLegacyPath+`/models" 2>/dev/null || true; }`)
+		assert.Contains(t, script, `|| [ -f "`+sharedLegacyPath+`/launcher-complete" ]`)
+	}
+
+	mountVolumes := map[string]string{}
+	for _, mount := range podSpec.Containers[0].VolumeMounts {
+		mountVolumes[mount.MountPath] = mount.Name
+	}
+	sidecarImages := map[string]string{}
+	for _, container := range podSpec.Containers[1:] {
+		sidecarImages[container.VolumeMounts[0].Name] = container.Image
+	}
+	for _, artifact := range artifacts["models"].GetArtifacts() {
+		localPath, err := component.LocalPathForURI(artifact.GetUri())
+		require.NoError(t, err)
+		volume := mountVolumes[strings.TrimSuffix(localPath, "/models")]
+		assert.Equal(t, strings.TrimPrefix(artifact.GetUri(), "oci://"), sidecarImages[volume],
+			"the launcher path for %s must be served by that image's modelcar", artifact.GetUri())
+	}
+}
+
+func Test_addModelcarsToPodSpec_mountPathsDoNotNest(t *testing.T) {
+	// The tagless first reference is a path prefix of the others, which continue
+	// with the names its modelcar uses for the model link and the completion file.
+	artifacts := map[string]*pipelinespec.ArtifactList{
+		"models": {
+			Artifacts: []*pipelinespec.RuntimeArtifact{
+				{Uri: "oci://registry.example/team/a"},
+				{Uri: "oci://registry.example/team/a/launcher-complete/b:v1"},
+				{Uri: "oci://registry.example/team/a/models/b:v1"},
+			},
+		},
+	}
+	podSpec := &k8score.PodSpec{Containers: []k8score.Container{{Name: "main"}}}
+
+	require.NoError(t, addModelcarsToPodSpec(artifacts, nil, podSpec))
+
+	// Each image has its current mount and its legacy mount.
+	mounts := podSpec.Containers[0].VolumeMounts
+	require.Len(t, mounts, 6)
+	for i, outer := range mounts {
+		for j, inner := range mounts {
+			if i != j {
+				assert.False(t, inner.MountPath == outer.MountPath || strings.HasPrefix(inner.MountPath, outer.MountPath+"/"),
+					"%s must not be inside %s", inner.MountPath, outer.MountPath)
+			}
+		}
+	}
+}
+
 func TestNeedsWorkspaceMount(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -1088,6 +1193,29 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "artifact list with workspace metadata on a later member",
+			executorInput: &pipelinespec.ExecutorInput{
+				Inputs: &pipelinespec.ExecutorInput_Inputs{
+					Artifacts: map[string]*pipelinespec.ArtifactList{
+						"models": {
+							Artifacts: []*pipelinespec.RuntimeArtifact{
+								{Uri: "s3://bucket/trained"},
+								{
+									Uri: "s3://bucket/imported",
+									Metadata: &structpb.Struct{
+										Fields: map[string]*structpb.Value{
+											"_kfp_workspace": structpb.NewBoolValue(true),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
 			name: "workspace path with subdirectory",
 			executorInput: &pipelinespec.ExecutorInput{
 				Inputs: &pipelinespec.ExecutorInput_Inputs{
@@ -1117,6 +1245,31 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			name:          "workspace path in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"s3://bucket/model", "/kfp-workspace/data/model"}),
+			expected:      true,
+		},
+		{
+			name:          "workspace path placeholder in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"{{$.workspace_path}}/data/model"}),
+			expected:      true,
+		},
+		{
+			name:          "workspace path in a nested list parameter",
+			executorInput: listParameterInput(t, []interface{}{[]interface{}{1.0, "/kfp-workspace/data/model"}}),
+			expected:      true,
+		},
+		{
+			name:          "workspace path in a struct within a list parameter",
+			executorInput: listParameterInput(t, []interface{}{map[string]interface{}{"out": "/kfp-workspace/data/model"}}),
+			expected:      true,
+		},
+		{
+			name:          "list parameter without workspace paths",
+			executorInput: listParameterInput(t, []interface{}{"s3://bucket/model", 1.0, true}),
+			expected:      false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1126,6 +1279,18 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 				t.Errorf("needsWorkspaceMount() = %v, want %v", result, tt.expected)
 			}
 		})
+	}
+}
+
+// listParameterInput returns an ExecutorInput with one list parameter.
+func listParameterInput(t *testing.T, items []interface{}) *pipelinespec.ExecutorInput {
+	t.Helper()
+	value, err := structpb.NewValue(items)
+	require.NoError(t, err)
+	return &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			ParameterValues: map[string]*structpb.Value{"paths": value},
+		},
 	}
 }
 

@@ -15,7 +15,7 @@
 
 import inspect
 import uuid
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from kfp import dsl
 from kfp.compiler import pipeline_spec_builder as builder
@@ -29,6 +29,28 @@ from kfp.dsl import (
     tasks_group,
 )
 from kfp.pipeline_spec import pipeline_spec_pb2
+
+
+def _refers_to_workspace(value: Any) -> bool:
+    """Reports whether a task input value refers to the workspace.
+
+    Args:
+        value: A task input value. Lists and dicts, such as static
+            collections, refer to the workspace when any of their values do.
+
+    Returns:
+        True if a string in value contains the workspace path placeholder
+        or starts with the workspace mount path, False otherwise.
+    """
+    if isinstance(value, str):
+        return dsl.WORKSPACE_PATH_PLACEHOLDER in value or value.startswith(
+            dsl.constants.WORKSPACE_MOUNT_PATH
+        )
+    if isinstance(value, (list, tuple)):
+        return any(_refers_to_workspace(item) for item in value)
+    if isinstance(value, dict):
+        return any(_refers_to_workspace(item) for item in value.values())
+    return False
 
 
 class GraphComponent(base_component.BaseComponent):
@@ -111,14 +133,8 @@ class GraphComponent(base_component.BaseComponent):
         for task in tasks:
             if hasattr(task, 'inputs') and task.inputs:
                 for input_value in task.inputs.values():
-                    if isinstance(input_value, str):
-                        if (
-                            dsl.WORKSPACE_PATH_PLACEHOLDER in input_value
-                            or input_value.startswith(
-                                dsl.constants.WORKSPACE_MOUNT_PATH
-                            )
-                        ):
-                            return True
+                    if _refers_to_workspace(input_value):
+                        return True
 
         return False
 

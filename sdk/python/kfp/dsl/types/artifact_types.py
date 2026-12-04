@@ -24,6 +24,10 @@ _GCS_LOCAL_MOUNT_PREFIX = '/gcs/'
 _MINIO_LOCAL_MOUNT_PREFIX = '/minio/'
 _S3_LOCAL_MOUNT_PREFIX = '/s3/'
 _OCI_LOCAL_MOUNT_PREFIX = '/oci/'
+# Modelcars are mounted at /oci-v2/<image reference>/.kfp-modelcar. Image
+# reference segments can't start with '.', so these directories never nest.
+_OCI_MODELCAR_MOUNT_PREFIX = '/oci-v2/'
+_OCI_MODELCAR_DIR = '.kfp-modelcar'
 
 
 class RemotePrefix(enum.Enum):
@@ -118,10 +122,15 @@ class Artifact:
                 _S3_LOCAL_MOUNT_PREFIX + self.uri[len(RemotePrefix.S3.value) :]
             )
         elif self.uri.startswith(RemotePrefix.OCI.value):
-            escaped_uri = self.uri[len(RemotePrefix.OCI.value) :].replace(
-                '/', '_'
+            reference = self.uri[len(RemotePrefix.OCI.value) :]
+            local_path = (
+                f'{_OCI_MODELCAR_MOUNT_PREFIX}{reference}/{_OCI_MODELCAR_DIR}'
             )
-            local_path = _OCI_LOCAL_MOUNT_PREFIX + escaped_uri
+            legacy_path = _OCI_LOCAL_MOUNT_PREFIX + reference.replace('/', '_')
+            # Older backends mount the modelcar only at the legacy path and never
+            # create anything under /oci-v2.
+            if not os.path.isdir(local_path) and os.path.isdir(legacy_path):
+                local_path = legacy_path
 
         # If the artifact is already present in the pipeline workspace, map to the workspace path.
         # This is indicated by backend setting metadata['_kfp_workspace'] = True.
@@ -161,6 +170,16 @@ def convert_local_path_to_remote_path(path: str) -> str:
         return RemotePrefix.MINIO.value + path[len(_MINIO_LOCAL_MOUNT_PREFIX) :]
     elif path.startswith(_S3_LOCAL_MOUNT_PREFIX):
         return RemotePrefix.S3.value + path[len(_S3_LOCAL_MOUNT_PREFIX) :]
+    elif path.startswith(_OCI_MODELCAR_MOUNT_PREFIX):
+        reference = path[len(_OCI_MODELCAR_MOUNT_PREFIX) :]
+        for suffix in (
+            f'/{_OCI_MODELCAR_DIR}/models',
+            f'/{_OCI_MODELCAR_DIR}',
+        ):
+            if reference.endswith(suffix):
+                reference = reference[: -len(suffix)]
+                break
+        return RemotePrefix.OCI.value + reference
     elif path.startswith(_OCI_LOCAL_MOUNT_PREFIX):
         remote_path = path[len(_OCI_LOCAL_MOUNT_PREFIX) :].replace('_', '/')
         if remote_path.endswith('/models'):

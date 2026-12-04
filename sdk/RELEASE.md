@@ -32,6 +32,15 @@
   or a larger value for slow clusters. The health check no longer sleeps after
   its final failed attempt.
 
+* A Python list of task outputs or pipeline inputs can be passed to a list
+  input, and the component receives the values in list order, repeats
+  included. Lists of scalar parameters, which can also contain ordinary
+  values, are passed to `List[T]` inputs, and lists of scalar artifacts to
+  `Input[List[T]]` inputs. Running such a pipeline remotely requires the KFP
+  backend from the same release; older backends fail these runs. Other lists
+  that contain channels, such as channels inside f-strings or dictionaries,
+  keep compiling as constants with placeholder strings, with a warning.
+
 ## Breaking changes
 
 * `PipelineTask.set_debug_pause` is now implemented by the KFP v2 launcher
@@ -132,6 +141,74 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
+* `Model.path` for an `oci://` (Modelcar) artifact is now
+  `/oci-v2/<image reference>/.kfp-modelcar/models`, with the reference used as
+  is. Images whose references differ only by `/` and `_`, such as `team/a_b`
+  and `team/a/b`, no longer share a path, so one task can use both. On
+  backends that mount only the previous path, which replaces each `/` in the
+  reference with `_` under `/oci/`, the SDK uses that path. The accompanying
+  backend also mounts each model at the previous path when no other image in
+  the pod maps to it, so components that run an older SDK keep working.
+* A task using `.ignore_upstream_failure()` now gets the default of an input
+  whose upstream task didn't succeed and didn't produce the output, and an
+  optional input without a default is left out. This applies locally and on
+  the accompanying backend, which previously failed the task. The backend runs
+  such a task as an exit hook of each upstream task, so with several upstream
+  tasks it uses the defaults only once all of them have finished, and
+  otherwise still fails. A failed task whose retry policy retries failures
+  doesn't count as finished, because the backend can't tell whether another
+  attempt is running. Required list inputs that contain outputs of upstream
+  tasks are rejected at compile time, as required inputs bound directly to
+  upstream outputs already were. A loop item isn't an upstream output, so it
+  can be passed to a required input, directly or in a list, without a default.
+* The accompanying backend passes a `List[Metrics]` input built with
+  `dsl.Collected` as one Metrics artifact per task run, including in nested
+  loops, instead of merging all of them into one. An artifact that an importer
+  downloaded into the workspace is read from the workspace when it reaches a
+  task through a nested pipeline input or a list. The cache keys of tasks with
+  these inputs change. A list parameter that contains a workspace path mounts
+  the workspace.
+* Local execution now follows the remote backend in more cases:
+  * A parameter expression selector that fails, such as one selecting a
+    missing JSON field, fails the task instead of passing on the whole value.
+    Selectors on task output bindings, which were ignored, are applied.
+  * A non-string value passed to a string input is converted to the text the
+    backend produces, for example `5`, `true` or `[1,"x"]`, and other inputs
+    are type checked.
+  * JSON integers that a float64 can't hold exactly are rounded, unpaired
+    UTF-16 surrogates in selected JSON become U+FFFD, and loop items parsed
+    from a string reject unpaired surrogates and duplicate keys.
+  * A `PipelineTaskFinalStatus` input reports `FAILED` for a failed condition
+    or loop and `SKIPPED` for a false condition or a loop without iterations,
+    instead of `SUCCEEDED`. A failed task's error code is 2, the gRPC
+    `UNKNOWN` code, as an integer.
+  * A loop without iterations passes empty lists to `dsl.Collected`
+    consumers.
+  * A task whose inputs can't be resolved fails, and the rest of the DAG and
+    its exit tasks run as for any other failed task, instead of the error
+    escaping the runner.
+  * A component input without a value or a default is left out of the
+    executor input, so the component uses its own default. Before, an unset
+    `Optional[int]` input failed with a `TypeError`.
+  * An optional pipeline input that isn't given and has no default is unset,
+    instead of causing an error. An optional component input bound to it
+    takes its default or is left out, and any other input fails its task.
+    Condition, loop and exit handler inputs aren't optional, so a group whose
+    body uses it fails, even when its condition is false or its loop has no
+    items, as on the backend
+    ([#16254](https://github.com/kubeflow/pipelines/issues/16254)). An
+    f-string that uses it fails too.
+  * A nested pipeline input that isn't passed takes its default or is unset,
+    instead of taking the enclosing pipeline's input of the same name.
+  * A static artifact list with an unset member fails the task.
+  * A condition that fails to evaluate fails its condition task instead of
+    being false, so no branch runs. Conditions follow CEL: `int()` fails
+    outside the signed 64-bit range and for text that isn't a base-10
+    integer, a bool never equals a number, values of different types can't be
+    ordered, and `&&` or `||` ignores an operand's error only when another
+    operand decides the result. A condition that compares a number or bool
+    output with a string, which the backend can't parse
+    ([#15342](https://github.com/kubeflow/pipelines/issues/15342)), fails too.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

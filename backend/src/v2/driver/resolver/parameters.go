@@ -40,93 +40,24 @@ func resolveParameters(opts common.Options) ([]ParameterMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
+	index := newRunIndex(opts.Run)
 	for key, paramSpec := range opts.Task.GetInputs().GetParameters() {
-		if compParam := opts.Component.GetInputDefinitions().GetParameters()[key]; compParam != nil {
-			// Skip resolving dsl.TaskConfig because that information is only available after initPodSpecPatch and
-			// extendPodSpecPatch are called.
-			if compParam.GetParameterType() == pipelinespec.ParameterType_TASK_CONFIG {
-				continue
-			}
+		destination := opts.Component.GetInputDefinitions().GetParameters()[key]
+		// Skip resolving dsl.TaskConfig because that information is only available after initPodSpecPatch and
+		// extendPodSpecPatch are called.
+		if destination.GetParameterType() == pipelinespec.ParameterType_TASK_CONFIG {
+			continue
 		}
-
-		v, ioType, err := ResolveInputParameter(opts, paramSpec, opts.ParentTask.Inputs.GetParameters())
+		pm, err := resolveParameterInput(opts, key, paramSpec, destination, expr, index)
+		if missing, ok := asMissingUpstreamOutput(opts, err, index); ok {
+			pm, err = parameterForMissingOutput(opts, key, paramSpec, destination, missing)
+		}
 		if err != nil {
-			if !errors.Is(err, ErrResolvedParameterNull) {
-				return nil, err
-			}
-			componentParam, ok := opts.Component.GetInputDefinitions().GetParameters()[key]
-			if ok && componentParam != nil && componentParam.IsOptional {
-				// If the resolved parameter was null and the component input parameter is optional,
-				// check if there's a default value we should use
-				if componentParam.GetDefaultValue() != nil {
-					// Add parameter with default value
-					pm := ParameterMetadata{
-						Key:                key,
-						InputParameterSpec: paramSpec,
-						ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
-							Value:        componentParam.GetDefaultValue(),
-							Type:         apiv2.IOType_COMPONENT_DEFAULT_INPUT,
-							ParameterKey: key,
-							Producer: &apiv2.IOProducer{
-								TaskName: opts.ParentTask.GetName(),
-							},
-						},
-					}
-					if opts.IterationIndex >= 0 {
-						pm.ParameterIO.Producer.Iteration = util.Int64Pointer(int64(opts.IterationIndex))
-					}
-					parameters = append(parameters, pm)
-					continue
-				}
-				// No default value, skip it
-				continue
-			}
 			return nil, err
 		}
-
-		value := v.GetValue()
-		componentParam := opts.Component.GetInputDefinitions().GetParameters()[key]
-		if selector := paramSpec.GetParameterExpressionSelector(); selector != "" {
-			selectedValue, err := expr.Select(value, selector)
-			if err != nil {
-				return nil, fmt.Errorf(
-					"resolving parameter %q: evaluation of parameter expression selector %q failed: %w",
-					key,
-					selector,
-					err,
-				)
-			}
-			value = selectedValue
+		if pm != nil {
+			parameters = append(parameters, *pm)
 		}
-		if componentParam != nil {
-			value, err = normalizeResolvedParameterValue(key, componentParam, value)
-			if err != nil {
-				return nil, err
-			}
-			if err := util.ValidateLiteralParameter(key, value, componentParam.GetLiterals()); err != nil {
-				return nil, fmt.Errorf("validating parameter %q: %w", key, err)
-			}
-		}
-
-		producer := v.GetProducer()
-		if producer == nil {
-			return nil, fmt.Errorf("producer cannot be nil")
-		}
-
-		pm := ParameterMetadata{
-			Key:                key,
-			InputParameterSpec: paramSpec,
-			ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
-				Value:        value,
-				Type:         ioType,
-				ParameterKey: key,
-				Producer:     producer,
-			},
-		}
-		if opts.IterationIndex >= 0 {
-			pm.ParameterIO.Producer.Iteration = util.Int64Pointer(int64(opts.IterationIndex))
-		}
-		parameters = append(parameters, pm)
 	}
 
 	// Check for parameters in the Component's InputDefinitions that aren't in the task's inputs
@@ -159,25 +90,251 @@ func resolveParameters(opts common.Options) ([]ParameterMetadata, error) {
 			}
 
 			// Add the default value for any missing input that defines one.
-			pm := ParameterMetadata{
-				Key: name,
-				ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
-					Value:        paramSpec.GetDefaultValue(),
-					Type:         apiv2.IOType_COMPONENT_DEFAULT_INPUT,
-					ParameterKey: name,
-					Producer: &apiv2.IOProducer{
-						TaskName: opts.ParentTask.GetName(),
-					},
-				},
-			}
-			if opts.IterationIndex >= 0 {
-				pm.ParameterIO.Producer.Iteration = util.Int64Pointer(int64(opts.IterationIndex))
-			}
-			parameters = append(parameters, pm)
+			parameters = append(parameters, componentDefaultParameter(opts, name, nil, paramSpec.GetDefaultValue()))
 		}
 	}
 
 	return parameters, nil
+}
+
+// resolveParameterInput resolves one parameter input of opts.Task. It returns
+// nil when an optional input resolves to null and has no default.
+func resolveParameterInput(
+	opts common.Options,
+	key string,
+	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
+	destination *pipelinespec.ComponentInputsSpec_ParameterSpec,
+	expr *expression.Expr,
+	index *runIndex,
+) (*ParameterMetadata, error) {
+	if listSpec := paramSpec.GetParameterList(); listSpec != nil {
+		if destination == nil {
+			return nil, fmt.Errorf("static parameter collection %q has no destination input definition", key)
+		}
+		if destination.GetParameterType() != pipelinespec.ParameterType_LIST {
+			return nil, fmt.Errorf("static parameter collection %q requires a LIST destination, got %s", key, destination.GetParameterType())
+		}
+		value, err := resolveParameterList(opts, key, listSpec, opts.ParentTask.GetInputs().GetParameters(), expr, index)
+		if err != nil {
+			return nil, err
+		}
+		if err := util.ValidateLiteralParameter(key, value, destination.GetLiterals()); err != nil {
+			return nil, fmt.Errorf("validating parameter %q: %w", key, err)
+		}
+		return &ParameterMetadata{
+			Key:                key,
+			InputParameterSpec: paramSpec,
+			ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
+				Value:        value,
+				Type:         apiv2.IOType_COLLECTED_INPUTS,
+				ParameterKey: key,
+				Producer: &apiv2.IOProducer{
+					TaskName: opts.ParentTask.GetName(),
+				},
+			},
+		}, nil
+	}
+
+	v, ioType, err := resolveInputParameter(opts, paramSpec, opts.ParentTask.GetInputs().GetParameters(), index)
+	if err != nil {
+		// A null optional input takes its default value if it has one, and is
+		// skipped otherwise.
+		if errors.Is(err, ErrResolvedParameterNull) && destination != nil && destination.IsOptional {
+			if destination.GetDefaultValue() == nil {
+				return nil, nil
+			}
+			pm := componentDefaultParameter(opts, key, paramSpec, destination.GetDefaultValue())
+			return &pm, nil
+		}
+		return nil, err
+	}
+
+	value := v.GetValue()
+	if selector := paramSpec.GetParameterExpressionSelector(); selector != "" {
+		selectedValue, err := expr.Select(value, selector)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"resolving parameter %q: evaluation of parameter expression selector %q failed: %w",
+				key,
+				selector,
+				err,
+			)
+		}
+		value = selectedValue
+	}
+	if destination != nil {
+		value, err = normalizeResolvedParameterValue(key, destination, value)
+		if err != nil {
+			return nil, err
+		}
+		if err := util.ValidateLiteralParameter(key, value, destination.GetLiterals()); err != nil {
+			return nil, fmt.Errorf("validating parameter %q: %w", key, err)
+		}
+	}
+
+	producer := v.GetProducer()
+	if producer == nil {
+		return nil, fmt.Errorf("producer cannot be nil")
+	}
+
+	return &ParameterMetadata{
+		Key:                key,
+		InputParameterSpec: paramSpec,
+		ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
+			Value:        value,
+			Type:         ioType,
+			ParameterKey: key,
+			Producer:     producerInIteration(producer, opts.IterationIndex),
+		},
+	}, nil
+}
+
+// componentDefaultParameter returns input key set to the destination
+// component's default value.
+func componentDefaultParameter(
+	opts common.Options,
+	key string,
+	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
+	defaultValue *structpb.Value,
+) ParameterMetadata {
+	pm := ParameterMetadata{
+		Key:                key,
+		InputParameterSpec: paramSpec,
+		ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
+			Value:        defaultValue,
+			Type:         apiv2.IOType_COMPONENT_DEFAULT_INPUT,
+			ParameterKey: key,
+			Producer: &apiv2.IOProducer{
+				TaskName: opts.ParentTask.GetName(),
+			},
+		},
+	}
+	if opts.IterationIndex >= 0 {
+		pm.ParameterIO.Producer.Iteration = util.Int64Pointer(int64(opts.IterationIndex))
+	}
+	return pm
+}
+
+// parameterForMissingOutput resolves a parameter whose bound upstream output
+// is missing in a task that ignores upstream failures: the destination's
+// default if it declares one, nothing if it is optional, and otherwise an
+// error.
+func parameterForMissingOutput(
+	opts common.Options,
+	key string,
+	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
+	destination *pipelinespec.ComponentInputsSpec_ParameterSpec,
+	missing *missingUpstreamOutputError,
+) (*ParameterMetadata, error) {
+	switch {
+	case destination.GetDefaultValue() != nil:
+		pm := componentDefaultParameter(opts, key, paramSpec, destination.GetDefaultValue())
+		return &pm, nil
+	case destination.GetIsOptional():
+		return nil, nil
+	default:
+		return nil, missing.inputError(key)
+	}
+}
+
+func resolveParameterList(
+	opts common.Options,
+	inputName string,
+	listSpec *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec,
+	inputParameters []*apiv2.PipelineTask_InputOutputs_IOParameter,
+	expr *expression.Expr,
+	index *runIndex,
+) (*structpb.Value, error) {
+	values := make([]*structpb.Value, 0, len(listSpec.GetItems()))
+	if len(listSpec.GetItems()) == 0 {
+		return nil, fmt.Errorf("static parameter collection %q must contain at least one item", inputName)
+	}
+	inputsByKey := make(map[string][]*apiv2.PipelineTask_InputOutputs_IOParameter)
+	for _, input := range inputParameters {
+		inputsByKey[input.GetParameterKey()] = append(inputsByKey[input.GetParameterKey()], input)
+	}
+	for itemIndex, item := range listSpec.GetItems() {
+		if item.GetConstant() != nil {
+			if item.GetParameterExpressionSelector() != "" {
+				return nil, fmt.Errorf("resolving parameter %q list item %d: a selector is invalid on a constant item", inputName, itemIndex)
+			}
+			constant, _ := substituteWorkspacePath(item.GetConstant())
+			values = append(values, constant)
+			continue
+		}
+		scalarSpec := &pipelinespec.TaskInputsSpec_InputParameterSpec{}
+		switch item.GetKind().(type) {
+		case *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_TaskOutputParameter:
+			scalarSpec.Kind = &pipelinespec.TaskInputsSpec_InputParameterSpec_TaskOutputParameter{
+				TaskOutputParameter: item.GetTaskOutputParameter(),
+			}
+		case *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter:
+			scalarSpec.Kind = &pipelinespec.TaskInputsSpec_InputParameterSpec_ComponentInputParameter{
+				ComponentInputParameter: item.GetComponentInputParameter(),
+			}
+		default:
+			return nil, fmt.Errorf("resolving parameter %q list item %d: unsupported item kind %T", inputName, itemIndex, item.GetKind())
+		}
+
+		resolved, _, err := resolveInputParameter(opts, scalarSpec, inputsByKey[item.GetComponentInputParameter()], index)
+		if err != nil {
+			return nil, fmt.Errorf("resolving parameter %q list item %d: %w", inputName, itemIndex, err)
+		}
+		value := resolved.GetValue()
+		if selector := item.GetParameterExpressionSelector(); selector != "" {
+			value, err = expr.Select(value, selector)
+			if err != nil {
+				return nil, fmt.Errorf("resolving parameter %q list item %d: evaluation of parameter expression selector %q failed: %w", inputName, itemIndex, selector, err)
+			}
+		}
+		// A selector can extract a list or struct from a STRING source, so
+		// scalar-ness is only known after resolution.
+		switch value.GetKind().(type) {
+		case *structpb.Value_ListValue, *structpb.Value_StructValue:
+			return nil, fmt.Errorf("resolving parameter %q list item %d: static list items must resolve to scalar values, got %T", inputName, itemIndex, value.GetKind())
+		}
+		values = append(values, value)
+	}
+	return structpb.NewListValue(&structpb.ListValue{Values: values}), nil
+}
+
+// substituteWorkspacePath returns value with the workspace path placeholder
+// replaced by the workspace mount path in every string, including the strings
+// of lists and structs at any depth, and reports whether it had any. value is
+// not modified, since it belongs to the pipeline spec.
+func substituteWorkspacePath(value *structpb.Value) (*structpb.Value, bool) {
+	switch kind := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		if !strings.Contains(kind.StringValue, component.WorkspacePathPlaceholder) {
+			return value, false
+		}
+		return structpb.NewStringValue(strings.ReplaceAll(kind.StringValue, component.WorkspacePathPlaceholder, component.WorkspaceMountPath)), true
+	case *structpb.Value_ListValue:
+		elements := make([]*structpb.Value, len(kind.ListValue.GetValues()))
+		substituted := false
+		for i, element := range kind.ListValue.GetValues() {
+			var found bool
+			elements[i], found = substituteWorkspacePath(element)
+			substituted = substituted || found
+		}
+		if !substituted {
+			return value, false
+		}
+		return structpb.NewListValue(&structpb.ListValue{Values: elements}), true
+	case *structpb.Value_StructValue:
+		fields := make(map[string]*structpb.Value, len(kind.StructValue.GetFields()))
+		substituted := false
+		for key, field := range kind.StructValue.GetFields() {
+			var found bool
+			fields[key], found = substituteWorkspacePath(field)
+			substituted = substituted || found
+		}
+		if !substituted {
+			return value, false
+		}
+		return structpb.NewStructValue(&structpb.Struct{Fields: fields}), true
+	}
+	return value, false
 }
 
 func isCurrentParameterIteratorInput(opts common.Options, name string) bool {
@@ -278,10 +435,23 @@ func normalizeResolvedParameterValue(
 	return value, nil
 }
 
+// ResolveInputParameter resolves the parameter bound by paramSpec, reading
+// component inputs from inputParams.
 func ResolveInputParameter(
 	opts common.Options,
 	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
 	inputParams []*apiv2.PipelineTask_InputOutputs_IOParameter,
+) (*apiv2.PipelineTask_InputOutputs_IOParameter, apiv2.IOType, error) {
+	return resolveInputParameter(opts, paramSpec, inputParams, newRunIndex(opts.Run))
+}
+
+// resolveInputParameter resolves the parameter bound by paramSpec, looking up
+// task outputs through index.
+func resolveInputParameter(
+	opts common.Options,
+	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
+	inputParams []*apiv2.PipelineTask_InputOutputs_IOParameter,
+	index *runIndex,
 ) (*apiv2.PipelineTask_InputOutputs_IOParameter, apiv2.IOType, error) {
 	switch t := paramSpec.Kind.(type) {
 	case *pipelinespec.TaskInputsSpec_InputParameterSpec_ComponentInputParameter:
@@ -292,7 +462,7 @@ func ResolveInputParameter(
 		}
 		return resolvedInput, apiv2.IOType_COMPONENT_INPUT, nil
 	case *pipelinespec.TaskInputsSpec_InputParameterSpec_TaskOutputParameter:
-		parameter, err := resolveTaskOutputParameter(opts, paramSpec)
+		parameter, err := resolveTaskOutputParameter(opts, paramSpec, index)
 		if err != nil {
 			return nil, apiv2.IOType_TASK_OUTPUT_INPUT, err
 		}
@@ -309,11 +479,10 @@ func ResolveInputParameter(
 			val := runtimeValue.GetConstant()
 			valStr := val.GetStringValue()
 			var v *structpb.Value
-			if strings.Contains(valStr, "{{$.workspace_path}}") {
-				v = structpb.NewStringValue(strings.ReplaceAll(valStr, "{{$.workspace_path}}", component.WorkspaceMountPath))
+			if substituted, found := substituteWorkspacePath(val); found {
 				ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{
 					ParameterKey: "",
-					Value:        v,
+					Value:        substituted,
 					Producer: &apiv2.IOProducer{
 						TaskName: opts.ParentTask.GetName(),
 					},
@@ -349,7 +518,7 @@ func ResolveInputParameter(
 				if !ok {
 					return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, fmt.Errorf("pipeline channel %s not found in task %s", v.GetStringValue(), opts.TaskName)
 				}
-				return ResolveInputParameter(opts, channelParamSpec, inputParams)
+				return resolveInputParameter(opts, channelParamSpec, inputParams, index)
 			}
 
 			ioParameter := &apiv2.PipelineTask_InputOutputs_IOParameter{
@@ -380,11 +549,14 @@ func ResolveInputParameter(
 	}
 }
 
+// resolveTaskOutputParameter resolves a parameter bound to an output of a
+// task in opts.ParentTask's scope.
 func resolveTaskOutputParameter(
 	opts common.Options,
 	spec *pipelinespec.TaskInputsSpec_InputParameterSpec,
+	index *runIndex,
 ) (*apiv2.PipelineTask_InputOutputs_IOParameter, error) {
-	tasks, err := getSubTasks(opts.ParentTask, opts.Run.Tasks, nil)
+	tasks, err := index.subTasksOf(opts.ParentTask)
 	if err != nil {
 		return nil, err
 	}
@@ -395,24 +567,22 @@ func resolveTaskOutputParameter(
 	if producerTaskAmbiguousName == "" {
 		return nil, fmt.Errorf("producerTask task cannot be empty")
 	}
-	producerTaskUniqueName := getTaskNameWithTaskID(producerTaskAmbiguousName, opts.ParentTask.GetTaskId())
-	if opts.IterationIndex >= 0 {
-		producerTaskUniqueName = getTaskNameWithIterationIndex(producerTaskUniqueName, int64(opts.IterationIndex))
-	}
+	producerTaskUniqueName := siblingTaskKey(producerTaskAmbiguousName, opts.ParentTask, opts.IterationIndex)
+	outputKey := spec.GetTaskOutputParameter().GetOutputParameterKey()
 	// producerTask is the specific task guaranteed to have the output parameter
 	// producerTaskUniqueName may look something like "task_name_a_dag_id_1_idx_0"
 	producerTask := tasks[producerTaskUniqueName]
 	if producerTask == nil {
-		return nil, fmt.Errorf("producerTask task %s not found", producerTaskUniqueName)
+		return nil, missingOutputError(producerTaskAmbiguousName, outputKey, nil, false,
+			fmt.Errorf("producerTask task %s not found", producerTaskUniqueName))
 	}
-	outputKey := spec.GetTaskOutputParameter().GetOutputParameterKey()
 	outputs := producerTask.GetOutputs().GetParameters()
 	if len(outputs) == 0 && isZeroIterationLoopTask(producerTask) {
 		return emptyCollectedParameterOutput(outputKey, producerTask.GetName()), nil
 	}
 	outputIO, err := findParameterByProducerKeyInList(outputKey, producerTask.GetName(), outputs, canExportIterationCollection(producerTask))
 	if err != nil {
-		return nil, err
+		return nil, missingOutputError(producerTaskAmbiguousName, outputKey, producerTask, hasParameterOutput(outputs, outputKey), err)
 	}
 	if outputIO == nil {
 		if isZeroIterationLoopTask(producerTask) {
@@ -421,6 +591,16 @@ func resolveTaskOutputParameter(
 		return nil, fmt.Errorf("output parameter %s not found", outputKey)
 	}
 	return outputIO, nil
+}
+
+// hasParameterOutput reports whether outputs contain an entry under key.
+func hasParameterOutput(outputs []*apiv2.PipelineTask_InputOutputs_IOParameter, key string) bool {
+	for _, output := range outputs {
+		if output.GetParameterKey() == key {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveParameterComponentInputParameter(
