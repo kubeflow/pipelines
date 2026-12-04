@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
-	_ "embed"
 	"errors"
 	"fmt"
 	"log"
@@ -40,189 +39,23 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-//go:embed schema.sql
-var schemaSQL string
-
 var errUnconfirmedBackupDrop = errors.New("drop MySQL migration backup")
 
 // Report contains the completed graph counts and auditable source omissions.
 type Report struct {
-	Tasks              int                       `json:"tasks"`
-	Artifacts          int                       `json:"artifacts"`
-	Links              int                       `json:"links"`
-	CacheKeysVerified  int                       `json:"cache_keys_verified"`
-	CacheKeysWritten   int                       `json:"cache_keys_written"`
-	CacheKeysPreserved int                       `json:"cache_keys_preserved"`
-	MigratedByKind     map[string]int            `json:"migrated_by_kind,omitempty"`
-	SkippedByKind      map[string]int            `json:"skipped_by_kind,omitempty"`
-	SkippedByReason    map[string]map[string]int `json:"skipped_by_reason,omitempty"`
-	Skipped            []Skip                    `json:"skipped"`
-	Warnings           []string                  `json:"warnings"`
-	DiskCapacity       *CapacityReport           `json:"disk_capacity,omitempty"`
-}
-
-func schemaStatements() []string {
-	parts := strings.Split(schemaSQL, ";")
-	statements := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if statement := strings.TrimSpace(part); statement != "" {
-			statements = append(statements, statement)
-		}
-	}
-	return statements
-}
-
-func tableExists(ctx context.Context, db *gorm.DB, name string) (bool, error) {
-	var count int64
-	err := db.WithContext(ctx).Raw("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?", name).Scan(&count).Error
-	return count != 0, err
-}
-
-func columnExists(ctx context.Context, db *gorm.DB, table, column string) (bool, error) {
-	var count int64
-	err := db.WithContext(ctx).Raw("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?", table, column).Scan(&count).Error
-	return count != 0, err
-}
-
-func qualifyTaskSchema(ctx context.Context, db *gorm.DB, table string, legacy, allowDeferredCacheColumn bool) error {
-	if legacy {
-		const query = `SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
-			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?`
-		// This inventory matches the captured KFP 2.18.0 schema.
-		// Unknown columns have no defined disposition when the backup is dropped.
-		return qualifyCatalogEntries(ctx, db, table, "column", query, map[string]string{
-			"UUID": "varchar", "RunUUID": "varchar", "Namespace": "varchar",
-			"MLMDExecutionID": "varchar", "PipelineName": "varchar", "Fingerprint": "varchar",
-			"PodName": "varchar", "Name": "varchar", "ParentTaskUUID": "varchar", "State": "varchar",
-			"CreatedTimestamp": "bigint", "StartedTimestamp": "bigint", "FinishedTimestamp": "bigint",
-			"StateHistory": "longtext", "MLMDInputs": "longtext", "MLMDOutputs": "longtext",
-			"ChildrenPods": "longtext", "Payload": "longtext",
-		}, true)
-	}
-	columns := map[string]string{
-		"UUID": "varchar(191) NOT NULL", "Namespace": "varchar(63) NOT NULL", "RunUUID": "varchar(191) NOT NULL",
-		"pods": "json NOT NULL", "CreatedAtInSec": "bigint NOT NULL", "StartedInSec": "bigint", "FinishedInSec": "bigint",
-		"Fingerprint": "varchar(255) NOT NULL", "CachedTaskUUID": "varchar(191)", "Name": "varchar(128)",
-		"DisplayName": "varchar(128)", "ParentTaskUUID": "varchar(191)", "State": "int NOT NULL",
-		"StatusMetadata": "json", "StateHistory": "json", "InputParameters": "json", "OutputParameters": "json",
-		"Type": "int NOT NULL", "TypeAttrs": "json NOT NULL", "ScopePath": "text", "LogicalKey": "varchar(64)",
-		"LifecycleMessage": "longtext", "LifecycleCategory": "varchar(32)",
-	}
-	if allowDeferredCacheColumn {
-		present, err := columnExists(ctx, db, table, "CachedTaskUUID")
-		if err != nil {
-			return err
-		}
-		if !present {
-			delete(columns, "CachedTaskUUID")
-		}
-	}
-	if err := qualifyColumns(ctx, db, table, columns); err != nil {
-		return err
-	}
-	if err := qualifyIndexes(ctx, db, table, map[string]string{
-		"PRIMARY": "0:UUID:A", "idx_tasks_uuid_run": "0:UUID:A,RunUUID:A",
-		"idx_tasks_logical_key": "0:LogicalKey:A",
-		"idx_task_cache_lookup": "1:Fingerprint:A,State:A,Namespace:A,CreatedAtInSec:D",
-	}); err != nil {
-		return err
-	}
-	return qualifyForeignKeys(ctx, db, table, map[string]string{
-		"fk_run_details_tasks": "RunUUID:run_details.UUID/RESTRICT/RESTRICT",
-		"fk_tasks_parent_task": "ParentTaskUUID:" + table + ".UUID/CASCADE/CASCADE",
-	})
-}
-
-func qualifyColumns(ctx context.Context, db *gorm.DB, table string, expected map[string]string) error {
-	const query = `SELECT COLUMN_NAME, CONCAT(COLUMN_TYPE, IF(IS_NULLABLE='NO', ' NOT NULL', ''))
-		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?`
-	return qualifyCatalogEntries(ctx, db, table, "column", query, expected, false)
-}
-
-func qualifyIndexes(ctx context.Context, db *gorm.DB, table string, expected map[string]string) error {
-	const query = `SELECT INDEX_NAME, CONCAT(NON_UNIQUE, ':',
-		GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, '<expression>'), ':', COALESCE(COLLATION, ''),
-			IF(SUB_PART IS NULL, '', CONCAT(':', SUB_PART)))
-			ORDER BY SEQ_IN_INDEX SEPARATOR ','))
-		FROM information_schema.STATISTICS
-		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND IS_VISIBLE='YES'
-		GROUP BY INDEX_NAME, NON_UNIQUE`
-	return qualifyCatalogEntries(ctx, db, table, "index", query, expected, false)
-}
-
-func qualifyForeignKeys(ctx context.Context, db *gorm.DB, table string, expected map[string]string) error {
-	const query = `SELECT k.CONSTRAINT_NAME,
-		CONCAT(GROUP_CONCAT(CONCAT(k.COLUMN_NAME, ':', k.REFERENCED_TABLE_NAME, '.', k.REFERENCED_COLUMN_NAME)
-			ORDER BY k.ORDINAL_POSITION SEPARATOR ','), '/',
-			IF(r.DELETE_RULE='NO ACTION', 'RESTRICT', r.DELETE_RULE), '/',
-			IF(r.UPDATE_RULE='NO ACTION', 'RESTRICT', r.UPDATE_RULE))
-		FROM information_schema.KEY_COLUMN_USAGE k
-		JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON k.CONSTRAINT_SCHEMA=r.CONSTRAINT_SCHEMA
-			AND k.TABLE_NAME=r.TABLE_NAME AND k.CONSTRAINT_NAME=r.CONSTRAINT_NAME
-		WHERE k.TABLE_SCHEMA=DATABASE() AND k.TABLE_NAME=? AND k.REFERENCED_TABLE_SCHEMA=DATABASE()
-		GROUP BY k.CONSTRAINT_NAME, r.DELETE_RULE, r.UPDATE_RULE`
-	return qualifyCatalogEntries(ctx, db, table, "foreign key", query, expected, false)
-}
-
-func qualifyCatalogEntries(ctx context.Context, db *gorm.DB, table, kind, query string, expected map[string]string, exact bool) error {
-	rows, err := db.WithContext(ctx).Raw(query, table).Rows()
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	actual := map[string]string{}
-	for rows.Next() {
-		var name, definition string
-		if err := rows.Scan(&name, &definition); err != nil {
-			return err
-		}
-		if _, known := expected[name]; exact && !known {
-			return fmt.Errorf("%s has unrecognized %s %s; refusing unqualified schema", table, kind, name)
-		}
-		actual[name] = definition
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for name, definition := range expected {
-		if actual[name] != definition {
-			return fmt.Errorf("%s %s %s has definition %q, expected %q; refusing unqualified schema", table, kind, name, actual[name], definition)
-		}
-	}
-	return nil
-}
-
-func qualifyArtifactTable(ctx context.Context, db *gorm.DB, table string) error {
-	if table == "artifacts" {
-		if err := qualifyColumns(ctx, db, table, map[string]string{
-			"UUID": "varchar(191) NOT NULL", "Namespace": "varchar(63) NOT NULL", "Type": "int",
-			"URI": "varchar(2048)", "URIHash": "varchar(64)", "Name": "varchar(128)", "Description": "text",
-			"CreatedAtInSec": "bigint NOT NULL", "LastUpdateInSec": "bigint NOT NULL",
-			"Metadata": "json", "NumberValue": "double", "IdentityKey": "varchar(64)",
-		}); err != nil {
-			return err
-		}
-		return qualifyIndexes(ctx, db, table, map[string]string{
-			"PRIMARY": "0:UUID:A", "idx_artifact_identity": "0:Namespace:A,IdentityKey:A",
-		})
-	}
-	if err := qualifyColumns(ctx, db, table, map[string]string{
-		"UUID": "varchar(191) NOT NULL", "ArtifactID": "varchar(191) NOT NULL", "TaskID": "varchar(191) NOT NULL",
-		"RunUUID": "varchar(191) NOT NULL", "Type": "int NOT NULL", "Iteration": "bigint NOT NULL",
-		"Producer": "json", "ArtifactKey": "varchar(191) NOT NULL",
-	}); err != nil {
-		return err
-	}
-	if err := qualifyIndexes(ctx, db, table, map[string]string{
-		"PRIMARY": "0:UUID:A", "UniqueLink": "0:ArtifactID:A,TaskID:A,Type:A,Iteration:A,ArtifactKey:A",
-	}); err != nil {
-		return err
-	}
-	return qualifyForeignKeys(ctx, db, table, map[string]string{
-		"fk_artifact_tasks_artifacts": "ArtifactID:artifacts.UUID/CASCADE/CASCADE",
-		"fk_artifact_tasks_runs":      "RunUUID:run_details.UUID/CASCADE/CASCADE",
-		"fk_artifact_tasks_task_run":  "TaskID:tasks.UUID,RunUUID:tasks.RunUUID/CASCADE/CASCADE",
-	})
+	Tasks               int                       `json:"tasks"`
+	Artifacts           int                       `json:"artifacts"`
+	Links               int                       `json:"links"`
+	CacheKeysVerified   int                       `json:"cache_keys_verified"`
+	CacheKeysWritten    int                       `json:"cache_keys_written"`
+	CacheKeysPreserved  int                       `json:"cache_keys_preserved"`
+	MigratedByKind      map[string]int            `json:"migrated_by_kind,omitempty"`
+	SkippedByKind       map[string]int            `json:"skipped_by_kind,omitempty"`
+	SkippedByReason     map[string]map[string]int `json:"skipped_by_reason,omitempty"`
+	Skipped             []Skip                    `json:"skipped"`
+	Warnings            []string                  `json:"warnings"`
+	DiskCapacity        *CapacityReport           `json:"disk_capacity,omitempty"`
+	DiskCapacitySkipped bool                      `json:"disk_capacity_skipped,omitempty"`
 }
 
 func loadRuns(ctx context.Context, db *gorm.DB) (map[string]string, map[string]terminalRun, error) {
@@ -290,15 +123,6 @@ func loadLegacyTasks(ctx context.Context, db *gorm.DB, table string) (map[int64]
 		legacy[id] = append(legacy[id], row)
 	}
 	return legacy, skipped, rows.Err()
-}
-
-func createTaskCopy(ctx context.Context, db *gorm.DB) error {
-	statements := schemaStatements()
-	if len(statements) != 3 {
-		return fmt.Errorf("migration schema has %d statements, want three", len(statements))
-	}
-	taskSQL := strings.ReplaceAll(statements[0], "`tasks`", "`tasks_migration_tmp`")
-	return db.WithContext(ctx).Exec(taskSQL).Error
 }
 
 func rejectInsertWarnings(tx *gorm.DB) error {
@@ -444,6 +268,8 @@ func releaseMigrationLock(connection *sql.Conn, name string) {
 type MigrationOptions struct {
 	DiskBudget DiskBudget
 	MultiUser  bool
+	// SkipCapacityCheck leaves independent capacity verification to the caller.
+	SkipCapacityCheck bool
 	// DestinationModeUnspecified marks an omitted mode from the standalone CLI.
 	DestinationModeUnspecified bool
 }
@@ -453,6 +279,9 @@ type MigrationOptions struct {
 func Migrate(ctx context.Context, source pb.MetadataStoreServiceClient, database *sql.DB, options MigrationOptions) (report Report, err error) {
 	if _, ok := database.Driver().(*mysqlDriver.MySQLDriver); !ok {
 		return Report{}, fmt.Errorf("legacy MLMD migration requires MySQL; PostgreSQL upgrades are unsupported")
+	}
+	if options.SkipCapacityCheck && options.DiskBudget != (DiskBudget{}) {
+		return Report{}, fmt.Errorf("skipping the disk capacity check cannot be combined with a disk budget")
 	}
 	defer func() {
 		for _, skip := range report.Skipped {
@@ -574,12 +403,16 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	if err != nil {
 		return report, err
 	}
+	dialect, err := detectMigrationDialect(ctx, connection)
+	if err != nil {
+		return report, err
+	}
 	exists, err := tableExists(ctx, db, "tasks")
 	if err != nil {
 		return report, err
 	}
 	if !exists {
-		return report, fmt.Errorf("KFP tasks table is missing; this CLI requires a released MySQL installation")
+		return report, fmt.Errorf("KFP tasks table is missing; select the database of a released KFP installation on MySQL or MariaDB")
 	}
 	legacySchema, err := columnExists(ctx, db, "tasks", "MLMDExecutionID")
 	if err != nil {
@@ -589,7 +422,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	if err != nil {
 		return report, err
 	}
-	if err := qualifyTaskSchema(ctx, db, "tasks", legacySchema, !legacySchema && !backupExists); err != nil {
+	if err := dialect.qualifyTaskSchema(ctx, db, "tasks", legacySchema, !legacySchema && !backupExists); err != nil {
 		return report, err
 	}
 	if legacySchema && backupExists {
@@ -605,13 +438,23 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 		case legacySchema && present:
 			return report, fmt.Errorf("legacy tasks coexist with %s; refusing unqualified partial schema", table)
 		case present:
-			if err := qualifyArtifactTable(ctx, db, table); err != nil {
+			if err := dialect.qualifyArtifactTable(ctx, db, table); err != nil {
 				return report, err
+			}
+			if table == "artifact_tasks" {
+				if err := dialect.qualifyRunForeignKeyCollations(ctx, db, table); err != nil {
+					return report, err
+				}
 			}
 		case !legacySchema && !backupExists:
 			return report, fmt.Errorf("native tasks has no %s table and no legacy backup", table)
 		default:
 			nativeTablesPresent = false
+		}
+	}
+	if !legacySchema {
+		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks"); err != nil {
+			return report, err
 		}
 	}
 	if !legacySchema && !backupExists {
@@ -632,7 +475,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	legacyTable := "tasks"
 	if backupExists {
 		legacyTable = "tasks_pre_migration"
-		if err := qualifyTaskSchema(ctx, db, legacyTable, true, false); err != nil {
+		if err := dialect.qualifyTaskSchema(ctx, db, legacyTable, true, false); err != nil {
 			return report, err
 		}
 	}
@@ -644,18 +487,37 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 		if !legacySchema {
 			return report, fmt.Errorf("native tasks and the staging table coexist; refusing unqualified partial schema")
 		}
-		if err := qualifyTaskSchema(ctx, db, "tasks_migration_tmp", false, false); err != nil {
+		if err := dialect.qualifyTaskSchema(ctx, db, "tasks_migration_tmp", false, false); err != nil {
+			return report, err
+		}
+		if err := dialect.qualifyRunForeignKeyCollations(ctx, db, "tasks_migration_tmp"); err != nil {
 			return report, err
 		}
 	}
-	if err := qualifyLegacyCutover(ctx, db, legacyTable); err != nil {
+	runCollation, err := dialect.qualifyLegacyCutover(ctx, db, legacyTable)
+	if err != nil {
 		return report, err
 	}
-	capacity, capacityErr := checkDiskCapacity(ctx, connection, options.DiskBudget)
-	report.DiskCapacity = &capacity
+	var capacityErr error
+	if options.SkipCapacityCheck {
+		log.Print("WARNING: disk capacity check skipped; verify available space on the destination database volume")
+		report.DiskCapacitySkipped = true
+	} else {
+		if options.DiskBudget.AvailableBytes == 0 || options.DiskBudget.MLMDDatabaseBytes == 0 {
+			return report, fmt.Errorf("supply positive values for both --available-disk-bytes and --mlmd-database-bytes, or verify capacity independently and pass --skip-capacity-check")
+		}
+		var capacity CapacityReport
+		capacity, capacityErr = dialect.checkDiskCapacity(ctx, connection, options.DiskBudget)
+		report.DiskCapacity = &capacity
+	}
 	cleanupOnly := errors.Is(capacityErr, errInsufficientDisk) && backupExists && nativeTablesPresent
 	if capacityErr != nil && !cleanupOnly {
 		return report, capacityErr
+	}
+	if !cleanupOnly {
+		if err := dialect.qualifyInnoDBPageSize(ctx, db); err != nil {
+			return report, err
+		}
 	}
 	phase.next("read_source")
 	runs, terminalRuns, err := loadRuns(ctx, db)
@@ -735,14 +597,18 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	}
 	if !cleanupOnly {
 		phase.next("copy_tasks")
-		statements := schemaStatements()
+		statements := dialect.schemaStatements(runCollation)
+		if len(statements) != 3 {
+			return report, fmt.Errorf("migration schema has %d statements, want three", len(statements))
+		}
 		if legacySchema {
 			if !temporaryExists {
-				if err := createTaskCopy(ctx, db); err != nil {
+				taskSQL := strings.ReplaceAll(statements[0], "`tasks`", "`tasks_migration_tmp`")
+				if err := db.WithContext(ctx).Exec(taskSQL).Error; err != nil {
 					return report, err
 				}
 			}
-			if err := syncTasks(ctx, db, "tasks_migration_tmp", plan, false); err != nil {
+			if err := dialect.syncTasks(ctx, db, "tasks_migration_tmp", plan, false); err != nil {
 				return report, err
 			}
 			var staged int
@@ -752,13 +618,13 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 			if staged != len(plan.Tasks) {
 				return report, fmt.Errorf("staged task count %d does not match %d verified source tasks", staged, len(plan.Tasks))
 			}
-			if err := rejectInboundLegacyForeignKeys(ctx, db, "tasks"); err != nil {
+			if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, "tasks"); err != nil {
 				return report, err
 			}
 			if err := db.WithContext(ctx).Exec("RENAME TABLE tasks TO tasks_pre_migration, tasks_migration_tmp TO tasks").Error; err != nil {
 				return report, err
 			}
-		} else if err := syncTasks(ctx, db, "tasks", plan, false); err != nil {
+		} else if err := dialect.syncTasks(ctx, db, "tasks", plan, false); err != nil {
 			return report, err
 		}
 		phase.next("copy_lineage")
@@ -777,10 +643,10 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 				}
 			}
 		}
-		if err := syncArtifacts(ctx, db, plan, false); err != nil {
+		if err := dialect.syncArtifacts(ctx, db, plan, false); err != nil {
 			return report, err
 		}
-		if err := syncLinks(ctx, db, plan, false); err != nil {
+		if err := dialect.syncLinks(ctx, db, plan, false); err != nil {
 			return report, err
 		}
 		phase.next("fix_task_parents")
@@ -799,7 +665,7 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	}
 	report.CacheKeysPreserved = report.CacheKeysVerified - report.CacheKeysWritten
 	phase.next("validate")
-	if err := verifyMigratedFields(ctx, db, plan); err != nil {
+	if err := dialect.verifyMigratedFields(ctx, db, plan); err != nil {
 		if cleanupOnly {
 			return report, fmt.Errorf("%v; cleanup requires a complete target: %w", capacityErr, err)
 		}
@@ -822,10 +688,12 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 		return report, fmt.Errorf("migrated table counts do not match the verified source graph")
 	}
 	phase.next("finalize")
-	if err := rejectInboundLegacyForeignKeys(ctx, db, "tasks_pre_migration"); err != nil {
+	if err := dialect.rejectInboundLegacyForeignKeys(ctx, db, "tasks_pre_migration"); err != nil {
 		return report, err
 	}
-	report.DiskCapacity.CleanupOnly = cleanupOnly
+	if cleanupOnly {
+		report.DiskCapacity.CleanupOnly = true
+	}
 	report.MigratedByKind = map[string]int{"execution": report.Tasks, "artifact": len(plan.artifactSizes), "event": report.Links}
 	if err := db.WithContext(ctx).Exec("DROP TABLE tasks_pre_migration").Error; err != nil {
 		return report, fmt.Errorf("%w: %w", errUnconfirmedBackupDrop, err)
@@ -833,14 +701,14 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	return report, nil
 }
 
-func verifyMigratedFields(ctx context.Context, db *gorm.DB, plan Plan) error {
-	if err := syncTasks(ctx, db, "tasks", plan, true); err != nil {
+func (dialect migrationDialect) verifyMigratedFields(ctx context.Context, db *gorm.DB, plan Plan) error {
+	if err := dialect.syncTasks(ctx, db, "tasks", plan, true); err != nil {
 		return err
 	}
-	if err := syncArtifacts(ctx, db, plan, true); err != nil {
+	if err := dialect.syncArtifacts(ctx, db, plan, true); err != nil {
 		return err
 	}
-	if err := syncLinks(ctx, db, plan, true); err != nil {
+	if err := dialect.syncLinks(ctx, db, plan, true); err != nil {
 		return err
 	}
 	for tasks := range slices.Chunk(plan.Tasks, 100) {

@@ -81,7 +81,7 @@ func TestRunRejectsUnsafeConnections(t *testing.T) {
 		},
 		{
 			name: "DSN parser diagnostics omit values",
-			args: []string{"--check-capacity", "--mysql-dsn=" + localDSN +
+			args: []string{"--check-capacity", "--available-disk-bytes=1", "--mlmd-database-bytes=1", "--mysql-dsn=" + localDSN +
 				"?allowFallbackToPlaintext=synthetic-secret"},
 			want: "invalid MySQL DSN",
 			hide: "synthetic-secret",
@@ -100,6 +100,31 @@ func TestRunRejectsUnsafeConnections(t *testing.T) {
 	}
 }
 
+func TestRunValidatesCapacityOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"read-only check without measurements", []string{"--check-capacity"}, "supply positive values for both"},
+		{"available bytes alone", []string{"--available-disk-bytes=1"}, "supply positive values for both"},
+		{"MLMD bytes alone", []string{"--mlmd-database-bytes=1"}, "supply positive values for both"},
+		{"legacy bytes alone", []string{"--legacy-tasks-bytes=1"}, "supply positive values for both"},
+		{"zero byte count", []string{"--available-disk-bytes=1", "--mlmd-database-bytes=0"}, "supply positive values for both"},
+		{"explicit zero byte counts", []string{"--available-disk-bytes=0", "--mlmd-database-bytes=0"}, "supply positive values for both"},
+		{"skip and read-only check", []string{"--skip-capacity-check", "--check-capacity"}, "cannot be combined"},
+		{"skip and supplied budget", []string{"--skip-capacity-check", "--available-disk-bytes=0"}, "cannot be combined"},
+		{"skip and supplied legacy size", []string{"--skip-capacity-check", "--legacy-tasks-bytes=1"}, "cannot be combined"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := runTestCLI(t, io.Discard, tt.args...)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("run() = %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestCapacityCheckRequiresVerifiedMySQLTLS(t *testing.T) {
 	mysql.RegisterDialContext("tcp", func(context.Context, string) (net.Conn, error) {
 		t.Error("capacity check tried to dial before validating MySQL TLS")
@@ -107,7 +132,7 @@ func TestCapacityCheckRequiresVerifiedMySQLTLS(t *testing.T) {
 	})
 	t.Cleanup(func() { mysql.DeregisterDialContext("tcp") })
 
-	err := runTestCLI(t, io.Discard, "--check-capacity",
+	err := runTestCLI(t, io.Discard, "--check-capacity", "--available-disk-bytes=1", "--mlmd-database-bytes=1",
 		"--mysql-dsn=operator@tcp(192.0.2.1:3306)/kfp")
 	if err == nil || !strings.Contains(err.Error(), "remote MySQL requires verified TLS") {
 		t.Errorf("run() = %v, want an error requiring verified MySQL TLS", err)

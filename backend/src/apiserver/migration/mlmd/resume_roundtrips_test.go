@@ -29,12 +29,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
-func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
-	dsn := os.Getenv("KFP_MLMD_MYSQL_TEST_DSN")
+func openResumeVerificationDatabase(t *testing.T, dsnVariable string) (*sql.DB, *gorm.DB) {
+	t.Helper()
+	dsn := os.Getenv(dsnVariable)
 	if dsn == "" {
-		t.Skip("set KFP_MLMD_MYSQL_TEST_DSN to a disposable loopback MySQL service")
+		t.Skipf("set %s to a disposable loopback database service", dsnVariable)
 	}
 	config, err := mysqlDriver.ParseDSN(dsn)
 	require.NoError(t, err)
@@ -59,14 +61,19 @@ func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
 	})
 
 	config.DBName = schema
-	// Interpolation lets each counted SELECT use one MySQL query command.
+	// Interpolation keeps SELECT round trips and packet sizing observable.
 	config.InterpolateParams = true
 	connection, err := sql.Open("mysql", config.FormatDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, connection.Close()) })
 	connection.SetMaxOpenConns(1)
-	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{})
+	db, err := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)
+	return connection, db
+}
+
+func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
+	connection, db := openResumeVerificationDatabase(t, "KFP_MLMD_MYSQL_TEST_DSN")
 	require.NoError(t, db.Exec("CREATE TABLE resume_target (UUID CHAR(36) PRIMARY KEY, Name VARCHAR(128) NOT NULL)").Error)
 
 	counter := func(t *testing.T, name string) int {
@@ -87,10 +94,10 @@ func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
 				stream.records = append(stream.records, []migrationRow{{values: []any{uuid, "captured-name"}}})
 				sources[uuid] = fmt.Sprintf("MLMD execution %d", id)
 			}
-			require.NoError(t, stream.sync(ctx, db, sources, false))
+			require.NoError(t, stream.sync(ctx, db, mysqlMigration, sources, false))
 
 			start := counter(t, "Com_select")
-			require.NoError(t, stream.sync(ctx, db, sources, false))
+			require.NoError(t, stream.sync(ctx, db, mysqlMigration, sources, false))
 			reads := counter(t, "Com_select") - start
 			t.Logf("complete prefix of %d rows used %d SELECT statements", size, reads)
 			require.LessOrEqual(t, reads, size/100+bits.Len(uint(size)))
@@ -98,7 +105,7 @@ func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
 			gap := stream.records[16][0].values[0]
 			require.NoError(t, db.Exec("DELETE FROM resume_target WHERE UUID=?", gap).Error)
 			start = counter(t, "Com_begin")
-			require.NoError(t, stream.sync(ctx, db, sources, false))
+			require.NoError(t, stream.sync(ctx, db, mysqlMigration, sources, false))
 			writes := counter(t, "Com_begin") - start
 			t.Logf("interior-gap repair opened %d write transactions", writes)
 			require.Equal(t, 1, writes)
@@ -107,7 +114,7 @@ func TestMySQLResumeVerificationRoundTrips(t *testing.T) {
 			require.Equal(t, "captured-name", name)
 
 			require.NoError(t, db.Exec("UPDATE resume_target SET Name='conflicting' WHERE UUID=?", gap).Error)
-			err := stream.sync(ctx, db, sources, false)
+			err := stream.sync(ctx, db, mysqlMigration, sources, false)
 			require.ErrorContains(t, err, "MLMD execution 17 has conflicting migrated fields: Name")
 		})
 	}
