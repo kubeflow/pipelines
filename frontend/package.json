@@ -114,7 +114,7 @@
     "@types/dagre": "^0.7.54",
     "@types/express": "^5.0.6",
     "@types/js-yaml": "^4.0.9",
-    "@types/lodash": ">=4.17.27",
+    "@types/lodash": ">=4.17.28",
     "@types/node": "^26.6.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
