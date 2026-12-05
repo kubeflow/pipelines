@@ -527,11 +527,14 @@ Queue reconciliation does not synchronize PR labels or replace PR admission,
 review, hold or external-check policy. DCO remains an independently required
 GitHub check; the queue aggregator evaluates expected test workflows rather than
 waiting for external checks that may arrive after the final workflow event.
-The existing PR publisher and scheduled PR recovery retain their behavior.
-Separate recovery scheduled every five minutes also discovers newly built queue
-candidates, dispatches missing lanes, and reconciles queue statuses. Scheduling
-can be delayed. An ordinary completion on a live queue ref only updates CI; enqueue
-and scheduled recovery own missing-workflow dispatch. A completion on an obsolete
+Recovery scheduled every five minutes discovers newly built candidates and
+reconciles their statuses. Only the front candidate on each enabled branch
+receives fallback dispatch for missing lanes. A follower can still run native
+CI and publish its result. When the front changes, the next scheduled sweep
+can start missing lanes on the promoted candidate. GitHub can delay the sweep.
+An unbuilt front entry leaves fallback dispatch waiting on that branch. Enqueue and
+scheduled recovery own fallback dispatch. A completion on a live queue ref
+updates CI. A completion on an obsolete
 ref can still trigger cleanup. Completion cleanup uses a separate concurrency
 group per candidate SHA, allowing pending scheduled recovery to retain its place
 in the admission group. Dispatch receipts reserve each candidate/workflow attempt before

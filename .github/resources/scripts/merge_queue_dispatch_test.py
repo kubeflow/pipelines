@@ -608,6 +608,78 @@ class QueueRecoveryTest(unittest.TestCase):
                     result,
                 )
 
+    def test_sweep_stages_distinct_candidates_but_recovers_native_evidence(
+        self,
+    ):
+        front = 'gh-readonly-queue/master/pr-7-first'
+        later = 'gh-readonly-queue/master/pr-8-second'
+        options = dict(
+            method='dispatchCandidates',
+            queues=[
+                queue(
+                    [
+                        entry(headCommit={'oid': HEAD}),
+                        entry(8, position=2, headCommit={'oid': OTHER}),
+                    ]
+                )
+            ],
+            prs={'7': pr(), '8': pr(8)},
+            matchingRefs=[
+                {
+                    'ref': 'refs/heads/' + name,
+                    'object': {'type': 'commit', 'sha': sha},
+                }
+                for name, sha in [(front, HEAD), (later, OTHER)]
+            ],
+            refs={'heads/' + front: [HEAD], 'heads/' + later: [OTHER]},
+        )
+        for native in [False, True]:
+            with self.subTest(native=native):
+                runs = (
+                    [good_run(head_branch=later, head_sha=OTHER)]
+                    if native
+                    else []
+                )
+                result = dispatch(**options, runs=runs)
+                self.assertNotIn('error', result, result)
+                self.assertEqual(
+                    [call['ref'] for call in result['dispatches']], [front]
+                )
+                self.assertEqual(
+                    [
+                        (w['sha'], w['state'])
+                        for w in result['writes']
+                        if w['sha'] == OTHER and w['context'] == 'ci-passed'
+                    ],
+                    [(OTHER, 'success' if native else 'pending')],
+                )
+
+    def test_fallback_waits_for_promotion_even_when_first_ref_is_unbuilt(self):
+        for base in ['main', 'release-2.18']:
+            with self.subTest(base=base):
+                earlier = entry(8, branch=base, headCommit=None)
+                candidate = entry(
+                    7, branch=base, position=2, headCommit={'oid': HEAD}
+                )
+                options = dict(
+                    branch=base,
+                    lanes=[
+                        lane('.github/workflows/pre-commit.yml', branch=base)
+                    ],
+                    prs={'7': pr(branch=base), '8': pr(8, branch=base)},
+                )
+                waiting = dispatch(
+                    **options, queues=[queue([earlier, candidate])]
+                )
+                self.assertNotIn('error', waiting, waiting)
+                self.assertEqual(waiting['dispatches'], [])
+                self.assertEqual(waiting['writes'], [])
+                promoted = dispatch(
+                    **options, queues=[queue([{**candidate, 'position': 1}])]
+                )
+                self.assertNotIn('error', promoted, promoted)
+                self.assertEqual(len(promoted['dispatches']), 1)
+
     def test_shared_candidate_head_is_dispatched_once(self):
         result = dispatch(
             method='dispatchCandidates',
@@ -977,6 +1049,24 @@ class QueueDispatchTest(unittest.TestCase):
                 result = dispatch(refsAfterReservation={ref: [OTHER]})
                 self.assertEqual(result['dispatches'], [], result)
                 self.assert_never_publishes_success(result)
+
+    def test_candidate_moving_back_after_reservation_waits_for_promotion(self):
+        first = queue([entry(headCommit={'oid': HEAD})])
+        moved = queue(
+            [
+                entry(8, headCommit={'oid': OTHER}),
+                entry(7, position=2, headCommit={'oid': HEAD}),
+            ]
+        )
+        result = dispatch(
+            queues=[first, first, moved], prs={'7': pr(), '8': pr(8)}
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(len(result['writes']), 1)
+        self.assertEqual(
+            result['writes'][0]['context'], 'ci-queue-dispatch/frontend.yml'
+        )
+        self.assertEqual(result['dispatches'], [])
 
     def test_hold_added_after_reservation_prevents_dispatch(self):
         result = dispatch(
