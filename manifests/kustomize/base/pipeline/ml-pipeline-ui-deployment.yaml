@@ -137,6 +137,12 @@ spec:
                 name: pipeline-install-config
                 key: ALLOWED_ARTIFACT_ENDPOINTS
                 optional: true
+          - name: ALLOWED_ARTIFACT_REDIRECT_ORIGINS
+            valueFrom:
+              configMapKeyRef:
+                name: pipeline-install-config
+                key: ALLOWED_ARTIFACT_REDIRECT_ORIGINS
+                optional: true
           # Comma-separated exact GCS universe domains the UI artifact reader may contact.
           # Keep the default restricted to public Google APIs; add GDC or air-gapped domains only
           # when the UI server is intentionally allowed to reach them.
