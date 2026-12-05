@@ -163,6 +163,8 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         <desc />
         <g
           class="recharts-zIndex-layer_-100"
+          style="outline: medium;"
+          tabindex="-1"
         >
           <g
             class="recharts-cartesian-grid"
@@ -563,6 +565,8 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_-50"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <defs>
           <clippath
@@ -578,15 +582,23 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         </defs>
         <g
           class="recharts-zIndex-layer_100"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_200"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_300"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_400"
+          style="outline: medium;"
+          tabindex="-1"
         >
           <g
             class="recharts-layer recharts-reference-line"
@@ -610,6 +622,8 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_500"
+          style="outline: medium;"
+          tabindex="-1"
         >
           <g
             class="recharts-layer recharts-cartesian-axis recharts-xAxis xAxis"
@@ -1238,6 +1252,8 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_600"
+          style="outline: medium;"
+          tabindex="-1"
         >
           <g
             class="recharts-layer recharts-line-dots"
@@ -1259,18 +1275,28 @@ exports[`ViewerContainer > renders a viewer of type ROC 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_1000"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1100"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1200"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1900"
+          style="outline: medium;"
+          tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_2000"
+          style="outline: medium;"
+          tabindex="-1"
         >
           <g
             class="recharts-cartesian-axis-tick-labels recharts-xAxis-tick-labels"
