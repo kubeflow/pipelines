@@ -226,6 +226,13 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/ci-image-recovery.yml",
+      "name": "CI image artifact recovery",
+      "header_sha256": "86e6d4f0e55d93638db1bc62d332e540d6b7ba6d41f04e6d21f01d17509b1334",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/ci-images.yml",
       "name": "Shared CI Images",
       "header_sha256": "b1e6919533df14d98f4961be5a6bb93c734c207cb1650810ed37ddfe7728e890",
