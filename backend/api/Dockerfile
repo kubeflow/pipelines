@@ -29,6 +29,11 @@ COPY backend/api/tools/go.sum /tmp/api-generator-tools/go.sum
 
 # Install protoc and Java (needed for KFP server API package generation).
 RUN apt-get update -y && apt-get install -y jq sed unzip default-jdk
+# The release image inherits this tool. Remote ADD defaults to owner-only access;
+# generation runs under the caller's UID.
+ADD --checksum=sha256:f438cd16bc1db28d3363e314cefb59384f252361db9cb1a04a322e7eb5b331c1 --chmod=0444 \
+    https://repo.maven.apache.org/maven2/org/openapitools/openapi-generator-cli/4.3.1/openapi-generator-cli-4.3.1.jar \
+    /usr/local/share/openapi-generator-cli-4.3.1.jar
 RUN curl -L -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip
 RUN unzip -o protoc.zip -d /tmp/protoc && \
     mv /tmp/protoc/bin/protoc /usr/bin/protoc && \
