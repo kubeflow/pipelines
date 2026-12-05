@@ -348,3 +348,45 @@ test('ordinary permission errors surface and quota read failures defer', async (
   assert.deepEqual(await withQuotaDeferral({ core }, fail(429)), []);
   await assert.rejects(withQuotaDeferral({ core }, fail(403)), /read error/);
 });
+
+test('expired evidence survives deletion before rebuild and before consumer replay', async () => {
+  for (const release of [false, true]) {
+    for (const deleted of [false, true]) {
+      const f = fixture(release);
+      f.runs.pop();
+      const producerId = release ? 20 : 10;
+      const annotation = f.annotations.get(20000)[0];
+      const signal = { ...JSON.parse(annotation.message), reason: 'expired', artifact_id: 71 };
+      annotation.message = JSON.stringify(signal);
+      const expired = { ...f.artifact(71, signal.artifact_name, producerId), expired: true };
+      f.artifacts.set(producerId, deleted ? [] : [expired]);
+      await f.go();
+      assert.deepEqual(f.mutations.at(-1), ['post', producerId]);
+      if (!release) {
+        f.rebuilt();
+        await f.go();
+        assert.deepEqual(f.mutations.at(-1), ['post', 20]);
+      }
+    }
+  }
+});
+
+test('Python client diagnostic failure is recoverable only after deployment failed and tests were skipped', async () => {
+  for (const [workflow, deploy, tests, eligible] of [
+    ['kfp-sdk-client-tests.yml', 'failure', 'skipped', true],
+    ['kfp-sdk-client-tests.yml', 'failure', 'failure', false],
+    ['kfp-sdk-client-tests.yml', 'success', 'skipped', false],
+    ['e2e-test.yml', 'failure', 'skipped', false],
+  ]) {
+    const f = fixture();
+    f.runs.pop();
+    f.runs[1].path = prefix + workflow;
+    f.jobs.get(20)[0].steps = [
+      { name: 'Deploy', conclusion: deploy },
+      { name: 'Run tests', conclusion: tests },
+      { name: 'Collect failed logs', conclusion: 'failure' },
+    ];
+    await f.go();
+    assert.equal(f.mutations.some(([action]) => action === 'post'), eligible);
+  }
+});
