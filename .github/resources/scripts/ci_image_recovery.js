@@ -193,6 +193,11 @@ function unavailable(signal, artifacts) {
   return named.length === 1 && named[0].id === signal.artifact_id && named[0].expired === true;
 }
 
+function lowQuota(limit, remaining) {
+  return Number.isSafeInteger(limit) && limit > 0 && Number.isSafeInteger(remaining) &&
+    remaining < Math.max(100, Math.ceil(limit / 4));
+}
+
 function resetAt(error, now) {
   const headers = error?.response?.headers || {};
   if (
@@ -441,8 +446,13 @@ async function recover({
   controllerAttempt = Number(process.env.GITHUB_RUN_ATTEMPT),
 }) {
   const prParams = { ...context.repo, pull_number: number };
-  const getPR = async () => (await github.rest.pulls.get(prParams)).data;
-  const pr = await getPR();
+  const getPR = () => github.rest.pulls.get(prParams);
+  const { data: pr, headers } = await getPR();
+  // Use this required read to stop before paging through jobs and annotations.
+  if (lowQuota(Number(headers?.['x-ratelimit-limit']), Number(headers?.['x-ratelimit-remaining']))) {
+    core.warning('Deferring image recovery discovery while Actions REST quota is low.');
+    return;
+  }
   if (!active(pr, context, number, head)) return;
   const release = pr.base.ref === 'release-2.18';
   const listParams = { ...context.repo, event: 'pull_request', head_sha: head };
@@ -507,7 +517,7 @@ async function recover({
     );
     const cutoff = await freshAfter(github, context, pr);
     if (cutoff && !(Date.parse(run.created_at) > Date.parse(cutoff))) return false;
-    const live = await getPR();
+    const { data: live } = await getPR();
     return (
       latest(peers, pr).get(run.path)?.id === run.id &&
       active(live, context, number, head) &&
@@ -530,7 +540,7 @@ async function recover({
       return;
     }
     const { data: quota } = await github.request('GET /rate_limit');
-    if (quota.resources.core.remaining < Math.max(100, Math.ceil(quota.resources.core.limit / 4))) {
+    if (lowQuota(quota.resources.core.limit, quota.resources.core.remaining)) {
       core.warning(
         'Deferring artifact recovery until the Actions REST reset at ' +
           new Date(quota.resources.core.reset * 1000).toISOString(),

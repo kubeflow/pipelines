@@ -142,7 +142,7 @@ function fixture(release = false) {
     paginate: async () => f.timeline || [],
     rest: {
       issues: { listEventsForTimeline: 'timeline' },
-      pulls: { get: async () => ({ data: f.pr }) },
+      pulls: { get: async () => ({ data: f.pr, headers: f.quotaHeaders }) },
       repos: {
         createCommitStatus: async (o) => {
           f.mutations.push(['reserve', o.context]);
@@ -248,6 +248,15 @@ test('head movement after a reservation prevents the mutation', async () => {
   assert.equal(f.mutations.length, 1);
   assert.equal(f.mutations[0][0], 'reserve');
 });
+test('quota headers on the initial PR read defer before listing artifacts', async () => {
+  const f = fixture();
+  f.quotaHeaders = { 'x-ratelimit-limit': '15000', 'x-ratelimit-remaining': '825' };
+  await f.go();
+  assert.deepEqual(f.lists, []);
+  assert.deepEqual(f.mutations, []);
+  assert.match(f.warnings[0], /quota/);
+});
+
 test('low quota defers without reserving on small and installation pools', async () => {
   for (const [limit, remaining] of [
     [1000, 200],
