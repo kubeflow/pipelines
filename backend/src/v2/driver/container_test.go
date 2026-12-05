@@ -21,6 +21,8 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver/resolver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -384,4 +386,46 @@ func TestCachedArtifactSchemaReconstruction(t *testing.T) {
 			require.Contains(t, original.Artifacts[0].Artifacts[0].Metadata, "_kfp_schema_version")
 		})
 	}
+}
+
+func TestConvertArtifactMetadataToArtifactList_StaticListMembers(t *testing.T) {
+	metric := func(id, name string, value float64) *apiV2.Artifact {
+		return &apiV2.Artifact{
+			ArtifactId:  id,
+			Name:        name,
+			Type:        apiV2.Artifact_Metric,
+			NumberValue: &value,
+			Metadata:    map[string]*structpb.Value{name: structpb.NewNumberValue(value)},
+		}
+	}
+	model := func(id string) *apiV2.Artifact {
+		return &apiV2.Artifact{ArtifactId: id, Name: id, Type: apiV2.Artifact_Model, Uri: util.StringPointer("s3://bucket/" + id)}
+	}
+	metadata := resolver.ArtifactMetadata{
+		Key: "inputs",
+		ArtifactIO: &apiV2.PipelineTask_InputOutputs_IOArtifact{Artifacts: []*apiV2.Artifact{
+			metric("accuracy-a", "accuracy", 0.9),
+			metric("loss-a", "loss", 0.1),
+			model("imported"),
+			metric("accuracy-b", "accuracy", 0.8),
+			model("trained"),
+		}},
+		MemberIndexes:                 []int{0, 0, 1, 2, 3},
+		ArtifactDownloadedToWorkSpace: []bool{false, false, true, false, false},
+	}
+
+	artifactList, err := convertArtifactMetadataToArtifactList(metadata)
+	require.NoError(t, err)
+	members := artifactList.GetArtifacts()
+	require.Len(t, members, 4)
+	assert.Len(t, members[0].GetMetadata().GetFields(), 2)
+	assert.Equal(t, 0.9, members[0].GetMetadata().GetFields()["accuracy"].GetNumberValue())
+	assert.Equal(t, 0.1, members[0].GetMetadata().GetFields()["loss"].GetNumberValue())
+	assert.True(t, members[1].GetMetadata().GetFields()[common.WorkspaceMetadataField].GetBoolValue())
+	assert.Equal(t, 0.8, members[2].GetMetadata().GetFields()["accuracy"].GetNumberValue())
+	assert.NotContains(t, members[3].GetMetadata().GetFields(), common.WorkspaceMetadataField)
+
+	metadata.MemberIndexes = metadata.MemberIndexes[:4]
+	_, err = convertArtifactMetadataToArtifactList(metadata)
+	require.ErrorContains(t, err, "4 member indexes for 5 artifacts")
 }

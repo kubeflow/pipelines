@@ -271,6 +271,7 @@ func (m *MockAPI) UpdateTask(_ context.Context, req *apiv2.UpdateTaskRequest) (*
 	}
 	task := req.Task
 	task.TaskId = req.TaskId
+	preserveTaskIdentity(m.tasks[req.TaskId], task)
 	m.tasks[req.TaskId] = task
 	task = m.hydrateTask(task)
 	return task, nil
@@ -286,12 +287,39 @@ func (m *MockAPI) UpdateTasksBulk(_ context.Context, req *apiv2.UpdateTasksBulkR
 			return nil, fmt.Errorf("task not found: %s", taskID)
 		}
 		task.TaskId = taskID
+		preserveTaskIdentity(m.tasks[taskID], task)
 		m.tasks[taskID] = task
 		hydratedTask := m.hydrateTask(task)
 		response.Tasks[taskID] = hydratedTask
 	}
 
 	return response, nil
+}
+
+// preserveTaskIdentity keeps identity fields that a partial update omits,
+// matching the API server, which only overwrites non-empty fields.
+func preserveTaskIdentity(existing, update *apiv2.PipelineTask) {
+	if update.GetName() == "" {
+		update.Name = existing.GetName()
+	}
+	if update.GetDisplayName() == "" {
+		update.DisplayName = existing.GetDisplayName()
+	}
+	if update.GetRunId() == "" {
+		update.RunId = existing.GetRunId()
+	}
+	if update.GetScopePath() == "" {
+		update.ScopePath = existing.GetScopePath()
+	}
+	if update.ParentTaskId == nil {
+		update.ParentTaskId = existing.ParentTaskId
+	}
+	if update.GetType() == apiv2.PipelineTask_TASK_TYPE_UNSPECIFIED {
+		update.Type = existing.GetType()
+	}
+	if update.TypeAttributes == nil {
+		update.TypeAttributes = existing.GetTypeAttributes()
+	}
 }
 
 func (m *MockAPI) GetTask(_ context.Context, req *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {

@@ -1,11 +1,76 @@
 import copy
 import logging
-from typing import Any, Dict
+import re
+from typing import Any, Dict, List
 
 from kfp.local import io
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 Outputs = Dict[str, Any]
+
+# CEL field names are identifiers. The backend's CEL parser rejects these
+# keywords as field names and accepts every other identifier.
+_CEL_IDENTIFIER = re.compile(r'[_a-zA-Z][_a-zA-Z0-9]*')
+_CEL_FIELD_KEYWORDS = frozenset({'false', 'in', 'null', 'true'})
+
+
+def _load_strict_json(value: str) -> Any:
+    """Parses JSON as the backend's Go decoder does.
+
+    Raises:
+        ValueError: If the value is not valid JSON, uses NaN or Infinity, or
+            has a number outside the float64 range anywhere in the document.
+    """
+    import json as json_module
+    import math
+
+    def reject_constant(token: str) -> Any:
+        raise ValueError(f'Invalid JSON number "{token}".')
+
+    def check_float64_range(token: str) -> None:
+        if math.isinf(float(token)):
+            raise ValueError(
+                f'JSON number {token} is outside the float64 range.'
+            )
+
+    def parse_int(token: str) -> int:
+        check_float64_range(token)
+        return int(token)
+
+    def parse_float(token: str) -> float:
+        check_float64_range(token)
+        return float(token)
+
+    return json_module.loads(
+        value,
+        parse_constant=reject_constant,
+        parse_int=parse_int,
+        parse_float=parse_float,
+    )
+
+
+def _parse_json_string_value(value: Any) -> Any:
+    """Returns ``parseJson(string_value)`` for a parameter value.
+
+    The backend binds ``string_value`` to the value's JSON text, which is
+    empty for a null value.
+
+    Raises:
+        ValueError: If the value is null or not valid JSON.
+    """
+    if isinstance(value, str):
+        return _load_strict_json(value)
+    if value is None:
+        raise ValueError('Cannot parse JSON from a null value.')
+    return value
+
+
+def _require_non_null(value: Any, expression: str) -> Any:
+    """Rejects a null selection, which the backend can't convert to a parameter
+    value."""
+    if value is None:
+        raise ValueError(f'Selector "{expression}" selected a null value.')
+    return value
 
 
 class OrchestratorUtils:
@@ -22,6 +87,12 @@ class OrchestratorUtils:
             The extracted value
         """
         import json as json_module
+
+        # Selection errors propagate so an unresolved value is never passed on.
+        if expression == 'struct_value' or expression.startswith(
+            'struct_value.'
+        ):
+            return cls._select_struct_fields(value, expression)
 
         try:
             # Handle parseJson expressions
@@ -87,6 +158,142 @@ class OrchestratorUtils:
             )
             return value
 
+    @staticmethod
+    def _select_struct_fields(value: Any, expression: str) -> Any:
+        """Selects a dotted field path such as ``struct_value.a.b``.
+
+        Mirrors the backend's CEL evaluation, which binds ``struct_value``
+        only to struct values. A JSON string is not decoded; use
+        ``parseJson(string_value)`` for that.
+
+        Raises:
+            ValueError: If the path isn't a valid CEL field path or the
+                selection is null.
+            KeyError: If a field on the path is missing.
+            TypeError: If the value or a non-final path segment is not a
+                struct.
+        """
+        field_names = expression.split('.')[1:]
+        for field_name in field_names:
+            if (
+                not _CEL_IDENTIFIER.fullmatch(field_name)
+                or field_name in _CEL_FIELD_KEYWORDS
+            ):
+                raise ValueError(f'Invalid field path "{expression}".')
+        if not isinstance(value, dict):
+            raise TypeError(
+                f'"{expression}" requires a struct value, got '
+                f'{type(value).__name__}.'
+            )
+        for field_name in field_names:
+            if not isinstance(value, dict):
+                raise TypeError(
+                    f'Cannot select field "{field_name}" from '
+                    f'{type(value).__name__} in "{expression}".'
+                )
+            value = value[field_name]
+        return _require_non_null(value, expression)
+
+    @classmethod
+    def _apply_strict_selector(cls, value: Any, expression: str) -> Any:
+        """Applies a static list or loop items selector, raising on any
+        failure.
+
+        Supports ``struct_value`` field paths and ``parseJson(string_value)``
+        followed by quoted-key or non-negative index accessors, matching the
+        backend's CEL semantics for these forms. Other CEL syntax, including
+        escape sequences in keys, is rejected rather than approximated.
+
+        Raises:
+            ValueError: If the selector is unsupported, the value is not
+                valid JSON, or the selection is null.
+            KeyError: If a selected field is missing.
+            IndexError: If a selected index is out of range.
+            TypeError: If an accessor does not match the value type.
+        """
+        if expression == 'struct_value' or expression.startswith(
+            'struct_value.'
+        ):
+            return cls._select_struct_fields(value, expression)
+
+        match = re.fullmatch(
+            r'parseJson\(string_value\)((?:\[(?:"[^"\r\n]*"|[0-9]+)\])*)',
+            expression,
+        )
+        if match is None:
+            raise ValueError(
+                f'Unsupported static list item selector "{expression}".'
+            )
+        if '\\' in match.group(1):
+            raise ValueError(
+                'Escape sequences in selector keys are not supported in '
+                f'local execution: "{expression}".'
+            )
+        value = _parse_json_string_value(value)
+        for accessor in re.finditer(
+            r'\[(?:"([^"\r\n]*)"|([0-9]+))\]', match.group(1)
+        ):
+            field_name, index = accessor.groups()
+            if field_name is not None:
+                if not isinstance(value, dict):
+                    raise TypeError(
+                        f'Cannot select field "{field_name}" from '
+                        f'{type(value).__name__} in "{expression}".'
+                    )
+                value = value[field_name]
+            else:
+                if not isinstance(value, list):
+                    raise TypeError(
+                        f'Cannot select index {index} from '
+                        f'{type(value).__name__} in "{expression}".'
+                    )
+                value = value[int(index)]
+        return _require_non_null(value, expression)
+
+    @classmethod
+    def _resolve_parameter_input_strictly(
+        cls,
+        input_name: str,
+        input_spec: pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec,
+        io_store: io.IOStore,
+    ) -> Any:
+        """Resolves a parameter input binding and applies its selector as the
+        backend does.
+
+        Used for loop items and condition inputs, so a missing field
+        fails instead of passing the whole value on.
+        """
+        selector = input_spec.parameter_expression_selector
+        if not selector:
+            return cls._resolve_parameter_input(
+                input_name, input_spec, io_store
+            )
+        unselected_spec = copy.deepcopy(input_spec)
+        unselected_spec.ClearField('parameter_expression_selector')
+        value = cls._resolve_parameter_input(
+            input_name, unselected_spec, io_store
+        )
+        return cls._apply_strict_selector(value, selector)
+
+    @staticmethod
+    def _iterable_loop_items(items: Any) -> List[Any]:
+        """Returns loop items the way the backend's getItems does.
+
+        A list is iterated as is, a string is parsed as JSON and gives no
+        items unless it holds a list, and any other value fails.
+
+        Raises:
+            ValueError: If the value can't be iterated or is invalid JSON.
+        """
+        if isinstance(items, list):
+            return items
+        if isinstance(items, str):
+            parsed = _load_strict_json(items)
+            return parsed if isinstance(parsed, list) else []
+        raise ValueError(
+            f'A value of type {type(items).__name__} cannot be iterated.'
+        )
+
     @classmethod
     def join_user_inputs_and_defaults(
         cls,
@@ -117,6 +324,171 @@ class OrchestratorUtils:
         return copied_dag_arguments
 
     @classmethod
+    def _resolve_parameter_input(
+        cls,
+        input_name: str,
+        input_spec: pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec,
+        io_store: io.IOStore,
+    ) -> Any:
+        """Resolves a task parameter input."""
+        from kfp.local import executor_output_utils
+
+        if input_spec.HasField('runtime_value'):
+            if input_spec.runtime_value.WhichOneof('value') != 'constant':
+                raise ValueError('Expected constant.')
+            return executor_output_utils.pb2_value_to_python(
+                input_spec.runtime_value.constant
+            )
+
+        if input_spec.HasField('task_output_parameter'):
+            return io_store.get_task_output(
+                input_spec.task_output_parameter.producer_task,
+                input_spec.task_output_parameter.output_parameter_key,
+            )
+
+        if input_spec.HasField('component_input_parameter'):
+            parent_value = io_store.get_parent_input(
+                input_spec.component_input_parameter
+            )
+            expression_selector = input_spec.parameter_expression_selector
+            if expression_selector:
+                logging.info(
+                    f"Applying expression selector '{expression_selector}' to parent value: {parent_value}"
+                )
+                parent_value = cls._apply_expression_selector(
+                    parent_value, expression_selector
+                )
+                logging.info(f'After expression selector: {parent_value}')
+            return parent_value
+
+        if input_spec.HasField('task_final_status'):
+            producer_task = input_spec.task_final_status.producer_task
+            try:
+                task_status_str = io_store.get_task_status(producer_task)
+            except ValueError:
+                task_status_str = 'SUCCEEDED'
+            error_info = {}
+            if task_status_str == 'FAILED':
+                error_info = {
+                    'code': 1,
+                    'message': f'Task {producer_task} failed.',
+                }
+            return {
+                'state': task_status_str,
+                'pipeline_job_resource_name': f'local-pipeline-{producer_task}',
+                'pipeline_task_name': producer_task,
+                'error': error_info,
+            }
+
+        if input_spec.HasField('parameter_list'):
+            # These mirror the backend's static list validation
+            # (backend/src/v2/compiler/static_list.go).
+            if input_spec.parameter_expression_selector:
+                raise ValueError(
+                    f'Static list for parameter {input_name} cannot use an '
+                    'outer parameter expression selector.'
+                )
+            if all(
+                item.HasField('constant')
+                for item in input_spec.parameter_list.items
+            ):
+                raise ValueError(
+                    f'Static list for parameter {input_name} must contain at '
+                    'least one reference item.'
+                )
+            values = []
+            for index, item in enumerate(input_spec.parameter_list.items):
+                if item.HasField('constant'):
+                    if item.parameter_expression_selector:
+                        raise ValueError(
+                            f'Static list item {index} for parameter '
+                            f'{input_name} cannot apply a selector to a '
+                            'constant.'
+                        )
+                    values.append(
+                        executor_output_utils.pb2_value_to_python(item.constant)
+                    )
+                    continue
+                if item.HasField('task_output_parameter'):
+                    value = io_store.get_task_output(
+                        item.task_output_parameter.producer_task,
+                        item.task_output_parameter.output_parameter_key,
+                    )
+                elif item.HasField('component_input_parameter'):
+                    value = io_store.get_parent_input(
+                        item.component_input_parameter
+                    )
+                    # The backend can't resolve a null parent input, such as
+                    # an optional pipeline input left unset.
+                    if value is None:
+                        raise ValueError(
+                            f'Static list item {index} for parameter '
+                            f'{input_name} resolved to a null value.'
+                        )
+                else:
+                    raise ValueError(
+                        f'Missing static list item for parameter {input_name}.'
+                    )
+                if item.parameter_expression_selector:
+                    value = cls._apply_strict_selector(
+                        value, item.parameter_expression_selector
+                    )
+                if isinstance(value, (list, dict)):
+                    raise ValueError(
+                        f'Static list item {index} for parameter {input_name} '
+                        'must resolve to a scalar value.'
+                    )
+                values.append(value)
+            return values
+
+        raise ValueError(f'Missing input for parameter {input_name}.')
+
+    @classmethod
+    def _resolve_artifact_input(
+        cls,
+        input_name: str,
+        input_spec: pipeline_spec_pb2.TaskInputsSpec.InputArtifactSpec,
+        io_store: io.IOStore,
+    ) -> Any:
+        """Resolves a task artifact input."""
+        if input_spec.HasField('task_output_artifact'):
+            return io_store.get_task_output(
+                input_spec.task_output_artifact.producer_task,
+                input_spec.task_output_artifact.output_artifact_key,
+            )
+
+        if input_spec.HasField('component_input_artifact'):
+            return io_store.get_parent_input(
+                input_spec.component_input_artifact
+            )
+
+        if input_spec.HasField('artifact_list'):
+            if not input_spec.artifact_list.items:
+                raise ValueError(
+                    f'Static list for artifact {input_name} must contain at '
+                    'least one item.'
+                )
+            artifacts = []
+            for item in input_spec.artifact_list.items:
+                if item.HasField('task_output_artifact'):
+                    artifact = io_store.get_task_output(
+                        item.task_output_artifact.producer_task,
+                        item.task_output_artifact.output_artifact_key,
+                    )
+                elif item.HasField('component_input_artifact'):
+                    artifact = io_store.get_parent_input(
+                        item.component_input_artifact
+                    )
+                else:
+                    raise ValueError(
+                        f'Missing static list item for artifact {input_name}.'
+                    )
+                artifacts.append(artifact)
+            return artifacts
+
+        raise ValueError(f'Missing input for artifact {input_name}.')
+
+    @classmethod
     def make_task_arguments(
         cls,
         task_inputs_spec: pipeline_spec_pb2.TaskInputsSpec,
@@ -132,84 +504,16 @@ class OrchestratorUtils:
         Returns:
             The arguments for the task.
         """
-        from kfp.local import executor_output_utils
-
         task_arguments = {}
-        # handle parameters
         for input_name, input_spec in task_inputs_spec.parameters.items():
-            # handle constants
-            if input_spec.HasField('runtime_value'):
-                # runtime_value's value should always be constant for the v2 compiler
-                if input_spec.runtime_value.WhichOneof('value') != 'constant':
-                    raise ValueError('Expected constant.')
-                task_arguments[input_name] = (
-                    executor_output_utils.pb2_value_to_python(
-                        input_spec.runtime_value.constant
-                    )
-                )
+            task_arguments[input_name] = cls._resolve_parameter_input(
+                input_name, input_spec, io_store
+            )
 
-            # handle upstream outputs
-            elif input_spec.HasField('task_output_parameter'):
-                task_arguments[input_name] = io_store.get_task_output(
-                    input_spec.task_output_parameter.producer_task,
-                    input_spec.task_output_parameter.output_parameter_key,
-                )
-
-            # handle parent pipeline input parameters
-            elif input_spec.HasField('component_input_parameter'):
-                parent_value = io_store.get_parent_input(
-                    input_spec.component_input_parameter
-                )
-
-                # Check if there's a parameter expression selector to apply
-                # (used in ParallelFor to extract specific fields from structured loop items)
-                expression_selector = input_spec.parameter_expression_selector
-                if expression_selector:
-                    logging.info(
-                        f"Applying expression selector '{expression_selector}' to parent value: {parent_value}"
-                    )
-                    parent_value = cls._apply_expression_selector(
-                        parent_value, expression_selector
-                    )
-                    logging.info(f'After expression selector: {parent_value}')
-
-                task_arguments[input_name] = parent_value
-
-            elif input_spec.HasField('task_final_status'):
-                producer_task = input_spec.task_final_status.producer_task
-                try:
-                    task_status_str = io_store.get_task_status(producer_task)
-                except ValueError:
-                    task_status_str = 'SUCCEEDED'
-                error_info = {}
-                if task_status_str == 'FAILED':
-                    error_info = {
-                        'code': 1,
-                        'message': f'Task {producer_task} failed.',
-                    }
-                task_arguments[input_name] = {
-                    'state': task_status_str,
-                    'pipeline_job_resource_name': f'local-pipeline-{producer_task}',
-                    'pipeline_task_name': producer_task,
-                    'error': error_info,
-                }
-
-            else:
-                raise ValueError(f'Missing input for parameter {input_name}.')
-
-        # handle artifacts
         for input_name, input_spec in task_inputs_spec.artifacts.items():
-            if input_spec.HasField('task_output_artifact'):
-                task_arguments[input_name] = io_store.get_task_output(
-                    input_spec.task_output_artifact.producer_task,
-                    input_spec.task_output_artifact.output_artifact_key,
-                )
-            elif input_spec.HasField('component_input_artifact'):
-                task_arguments[input_name] = io_store.get_parent_input(
-                    input_spec.component_input_artifact
-                )
-            else:
-                raise ValueError(f'Missing input for artifact {input_name}.')
+            task_arguments[input_name] = cls._resolve_artifact_input(
+                input_name, input_spec, io_store
+            )
 
         return task_arguments
 

@@ -125,6 +125,223 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(task.output, 'text')
         self.assert_output_dir_contents(1, 2)
 
+    def test_static_artifact_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            models = [
+                make_model(name=name).output for name in ['svc', 'xgb', 'lr']
+            ]
+            return model_names(models=models).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['svc', 'xgb', 'lr'])
+        self.assert_output_dir_contents(1, 4)
+
+    def test_static_artifact_list_into_nested_pipeline(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def nested(models: Input[List[Model]]) -> List[str]:
+            return model_names(models=models).output
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            return nested(models=[b.output, a.output, b.output]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['b', 'a', 'b'])
+
+    def test_parallel_for_keeps_outer_task_outputs(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce() -> str:
+            return 'base'
+
+        @dsl.component
+        def join(values: List[str], extra: str) -> str:
+            return ','.join(values + [extra])
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            base = produce()
+            with dsl.ParallelFor(['x', 'y']) as item:
+                joined = join(values=[item, base.output], extra=base.output)
+            return dsl.Collected(joined.output)
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['x,base,base', 'y,base,base'])
+
+    def test_parallel_for_over_nested_artifact_list_input(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_name(model: Input[Model]) -> str:
+            return model.metadata['name']
+
+        @dsl.pipeline
+        def nested(models: Input[List[Model]]) -> List[str]:
+            with dsl.ParallelFor(models) as model:
+                name = model_name(model=model)
+            return dsl.Collected(name.output)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            return nested(models=[b.output, a.output]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['b', 'a'])
+
+    def test_nested_parallel_for_keeps_outer_item(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def join(values: List[str]) -> str:
+            return ','.join(values)
+
+        @dsl.pipeline
+        def my_pipeline(xs: List[str]) -> List[List[str]]:
+            with dsl.ParallelFor(xs) as outer:
+                with dsl.ParallelFor(['i1', 'i2']) as inner:
+                    joined = join(values=[outer, inner])
+            return dsl.Collected(joined.output)
+
+        task = my_pipeline(xs=['s1', 's2'])
+
+        self.assertEqual(task.output, [['s1,i1', 's1,i2'], ['s2,i1', 's2,i2']])
+
+    def test_parallel_for_resolves_items_through_bindings(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce() -> NamedTuple('Outputs', [('groups', List[List[str]])]):
+            import collections
+
+            outputs = collections.namedtuple('Outputs', ['groups'])
+            return outputs([['a', 'b'], ['c']])
+
+        @dsl.component
+        def echo(value: str) -> str:
+            return value
+
+        @dsl.pipeline
+        def my_pipeline() -> List[List[str]]:
+            produced = produce()
+            with dsl.ParallelFor(produced.outputs['groups']) as group:
+                with dsl.ParallelFor(group) as member:
+                    echoed = echo(value=member)
+            return dsl.Collected(echoed.output)
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, [['a', 'b'], ['c']])
+
+    def test_nested_artifact_parallel_for_keeps_outer_item(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def pair(x: Input[Model], y: Input[Model]) -> str:
+            return f'{x.metadata["name"]},{y.metadata["name"]}'
+
+        @dsl.pipeline
+        def nested(
+            xs: Input[List[Model]], ys: Input[List[Model]]
+        ) -> List[List[str]]:
+            with dsl.ParallelFor(xs) as x:
+                with dsl.ParallelFor(ys) as y:
+                    paired = pair(x=x, y=y)
+            return dsl.Collected(paired.output)
+
+        @dsl.pipeline
+        def my_pipeline() -> List[List[str]]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            c = make_model(name='c')
+            d = make_model(name='d')
+            return nested(
+                xs=[a.output, b.output], ys=[c.output, d.output]
+            ).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, [['a,c', 'a,d'], ['b,c', 'b,d']])
+
+    def test_static_parameter_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def join(values: List[str]) -> str:
+            return ','.join(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> str:
+            values = [
+                produce(value=value).output for value in ['first', 'second']
+            ]
+            return join(values=values + ['third']).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 'first,second,third')
+        self.assert_output_dir_contents(1, 3)
+
+    def test_static_parameter_list_preserves_item_types(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: int) -> int:
+            return value
+
+        @dsl.component
+        def total(values: List[int]) -> int:
+            return sum(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> int:
+            return total(values=[produce(value=1).output, 2]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 3)
+
     def test_can_run_loaded_pipeline(self):
         local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
 

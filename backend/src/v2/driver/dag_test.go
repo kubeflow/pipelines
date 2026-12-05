@@ -1419,3 +1419,48 @@ func TestNestedPipelineOptionalInputChildLevel(t *testing.T) {
 	require.Equal(t, "Input 2 - nested pipeline", inputParams["nestedInputStr2"].GetStringValue(),
 		"nestedInputStr2 should be 'Input 2 - nested pipeline' (from default)")
 }
+
+func TestStaticArtifactListForwardedThroughNestedDAG(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/static_artifact_list_nested.yaml")
+	outputFiles := map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}
+
+	producerArtifactIDs := map[string]string{}
+	for _, producer := range []string{"train", "train-2"} {
+		execution, _ := tc.RunContainerDriver(producer, tc.RootTask, nil, false)
+		launcherExecution := tc.RunLauncher(execution, outputFiles, true)
+		require.Len(t, launcherExecution.Task.GetOutputs().GetArtifacts(), 1)
+		producerArtifactIDs[producer] = launcherExecution.Task.GetOutputs().GetArtifacts()[0].GetArtifacts()[0].GetArtifactId()
+	}
+
+	_, nestedTask := tc.RunDagDriver("evaluate-models", tc.RootTask)
+	execution, consumerTask := tc.RunContainerDriver("evaluate", nestedTask, nil, false)
+
+	var artifactIDs []string
+	for _, artifact := range execution.ExecutorInput.GetInputs().GetArtifacts()["models"].GetArtifacts() {
+		artifactIDs = append(artifactIDs, artifact.GetArtifactId())
+	}
+	assert.Equal(t, []string{
+		producerArtifactIDs["train"],
+		producerArtifactIDs["train-2"],
+		producerArtifactIDs["train"],
+	}, artifactIDs)
+
+	links, err := tc.ClientManager.KFPAPIClient().ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{})
+	require.NoError(t, err)
+	// Repeating the same artifact instance in the list reuses its input link.
+	var consumerLinks []*apiv2.ArtifactTask
+	for _, link := range links.GetArtifactTasks() {
+		if link.GetTaskId() == consumerTask.GetTaskId() && link.GetKey() == "models" {
+			consumerLinks = append(consumerLinks, link)
+		}
+	}
+	require.Len(t, consumerLinks, 2)
+	linkedProducers := map[string]string{}
+	for _, link := range consumerLinks {
+		linkedProducers[link.GetArtifactId()] = link.GetProducer().GetTaskName()
+	}
+	assert.Equal(t, map[string]string{
+		producerArtifactIDs["train"]:   "train",
+		producerArtifactIDs["train-2"]: "train-2",
+	}, linkedProducers)
+}

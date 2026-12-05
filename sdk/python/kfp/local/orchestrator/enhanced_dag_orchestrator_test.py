@@ -20,7 +20,12 @@ import unittest
 from kfp.compiler import pipeline_spec_builder
 from kfp.dsl import pipeline_channel
 from kfp.local import io
-from kfp.local.orchestrator.enhanced_dag_orchestrator import ConditionEvaluator
+from kfp.local.orchestrator import enhanced_dag_orchestrator
+from kfp.local.orchestrator.enhanced_dag_orchestrator import (
+    ConditionEvaluator,
+    ConditionInputError,
+)
+from kfp.pipeline_spec import pipeline_spec_pb2
 
 
 class ConditionEvaluatorTest(unittest.TestCase):
@@ -211,3 +216,99 @@ class ConditionEvaluatorTest(unittest.TestCase):
                         expression, self.store
                     )
                 )
+
+
+class ConditionTaskInputsTest(unittest.TestCase):
+    """Conditions resolve channels through the condition task's inputs, as the
+    backend does."""
+
+    def test_loop_item_resolves_to_the_item_not_the_task_output(self):
+        store = io.IOStore()
+        store.put_task_output('produce-list', 'Output', ['p', 'q'])
+        iteration = io.IOStore(parent=store)
+        item = 'pipelinechannel--produce-list-Output-loop-item'
+        iteration.put_parent_input(item, 'p')
+        task_inputs = pipeline_spec_pb2.TaskInputsSpec()
+        task_inputs.parameters[item].component_input_parameter = item
+
+        self.assertTrue(
+            ConditionEvaluator.evaluate_condition(
+                f"inputs.parameter_values['{item}'] == 'p'",
+                iteration,
+                task_inputs,
+            )
+        )
+
+    def test_sub_pipeline_value_is_not_shadowed_by_an_outer_scope(self):
+        outer = io.IOStore()
+        outer.put_parent_input('pipelinechannel--x', 'outer')
+        inner = io.IOStore(parent=outer)
+        inner.put_parent_input('x', 'inner')
+        task_inputs = pipeline_spec_pb2.TaskInputsSpec()
+        task_inputs.parameters[
+            'pipelinechannel--x'
+        ].component_input_parameter = 'x'
+
+        self.assertTrue(
+            ConditionEvaluator.evaluate_condition(
+                "inputs.parameter_values['pipelinechannel--x'] == 'inner'",
+                inner,
+                task_inputs,
+            )
+        )
+
+    def test_named_task_output(self):
+        store = io.IOStore()
+        store.put_task_output('produce', 'n', 2)
+        task_inputs = pipeline_spec_pb2.TaskInputsSpec()
+        output = task_inputs.parameters['pipelinechannel--produce-n']
+        output.task_output_parameter.producer_task = 'produce'
+        output.task_output_parameter.output_parameter_key = 'n'
+
+        self.assertTrue(
+            ConditionEvaluator.evaluate_condition(
+                "int(inputs.parameter_values['pipelinechannel--produce-n']) > 1",
+                store,
+                task_inputs,
+            )
+        )
+
+    def test_unresolvable_input_fails_instead_of_being_false(self):
+        store = io.IOStore()
+        item = 'pipelinechannel--loop-item-param-1'
+        store.put_parent_input(item, {'b': 'y2'})
+        task_inputs = pipeline_spec_pb2.TaskInputsSpec()
+        field = task_inputs.parameters[f'{item}-a']
+        field.component_input_parameter = item
+        field.parameter_expression_selector = 'parseJson(string_value)["a"]'
+
+        with self.assertRaises(ConditionInputError):
+            ConditionEvaluator.evaluate_condition(
+                f"inputs.parameter_values['{item}-a'] == 'x1'",
+                store,
+                task_inputs,
+            )
+
+
+class RunParallelForTaskTest(unittest.TestCase):
+    def test_unresolvable_artifact_items_fail_the_loop(self):
+        task_spec = pipeline_spec_pb2.PipelineTaskSpec()
+        iterator = task_spec.artifact_iterator
+        iterator.items.input_artifact = 'pipelinechannel--models'
+        iterator.item_input = 'pipelinechannel--models-loop-item'
+
+        failed = enhanced_dag_orchestrator._run_parallel_for_task(
+            task_name='for-loop-1',
+            task_spec=task_spec,
+            pipeline_resource_name='pipeline',
+            components={},
+            executors={},
+            io_store=io.IOStore(),
+            pipeline_root='/tmp',
+            runner=None,
+            unique_pipeline_id='id',
+            fail_stack=[],
+            parallel_executor=None,
+        )
+
+        self.assertTrue(failed)
