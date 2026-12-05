@@ -12,20 +12,26 @@
 'use strict';
 
 const STATUS = 'merge-queue-admission';
+const WORKFLOW_PERMISSION_BLOCKER = 'GitHub requires workflows permission to enqueue this PR; a maintainer can enqueue it.';
 
 // Diagnostic only: this context must never be a required check or CI evidence.
 // Its failure must not prevent admission or revoke an already queued candidate.
-async function publishAdmissionStatus({github, context, pr, state = 'pending', description, core}) {
+async function publishAdmissionStatus({github, context, pr, state = 'pending', description, core, queuedDiagnostic}) {
   if (!/^[0-9a-f]{40}$/.test(pr?.head?.sha || '') || !Number.isSafeInteger(pr?.number)) return;
   try {
+    // A batch read may only suppress a redundant write. Missing, malformed or
+    // changed evidence keeps the live exact-head comparison before mutation.
+    const target_url = `https://github.com/${context.repo.owner}/${context.repo.repo}/pull/${pr.number}`;
+    description = description.slice(0, 140);
+    const hint = queuedDiagnostic?.status?.context;
+    if (queuedDiagnostic?.__typename === 'Commit' && queuedDiagnostic.oid === pr.head.sha &&
+        hint?.context === STATUS && hint.state === state.toUpperCase() &&
+        hint.description === description && hint.targetUrl === target_url) return;
     const {data} = await github.rest.repos.getCombinedStatusForRef({
       ...context.repo, ref: pr.head.sha, per_page: 100,
     });
     if (!Array.isArray(data?.statuses)) throw new Error('Incomplete admission diagnostic statuses');
     const previous = data.statuses.find(status => status.context === STATUS);
-    // Use a stable PR link so scheduled sweeps do not create duplicate statuses.
-    const target_url = `https://github.com/${context.repo.owner}/${context.repo.repo}/pull/${pr.number}`;
-    description = description.slice(0, 140);
     if (previous?.state === state && previous.description === description && previous.target_url === target_url) return;
     await github.rest.repos.createCommitStatus({...context.repo, sha: pr.head.sha,
       context: STATUS, state, description, target_url});
@@ -96,6 +102,11 @@ async function unresolvedConversations(github, context, pr) {
 function enqueueBlocker(error) {
   const errors = error?.errors;
   if (!Array.isArray(errors) || !errors.length) return null;
+  if (errors.every(item => ['FORBIDDEN', 'UNPROCESSABLE'].includes(item?.type) &&
+      item.path?.length === 1 && item.path[0] === 'enqueuePullRequest' &&
+      /^Pull request refusing to allow a GitHub App to create or update workflow `\.github\/workflows\/[^`\r\n]+` without `workflows` permission\.?$/i.test(item.message))) {
+    return WORKFLOW_PERMISSION_BLOCKER;
+  }
   const messages = [];
   for (const item of errors) {
     if (item.type !== 'UNPROCESSABLE' || !Array.isArray(item.path) ||
@@ -111,4 +122,4 @@ function enqueueBlocker(error) {
   return [...new Set(messages)].join(' ');
 }
 
-module.exports = {publishAdmissionStatus, unresolvedConversations, enqueueBlocker};
+module.exports = {publishAdmissionStatus, unresolvedConversations, enqueueBlocker, WORKFLOW_PERMISSION_BLOCKER};

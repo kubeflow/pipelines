@@ -202,7 +202,10 @@ const github = {{rest: {{
     calls.push({{route:'repository',options}});
     if (f.repositoryError) throw new Error('Repository unavailable');
     return {{data:{{full_name:'owner/repo',default_branch:f.defaultBranch || f.branch}}}};
-  }}, getCombinedStatusForRef: async options => ({{data:{{statuses:f.diagnosticStatuses || []}}}}),
+  }}, getCombinedStatusForRef: async options => {{
+    calls.push({{route:'diagnostic-read', options}});
+    return {{data:{{statuses:f.diagnosticStatuses || []}}}};
+  }},
   listCommitStatusesForRef:'statuses', createCommitStatus: async options => {{
     if (options.context === 'merge-queue-admission') {{
       diagnostics.push(options);
@@ -273,11 +276,16 @@ const github = {{rest: {{
   }}
   if (query.includes('query QueuePolicies')) {{
     calls.push({{route:'policies',options,query}});
+    if (f.diagnosticQueryError && query.includes('merge-queue-admission')) throw Error('Cannot read status');
     if (f.policyResponse) return f.policyResponse;
     const repository = {{nameWithOwner:'owner/repo'}};
     for (const match of query.matchAll(/pr([0-9]+): pullRequest/g)) {{
       const number = match[1];
       const pr = next('pr-' + number, f.prs[number]);
+      if (query.includes('merge-queue-admission')) repository['diagnostic' + number] =
+        f.batchDiagnostics === true ? {{__typename:'Commit',oid:pr.head.sha,status:{{context:{{
+          context:'merge-queue-admission',state:'SUCCESS',description:'Queued; awaiting merge-group checks.',
+          targetUrl:'https://github.com/owner/repo/pull/' + number}}}}}} : f.batchDiagnostics?.[number];
       repository['pr' + number] = {{id:pr.node_id, number:pr.number,
         state:pr.state.toUpperCase(), isDraft:pr.draft, merged:pr.merged,
         headRefOid:pr.head.sha, baseRefName:pr.base.ref,
@@ -289,6 +297,13 @@ const github = {{rest: {{
   }}
   calls.push({{route:'queue',options}});
   const result = structuredClone(next('queues',f.queues));
+  if (options.number && f.queueGraphQLErrors) {{
+    if (f.graphqlPartial) return {{...result, errors:f.queueGraphQLErrors}};
+    throw Object.assign(new Error('Queue GraphQL error'), {{errors:f.queueGraphQLErrors}});
+  }}
+  if (query.includes('reviewDecision') && options.number && f.reviewSnapshots) {{
+    result.repository.review = next('reviewSnapshot', f.reviewSnapshots);
+  }}
   if (enqueued && !f.queueAdmissionMissing && result?.repository?.mergeQueue?.entries) {{
     const collection = result.repository.mergeQueue.entries;
     if (!collection.nodes.some(e => e.pullRequest.number === enqueued)) {{
@@ -482,6 +497,125 @@ class QueueAdmissionTest(unittest.TestCase):
                 self.assertEqual(routes.count('policies'), 1, result)
                 self.assertEqual(routes.count('pr'), 0, result)
                 self.assertEqual(routes.count('repository'), 1, result)
+
+    def test_healthy_queue_skips_each_already_current_diagnostic(self):
+        numbers = range(7, 14)
+        result = run_case(
+            'sweep',
+            queueOnly=True,
+            queues=[
+                queue([entry(n, position=i + 1) for i, n in enumerate(numbers)])
+            ],
+            prs={str(n): [pr(n)] for n in numbers},
+            batchDiagnostics=True,
+        )
+        self.assertNotIn('error', result)
+        reads = [
+            call for call in result['calls'] if call['route'] == 'policies'
+        ]
+        self.assertEqual(len(reads), 1)
+        self.assertIn('merge-queue-admission', reads[0]['query'])
+        self.assertNotIn(
+            'diagnostic-read', [c['route'] for c in result['calls']]
+        )
+        self.assertEqual(result['diagnostics'], [])
+        self.assertEqual(result['writes'], [])
+
+    def test_changed_or_incomplete_queued_diagnostics_use_live_exact_head(self):
+        current = {
+            'context': 'merge-queue-admission',
+            'state': 'SUCCESS',
+            'description': 'Queued; awaiting merge-group checks.',
+            'targetUrl': 'https://github.com/owner/repo/pull/7',
+        }
+        commit = {
+            '__typename': 'Commit',
+            'oid': HEAD,
+            'status': {'context': current},
+        }
+        for hint in (
+            None,
+            {},
+            dict(commit, oid=OTHER),
+            dict(commit, __typename='Tree'),
+            dict(commit, status=None),
+            dict(commit, status={'context': None}),
+            *(
+                dict(commit, status={'context': dict(current, **change)})
+                for change in (
+                    {'context': 'ci-passed'},
+                    {'state': 'PENDING'},
+                    {'description': 'Blocked'},
+                    {'targetUrl': 'https://github.com/owner/repo/pull/8'},
+                )
+            ),
+        ):
+            with self.subTest(hint=hint):
+                result = run_case(
+                    'sweep',
+                    queueOnly=True,
+                    queues=[queue([entry()])],
+                    batchDiagnostics={'7': hint},
+                    diagnosticStatuses=[
+                        {
+                            'context': current['context'],
+                            'state': 'success',
+                            'description': current['description'],
+                            'target_url': current['targetUrl'],
+                        }
+                    ],
+                )
+                self.assertNotIn('error', result)
+                self.assertEqual(
+                    [
+                        c['options']['ref']
+                        for c in result['calls']
+                        if c['route'] == 'diagnostic-read'
+                    ],
+                    [HEAD],
+                )
+                self.assertEqual(result['diagnostics'], [])
+
+    def test_changed_pr_head_cannot_take_healthy_queued_status_shortcut(self):
+        result = run_case(
+            'sweep',
+            queueOnly=True,
+            queues=[queue([entry()])],
+            prs={'7': [pr(head={'sha': OTHER})]},
+            batchDiagnostics=True,
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(
+            [w['route'] for w in result['writes']], ['status', 'dequeue']
+        )
+        self.assertEqual(
+            [(d['sha'], d['state']) for d in result['diagnostics']],
+            [(OTHER, 'pending')],
+        )
+
+    def test_optional_diagnostic_query_cannot_invalidate_a_healthy_queue(self):
+        result = run_case(
+            'sweep', queues=[queue([entry()])], diagnosticQueryError=True
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(
+            [d['state'] for d in result['diagnostics']], ['success']
+        )
+        queries = [
+            c['query'] for c in result['calls'] if c['route'] == 'policies'
+        ]
+        self.assertEqual(
+            ['merge-queue-admission' in q for q in queries], [True, False]
+        )
+        admission = run_case('inspectQueue', queues=[queue([entry()])])
+        self.assertFalse(
+            any(
+                'merge-queue-admission' in c['query']
+                for c in admission['calls']
+                if c['route'] == 'policies'
+            )
+        )
 
     def test_sweep_rechecks_invalid_member_before_dequeue(self):
         result = run_case(
@@ -2416,6 +2550,83 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
                     ['status', 'dequeue'] if queued else [],
                 )
 
+    def test_review_decision_defers_new_admission_before_ci(self):
+        for branch in ('main', 'release-2.18'):
+            requested = {
+                'id': 'PR_7',
+                'headRefOid': HEAD,
+                'baseRefName': branch,
+                'reviewDecision': 'CHANGES_REQUESTED',
+            }
+            with self.subTest(branch=branch):
+                result = run_case(branch=branch, reviewSnapshots=[requested])
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+                self.assertFalse(
+                    {'statuses', 'runs', 'conversations', 'dependency-check'}
+                    & {call['route'] for call in result['calls']}
+                )
+                self.assertIn(
+                    'changes requested',
+                    result['diagnostics'][-1]['description'].lower(),
+                )
+
+    def test_stale_or_unknown_review_decision_uses_normal_admission(self):
+        requested = {
+            'id': 'PR_7',
+            'headRefOid': HEAD,
+            'baseRefName': 'master',
+            'reviewDecision': 'CHANGES_REQUESTED',
+        }
+        for change in (
+            {'headRefOid': OTHER},
+            {'id': 'PR_8'},
+            {'baseRefName': 'release-2.18'},
+            {'reviewDecision': None},
+            {'reviewDecision': 'REVIEW_REQUIRED'},
+            {'reviewDecision': 'APPROVED'},
+        ):
+            with self.subTest(change=change):
+                result = run_case(reviewSnapshots=[{**requested, **change}])
+                self.assertNotIn('error', result)
+                self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_review_changed_during_admission_preserves_retry_budget(self):
+        initial = {
+            'id': 'PR_7',
+            'headRefOid': HEAD,
+            'baseRefName': 'master',
+            'reviewDecision': 'APPROVED',
+        }
+        result = run_case(
+            reviewSnapshots=[
+                initial,
+                {**initial, 'reviewDecision': 'CHANGES_REQUESTED'},
+            ]
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertIn(
+            'changes requested',
+            result['diagnostics'][-1]['description'].lower(),
+        )
+
+    def test_changes_requested_does_not_remove_an_existing_member(self):
+        result = run_case(
+            queues=[queue([entry()])],
+            reviewSnapshots=[
+                {
+                    'id': 'PR_7',
+                    'headRefOid': HEAD,
+                    'baseRefName': 'master',
+                    'reviewDecision': 'CHANGES_REQUESTED',
+                }
+            ],
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(result['diagnostics'][-1]['state'], 'success')
+
     def test_unresolved_conversations_explain_blocker_without_enqueue(self):
         result = run_case(
             conversations=[
@@ -2695,6 +2906,123 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
         self.assertFalse(
             any(write['route'] == 'dequeue' for write in result['writes'])
         )
+
+    def test_workflow_permission_refusal_backs_off_with_saturated_diagnostics(
+        self,
+    ):
+        refusal = {
+            'type': 'UNPROCESSABLE',
+            'path': ['enqueuePullRequest'],
+            'message': 'Pull request refusing to allow a GitHub App to create or update '
+            'workflow `.github/workflows/ci.yml` without `workflows` permission',
+        }
+        rejected = run_case(enqueueError=[refusal], diagnosticWriteError=True)
+        self.assertNotIn('error', rejected, rejected)
+        self.assertEqual(
+            [w['route'] for w in rejected['writes']], ['enqueue', 'status']
+        )
+        receipt = rejected['writes'][1]['options']
+        self.assertEqual(receipt['context'], 'queue-admission-workflow-blocker')
+        marker = {
+            'context': receipt['context'],
+            'description': receipt['description'],
+            'targetUrl': receipt['target_url'],
+            'state': receipt['state'].upper(),
+            'createdAt': '2026-11-13T12:01:00Z',
+            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+        }
+        for now, override, base, oid, gate, expected in [
+            ('13:00:59', {}, BASE, HEAD, 'SUCCESS', False),
+            ('13:01:00', {}, BASE, HEAD, 'SUCCESS', True),
+            ('12:11:00', {}, OTHER, HEAD, 'SUCCESS', True),
+            ('12:11:00', {}, BASE, OTHER, 'SUCCESS', True),
+            ('12:11:00', {}, BASE, HEAD, 'FAILURE', True),
+            (
+                '12:11:00',
+                {'creator': {'__typename': 'User', 'login': 'other'}},
+                BASE,
+                HEAD,
+                'SUCCESS',
+                True,
+            ),
+        ]:
+            with self.subTest(
+                now=now, override=override, base=base, oid=oid, gate=gate
+            ):
+                review = {
+                    'id': 'PR_7',
+                    'baseRefName': 'master',
+                    'headRefOid': HEAD,
+                    'commits': {
+                        'nodes': [
+                            {
+                                'commit': {
+                                    'oid': oid,
+                                    'status': {
+                                        'blocker': {**marker, **override},
+                                        'gate': {'state': gate},
+                                    },
+                                }
+                            }
+                        ]
+                    },
+                }
+                later = run_case(
+                    reviewSnapshots=[review],
+                    queues=[queue(base=base)],
+                    now='2026-11-13T' + now + 'Z',
+                )
+                self.assertNotIn('error', later, later)
+                self.assertEqual(
+                    any(w['route'] == 'enqueue' for w in later['writes']),
+                    expected,
+                )
+                if not expected:
+                    self.assertFalse(
+                        any(
+                            c['route'] in ('statuses', 'runs')
+                            for c in later['calls']
+                        )
+                    )
+                    self.assertEqual(later['diagnostics'], [])
+
+    def test_optional_receipt_write_failure_still_reports_permission_blocker(
+        self,
+    ):
+        result = run_case(
+            enqueueError=[
+                {
+                    'type': 'FORBIDDEN',
+                    'path': ['enqueuePullRequest'],
+                    'message': 'Pull request refusing to allow a GitHub App to create or update '
+                    'workflow `.github/workflows/ci.yml` without `workflows` permission',
+                }
+            ],
+            statusWriteError=True,
+        )
+        self.assertNotIn('error', result, result)
+        self.assertIn(
+            'workflows permission', result['diagnostics'][-1]['description']
+        )
+
+    def test_partial_queue_snapshot_retries_only_optional_review_fields(self):
+        for partial in [False, True]:
+            for field, expected in [('review', True), ('mergeQueue', False)]:
+                with self.subTest(partial=partial, field=field):
+                    result = run_case(
+                        graphqlPartial=partial,
+                        queueGraphQLErrors=[
+                            {
+                                'path': ['repository', field],
+                                'message': 'unavailable',
+                            },
+                        ],
+                    )
+                    self.assertEqual('error' not in result, expected, result)
+                    self.assertEqual(
+                        any(w['route'] == 'enqueue' for w in result['writes']),
+                        expected,
+                    )
 
     def test_unknown_enqueue_failure_is_not_hidden(self):
         result = run_case(enqueueError=True)
