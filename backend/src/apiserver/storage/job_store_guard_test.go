@@ -135,6 +135,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 	if len(args) != 1 || args[0].Value != "1" {
 		return nil, errors.New("wrong job lock")
 	}
+	if strings.Contains(query, "recurring_run_report_states") {
+		c.state.events = append(c.state.events, "read-generation")
+		return &errStreamRows{cols: []string{"Generation"}}, nil
+	}
 	c.state.events = append(c.state.events, "lock")
 	c.state.lockQuery = query
 	if c.state.queryErr != nil {
@@ -149,6 +153,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 func (c *jobGuardConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	if ctx != c.state.ctx {
 		return nil, errors.New("write lost caller context")
+	}
+	if strings.HasPrefix(query, "INSERT ") {
+		c.state.events = append(c.state.events, "record-generation")
+		return driver.RowsAffected(1), nil
 	}
 	if !strings.HasPrefix(query, "UPDATE ") {
 		return nil, errors.New("unexpected write")
@@ -200,7 +208,7 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 					switch scenario {
 					case "current":
 						require.NoError(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "guard", "read-generation", "record-generation", "update", "commit"}, state.events)
 					case "stale":
 						require.NoError(t, err)
 						require.Equal(t, []string{"begin", "lock", "guard", "rollback"}, state.events)
@@ -213,10 +221,10 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 						require.Equal(t, []string{"begin", "lock", "rollback"}, state.events)
 					case "write-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "guard", "read-generation", "record-generation", "update", "rollback"}, state.events)
 					case "commit-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "guard", "read-generation", "record-generation", "update", "commit"}, state.events)
 					}
 				})
 			}
@@ -286,7 +294,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 						if operation == "archive" {
 							modeDone <- experiments.ArchiveExperiment(expID)
 						} else {
-							modeDone <- modeJobs.ChangeJobMode(id, wantEnabled)
+							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
 					}()
 					completedEarly := false
