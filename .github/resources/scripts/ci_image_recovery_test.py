@@ -1,6 +1,6 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the trusted artifact recovery controller with platform API fixtures."""
+"""Test artifact recovery against GitHub API fixtures."""
 
 import subprocess
 import unittest
