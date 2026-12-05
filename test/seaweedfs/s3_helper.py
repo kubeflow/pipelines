@@ -12,8 +12,8 @@ is the desired outcome; this script never infers intent from the key/prefix.
 For 'list' the request shape is controlled explicitly, because tenant isolation
 depends on the s3:prefix and s3:delimiter policy conditions:
     --prefix "x/"           -> ListObjectsV2(Prefix="x/")   (s3:prefix present)
-    --prefix ""             -> ListObjectsV2(Prefix="")      (s3:prefix absent)
-    --no-prefix             -> ListObjectsV2()               (s3:prefix absent)
+    --prefix ""             -> ListObjectsV2(Prefix="")
+    --no-prefix             -> ListObjectsV2()
     --delimiter "/"         -> adds Delimiter="/"            (s3:delimiter present)
 """
 
@@ -118,25 +118,33 @@ def delete(client, bucket, key):
 
 
 def list_prefix(client, bucket, prefix, delimiter):
-    # prefix is None -> omit Prefix entirely (s3:prefix absent)
-    # prefix is ""   -> send Prefix="" (s3:prefix still absent at policy layer)
-    # prefix is "x/" -> send Prefix="x/"
-    # delimiter is None -> omit Delimiter; otherwise send Delimiter=<value>
+    # None omits Prefix from the request. An empty string sends Prefix explicitly.
     label = '<no prefix>' if prefix is None else f"'{prefix}'"
     if delimiter is not None:
         label += f" delimiter='{delimiter}'"
-    kwargs = {'Bucket': bucket}
+    parameters = {'Bucket': bucket}
     if prefix is not None:
-        kwargs['Prefix'] = prefix
+        parameters['Prefix'] = prefix
     if delimiter is not None:
-        kwargs['Delimiter'] = delimiter
+        parameters['Delimiter'] = delimiter
     try:
-        response = client.list_objects_v2(**kwargs)
-        keys = [item['Key'] for item in response.get('Contents', [])]
-        prefixes = [cp['Prefix'] for cp in response.get('CommonPrefixes', [])]
-        print(
-            f'ALLOWED: listed {bucket}/{label} (keys={keys}, prefixes={prefixes})'
-        )
+        pages = client.get_paginator('list_objects_v2').paginate(**parameters)
+        for page in pages:
+            keys = [item['Key'] for item in page.get('Contents', [])]
+            prefixes = [
+                item['Prefix'] for item in page.get('CommonPrefixes', [])
+            ]
+            if (
+                not prefix
+                and delimiter == '/'
+                and any('/' in key for key in keys)
+            ):
+                raise AssertionError(
+                    'Delimited root listing exposed a nested object key'
+                )
+            print(
+                f'ALLOWED: listed {bucket}/{label} (keys={keys}, prefixes={prefixes})'
+            )
         return True
     except ClientError as error:
         code = error.response['Error']['Code']
