@@ -24,7 +24,8 @@ const queueQuery = includeReview => `query($owner:String!, $repo:String!, $branc
     nameWithOwner
     ${includeReview ? `review: pullRequest(number:$number) {
       id headRefOid baseRefName reviewDecision
-      commits(last:1) { nodes { commit { oid status {
+      commits(last:1) { nodes { commit { __typename oid status {
+        context(name:"merge-queue-admission") { context state description targetUrl }
         gate: context(name:"ci-passed") { state }
         blocker: context(name:"${WORKFLOW_PERMISSION_CONTEXT}") {
           context state description createdAt targetUrl creator { __typename login }
@@ -467,8 +468,8 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
   let enqueueAttempted = false;
   let recordAcknowledgedAdmission;
   let enqueueConfirmed = false;
-  const report = (description, state = 'pending') => pr?.base?.ref === branch &&
-    publishAdmissionStatus({github, context, pr, core, description, state});
+  const report = (description, state = 'pending', queuedDiagnostic) => pr?.base?.ref === branch &&
+    publishAdmissionStatus({github, context, pr, core, description, state, queuedDiagnostic});
   try {
     pr = await readPR(github, context, number);
     if (expectedHead && (pr.head?.sha !== expectedHead ||
@@ -496,7 +497,10 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     }
     // Reuse the initial snapshot before paging through the head's status history.
     // A missing or changed marker falls through to normal gate recovery.
-    if (workflowPermissionCoolingDown(context, pr, initialQueue.base, review, now)) return;
+    if (workflowPermissionCoolingDown(context, pr, initialQueue.base, review, now)) {
+      await report(WORKFLOW_PERMISSION_BLOCKER, 'pending', review.commits.nodes[0].commit);
+      return;
+    }
     const recoverFailure = onFailure || (async ({pr: failedPR}) => {
       const beforeRecovery = snapshot(failedPR);
       await recoverPRGate({github, context, pr: failedPR, now,

@@ -2970,6 +2970,13 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
                 later = run_case(
                     reviewSnapshots=[review],
                     queues=[queue(base=base)],
+                    diagnosticStatuses=[
+                        {
+                            'context': 'merge-queue-admission',
+                            'state': 'success',
+                            'description': 'Queued; awaiting merge-group checks.',
+                        }
+                    ],
                     now='2026-11-13T' + now + 'Z',
                 )
                 self.assertNotIn('error', later, later)
@@ -2984,7 +2991,32 @@ class AdmissionDiagnosticsTest(unittest.TestCase):
                             for c in later['calls']
                         )
                     )
-                    self.assertEqual(later['diagnostics'], [])
+                    self.assertEqual(
+                        [d['state'] for d in later['diagnostics']], ['pending']
+                    )
+                    pending = later['diagnostics'][0]
+                    self.assertIn(
+                        'workflows permission', pending['description']
+                    )
+                    commit = review['commits']['nodes'][0]['commit']
+                    commit.update(__typename='Commit')
+                    commit['status']['context'] = {
+                        'context': pending['context'],
+                        'state': 'PENDING',
+                        'description': pending['description'],
+                        'targetUrl': pending['target_url'],
+                    }
+                    repeat = run_case(
+                        reviewSnapshots=[review],
+                        queues=[queue(base=base)],
+                        now='2026-11-13T' + now + 'Z',
+                    )
+                    self.assertNotIn('error', repeat)
+                    self.assertEqual(repeat['writes'], [])
+                    self.assertEqual(repeat['diagnostics'], [])
+                    self.assertNotIn(
+                        'diagnostic-read', [c['route'] for c in repeat['calls']]
+                    )
 
     def test_optional_receipt_write_failure_still_reports_permission_blocker(
         self,
