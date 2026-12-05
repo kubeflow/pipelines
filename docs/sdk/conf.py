@@ -135,7 +135,8 @@ html_theme_options = {
             },
         },
     ],
-    'font': {'text': 'Open Sans'},
+    # Use system fonts without build-time Google Fonts downloads.
+    'font': False,
     'version_dropdown': True,
     'version_json': 'https://raw.githubusercontent.com/kubeflow/pipelines/main/docs/sdk/versions.json',
     # "toc_title_is_page_title": True,

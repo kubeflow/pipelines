@@ -517,6 +517,11 @@ The frontend qualification reliability reporter supports `--collect --repository
 - The offline cache fixture builder exports its preloaded Python base with `ctr images export --local` using the Kind node platform. Keep this synchronous: the transfer exporter can return before its stdout copy completes. Validate the tar and Docker compatibility manifest before loading it, and keep command diagnostics out of binary image streams. Other CI exporters use named Docker/BuildKit output files; do not redirect a whole `retry` call into an archive because the wrapper writes progress to stdout.
 
 - The deploy action first restores the existing runtime-image cache using the producer’s exact source fingerprint, UTC date, and archive paths; matrix jobs never save caches. A missing, failed, or incomplete restore falls back to the same-run runtime artifact with digest checking and bounded recovery. Both archives must be nonempty before accepting a cache hit, and all required image tags are still verified in Kind. Runtime preparation overlaps branch image builds; the later barrier and positive download pattern select only the seven branch images. The two archive inventories preserve optional Modelcar coverage. Measure the full job, including cache misses: artifact transfer/extraction variability can dominate cluster setup.
+- Both SDK reference sites set the Sphinx Immaterial `font` option to `False`.
+  This uses the theme's system fallback fonts and disables build-time Google
+  Fonts downloads. ReadTheDocs readiness builds a minimal site using each real
+  font configuration with network connections rejected before building the full
+  references. Keep the no-network regression when changing themes or fonts.
 
 ## PostgreSQL image upgrade checks
 
