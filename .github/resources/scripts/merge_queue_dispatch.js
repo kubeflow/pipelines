@@ -173,7 +173,11 @@ async function dispatchCandidates({github, context, discovery, root = process.en
         if (!branch) continue; // Ref creation/deletion can race discovery.
         const group = {head, branch, baseRef};
         try {
-          await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          // Start fallback workflows only for the front candidate on each branch.
+          // Still publish native or previously dispatched evidence at every position.
+          if (head === entries[0].headCommit?.oid) {
+            await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          }
           // Recovery does not depend on workflow_run delivery. This trusted
           // scheduled controller can independently publish evidence.
           await reconcile({github, context, group, root, core, loadInventory});

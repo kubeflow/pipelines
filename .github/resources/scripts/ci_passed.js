@@ -16,7 +16,7 @@ const {publishedAttempts} = require('./ci_workflow_attempts');
 const {verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_workflows');
 const {hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns} = require('./ci_check_runs');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
-const {recoveryPreflight} = require('./ci_recovery_preflight');
+const {recoveryPreflight, idleFailedHead} = require('./ci_recovery_preflight');
 const {discoveryPolicy, queueEnabled} = require('./merge_queue_policy');
 
 async function settleAll(promises) {
@@ -102,13 +102,23 @@ function successDescription(pr, baseSha, queueAdmission = false) {
   return `${queueAdmission ? `Queue admission ${pr.base.ref} CI passed` : 'Expected CI and all checks passed'}; base policy ${stamp}.`;
 }
 
-async function recoveryCandidates({github, context, root = process.env.GITHUB_WORKSPACE}) {
+async function recoveryCandidates({github, context, root = process.env.GITHUB_WORKSPACE, now = Date.now()}) {
   const prs = await github.paginate(github.rest.pulls.list, {
     ...context.repo, state: 'open', per_page: 100,
   });
   const unblockedPRs = prs.filter(pr => !blocked(pr));
-  const statuses = await readRecoveryStatuses({github, ...context.repo,
-    heads: unblockedPRs.map(pr => pr.head.sha)});
+  const heads = unblockedPRs.map(pr => pr.head.sha);
+  const narrow = context.eventName === 'schedule' && context.payload?.schedule === '22,37,52 * * * *';
+  const options = {github, ...context.repo, heads};
+  let statuses;
+  if (narrow) {
+    try {
+      statuses = await readRecoveryStatuses({...options, includeActivity: true});
+    } catch (_) {
+      // An unavailable check summary must not prevent ordinary status discovery.
+    }
+  }
+  statuses ??= await readRecoveryStatuses(options);
   const candidates = [];
   const discovery = discoveryPolicy({github, context, root});
   const remainsBlocked = recoveryPreflight({github, context, root});
@@ -128,7 +138,11 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
     if (status?.state === 'success' &&
         status.description === successDescription(pr, await baseRevision(github, context, pr, queueAdmission), queueAdmission) &&
         (!queueAdmission || publishedAttempts(status, `${context.repo.owner}/${context.repo.repo}`))) continue;
-    if (await remainsBlocked(pr, status, queueAdmission)) continue;
+    // Narrow slots can defer an unchanged PR with an old failure and only
+    // terminal checks. A base advance or missed completion can make that
+    // failure obsolete; the hourly full slot always runs the ordinary preflight.
+    const deferIdle = narrow && idleFailedHead(pr, status, now);
+    if (await remainsBlocked(pr, status, queueAdmission, deferIdle)) continue;
     candidates.push({number: pr.number, head: pr.head.sha});
   }
   if (candidates.length > 256) throw new Error('Recovery exceeds matrix limit; inspect CI Check.');

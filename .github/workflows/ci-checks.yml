@@ -13,7 +13,9 @@ on:
         type: string
         required: true
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    # Distinct event payloads preserve the hourly backstop even if a run starts late.
+    - cron: '7 * * * *'
+    - cron: '22,37,52 * * * *'
   pull_request_target:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled, closed, ready_for_review, converted_to_draft]
   workflow_run:
@@ -79,6 +81,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       pull-requests: read
       statuses: read
       contents: read
