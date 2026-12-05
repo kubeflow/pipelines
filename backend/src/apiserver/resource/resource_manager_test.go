@@ -56,6 +56,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -471,6 +472,247 @@ func TestReadPipelineSpecConfiguredLimit(t *testing.T) {
 	t.Setenv(common.MaxPipelineSpecBytesEnv, "invalid")
 	_, err = manager.readPipelineSpecFromObjectStore(context.Background(), "pipeline-spec.yaml")
 	require.ErrorContains(t, err, "Invalid pipeline size limit configuration")
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContext(t *testing.T) {
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	pv := &model.PipelineVersion{
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	spec := &model.PipelineSpec{
+		PipelineId:        p.UUID,
+		PipelineVersionId: pvCreated.UUID,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestGetPipelineLatestTemplatePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.getPipelineLatestTemplate(ctx, p.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.prepareJobWorkflow(ctx, job)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+type fallbackCancelObjectStore struct {
+	*readerOnlyObjectStore
+	onGetFileReader func(ctx context.Context, filePath string) (io.ReadCloser, error)
+}
+
+func (m *fallbackCancelObjectStore) GetFileReader(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if m.onGetFileReader != nil {
+		return m.onGetFileReader(ctx, filePath)
+	}
+	return m.readerOnlyObjectStore.GetFileReader(ctx, filePath)
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContextOnFallback(t *testing.T) {
+	pv := &model.PipelineVersion{
+		PipelineId:      "pipeline-1",
+		UUID:            "version-1",
+		PipelineSpecURI: "missing-uri.yaml",
+	}
+
+	readerStore := &readerOnlyObjectStore{
+		files: map[string][]byte{},
+	}
+	versionKey := readerStore.GetPipelineKey(pv.UUID)
+	pipelineKey := readerStore.GetPipelineKey(pv.PipelineId)
+
+	versionStarted := make(chan struct{})
+	objectStore := &fallbackCancelObjectStore{
+		readerOnlyObjectStore: readerStore,
+		onGetFileReader: func(ctx context.Context, filePath string) (io.ReadCloser, error) {
+			readerStore.getFileReaderPaths = append(readerStore.getFileReaderPaths, filePath)
+			if filePath == versionKey {
+				close(versionStarted)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, util.NewInternalServerError(errors.New("not found"), "file not found")
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-versionStarted
+		cancel()
+	}()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"missing-uri.yaml", versionKey}, readerStore.getFileReaderPaths)
+	assert.NotContains(t, readerStore.getFileReaderPaths, pipelineKey)
+}
+
+func TestCreateJobUnpinnedPipelineOversizedTemplatePreservesInvalidArgument(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+
+	t.Setenv(common.MaxPipelineSpecBytesEnv, "16")
+	objectStore := &readerOnlyObjectStore{
+		files: map[string][]byte{
+			"spec-uri.yaml": bytes.Repeat([]byte("x"), 32),
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	_, err = manager.CreateJob(context.Background(), job)
+	require.Error(t, err)
+	grpcErr := util.ToGRPCError(err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(grpcErr))
+	assert.Equal(
+		t,
+		[]string{
+			"spec-uri.yaml",
+			objectStore.GetPipelineKey(pvCreated.UUID),
+			objectStore.GetPipelineKey(p.UUID),
+		},
+		objectStore.getFileReaderPaths,
+	)
 }
 
 // Util function to create an initial state with pipeline uploaded
