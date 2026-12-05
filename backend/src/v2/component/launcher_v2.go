@@ -538,7 +538,8 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 
 	// Upload artifacts from local disk to remote store.
 	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
-	if err != nil {
+	metricErr := err
+	if err != nil && !errors.Is(err, errNonNumericMetric) {
 		return nil, err
 	}
 
@@ -564,6 +565,12 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		l.options.Task.Outputs = &apiV2.PipelineTask_InputOutputs{Parameters: params}
 		// Queue task update instead of executing immediately
 		l.batchUpdater.QueueTaskUpdate(l.options.Task)
+	}
+
+	// The valid outputs are queued; finalizeExecution flushes them and marks
+	// the task FAILED.
+	if metricErr != nil {
+		return nil, metricErr
 	}
 
 	// Flush artifacts and task parameter updates BEFORE propagation
@@ -1017,6 +1024,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 	// After successful execution and uploads, record outputs in KFP API
 	// Create artifactsMap for each output port
 	artifactsMap := map[string][]*apiV2.Artifact{}
+	var nonNumeric []string
 	for artifactKey, artifactList := range l.executorInput.GetOutputs().GetArtifacts() {
 		artifactsMap[artifactKey] = []*apiV2.Artifact{}
 		for index, outputArtifact := range artifactList.Artifacts {
@@ -1041,7 +1049,11 @@ func (l *LauncherV2) uploadOutputArtifacts(
 				for key, value := range outputArtifact.GetMetadata().GetFields() {
 					numVal, ok := value.Kind.(*structpb.Value_NumberValue)
 					if !ok {
-						return fmt.Errorf("metric value %q must be a number, got %T", key, value.Kind)
+						// Metrics.log_metric does not validate values. Record the
+						// bad key and keep going so the task's valid outputs are
+						// still registered before the task is failed.
+						nonNumeric = append(nonNumeric, fmt.Sprintf("%s.%s (%T)", artifactKey, key, value.Kind))
+						continue
 					}
 					artifact := &apiV2.Artifact{
 						Name:        key,
@@ -1122,8 +1134,16 @@ func (l *LauncherV2) uploadOutputArtifacts(
 			l.batchUpdater.QueueArtifact(request)
 		}
 	}
+	if len(nonNumeric) > 0 {
+		sort.Strings(nonNumeric)
+		return fmt.Errorf("%w: %s", errNonNumericMetric, strings.Join(nonNumeric, ", "))
+	}
 	return nil
 }
+
+// errNonNumericMetric is returned after a task's valid outputs were queued, so
+// callers can still record them before failing the task.
+var errNonNumericMetric = errors.New("metrics output values must be numbers")
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(
 	ctx context.Context,
