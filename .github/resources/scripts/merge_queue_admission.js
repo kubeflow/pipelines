@@ -18,6 +18,8 @@ const {QUEUE_BRANCHES, loadPolicy, discoveryPolicy, queueEnabled, requireQueueRu
 const {checkDependencyConflict} = require('./queue_dependency_conflicts');
 const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker} = require('./merge_queue_admission_status');
 const SHA = /^[0-9a-f]{40}$/;
+const INCOMPLETE_PR = 'Incomplete or mismatched PR identity';
+const WAITING_FOR_CI = 'Waiting for current-head CI or eligible queue retry.';
 const QUEUE = `query($owner:String!, $repo:String!, $branch:String!, $ref:String!) {
   repository(owner:$owner, name:$repo) {
     nameWithOwner
@@ -38,7 +40,7 @@ function policyReason(pr, repository, branch) {
       pr.labels.some(label => typeof label?.name !== 'string' || !label.name) ||
       typeof pr.draft !== 'boolean' || typeof pr.merged !== 'boolean' ||
       typeof pr.user?.login !== 'string' || !pr.user.login || !['User', 'Bot'].includes(pr.user.type)) {
-    return 'Incomplete or mismatched PR identity';
+    return INCOMPLETE_PR;
   }
   if (pr.state !== 'open' || pr.merged === true || pr.draft) return 'PR is closed or draft';
   const labels = new Set(pr.labels.map(label => label.name));
@@ -425,7 +427,7 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     const statuses = await readStatuses(github, context, pr);
     const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure});
     if (!admission) {
-      await report('Waiting for current-head CI or eligible queue retry.');
+      await report(WAITING_FOR_CI);
       return;
     }
     const unresolved = await unresolvedConversations(github, context, pr);
@@ -644,6 +646,47 @@ async function eventTargets(github, context) {
     expectedRepo:run.head_repository.full_name, expectedRef:run.head_branch}];
 }
 
+// Scheduled discovery can skip an unqueued PR only when its diagnostic already
+// describes the blocker. Any candidate for a write takes the normal fresh path.
+async function unchangedBlockers(github, context, branch, listed, core) {
+  const repository = `${context.repo.owner}/${context.repo.repo}`;
+  const unchanged = new Set();
+  const candidates = listed.map(pr => ({
+    pr, reason: policyReason({...pr, merged: false}, repository, branch),
+  })).filter(({reason}) => reason !== INCOMPLETE_PR);
+  for (let start = 0; start < candidates.length; start += 50) {
+    const batch = candidates.slice(start, start + 50);
+    // Both interpolated values have already passed the sweep's number and SHA checks.
+    const fields = batch.map(({pr}) => `pr${pr.number}: object(oid:"${pr.head.sha}") {
+      ... on Commit { oid status { ci: context(name:"ci-passed") { state }
+        diagnostic: context(name:"merge-queue-admission") { state description targetUrl } } }
+    }`);
+    try {
+      const result = await github.graphql(`query AdmissionDiscovery($owner:String!, $repo:String!) {
+        repository(owner:$owner, name:$repo) { nameWithOwner ${fields.join('\n')} }
+      }`, context.repo);
+      if (result?.errors || result?.repository?.nameWithOwner !== repository) continue;
+      for (const {pr, reason} of batch) {
+        const commit = result.repository[`pr${pr.number}`];
+        const status = commit?.status;
+        if (commit?.oid !== pr.head.sha || !status) continue;
+        // Failure needs gate recovery. Success needs full attempt/retry evidence.
+        if (status.ci !== null) {
+          const gate = status.ci?.state;
+          if (!['EXPECTED', 'PENDING', 'SUCCESS', 'FAILURE', 'ERROR'].includes(gate)) continue;
+          if (!reason && !['EXPECTED', 'PENDING'].includes(gate)) continue;
+        }
+        const diagnostic = status.diagnostic;
+        if (diagnostic?.state === 'PENDING' && diagnostic.description === (reason || WAITING_FOR_CI) &&
+            diagnostic.targetUrl === `https://github.com/${repository}/pull/${pr.number}`) unchanged.add(pr.number);
+      }
+    } catch (error) {
+      core.info(`Admission discovery on ${branch} fell back to individual reads: ${error.message}`);
+    }
+  }
+  return unchanged;
+}
+
 async function sweep({github, context, root, core, discovery, queueOnly = false, now, onFailure, conflictCheck}) {
   const cache = new Map();
   if (context.eventName !== 'schedule') {
@@ -685,7 +728,11 @@ async function sweep({github, context, root, core, discovery, queueOnly = false,
       const healthy = new Set(entries.filter((entry, index) =>
         !policyReason(policies[index], `${context.repo.owner}/${context.repo.repo}`, branch) &&
         policies[index].head.sha === entry.pullRequest.headRefOid).map(entry => entry.pullRequest.number));
+      const queued = new Set(entries.map(entry => entry.pullRequest.number));
+      const unchanged = await unchangedBlockers(github, context, branch,
+        listed.filter(pr => numbers.has(pr.number) && !queued.has(pr.number)), core);
       for (const number of numbers) {
+        if (unchanged.has(number)) continue;
         // Healthy queued members cannot be newly admitted. Invalid members retain
         // the existing fresh read and fail-closed invalidation/dequeue path.
         if (healthy.has(number)) {
