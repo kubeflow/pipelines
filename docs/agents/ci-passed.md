@@ -233,7 +233,9 @@ CI Check runs discovery at minutes 7, 22, 37, and 52 of each hour.
 At minute 7 it uses the full recovery path for open, unblocked PRs. At the
 other three slots it can defer a PR whose failing Actions status is at least
 an hour old and newer than the PR's last update. The exact head must have a
-complete count of check runs, all terminal, including a failure. A green
+complete count of check runs, all terminal, including a failure. Discovery also
+reads the exact-head Actions runs and requires every attempt to be completed,
+since a queued rerun can precede registration of its checks. A green
 label, pending gate, or recent PR activity keeps the PR on the ordinary
 recovery path. Pending commit statuses such as Tide can outlive every test.
 They do not indicate that a check run is active.

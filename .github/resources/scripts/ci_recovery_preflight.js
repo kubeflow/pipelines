@@ -12,7 +12,7 @@
 'use strict';
 
 const {applicable, loadBaseInventory, baseArrivedAt} = require('./ci_expected_workflows');
-const {currentWorkflowRuns} = require('./ci_check_runs');
+const {allWorkflowRunsCompleted, currentWorkflowRuns} = require('./ci_check_runs');
 const TERMINAL_CHECK_STATES = new Set(['SUCCESS', 'FAILURE', 'SKIPPED', 'NEUTRAL', 'CANCELLED',
   'ACTION_REQUIRED', 'TIMED_OUT', 'STALE', 'STARTUP_FAILURE']);
 const SHA = /^[0-9a-f]{40}$/;
@@ -87,7 +87,7 @@ function recoveryPreflight({github, context, root}) {
     })());
     return bases.get(key);
   }
-  return async (pr, status, queueAdmission) => {
+  return async (pr, status, queueAdmission, deferIdle = false) => {
     // Pending heads need full reconciliation for registration deadlines and
     // failures in path-filtered lanes or external checks. Only an existing
     // failure can remain untouched when a required blocker is still present.
@@ -98,6 +98,9 @@ function recoveryPreflight({github, context, root}) {
     try {
       if (!SHA.test(pr.head?.sha || '') || !pr.head?.ref || !pr.head.repo?.full_name ||
           pr.base?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return false;
+      if (deferIdle) {
+        return await allWorkflowRunsCompleted({github, ...context.repo, sha: pr.head.sha});
+      }
       const {required, arrivedAt} = await baseEvidence(pr, queueAdmission);
       if (!required.length) return false;
       const runs = await currentWorkflowRuns({github, ...context.repo, sha: pr.head.sha, event: 'pull_request'});

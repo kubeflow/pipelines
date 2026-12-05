@@ -141,8 +141,8 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
     // Narrow slots can defer an unchanged PR with an old failure and only
     // terminal checks. A base advance or missed completion can make that
     // failure obsolete; the hourly full slot always runs the ordinary preflight.
-    if (narrow && idleFailedHead(pr, status, now)) continue;
-    if (await remainsBlocked(pr, status, queueAdmission)) continue;
+    const deferIdle = narrow && idleFailedHead(pr, status, now);
+    if (await remainsBlocked(pr, status, queueAdmission, deferIdle)) continue;
     candidates.push({number: pr.number, head: pr.head.sha});
   }
   if (candidates.length > 256) throw new Error('Recovery exceeds matrix limit; inspect CI Check.');

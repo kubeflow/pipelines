@@ -117,7 +117,8 @@ class RecoveryPreflightTest(unittest.TestCase):
         options = {'count': 8, 'kind': 'fresh'}
         narrow = exercise({**options, 'schedule': '22,37,52 * * * *'})
         self.assertEqual(narrow['candidates'], [], narrow)
-        self.assertEqual(narrow['counts']['runs'], 0)
+        self.assertEqual(narrow['counts']['runs'], 8)
+        self.assertEqual(narrow['counts']['base'], 0)
         self.assertEqual(narrow['counts']['graphql'], 1)
         self.assertEqual(narrow['statusQueries'], ['activity'])
         # Even when a completion was missed and a failed check is obsolete,
@@ -127,6 +128,33 @@ class RecoveryPreflightTest(unittest.TestCase):
             self.assertEqual(len(full['candidates']), 8)
             self.assertEqual(full['counts']['runs'], 8)
             self.assertEqual(full['statusQueries'], ['status'])
+
+    def test_queued_rerun_before_check_registration_still_recovers(self):
+        result = exercise(
+            {
+                'schedule': '22,37,52 * * * *',
+                'kind': 'rerun',
+                'run': {
+                    'status': 'queued',
+                    'run_attempt': 2,
+                    'conclusion': None,
+                },
+            }
+        )
+        self.assertEqual(len(result['candidates']), 1, result)
+
+    def test_unverified_workflow_activity_does_not_defer_idle_checks(self):
+        for options in (
+            {'kind': 'missing'},
+            {'error': 'runs'},
+            {'error': 'truncated'},
+            {'run': {'repository': {'full_name': 'another/repo'}}},
+        ):
+            with self.subTest(options=options):
+                result = exercise(
+                    {'schedule': '22,37,52 * * * *', 'kind': 'fresh', **options}
+                )
+                self.assertEqual(len(result['candidates']), 1, result)
 
     def test_denied_check_summary_falls_back_and_push_revocation_never_uses_it(
         self,
