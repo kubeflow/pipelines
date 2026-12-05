@@ -59,6 +59,7 @@ runs:
           --architecture "$IMAGE_ARCHITECTURE" --kind "$IMAGE_KIND" \
           --state "$PRODUCER_STATE" --output "$GITHUB_OUTPUT"
     - name: Download exact shared image artifacts
+      id: download
       uses: ./.github/actions/download-artifact-with-retry
       with:
         artifact-ids: ${{ steps.resolve.outputs.artifact-ids }}
@@ -68,6 +69,17 @@ runs:
         path: ${{ inputs.path }}
         merge-multiple: 'true'
         required-files: ${{ steps.resolve.outputs.required-files }}
+    - name: Diagnose unavailable retry artifacts after a failed download
+      if: failure() && steps.download.outcome == 'failure' && github.run_attempt > 1 && inputs.ready-state != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        IMAGE_ARCHITECTURE: ${{ inputs.architecture }}
+        IMAGE_KIND: ${{ inputs.kind }}
+        SHARED_IMAGE_READY_STATE: ${{ inputs.ready-state }}
+      run: |
+        python3 .github/resources/scripts/shared_ci_images.py diagnose-download \
+          --architecture "$IMAGE_ARCHITECTURE" --kind "$IMAGE_KIND"
     - name: Verify source, attempt, and archive checksums
       shell: bash
       env:
