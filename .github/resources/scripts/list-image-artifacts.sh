@@ -16,7 +16,7 @@ source "${BASH_SOURCE%/*}/gh-response-accounting.sh"
 # nonzero for HTTP 304; accept that only for an exact-URL cached response.
 # The caller owns cache_dir for this wait invocation. Print no partial inventory.
 list_image_artifacts() {
-  local cache_dir=$1 page=1 url response line status etag next body
+  local cache_dir=$1 format=${2:-names} page=1 url response line status etag next body
   local cached_url cached_etag in_headers request_ok inventory=""
   local retry_after remaining reset now delay request_exit
   rm -f "$cache_dir/retry-after" || return 1
@@ -29,8 +29,13 @@ list_image_artifacts() {
       cached_url=$(<"$cache_dir/$page.url") || return 1
       cached_etag=$(<"$cache_dir/$page.etag") || return 1
     fi
-    command=(gh api --include "$url" --jq
-      '.artifacts | if type != "array" then error("Invalid artifact inventory") else .[] | if (.name | type) == "string" then .name else error("Invalid artifact name") end end')
+    if [[ "$format" == metadata ]]; then
+      command=(gh api --include "$url" --jq
+        '{total_count, artifacts: [.artifacts[] | {name, id, expired, created_at, expires_at}]} | @json')
+    else
+      command=(gh api --include "$url" --jq
+        '.artifacts | if type != "array" then error("Invalid artifact inventory") else .[] | if (.name | type) == "string" and (.expired | type) == "boolean" then select(.expired == false) | .name else error("Invalid artifact metadata") end end')
+    fi
     if [[ "$cached_url" == "$url" && -n "$cached_etag" ]]; then
       command+=(-H "If-None-Match: $cached_etag")
     fi

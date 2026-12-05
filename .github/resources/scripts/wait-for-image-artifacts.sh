@@ -71,12 +71,9 @@ trap finish_artifact_wait EXIT
 
 # Most deployments never start a viewer. Only viewer acceptance callers need
 # the optional runtime; do not delay every backend lane on its publication.
-required_artifacts=()
-for artifact in "${ALL_CI_IMAGE_ARTIFACTS[@]}"; do
-  if [[ "$artifact" != "tensorboard" || "${LOAD_TENSORBOARD_IMAGE:-false}" == "true" ]]; then
-    required_artifacts+=("$artifact")
-  fi
-done
+required_artifacts=("${REQUIRED_CI_IMAGE_ARTIFACTS[@]}")
+inventory_format=names
+if [[ "${RECORD_IMAGE_ARTIFACT_RECEIPT:-false}" == true ]]; then inventory_format=metadata; fi
 
 active_missing_producers=()
 failed_missing_producers=()
@@ -135,7 +132,12 @@ artifact_api_deadline=0
 artifact_api_retry_delay=60
 while true; do
   artifact_names=""
-  if artifact_names=$(list_image_artifacts "$artifact_cache_dir"); then
+  if inventory=$(list_image_artifacts "$artifact_cache_dir" "$inventory_format"); then
+    if [[ "$inventory_format" == metadata ]]; then
+      artifact_names=$(python3 "${BASH_SOURCE%/*}/run_local_image_artifacts.py" available "${required_artifacts[@]}" <<< "$inventory")
+    else
+      artifact_names=$inventory
+    fi
     artifact_api_deadline=0
     artifact_api_retry_delay=60
   else
@@ -169,6 +171,9 @@ while true; do
   done
 
   if (( ${#missing_artifacts[@]} == 0 )); then
+    if [[ "$inventory_format" == metadata ]]; then
+      python3 "${BASH_SOURCE%/*}/run_local_image_artifacts.py" ready "${required_artifacts[@]}" <<< "$inventory" >> "$GITHUB_OUTPUT"
+    fi
     echo "All ${#required_artifacts[@]} branch image artifacts are available."
     exit 0
   fi
@@ -179,6 +184,11 @@ while true; do
   if (( publication_grace_remaining > 0 )); then
     publication_grace_remaining=$((publication_grace_remaining - poll_intervals))
     if (( publication_grace_remaining == 0 )); then
+      if [[ "$inventory_format" == metadata ]]; then
+        # This readiness job depends on all producer jobs succeeding. Only a
+        # complete inventory after publication grace can authorize recovery.
+        python3 "${BASH_SOURCE%/*}/run_local_image_artifacts.py" diagnose "${missing_artifacts[@]}" <<< "$inventory" || exit 1
+      fi
       echo "Missing branch image artifacts after producer completion grace: ${missing_artifacts[*]}" >&2
       exit 1
     fi

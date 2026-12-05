@@ -142,6 +142,7 @@ jobs:
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
           proxy: ${{ matrix.proxy }}
@@ -243,6 +244,7 @@ jobs:
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
           argo_version: ${{ matrix.argo_version }}
@@ -310,6 +312,7 @@ jobs:
         if: ${{ steps.create-cluster.outcome == 'success' }}
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cache_enabled: ${{ matrix.cache_enabled }}
           multi_user: ${{ matrix.multi_user }}
           db_type: ${{ matrix.db_type }}

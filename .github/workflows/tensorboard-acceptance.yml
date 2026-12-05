@@ -140,6 +140,7 @@ jobs:
     - uses: ./.github/actions/deploy
       with:
         image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+        image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
         cluster_name: kfp-tensorboard
         image_path: images_${{ github.run_id }}
         image_tag: latest
