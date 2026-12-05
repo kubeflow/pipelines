@@ -1153,12 +1153,8 @@ func toAPIRecurringRun(j *model.Job) *apiv2.RecurringRun {
 		}
 	}
 	if j.Enabled {
-		apiRecurringRunV2.Status = apiv2.RecurringRun_ENABLED
-		// TODO(gkcalat): consider removing this as Mode is input
 		apiRecurringRunV2.Mode = apiv2.RecurringRun_ENABLE
 	} else {
-		apiRecurringRunV2.Status = apiv2.RecurringRun_DISABLED
-		// TODO(gkcalat): consider removing this as Mode is input
 		apiRecurringRunV2.Mode = apiv2.RecurringRun_DISABLE
 	}
 	return apiRecurringRunV2

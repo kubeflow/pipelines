@@ -107,7 +107,7 @@ func TestListRecurringRuns_MultiUser(t *testing.T) {
 				"param1": structpb.NewStringValue("world"),
 			},
 		},
-		Status:       apiv2.RecurringRun_ENABLED,
+		Status:       apiv2.RecurringRun_STATUS_UNSPECIFIED,
 		ExperimentId: experiment.UUID,
 	}
 
@@ -265,7 +265,7 @@ func TestCreateRecurringRun(t *testing.T) {
 		},
 		CreatedAt:      timestamppb.New(time.Unix(2, 0)),
 		UpdatedAt:      timestamppb.New(time.Unix(2, 0)),
-		Status:         apiv2.RecurringRun_ENABLED,
+		Status:         apiv2.RecurringRun_STATUS_UNSPECIFIED,
 		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: pipelineSpecStruct},
 		RuntimeConfig: &apiv2.RuntimeConfig{
 			PipelineRoot: "model-pipeline-root",
@@ -327,7 +327,7 @@ func TestGetRecurringRun(t *testing.T) {
 		},
 		CreatedAt:      timestamppb.New(time.Unix(2, 0)),
 		UpdatedAt:      timestamppb.New(time.Unix(2, 0)),
-		Status:         apiv2.RecurringRun_ENABLED,
+		Status:         apiv2.RecurringRun_STATUS_UNSPECIFIED,
 		PipelineSource: &apiv2.RecurringRun_PipelineSpec{PipelineSpec: pipelineSpecStruct},
 		RuntimeConfig: &apiv2.RuntimeConfig{
 			PipelineRoot: "model-pipeline-root",
@@ -399,7 +399,7 @@ func TestListRecurringRuns(t *testing.T) {
 				"param1": structpb.NewStringValue("world"),
 			},
 		},
-		Status:       apiv2.RecurringRun_ENABLED,
+		Status:       apiv2.RecurringRun_STATUS_UNSPECIFIED,
 		ExperimentId: experiment.UUID,
 	}
 
@@ -457,6 +457,11 @@ func TestEnableRecurringRun(t *testing.T) {
 
 	_, err = server.EnableRecurringRun(context.Background(), &apiv2.EnableRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
 	assert.Nil(t, err)
+	fetched, err := server.GetRecurringRun(context.Background(), &apiv2.GetRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
+	assert.Nil(t, err)
+	assert.Equal(t, apiv2.RecurringRun_ENABLE, fetched.Mode)
+	// No controller condition published yet, so Status must remain STATUS_UNSPECIFIED.
+	assert.Equal(t, apiv2.RecurringRun_STATUS_UNSPECIFIED, fetched.Status)
 }
 
 func TestDisableRecurringRun(t *testing.T) {
@@ -492,6 +497,11 @@ func TestDisableRecurringRun(t *testing.T) {
 
 	_, err = server.DisableRecurringRun(context.Background(), &apiv2.DisableRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
 	assert.Nil(t, err)
+	fetched, err := server.GetRecurringRun(context.Background(), &apiv2.GetRecurringRunRequest{RecurringRunId: createdRecurringRun.RecurringRunId})
+	assert.Nil(t, err)
+	assert.Equal(t, apiv2.RecurringRun_DISABLE, fetched.Mode)
+	// No controller condition published yet, so Status must remain STATUS_UNSPECIFIED.
+	assert.Equal(t, apiv2.RecurringRun_STATUS_UNSPECIFIED, fetched.Status)
 }
 
 func TestDeleteRecurringRun(t *testing.T) {
