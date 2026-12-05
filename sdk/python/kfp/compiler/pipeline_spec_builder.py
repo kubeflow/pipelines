@@ -17,7 +17,7 @@ import copy
 import json
 import typing
 
-# SDK CI uses isort 5.10.1; pre-commit CI uses isort 9.0.1.
+# Preserve YAPF wrapping for this import.
 # isort: off
 from typing import (Any, DefaultDict, Dict, List, Mapping, Optional, Tuple,
                     Union)
