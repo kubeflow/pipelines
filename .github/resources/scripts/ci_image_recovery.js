@@ -189,8 +189,8 @@ function validSignal(signal, release, consumer, producer, pr) {
 
 function unavailable(signal, artifacts) {
   const named = artifacts.filter((a) => a.name === signal.artifact_name);
-  if (signal.reason === 'missing') return !named.length && !artifacts.some((a) => a.id === signal.artifact_id);
-  return named.length === 1 && named[0].id === signal.artifact_id && named[0].expired === true;
+  if (!named.length) return !artifacts.some((a) => a.id === signal.artifact_id);
+  return signal.reason === 'expired' && named.length === 1 && named[0].id === signal.artifact_id && named[0].expired === true;
 }
 
 function lowQuota(limit, remaining) {
@@ -306,6 +306,17 @@ const runRoute = endpoint('/actions/runs/{run_id}');
 const jobsRoute = runRoute + '/attempts/{attempt_number}/jobs';
 const annotationRoute = endpoint('/check-runs/{check_run_id}/annotations');
 
+function imageFailureSteps(steps, path) {
+  if (!Array.isArray(steps)) return false;
+  const failed = steps.filter((step) => step.conclusion === 'failure');
+  if (!failed.some((step) => STEPS.has(step.name))) return false;
+  // The Python client workflow explicitly exits 1 after collecting deployment logs.
+  const diagnostic = path === '.github/workflows/kfp-sdk-client-tests.yml' &&
+    failed.some((step) => step.name === 'Deploy') &&
+    steps.some((step) => step.name === 'Run tests' && step.conclusion === 'skipped');
+  return failed.every((step) => STEPS.has(step.name) || (diagnostic && step.name === 'Collect failed logs'));
+}
+
 async function signalsFor({ github, context, consumer, producer, pr, release }) {
   const jobs = await page(
     github,
@@ -324,9 +335,7 @@ async function signalsFor({ github, context, consumer, producer, pr, release }) 
         job.run_attempt !== consumer.run_attempt ||
         job.status !== 'completed' ||
         job.conclusion !== 'failure' ||
-        !Array.isArray(job.steps) ||
-        !job.steps.some((s) => s.conclusion === 'failure') ||
-        job.steps.some((s) => s.conclusion === 'failure' && !STEPS.has(s.name)),
+        !imageFailureSteps(job.steps, consumer.path),
     )
   )
     return [];
