@@ -895,3 +895,7 @@ Publication dry-runs use the Docker archive exporter with BuildKit attestations
 disabled because that exporter cannot encode attestation manifest lists. Registry
 publication retains `--provenance=mode=min` and its artifact attestation; both
 paths still verify and preserve the separate binary-provenance evidence.
+
+## Lightweight visual capture recovery
+
+`frontend/scripts/visual-compare-run.sh` resolves capture output paths absolutely, performs one toolchain preflight, and shares a fixed clock across both revisions (`FIXED_TIME=` explicitly uses real time). CLI relative paths resolve from the caller's working directory; npm commands run from `frontend`. Capture failure does not skip the other revision or report generation: inspect each side's `capture-results.json` and the generated comparison report. Failed captures always fail the command; pixel differences fail only with `--fail-on-diff`. Preserve failure manifests and completed rows for diagnosis. Route and manifest filenames must be unique ignoring case to prevent overwrites on macOS and Windows. These explicitly invoked tools do not add a recurring screenshot gate.
