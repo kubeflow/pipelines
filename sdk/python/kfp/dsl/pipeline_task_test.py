@@ -751,6 +751,63 @@ class TestTaskInFinalState(unittest.TestCase):
 
         self.assertEqual(task.dependent_tasks, [])
 
+    def test_after_rejects_self_dependency(self):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r'cannot depend on itself',
+        ):
+            task.after(task)
+
+        self.assertEqual(task.dependent_tasks, [])
+
+    def test_after_rejects_self_dependency_among_other_tasks(self):
+        component_spec = structures.ComponentSpec.from_yaml_documents(V2_YAML)
+        task = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        first = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        first._task_spec.name = 'first-task'
+        other = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        other._task_spec.name = 'other-task'
+
+        task.after(first)
+        run_after_before = list(task._run_after)
+        dependent_tasks_before = list(task.dependent_tasks)
+
+        with self.assertRaisesRegex(ValueError, r'cannot depend on itself'):
+            task.after(other, task)
+
+        self.assertEqual(task._run_after, run_after_before)
+        self.assertEqual(task.dependent_tasks, dependent_tasks_before)
+        self.assertEqual(task._run_after, ['first-task'])
+        self.assertEqual(task.dependent_tasks, ['first-task'])
+
+    def test_after_accepts_a_different_task(self):
+        component_spec = structures.ComponentSpec.from_yaml_documents(V2_YAML)
+        task = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        other = pipeline_task.PipelineTask(
+            component_spec=component_spec, args={'input1': 'value'}
+        )
+        other._task_spec.name = 'other-task'
+
+        result = task.after(other)
+
+        self.assertIs(result, task)
+        self.assertEqual(task.dependent_tasks, ['other-task'])
+
 
 def assert_artifacts_equal(
     test_class: unittest.TestCase,

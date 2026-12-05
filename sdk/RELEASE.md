@@ -116,10 +116,15 @@
   instead of passing it through to Kubernetes. `Gt` and `Lt` are accepted as
   operators, and `None` or an empty string still means the field is omitted.
 
+* `PipelineTask.after()` raises a `ValueError` when a task is passed as a
+  dependency of itself (`task.after(task)`), instead of failing later during
+  compilation with `ValueError: list.remove(x): x not in list`.
+
 * `dsl.OneOf` raises a `ValueError` when it is called with no channels or with
   outputs of tasks that are not inside the branches of a `dsl.If` / `dsl.Elif` /
   `dsl.Else` group, instead of failing with an `IndexError` or an
   `AttributeError`.
+
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
