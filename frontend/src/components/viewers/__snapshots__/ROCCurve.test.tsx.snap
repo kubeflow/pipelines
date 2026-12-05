@@ -28,7 +28,7 @@ exports[`ROCCurve > does not break on empty data 1`] = `
         <desc />
         <g
           class="recharts-zIndex-layer_-100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -94,7 +94,7 @@ exports[`ROCCurve > does not break on empty data 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_-50"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <defs>
@@ -111,27 +111,27 @@ exports[`ROCCurve > does not break on empty data 1`] = `
         </defs>
         <g
           class="recharts-zIndex-layer_100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_300"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_400"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_500"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -181,32 +181,32 @@ exports[`ROCCurve > does not break on empty data 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_600"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1900"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_2000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <text
@@ -215,7 +215,7 @@ exports[`ROCCurve > does not break on empty data 1`] = `
             font-size="13"
             font-weight="500"
             offset="0"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="middle"
             x="443.5"
             y="500"
@@ -233,7 +233,7 @@ exports[`ROCCurve > does not break on empty data 1`] = `
             font-size="13"
             font-weight="500"
             offset="14"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="start"
             transform="rotate(-90, 46, 237.5)"
             x="46"
@@ -284,7 +284,7 @@ exports[`ROCCurve > does not break on no config 1`] = `
         <desc />
         <g
           class="recharts-zIndex-layer_-100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -350,7 +350,7 @@ exports[`ROCCurve > does not break on no config 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_-50"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <defs>
@@ -367,27 +367,27 @@ exports[`ROCCurve > does not break on no config 1`] = `
         </defs>
         <g
           class="recharts-zIndex-layer_100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_300"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_400"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_500"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -437,32 +437,32 @@ exports[`ROCCurve > does not break on no config 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_600"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1900"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_2000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <text
@@ -471,7 +471,7 @@ exports[`ROCCurve > does not break on no config 1`] = `
             font-size="13"
             font-weight="500"
             offset="0"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="middle"
             x="443.5"
             y="500"
@@ -489,7 +489,7 @@ exports[`ROCCurve > does not break on no config 1`] = `
             font-size="13"
             font-weight="500"
             offset="14"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="start"
             transform="rotate(-90, 46, 237.5)"
             x="46"
@@ -540,7 +540,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
         <desc />
         <g
           class="recharts-zIndex-layer_-100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -942,7 +942,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_-50"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <defs>
@@ -959,22 +959,22 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
         </defs>
         <g
           class="recharts-zIndex-layer_100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_300"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_400"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -1015,7 +1015,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_500"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -1645,32 +1645,32 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_600"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1900"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_2000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -1687,7 +1687,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="92"
@@ -1712,7 +1712,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="127.14999999999999"
@@ -1737,7 +1737,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="162.3"
@@ -1762,7 +1762,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="197.45"
@@ -1787,7 +1787,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="232.60000000000002"
@@ -1812,7 +1812,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="267.75"
@@ -1837,7 +1837,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="302.9"
@@ -1862,7 +1862,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="338.05"
@@ -1887,7 +1887,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="373.2"
@@ -1912,7 +1912,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="408.35"
@@ -1937,7 +1937,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="443.5"
@@ -1962,7 +1962,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="478.65000000000003"
@@ -1987,7 +1987,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="513.8"
@@ -2012,7 +2012,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="548.95"
@@ -2037,7 +2037,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="584.1"
@@ -2062,7 +2062,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="619.25"
@@ -2087,7 +2087,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="654.4"
@@ -2112,7 +2112,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="689.55"
@@ -2137,7 +2137,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="724.7"
@@ -2162,7 +2162,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="759.85"
@@ -2183,7 +2183,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
             font-size="13"
             font-weight="500"
             offset="0"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="middle"
             x="443.5"
             y="500"
@@ -2209,7 +2209,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2234,7 +2234,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2259,7 +2259,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2284,7 +2284,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2309,7 +2309,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2334,7 +2334,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2359,7 +2359,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2384,7 +2384,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2409,7 +2409,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2434,7 +2434,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -2455,7 +2455,7 @@ exports[`ROCCurve > renders a simple ROC curve given one config 1`] = `
             font-size="13"
             font-weight="500"
             offset="14"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="start"
             transform="rotate(-90, 46, 237.5)"
             x="46"
@@ -2506,7 +2506,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
         <desc />
         <g
           class="recharts-zIndex-layer_-100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -2908,7 +2908,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_-50"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <defs>
@@ -2925,22 +2925,22 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
         </defs>
         <g
           class="recharts-zIndex-layer_100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_300"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_400"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -3019,7 +3019,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_500"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -3649,32 +3649,32 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
         </g>
         <g
           class="recharts-zIndex-layer_600"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1100"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1200"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_1900"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         />
         <g
           class="recharts-zIndex-layer_2000"
-          style="outline: none;"
+          style="outline: medium;"
           tabindex="-1"
         >
           <g
@@ -3691,7 +3691,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="92"
@@ -3716,7 +3716,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="127.14999999999999"
@@ -3741,7 +3741,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="162.3"
@@ -3766,7 +3766,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="197.45"
@@ -3791,7 +3791,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="232.60000000000002"
@@ -3816,7 +3816,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="267.75"
@@ -3841,7 +3841,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="302.9"
@@ -3866,7 +3866,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="338.05"
@@ -3891,7 +3891,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="373.2"
@@ -3916,7 +3916,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="408.35"
@@ -3941,7 +3941,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="443.5"
@@ -3966,7 +3966,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="478.65000000000003"
@@ -3991,7 +3991,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="513.8"
@@ -4016,7 +4016,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="548.95"
@@ -4041,7 +4041,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="584.1"
@@ -4066,7 +4066,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="619.25"
@@ -4091,7 +4091,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="654.4"
@@ -4116,7 +4116,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="689.55"
@@ -4141,7 +4141,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="724.7"
@@ -4166,7 +4166,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="30"
                 orientation="bottom"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="middle"
                 width="703"
                 x="759.85"
@@ -4187,7 +4187,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
             font-size="13"
             font-weight="500"
             offset="0"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="middle"
             x="443.5"
             y="500"
@@ -4213,7 +4213,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4238,7 +4238,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4263,7 +4263,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4288,7 +4288,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4313,7 +4313,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4338,7 +4338,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4363,7 +4363,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4388,7 +4388,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4413,7 +4413,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4438,7 +4438,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
                 height="465"
                 orientation="left"
                 stroke="none"
-                style="fill: #5f6368;"
+                style="fill: rgb(95, 99, 104);"
                 text-anchor="end"
                 width="60"
                 x="84"
@@ -4459,7 +4459,7 @@ exports[`ROCCurve > renders an ROC curve using three configs 1`] = `
             font-size="13"
             font-weight="500"
             offset="14"
-            style="fill: #202124;"
+            style="fill: rgb(32, 33, 36);"
             text-anchor="start"
             transform="rotate(-90, 46, 237.5)"
             x="46"
