@@ -229,9 +229,20 @@ their own workflow timeouts remain authoritative.
 
 ## External-check recovery
 
-A scheduled sweep every 15 minutes selects open PRs without `needs-ok-to-test` or a successful
-`ci-passed` status for their current base branch and SHA, and runs the same reconciler for
-each captured number/head pair, with at most four jobs running in parallel.
+CI Check runs discovery at minutes 7, 22, 37, and 52 of each hour.
+At minute 7 it uses the full recovery path for open, unblocked PRs. At the
+other three slots it can defer a PR whose failing Actions status is at least
+an hour old and newer than the PR's last update. The exact head must have a
+complete count of check runs, all terminal, including a failure. A green
+label, pending gate, or recent PR activity keeps the PR on the ordinary
+recovery path. Pending commit statuses such as Tide can outlive every test.
+They do not indicate that a check run is active.
+
+Discovery uses the triggering cron expression, so a late start retains its
+assigned mode. The state counts only decide when to revisit an existing
+failure. A superseded check or an unobserved base change can leave an obsolete
+failure visible until the next full sweep. Selected PRs run the same reconciler
+for each captured number/head pair, with at most four jobs running in parallel.
 Successes from a different base, or legacy successes without a base stamp, are
 revalidated. Green PRs with a matching base stamp rely on event-driven
 invalidation and do not allocate recovery runners.
@@ -247,8 +258,8 @@ ordinary assessment. Pending or successful runs alone cannot take this shortcut:
 retarget history, missing expected workflows and all checks remain part of full
 assessment before success. A prepared failure also skips the redundant final
 check scan after the PR binding is reread, because it cannot authorize green.
-Once the failed workflow recovers, the next event or 15-minute sweep performs
-full assessment. Stale sweep entries do not write to newer heads; existing holds
+A completion event can recover a failed workflow immediately. The hourly sweep
+uses the ordinary preflight even for heads deferred at the other slots. Stale sweep entries do not write to newer heads; existing holds
 are never removed by the publisher.
 Preliminary invalidation preserves existing non-success on every event. The final
 assessment can replace an old failure with pending when a rerun starts. Status
