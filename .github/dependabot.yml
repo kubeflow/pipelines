@@ -352,6 +352,12 @@ updates:
       # The release SDK/platform and legacy runtime sources require protobuf <7.
       - dependency-name: "protobuf"
         versions: [">=7"]
+      # Match the release pre-commit hook's tokenization workaround.
+      - dependency-name: "docformatter"
+        versions: ["1.7.8"]
+      # The release SDK isort presubmit runs on Python 3.9.
+      - dependency-name: "isort"
+        versions: [">=7"]
     groups:
       # Align shared constraints within this job; review cross-job compatibility.
       release-python-sdk:
