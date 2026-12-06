@@ -918,8 +918,8 @@ class PipelineTask:
 
     @block_if_final()
     def ignore_upstream_failure(self) -> 'PipelineTask':
-        """If called, the pipeline task will run when any specified upstream
-        tasks complete, even if unsuccessful.
+        """Wait for all specified upstream tasks to finish. The task remains
+        eligible to run even if one or more upstream tasks failed.
 
         This method effectively turns the caller task into an exit task
         if the caller task has upstream dependencies.
