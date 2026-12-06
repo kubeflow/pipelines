@@ -122,6 +122,7 @@ jobs:
       - uses: ./.github/actions/profile-upgrade
         with:
           image-artifacts-ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image-artifact-receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           metadata-isolation: ${{ (inputs.enforce_profile_isolation || vars.KFP_ENFORCE_PROFILE_ISOLATION == 'true') && 'enforce' || 'report' }}
 
   upgrade-test:
@@ -219,6 +220,7 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
@@ -324,6 +326,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -390,6 +393,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -443,6 +447,7 @@ jobs:
       - uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-custom-roles
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -497,6 +502,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest

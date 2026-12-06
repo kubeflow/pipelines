@@ -218,6 +218,7 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           proxy: ${{ matrix.proxy }}
           cache_enabled: ${{ matrix.cache_enabled }}
           argo_version: ${{ matrix.argo_version }}
@@ -333,6 +334,7 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cache_enabled: ${{ matrix.cache_enabled }}
           multi_user: "true"
           # The cache-enabled multi-user variant is the artifact-proxy
@@ -452,6 +454,7 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cache_enabled: ${{ matrix.cache_enabled }}
           argo_version: ${{ matrix.argo_version }}
           pod_to_pod_tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
