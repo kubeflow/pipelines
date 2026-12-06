@@ -9555,6 +9555,37 @@ func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection
 	}
 }
 
+// failingCreateRunStore fails CreateRun, as when the database is unavailable
+// after the Workflow was created.
+type failingCreateRunStore struct {
+	storage.RunStoreInterface
+}
+
+func (failingCreateRunStore) CreateRun(*model.Run) (*model.Run, error) {
+	return nil, util.NewInternalServerError(errors.New("injected"), "failed to store run")
+}
+
+func TestCreateRun_RunStoreFailureAfterWorkflowCreated_LeavesPluginParentsOpen(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	dispatcher := &runtimeEnvFailingDispatcher{
+		output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+	}
+	manager.pluginDispatcher = dispatcher
+	manager.runStore = failingCreateRunStore{RunStoreInterface: manager.runStore}
+
+	run := &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	}
+	_, err := manager.CreateRun(context.Background(), run)
+	require.Error(t, err)
+	assert.Equal(t, 1, store.ExecClientFake.GetWorkflowCount(), "the Workflow was created and keeps running")
+	assert.Empty(t, dispatcher.endedRuns, "the parent of a running Workflow must not be ended")
+	assert.Empty(t, dispatcher.rejectedRuns, "the Workflow exists, so this is not a rejected creation")
+}
+
 func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
 	t.Helper()
 	assert.Equal(t, runID, rejected.RunID)

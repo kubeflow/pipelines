@@ -909,9 +909,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 			return
 		}
-		if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, k8sNamespace); prErr == nil {
-			r.pluginDispatcher.OnRunEnd(ctx, pr)
-		}
+		// The Workflow exists and keeps running, so its parents stay open. The
+		// persistence agent removes the orphan after the GC grace period.
+		glog.Warningf("Run %q was not stored after its Workflow was created; leaving plugin resources open", run.UUID)
 	}()
 
 	pluginErr := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec)
