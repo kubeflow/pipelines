@@ -32,6 +32,15 @@
   or a larger value for slow clusters. The health check no longer sleeps after
   its final failed attempt.
 
+* A Python list of task outputs or pipeline inputs can be passed to a list
+  input, and the component receives the values in list order, repeats
+  included. Lists of scalar parameters, which can also contain ordinary
+  values, are passed to `List[T]` inputs, and lists of scalar artifacts to
+  `Input[List[T]]` inputs. Running such a pipeline remotely requires the KFP
+  backend from the same release; older backends fail these runs. Other lists
+  that contain channels, such as channels inside f-strings or dictionaries,
+  keep compiling as constants with placeholder strings, with a warning.
+
 ## Breaking changes
 
 * `PipelineTask.set_debug_pause` is now implemented by the KFP v2 launcher
@@ -132,6 +141,51 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
+* `Model.path` for an `oci://` (Modelcar) artifact is now
+  `/oci-v2/<image reference>/.kfp-modelcar/models`, with the reference used as
+  is. Images whose references differ only by `/` and `_`, such as `team/a_b`
+  and `team/a/b`, no longer share a path, so one task can use both. On
+  backends that mount only the previous path, which replaces each `/` in the
+  reference with `_` under `/oci/`, the SDK uses that path. The accompanying
+  backend also mounts each model at the previous path when no other image in
+  the pod maps to it, so components that run an older SDK keep working.
+* A task using `.ignore_upstream_failure()` now gets the default of an input
+  whose upstream task failed without producing the output, and an optional
+  input without a default is left unset. This applies locally and on the
+  accompanying backend, which previously failed the task. On the backend it
+  applies to tasks with one upstream task: a task with several runs as an exit
+  hook of each of them, possibly before the others finish, so it still fails
+  instead of using defaults. Required list inputs that contain outputs of
+  upstream tasks are rejected at compile time, as required inputs bound
+  directly to upstream outputs already were.
+* The accompanying backend passes a `List[Metrics]` input built with
+  `dsl.Collected` as one Metrics artifact per loop iteration, instead of
+  merging all of them into one. With nested loops, it merges the metrics of
+  iterations that share an inner loop index. An artifact that an importer
+  downloaded into the workspace is read from the workspace when it reaches a
+  task through a nested pipeline input or a list. The cache keys of tasks with
+  these inputs change.
+* Local execution now follows the remote backend in more cases:
+  * A parameter expression selector that fails, such as one selecting a
+    missing JSON field, fails the task instead of passing on the whole value.
+    Selectors on task output bindings, which were ignored, are applied.
+  * A non-string value passed to a string input is converted to the text the
+    backend produces, for example `5`, `true` or `[1,"x"]`, and other inputs
+    are type checked.
+  * JSON integers that a float64 can't hold exactly are rounded, unpaired
+    UTF-16 surrogates in selected JSON become U+FFFD, and loop items parsed
+    from a string reject unpaired surrogates and duplicate keys.
+  * A `PipelineTaskFinalStatus` input reports `FAILED` for a failed condition
+    or loop and `SKIPPED` for a false condition or a loop without iterations,
+    instead of `SUCCEEDED`. A failed task's error code is 2, the gRPC
+    `UNKNOWN` code, as an integer.
+  * A loop without iterations passes empty lists to `dsl.Collected`
+    consumers.
+  * A task whose inputs can't be resolved fails, and the rest of the DAG and
+    its exit tasks run as for any other failed task, instead of the error
+    escaping the runner.
+  * An optional pipeline input without a default is `None` when not given,
+    instead of causing an error.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

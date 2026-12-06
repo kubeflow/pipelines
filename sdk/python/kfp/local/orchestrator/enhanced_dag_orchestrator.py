@@ -21,12 +21,12 @@ import enum
 import logging
 import operator
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from kfp.local import config, graph_utils, io, status
 from kfp.pipeline_spec import pipeline_spec_pb2
 
-from . import task_executor, task_spec_utils
+from . import parameter_values, task_executor, task_spec_utils
 from .orchestrator_utils import OrchestratorUtils
 
 Outputs = Dict[str, Any]
@@ -51,12 +51,25 @@ class TaskKind(str, enum.Enum):
     REGULAR = 'regular'
 
 
+class ConditionInputError(Exception):
+    """A condition task's input binding could not be resolved.
+
+    The backend fails the condition task in this case, so this is not
+    treated as a false condition.
+    """
+
+
 class ConditionEvaluator:
     """Evaluates condition expressions for dsl.Condition support."""
 
     @staticmethod
     def _prepare_condition(
-        condition: str, io_store: io.IOStore
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
+        input_definitions: Optional[
+            pipeline_spec_pb2.ComponentInputsSpec
+        ] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Bind channel values and preserve compiler-emitted string data."""
         expression = []
@@ -75,10 +88,13 @@ class ConditionEvaluator:
                 else:
                     reference = direct.group(0)
                 value = ConditionEvaluator._resolve_pipeline_channel(
-                    reference, io_store
+                    reference, io_store, task_inputs, input_definitions
                 )
                 if value is None:
                     raise ValueError(f'Could not resolve channel: {reference}')
+                # The backend holds channel values as protobuf values, with
+                # float64 numbers.
+                value = parameter_values.as_float64_numbers(value)
                 if promoted:
                     value = str(
                         int(value) if promoted.group('integer') else value
@@ -127,17 +143,48 @@ class ConditionEvaluator:
 
     @staticmethod
     def _resolve_pipeline_channel(
-        channel_ref: str, io_store: io.IOStore
+        channel_ref: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
+        input_definitions: Optional[
+            pipeline_spec_pb2.ComponentInputsSpec
+        ] = None,
     ) -> Any:
         """Resolve a pipeline channel reference to its actual value.
 
         Args:
             channel_ref: The pipeline channel reference string
             io_store: IOStore containing values
+            task_inputs: The condition task's inputs. The backend evaluates
+                conditions against these resolved inputs, so a channel bound
+                there resolves through its binding.
+            input_definitions: The input definitions of the condition task's
+                component. The backend converts or checks a bound channel's
+                value for its input before evaluating the condition.
 
         Returns:
             The resolved value
         """
+        if task_inputs is not None and channel_ref in task_inputs.parameters:
+            try:
+                value = OrchestratorUtils._resolve_parameter_input_strictly(
+                    channel_ref, task_inputs.parameters[channel_ref], io_store
+                )
+                if (
+                    input_definitions is not None
+                    and channel_ref in input_definitions.parameters
+                ):
+                    value = parameter_values.normalize_input_value(
+                        channel_ref,
+                        value,
+                        input_definitions.parameters[channel_ref],
+                    )
+                return value
+            except (ValueError, KeyError, IndexError, TypeError) as e:
+                raise ConditionInputError(
+                    f'Failed to resolve condition input {channel_ref}: {e}'
+                ) from e
+
         # Remove the pipelinechannel-- prefix
         actual_ref = channel_ref.replace('pipelinechannel--', '')
 
@@ -178,7 +225,14 @@ class ConditionEvaluator:
             return None
 
     @staticmethod
-    def evaluate_condition(condition: str, io_store: io.IOStore) -> bool:
+    def evaluate_condition(
+        condition: str,
+        io_store: io.IOStore,
+        task_inputs: Optional[pipeline_spec_pb2.TaskInputsSpec] = None,
+        input_definitions: Optional[
+            pipeline_spec_pb2.ComponentInputsSpec
+        ] = None,
+    ) -> bool:
         """Evaluate a condition without turning task outputs into Python
         code."""
         if not condition or not condition.strip():
@@ -186,7 +240,7 @@ class ConditionEvaluator:
 
         try:
             expression, values = ConditionEvaluator._prepare_condition(
-                condition, io_store
+                condition, io_store, task_inputs, input_definitions
             )
             tree = ast.parse(expression, mode='eval')
             return bool(ConditionEvaluator._evaluate_node(tree.body, values))
@@ -329,7 +383,8 @@ class ParallelExecutor:
             parallelism_limit: Maximum parallel executions (0 = unlimited)
 
         Returns:
-            Tuple of (all_outputs, overall_status)
+            Tuple of (all_outputs, overall_status). all_outputs includes
+            the outputs that failed tasks produced.
         """
         # Determine max_workers: use parallelism_limit if specified, otherwise use default
         requested_workers = (
@@ -361,29 +416,31 @@ class ParallelExecutor:
                 )
                 future_to_task[future] = task_name
 
-            # Collect results
+            # Collect results. Every task runs to completion, and a failed
+            # task keeps the outputs it produced, as on the backend.
+            failed = False
             for future in concurrent.futures.as_completed(future_to_task):
                 task_name = future_to_task[future]
                 try:
                     outputs, task_status = future.result()
-
-                    if task_status == status.Status.FAILURE:
-                        fail_stack.append(task_name)
-                        return {}, status.Status.FAILURE
-
-                    all_outputs[task_name] = outputs
-
-                    # Update IO store with outputs
-                    for key, output in outputs.items():
-                        io_store.put_task_output(task_name, key, output)
-
                 except Exception as e:
                     logging.error(
                         f'Task {task_name} failed with exception: {e}'
                     )
-                    fail_stack.append(task_name)
-                    return {}, status.Status.FAILURE
+                    outputs, task_status = {}, status.Status.FAILURE
 
+                all_outputs[task_name] = outputs
+
+                # Update IO store with outputs
+                for key, output in outputs.items():
+                    io_store.put_task_output(task_name, key, output)
+
+                if task_status == status.Status.FAILURE and not failed:
+                    fail_stack.append(task_name)
+                    failed = True
+
+            if failed:
+                return all_outputs, status.Status.FAILURE
             return all_outputs, status.Status.SUCCESS
         finally:
             # Explicitly shutdown the executor and wait for threads to terminate
@@ -436,6 +493,43 @@ def _has_task_final_status_input(
     return False
 
 
+def _parameter_loop_items(
+    task_spec: pipeline_spec_pb2.PipelineTaskSpec,
+    io_store: io.IOStore,
+) -> Any:
+    """Resolves the value that a parameter iterator iterates over.
+
+    Raises:
+        ValueError, KeyError, IndexError, TypeError: If the items can't be
+            resolved.
+    """
+    items_spec = task_spec.parameter_iterator.items
+    if items_spec.HasField('raw'):
+        # The backend decodes raw items with Go's encoding/json.
+        return parameter_values.load_json(items_spec.raw)
+    if not items_spec.HasField('input_parameter'):
+        raise ValueError('Unknown items type.')
+    param_name = items_spec.input_parameter
+    if param_name in task_spec.inputs.parameters:
+        # Follow the loop task's binding, which can be a task output with any
+        # key, a parent input, or an outer loop's item.
+        return OrchestratorUtils._resolve_parameter_input_strictly(
+            param_name, task_spec.inputs.parameters[param_name], io_store
+        )
+    if param_name.startswith('pipelinechannel--'):
+        actual_param = param_name.replace('pipelinechannel--', '').replace(
+            '-loop-item', ''
+        )
+        if '-Output' in actual_param:
+            output_task_name = actual_param.split('-Output')[0]
+            return io_store.get_task_output(output_task_name, 'Output')
+        try:
+            return io_store.get_parent_input(actual_param)
+        except Exception:
+            return io_store.get_parent_input(f'pipelinechannel--{actual_param}')
+    return io_store.get_parent_input(param_name)
+
+
 def _run_parallel_for_task(
     task_name: str,
     task_spec: pipeline_spec_pb2.PipelineTaskSpec,
@@ -456,7 +550,9 @@ def _run_parallel_for_task(
     Resolves the iterator's items from IOStore, materializes an
     iteration task spec per item, executes them in parallel, and writes
     aggregated outputs back to IOStore under the loop task name so
-    downstream Collected consumers can read them.
+    downstream Collected consumers can read them. Like the backend, it
+    records the loop as FAILED, SKIPPED when it has no iterations, or
+    SUCCEEDED.
 
     Returns True if the parallel_for failed and the caller should
     propagate failure; False otherwise.
@@ -464,34 +560,19 @@ def _run_parallel_for_task(
     iterator = task_spec.WhichOneof('iterator')
     artifact_item_input = None
 
-    if iterator == 'parameter_iterator':
-        param_iter = task_spec.parameter_iterator
-        items_spec = param_iter.items
-        if items_spec.HasField('input_parameter'):
-            param_name = items_spec.input_parameter
-            if param_name.startswith('pipelinechannel--'):
-                actual_param = param_name.replace(
-                    'pipelinechannel--', ''
-                ).replace('-loop-item', '')
-                if '-Output' in actual_param:
-                    output_task_name = actual_param.split('-Output')[0]
-                    items = io_store.get_task_output(output_task_name, 'Output')
-                else:
-                    try:
-                        items = io_store.get_parent_input(actual_param)
-                    except Exception:
-                        items = io_store.get_parent_input(
-                            f'pipelinechannel--{actual_param}'
-                        )
-            else:
-                items = io_store.get_parent_input(param_name)
-        elif items_spec.HasField('raw'):
-            import json
+    def fail(message: str) -> bool:
+        logging.error(message)
+        io_store.put_task_status(task_name, 'FAILED')
+        fail_stack.append(task_name)
+        return True
 
-            items = json.loads(items_spec.raw)
-        else:
-            logging.warning(f'Unknown items type for task {task_name}')
-            return False
+    if iterator == 'parameter_iterator':
+        try:
+            items = OrchestratorUtils._iterable_loop_items(
+                _parameter_loop_items(task_spec, io_store)
+            )
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            return fail(f'Failed to get loop items for task {task_name}: {e}')
         parallelism_limit = 0
         if task_spec.HasField('iterator_policy'):
             parallelism_limit = task_spec.iterator_policy.parallelism_limit
@@ -503,13 +584,12 @@ def _run_parallel_for_task(
                 )
             )
         except ValueError as e:
-            logging.warning(f'Failed to get artifact iterator items: {e}')
-            return False
+            return fail(
+                f'Failed to get artifact iterator items for task '
+                f'{task_name}: {e}'
+            )
     else:
-        logging.warning(
-            f'Unknown iterator type for task {task_name}: {iterator}'
-        )
-        return False
+        return fail(f'Unknown iterator type for task {task_name}: {iterator}')
 
     loop_tasks = []
     for i, item in enumerate(items):
@@ -517,7 +597,7 @@ def _run_parallel_for_task(
         if iterator == 'artifact_iterator':
             iteration_task_spec = (
                 task_spec_utils.create_artifact_loop_iteration_task_spec(
-                    task_spec, i, task_name, artifact_item_input
+                    task_spec, i, artifact_item_input
                 )
             )
             iteration_key = f'{artifact_item_input}-iteration-{i}'
@@ -531,6 +611,14 @@ def _run_parallel_for_task(
         loop_tasks.append((iteration_task_name, iteration_task_spec))
 
     if not loop_tasks:
+        # The backend skips a loop without iterations, and its collected
+        # outputs are empty lists.
+        loop_outputs = components[
+            task_spec.component_ref.name
+        ].output_definitions
+        for output_key in [*loop_outputs.parameters, *loop_outputs.artifacts]:
+            io_store.put_task_output(task_name, output_key, [])
+        io_store.put_task_status(task_name, 'SKIPPED')
         return False
 
     parallel_outputs, parallel_status = (
@@ -548,25 +636,23 @@ def _run_parallel_for_task(
         )
     )
 
+    # Collect each output from the iterations that produced it, in iteration
+    # order, and publish it under the loop task's name so that downstream
+    # dsl.Collected consumers resolve via IOStore. A failed loop keeps them
+    # too, since the backend propagates each output when its producer
+    # succeeds.
+    collected_outputs: Dict[str, List[Any]] = {}
+    for iteration_task_name, _ in loop_tasks:
+        for output_key, output_value in parallel_outputs.get(
+            iteration_task_name, {}
+        ).items():
+            collected_outputs.setdefault(output_key, []).append(output_value)
+    for output_key, values in collected_outputs.items():
+        io_store.put_task_output(task_name, output_key, values)
+
     if parallel_status == status.Status.FAILURE:
+        io_store.put_task_status(task_name, 'FAILED')
         return True
-
-    # Aggregate iteration outputs into lists keyed by output name, in
-    # iteration order, and publish under the loop task's name so that
-    # downstream dsl.Collected consumers resolve via IOStore.
-    aggregated_outputs: Dict[str, Dict[str, Any]] = {}
-    for iteration_name, outputs in parallel_outputs.items():
-        iteration_index = iteration_name.split('-iteration-')[-1]
-        for output_key, output_value in outputs.items():
-            aggregated_outputs.setdefault(output_key, {})[iteration_index] = (
-                output_value
-            )
-
-    for output_key, iteration_outputs in aggregated_outputs.items():
-        ordered_outputs = [
-            iteration_outputs.get(str(i)) for i in range(len(items))
-        ]
-        io_store.put_task_output(task_name, output_key, ordered_outputs)
 
     io_store.put_task_status(task_name, 'SUCCEEDED')
     return False
@@ -589,7 +675,8 @@ def run_enhanced_dag(
     """Enhanced DAG runner with support for dsl.Condition and dsl.ParallelFor.
 
     This is an enhanced version of dag_orchestrator.run_dag that
-    supports control flow features like conditions and parallel loops.
+    supports control flow features like conditions and parallel loops. A
+    failed DAG returns the outputs that its children produced.
     """
     dag_arguments_with_defaults = (
         OrchestratorUtils.join_user_inputs_and_defaults(
@@ -703,6 +790,9 @@ def run_enhanced_dag(
                     else 'FAILED'
                 )
                 io_store.put_task_status(task_name, status_str)
+                # A failed DAG task keeps the outputs its children produced.
+                for key, output in outputs.items():
+                    io_store.put_task_output(task_name, key, output)
 
                 if task_status == status.Status.FAILURE:
                     fail_stack.append(task_name)
@@ -710,20 +800,31 @@ def run_enhanced_dag(
                     body_failed = True
                     continue
 
-                for key, output in outputs.items():
-                    io_store.put_task_output(task_name, key, output)
-
             elif kind == TaskKind.CONDITION:
                 condition_expr = task_spec.trigger_policy.condition
-                should_execute = condition_evaluator.evaluate_condition(
-                    condition_expr, io_store
-                )
+                try:
+                    should_execute = condition_evaluator.evaluate_condition(
+                        condition_expr,
+                        io_store,
+                        task_spec.inputs,
+                        components[
+                            task_spec.component_ref.name
+                        ].input_definitions,
+                    )
+                except ConditionInputError as e:
+                    logging.error(f'Condition task {task_name} failed: {e}')
+                    io_store.put_task_status(task_name, 'FAILED')
+                    fail_stack.append(task_name)
+                    failed_tasks.add(task_name)
+                    body_failed = True
+                    continue
 
                 if not should_execute:
                     logging.info(
                         f'Skipping conditional task {task_name} '
                         '(condition evaluated to False)'
                     )
+                    io_store.put_task_status(task_name, 'SKIPPED')
                     continue
 
                 outputs, task_status = execute_task(
@@ -745,15 +846,14 @@ def run_enhanced_dag(
                     else 'FAILED'
                 )
                 io_store.put_task_status(task_name, status_str)
+                for key, output in outputs.items():
+                    io_store.put_task_output(task_name, key, output)
 
                 if task_status == status.Status.FAILURE:
                     fail_stack.append(task_name)
                     failed_tasks.add(task_name)
                     body_failed = True
                     continue
-
-                for key, output in outputs.items():
-                    io_store.put_task_output(task_name, key, output)
 
             elif kind == TaskKind.PARALLEL_FOR:
                 parallel_for_failed = _run_parallel_for_task(
@@ -774,46 +874,45 @@ def run_enhanced_dag(
                     failed_tasks.add(task_name)
                     body_failed = True
 
-    # If the body failed and there are no exit tasks to run afterwards, bail
-    # out now. Exit tasks always run below regardless of body outcome.
-    if body_failed and not exit_tasks:
-        return {}, status.Status.FAILURE
-
     # Execute exit tasks after all body tasks, regardless of body success or
     # failure. An exit task failure propagates to the overall DAG status so
     # callers see pipeline-level FAILURE even when the body succeeded.
     exit_failed = False
-    if exit_tasks:
-        for task_name, task_spec in exit_tasks:
-            outputs, task_status = execute_task(
-                task_name=task_name,
-                task_spec=task_spec,
-                pipeline_resource_name=pipeline_resource_name,
-                components=components,
-                executors=executors,
+    for task_name, task_spec in exit_tasks:
+        outputs, task_status = execute_task(
+            task_name=task_name,
+            task_spec=task_spec,
+            pipeline_resource_name=pipeline_resource_name,
+            components=components,
+            executors=executors,
+            io_store=io_store,
+            pipeline_root=pipeline_root,
+            runner=runner,
+            unique_pipeline_id=unique_pipeline_id,
+            fail_stack=fail_stack,
+        )
+
+        status_str = (
+            'SUCCEEDED' if task_status == status.Status.SUCCESS else 'FAILED'
+        )
+        io_store.put_task_status(task_name, status_str)
+        for key, output in outputs.items():
+            io_store.put_task_output(task_name, key, output)
+
+        if task_status == status.Status.FAILURE:
+            fail_stack.append(task_name)
+            exit_failed = True
+
+    if body_failed or exit_failed:
+        # Like the backend, a failed DAG keeps the outputs its children
+        # produced.
+        return (
+            OrchestratorUtils.get_available_dag_outputs(
+                dag_outputs_spec=dag_component_spec.dag.outputs,
                 io_store=io_store,
-                pipeline_root=pipeline_root,
-                runner=runner,
-                unique_pipeline_id=unique_pipeline_id,
-                fail_stack=fail_stack,
-            )
-
-            status_str = (
-                'SUCCEEDED'
-                if task_status == status.Status.SUCCESS
-                else 'FAILED'
-            )
-            io_store.put_task_status(task_name, status_str)
-
-            if task_status == status.Status.SUCCESS:
-                for key, output in outputs.items():
-                    io_store.put_task_output(task_name, key, output)
-            else:
-                fail_stack.append(task_name)
-                exit_failed = True
-
-        if body_failed or exit_failed:
-            return {}, status.Status.FAILURE
+            ),
+            status.Status.FAILURE,
+        )
 
     # Get DAG outputs
     dag_outputs = OrchestratorUtils.get_dag_outputs(
@@ -844,12 +943,15 @@ def execute_task(
     implementation = component_spec.WhichOneof('implementation')
 
     if implementation == 'dag':
-        task_arguments = task_spec_utils.build_nested_dag_arguments(
-            task_name=task_name,
-            task_spec=task_spec,
-            component_spec=component_spec,
-            io_store=io_store,
-        )
+        try:
+            task_arguments = task_spec_utils.build_nested_dag_arguments(
+                task_name=task_name,
+                task_spec=task_spec,
+                component_spec=component_spec,
+                io_store=io_store,
+            )
+        except task_executor.INPUT_RESOLUTION_ERRORS as e:
+            return task_executor.fail_input_resolution(task_name, e)
         nested_resource_name = (
             task_spec_utils.get_nested_pipeline_resource_name(
                 task_name=task_name,
