@@ -8883,5 +8883,60 @@ class TestPipelineSpecAttributeUniqueError(unittest.TestCase):
         self.assertTrue(my_pipeline.pipeline_spec)
 
 
+class TestConditionNonFiniteFloat(parameterized.TestCase):
+    @parameterized.parameters(
+        ('nan', float('nan')),
+        ('inf', float('inf')),
+        ('neg_inf', float('-inf')),
+    )
+    def test_non_finite_float_in_condition_raises(self, _, value):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r'Non-finite float values \(nan, inf\) are not supported',
+        ):
+
+            @dsl.pipeline(name='p')
+            def pipe(x: float = 1.0):
+                with dsl.If(x == value):
+                    echo(item='hit')
+
+    def test_non_finite_float_on_left_or_other_operators_raises(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        for make_condition in (
+            lambda x: float('nan') == x,
+            lambda x: x != float('nan'),
+            lambda x: x > float('inf'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Non-finite float values'):
+
+                @dsl.pipeline(name='p')
+                def pipe(x: float = 1.0):
+                    with dsl.If(make_condition(x)):
+                        echo(item='hit')
+
+    def test_finite_float_in_condition_still_compiles(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        @dsl.pipeline(name='p')
+        def pipe(x: float = 1.0):
+            with dsl.If(x == 1.5):
+                echo(item='hit')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
+
+
 if __name__ == '__main__':
     unittest.main()

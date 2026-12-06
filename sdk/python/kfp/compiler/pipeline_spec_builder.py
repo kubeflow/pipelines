@@ -15,6 +15,7 @@
 
 import copy
 import json
+import math
 import typing
 import warnings
 from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Tuple, Union
@@ -1256,6 +1257,16 @@ def _single_binary_operation_to_cel_condition(
     """
     left_operand = operation.left_operand
     right_operand = operation.right_operand
+
+    # nan and inf are not valid CEL literals
+    for value_or_reference in [left_operand, right_operand]:
+        if isinstance(value_or_reference, float) and not math.isfinite(
+            value_or_reference
+        ):
+            raise ValueError(
+                'Non-finite float values (nan, inf) are not supported in '
+                f'conditions. Found {value_or_reference!r} in a comparison.'
+            )
 
     # cannot make comparisons involving particular types
     for value_or_reference in [left_operand, right_operand]:
