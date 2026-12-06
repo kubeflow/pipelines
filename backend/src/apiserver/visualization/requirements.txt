@@ -137,7 +137,7 @@ ipython==9.19.1
     #   ipykernel
 ipython-pygments-lexers==1.1.1
     # via ipython
-itables==2.9.1
+itables==2.9.2
     # via -r requirements.in
 jedi==0.19.2
     # via ipython
