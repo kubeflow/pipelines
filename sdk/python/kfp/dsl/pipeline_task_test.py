@@ -563,6 +563,34 @@ class PipelineTaskTest(parameterized.TestCase):
             task.set_retry(num_retries=2, policy=policy)
             self.assertEqual(task._task_spec.retry_policy.policy, policy)
 
+    @parameterized.parameters(
+        ({'num_retries': -1}, 'num_retries must be non-negative, got -1'),
+        (
+            {'num_retries': 1, 'backoff_factor': -2.0},
+            'backoff_factor must be non-negative, got -2.0',
+        ),
+    )
+    def test_set_retry_negative_values_raise(self, kwargs, message):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+        with self.assertRaisesRegex(ValueError, message):
+            task.set_retry(**kwargs)
+        self.assertIsNone(task._task_spec.retry_policy)
+
+    def test_set_retry_zero_values_allowed(self):
+        task = pipeline_task.PipelineTask(
+            component_spec=structures.ComponentSpec.from_yaml_documents(
+                V2_YAML
+            ),
+            args={'input1': 'value'},
+        )
+        task.set_retry(num_retries=0, backoff_factor=0)
+        self.assertEqual(task._task_spec.retry_policy.max_retry_count, 0)
+
     def test_set_display_name(self):
         task = pipeline_task.PipelineTask(
             component_spec=structures.ComponentSpec.from_yaml_documents(
