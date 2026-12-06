@@ -50,6 +50,14 @@
   an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
   contain `None`.
 
+* `Client.run_pipeline` and `create_recurring_run` now apply `enable_caching`
+  to runs and recurring runs created from an uploaded pipeline (`pipeline_id` /
+  `version_id`), by sending it as `runtime_config.enable_caching`. This
+  requires a backend with run-level caching overrides (#15567); older backends
+  reject the field and the SDK raises a `RuntimeError` instead of running with
+  the compiled caching settings. `cache_key` still applies only to package
+  submissions.
+
 ## Breaking changes
 
 * Python components that use a pip index now validate `pip_trusted_hosts`
