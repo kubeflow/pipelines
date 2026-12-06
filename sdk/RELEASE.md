@@ -133,6 +133,10 @@
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
 
+* Compiling a component whose `NamedTuple` return annotation contains a custom
+  artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
+  `AttributeError: 'Constant' object has no attribute 's'`.
+
 # 2.15.2
 
 ## Bug fixes and other changes
