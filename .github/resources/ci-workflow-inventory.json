@@ -214,7 +214,7 @@
     {
       "path": ".github/workflows/ci-checks.yml",
       "name": "CI Check",
-      "header_sha256": "242a51ecef9497916aa12a6f770c7435437711e0823e31e3a256d216199e9826",
+      "header_sha256": "ccd20e04296c3628711a40c333b8ebd70877cc48eefe2a0400cf5c143f6fa79c",
       "pull_request": null,
       "merge_group": null
     },
@@ -321,6 +321,13 @@
       "path": ".github/workflows/ci-passed-stale-revoke.yml",
       "name": "Revoke Stale CI Passed",
       "header_sha256": "617dc16494df6d1e90ef984f887f23620ab754d2f43542916bb48df6b30819bd",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
+      "path": ".github/workflows/ci-publish-status.yml",
+      "name": "Publish CI status",
+      "header_sha256": "4e59c6140d6723c732e55149547b5628d3360d05dfd1c9c5f1d872fb7aabad0c",
       "pull_request": null,
       "merge_group": null
     },
@@ -955,6 +962,13 @@
       "path": ".github/workflows/legacy-v2-api-integration-tests.yml",
       "name": "KFP API Integration V2 (Legacy)",
       "header_sha256": "fb131c8b4aac364f130bbd57934f011dc73094e09112cdba2022204dee107ae8",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
+      "path": ".github/workflows/merge-queue-admission.yml",
+      "name": "Merge Queue Admission",
+      "header_sha256": "f944cbd280bb8a986c3bcb58b05e05a50d4a29c721ce11e3076cc8f09c9fd6fa",
       "pull_request": null,
       "merge_group": null
     },

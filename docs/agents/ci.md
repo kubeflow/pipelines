@@ -116,8 +116,13 @@ readiness keeps looking for the exact checkout within the discovery deadline.
 It skips verified unrelated run attempts on subsequent polls. Revision-specific concurrency prevents a newer
 revision from cancelling images still needed by older consumers.
 
-Artifact readiness is polled once per consumer workflow every ten seconds,
-with producer status checked at most thirty seconds apart and again at readiness.
+Each consumer workflow checks artifact readiness every ten seconds during initial
+discovery. After the first minute, waits for a pinned, active producer double
+to a maximum of sixty seconds. In the final minute, the waiter returns to its initial
+sleep interval (ten seconds by default). API response time affects when the
+next check starts, so an upload near the deadline can go undetected. A completed producer also
+uses ten-second checks during its publication grace period. Polling can reuse producer status
+for thirty seconds; readiness always requires a fresh status check.
 Dependent lanes validate the supplied source/run identity and skip discovery and
 readiness polling. A failed-job-only consumer retry may reuse a successful
 readiness result from an earlier attempt of that same workflow run/source;
@@ -162,7 +167,7 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - `release-branch-image-scanning.yml` runs centrally from master for `release-2.18`: any completed same-repository `pre-commit` push run wakes it, with weekly and manual recovery. Lint failures do not suppress image security scans. The resolver validates the triggering workflow/repository/branch and reads the current release branch SHA, so late events scan current code. Runs serialize per tool branch; unrelated events cannot replace pending scans. Tooling comes from `github.workflow_sha`; the literal release source checkout is immediately checked against its resolved full SHA. Its own VERSION and image/platform matrix define the build. The shared qualification runner builds native lanes without registry login or publication. Branch scans explicitly select checksum-pinned OSV 2.5.0, export each immutable local image to a Docker archive, verify the archive config digest matches the image ID, and scan that archive without registry fallback. Evidence binds the image ID, archive checksum, scanner identity, exit status and unfiltered SARIF to the source/tool/request/run attempt. Exit codes other than 0/1, missing packages/reports, mixed scanners, missing lanes or checksum mismatches fail closed. Complete aggregate validation precedes extraction of the unchanged OSV SARIF; clean scans retain valid empty results. Only the separate master-only upload job has `security-events: write`, with exact release SHA/ref and stable image/platform categories. Manual candidate-branch dispatches build and validate all artifacts but skip upload; they cannot clear release alerts. Release qualification also uses OSV, but retains full JSON evidence for fixability policy; branch alert uploads retain SARIF. Test using `PYTHONPATH=release python -m unittest kfpr.branch_scan_test kfpr.ci_images_runner_test kfpr.osv_image_scan_test` plus the release branch workflow contract test. Scanner migrations require successful merged-workflow uploads for every expected lane before deleting old scanner configurations.
 
 - The bundled MySQL database stays on 8.4 LTS. Pin its exact patch and multi-platform index digest in `manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml` and keep `.github/resources/runtime-base-images.txt` identical after registry-name normalization. Dependabot ignores versions outside 8.4, while patch and digest refreshes remain enabled. Review future proposals for both references; the preload consistency test rejects drift. Major/LTS migrations require explicit authentication, persisted-data upgrade, and recovery validation, not an image-only bump.
-- The analyzer lockfile is generated with gh-aw v1.2.2 (`gh aw compile ai-analyzer`); keep `.github/aw/actions-lock.json` with the generated update. The `github/gh-aw-actions/setup` version in the lockfile must equal its `compiler_version`, because the setup action only trusts the firewall and Copilot CLI releases its own compiler pins. A Dependabot bump of the setup action alone fails every analyzer run before the agent starts; recompile with the matching gh-aw instead. `analyzer_lock_versions_test.py` enforces this. Actionlint v1.7.12 does not yet understand GitHub's `concurrency.queue`, `copilot-requests` permission, or `job.workflow_sha`. `.github/actionlint.yaml` ignores only those exact diagnostics in `ai-analyzer.lock.yml`; `actionlint_compatibility_test.py` checks the exception scope and generated values. Remove these exceptions once actionlint supports the fields; do not exclude the generated workflow from linting. The compiler excludes collector endpoint/header credentials from both the primary agent and threat-detection sandboxes while retaining host/API-proxy telemetry; `analyzer_telemetry_isolation_test.py` guards both boundaries.
+- The analyzer lockfile is generated with gh-aw v1.4.5 (`gh aw compile ai-analyzer`); keep `.github/aw/actions-lock.json` with the generated update. The compiler reserves job-wide OIDC token issuance in activation and conclusion for its admission protocol, even when admission is disabled. The agent and detection jobs only receive the Copilot inference grant. The `github/gh-aw-actions/setup` version in the lockfile must equal its `compiler_version`, because the setup action only trusts the firewall and Copilot CLI releases its own compiler pins. A Dependabot bump of the setup action alone fails every analyzer run before the agent starts; recompile with the matching gh-aw instead. `analyzer_lock_versions_test.py` enforces this. Actionlint v1.7.12 does not yet understand GitHub's `concurrency.queue`, `copilot-requests` permission, or `job.workflow_sha`. `.github/actionlint.yaml` ignores only those exact diagnostics in `ai-analyzer.lock.yml`; `actionlint_compatibility_test.py` checks the exception scope and generated values. Remove these exceptions once actionlint supports the fields; do not exclude the generated workflow from linting. The compiler excludes collector endpoint/header credentials from both the primary agent and threat-detection sandboxes while retaining host/API-proxy telemetry; `analyzer_telemetry_isolation_test.py` guards both boundaries.
 - The backend test workflow and shared `test-and-report` action prefetch root Go modules through `download-go-modules.sh`. It preserves an explicit `GOPROXY`, otherwise defaults to `https://proxy.golang.org|direct`, and leaves checksum verification unchanged. Downloads get up to three attempts with ten-second delays inside one five-minute deadline plus a ten-second termination grace. The backend workflow downloads before its single-run module-tidy check and test suite; the shared action downloads after cache restore and before API setup. Exhaustion or timeout stops the job before tests; test execution itself is never retried.
 - Generated API validation watches `backend/api/hack/**`, including the Go compatibility generator. Canonical v2 generation also refreshes v2beta1 Go import shims; the test-only frozen legacy descriptor snapshot is never regenerated from v2.
 - Namespace transfer regression tests run with backend CI, including MySQL/PostgreSQL history checks through `KFP_HISTORY_MYSQL_TEST_DSN` and `KFP_HISTORY_POSTGRES_TEST_DSN`. Tests allocate isolated databases/schemas and require create/drop permissions. Self-service HTTP and authorization tests cover bounded archives, preview/apply and namespace isolation; frontend CI covers the export/import page. Local engine integration subtests skip without their DSNs.
@@ -327,6 +332,50 @@ and [reusable-workflow permission rules](https://docs.github.com/en/actions/refe
 
 The Python visualization service is retired. Image builds, CI artifact inventories, and Kustomize overlays exclude it; v2 artifact viewers and the TensorBoard viewer controller remain supported. See [artifact migration and deployment cleanup](../concepts/output-artifact.md#migrating-from-the-python-visualization-server).
 
+## Branch retention
+
+Upstream branches are kept while they are in use, and become deletion
+candidates once their work is finished or they have had no commits for six
+months. GitHub deletes a pull request's head branch when it merges, and
+`bot-branch-cleanup.yml` deletes Dependabot and Copybara branches whose pull
+requests close without merging. Other branches are reviewed in periodic manual
+audits using the rules below, which were first applied in #14488.
+
+Keep at any age:
+
+- `main`, protected branches, and release and publishing branches;
+- heads and bases of open pull requests;
+- branches used by CI, release tooling, docs or Read the Docs (for example,
+  `stable`), or a known downstream integration;
+- branches an owner identifies as active.
+
+Any other branch is a deletion candidate if either of these holds:
+
+- Its work is finished: the tip is contained in `main` or a retained release
+  branch, the tip SHA exactly matches the head SHA of a pull request merged
+  there (including a fork pull request), or the owner confirms it can go. For
+  Dependabot and Copybara, a pull request closed without merging also qualifies
+  if the branch still points to that pull request's closing head SHA and no
+  open pull request uses it.
+- Its tip commit is more than six calendar months old on the audit date.
+
+A same-name fork pull request with a different head SHA, a closed unmerged
+human or coding-agent pull request, or the absence of a pull request does not
+on its own show that work newer than six months is finished.
+
+To delete candidates:
+
+1. Publish the list with each branch's tip SHA, last commit date, and
+   qualifying reason where owners can see it, and get maintainer approval.
+   Keep any branch whose owner objects or whose status is uncertain.
+2. Back up the approved tips, for example as a Git bundle with a branch and SHA
+   manifest, and verify that they restore.
+3. Recheck all retention rules immediately before deletion. Make each deletion
+   conditional on the remote tip still matching the approved SHA, for example
+   with an explicit Git `--force-with-lease=<ref>:<approved-sha>`. If the lease
+   fails, skip the branch and return it to review.
+4. Record the deleted branches and their tip SHAs where the audit was approved.
+
 ## Python dependency artifacts
 
 `.github/resources/scripts/export_python_requirements.sh OUTPUT_DIRECTORY` produces
@@ -403,6 +452,7 @@ render namespace, cluster-scoped, and cluster-install overlays for both versions
 
 - Contributor Report treats `FORBIDDEN` errors on individual comment-history nodes as an unavailable PR-comment metric, because that history spans repositories with independent access policies. It reports `Unavailable (GitHub access restrictions)` rather than a partial count, while retaining the other verified metrics. Other GraphQL errors and membership lookup failures still fail the job. Report fixes must land on `master` before a fresh `pull_request_target` event can use them; rerunning an old execution retains its trusted workflow revision.
 
+- Scheduled CI Check and merge queue recovery resolve repository metadata once per discovery job and verify the queue rule once per discovered base branch. An unreadable rule leaves CI recovery candidates eligible for full reconciliation. Admission, dispatch and final publication continue to verify live policy before acting. The default-branch controller serves both main and release-2.18.
 - `ci-checks.yml` reports verified current-head CI results for all authors without an organization-membership lookup or an `ok-to-test` prerequisite. Its scheduled recovery uses the same rule. Workflow approval remains separate; missing or unapproved expected runs still prevent success. The explicit `needs-ok-to-test` veto remains until every overlapping Tide query independently enforces it. See [the CI gate contract](ci-passed.md).
 
 - Kubernetes-backed API lists can lag a successful create while the informer synchronizes. Native name-filter tests use the existing bounded informer wait and retain exact filter/pipeline-ID assertions; do not replace them with fixed sleeps or weaken the expected result.
@@ -680,7 +730,7 @@ image tags as part of the Git branch rename.
 - CI status publication deduplicates state/description transitions and reconciles the informational `ci-passed` label only when its fresh PR snapshot differs. Successful label writes update the local snapshot for rollback; ambiguous write errors invalidate it, and unknown state still permits conservative removal. Preserve green invalidation, live-base checks and post-publication rollback; do not add polling delays to reduce API load.
 
 - CI gate workflow inventories are fetched by immutable base SHA and reused only within the trusted publisher job. Runner-local entries include run/attempt and verifier/parser revisions and are validated before reuse; never restore them from shared Actions caches or PR artifacts. PR files, timeline, PR snapshots, and workflow runs remain fresh at every existing publication boundary. PR-number file responses are mutable and must not be cached under a prior head snapshot.
-- Scheduled recovery keeps the paginated REST PR listing and batches exact upstream-repository commit-status reads in sequential GraphQL groups of at most 50 unique heads. Missing or malformed commit evidence fails discovery; absent status contexts remain recovery candidates. Scheduled recovery also checks always-required, unfiltered PR lanes before starting a full assessment for a head whose aggregate status is already failure. A confirmed missing, failed, or old-base required lane can retain that existing failure. Pending statuses always receive full recovery, preserving missing-workflow deadlines and newly failed checks. Active or fresh attempts, successes, missing statuses, stale success labels, and ambiguous/API-error evidence also receive full recovery. This read-only check shares trusted base metadata only within one sweep; it never publishes success, caches mutable run evidence across sweeps, or changes the recovery interval. Run `ci_recovery_preflight_test.py` with the CI gate regressions when changing this selection.
+- Scheduled recovery keeps the paginated REST PR listing and batches exact upstream-repository commit-status reads in sequential GraphQL groups of at most 50 unique heads. Missing or malformed commit evidence fails discovery; absent status contexts remain recovery candidates. Three times per hour discovery uses batched check-run counts to defer idle failed PRs to the hourly full sweep (see [external-check recovery](ci-passed.md#external-check-recovery)). The ordinary recovery path also checks always-required, unfiltered PR lanes before starting a full assessment for a head whose aggregate status is already failure. A confirmed missing, failed, or old-base required lane can retain that existing failure. Pending statuses always receive full recovery, preserving missing-workflow deadlines and newly failed checks. Active attempts receive ordinary recovery. If a successful rerun has just finished and the check counts still include a superseded failure, a narrow sweep can defer the PR until the hourly sweep. This read-only check shares trusted base metadata only within one sweep; it never publishes success, caches mutable run evidence across sweeps, or changes the recovery interval. Run `ci_recovery_preflight_test.py` with the CI gate regressions when changing this selection.
 - Image-artifact readiness revalidates every REST page using ETags in a temporary per-wait cache. Only complete successful responses are returned; a 304 requires an exact-URL prior response. This reduces primary quota consumption, not HTTP request count or secondary-limit pressure. Preserve the configured polling cadence, producer/grace handling, and parallel image-build/cluster preparation.
 
 - Merge-queue admission is inactive unless `.github/merge-queue-policy.json` explicitly enables a development branch and GitHub reports an active `merge_queue` ruleset rule. Admission, explicit queue CI dispatch, and `ci-passed` writes use builtin `GITHUB_TOKEN`; no additional App or PAT is required. Recovery runs every five minutes, subject to GitHub scheduling delays. Per-candidate/workflow dispatch receipts allow 120 seconds for run registration and at most three dispatch attempts; registered failed/cancelled runs require an intentional rerun. A successful enqueue consumes the workflow snapshot fingerprint attached to the trusted PR success in `queue-admission-attempt`. If GitHub removes that candidate for failed checks, admission may retry once after a 15-minute cooldown, with unchanged head, fresh successful CI evidence, approvals and no holds. A durable `queue-admission-retry` reservation is written before enqueueing; the same fingerprint cannot retry again, even when an API response is lost. Manual removals do not qualify. Current run IDs, attempts, states and conclusions must still match the published fingerprint; a deliberate PR-workflow rerun followed by verified success starts a new admission budget. Preserve Prow approval and hold policy, current-head CI/retarget verification, and queue-candidate rechecks. See [activation and offline Tide patch](merge-queue-activation.md). Run `ci_merge_queue_policy_test.py`, `merge_queue_admission_test.py`, `merge_queue_admission_workflow_test.py`, `ci_merge_group_test.py`, `merge_queue_dispatch_test.py`, `merge_queue_dispatch_workflows_test.py`, and `prepare_tide_merge_queue_test.py` when changing this boundary.
@@ -704,7 +754,9 @@ a trusted workflow path, the same repository, and a valid queue ref. Dispatched 
 login and type), checked again on the fresh run, plus a valid controller reservation for that workflow,
 created no later than the run; independent manual runs do not qualify. A missing
 or replaced candidate ref is confirmed again alongside the current run attempt
-before cancellation. Queue membership alone, API errors, and malformed evidence
+before cancellation. When a cancellation returns HTTP 409, cleanup rereads the run
+and accepts a completed run only if its identity and attempt still match.
+Queue membership alone, API errors, and malformed evidence
 never prove obsolescence. Current candidates and unrelated PR/manual runs are left running. Run `merge_queue_cleanup_test.py` with the controller regressions.
 
 Admission does not wait for unrelated status-recovery matrix jobs. Each newly

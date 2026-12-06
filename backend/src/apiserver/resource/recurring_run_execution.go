@@ -44,9 +44,10 @@ func (r *ResourceManager) createRunExecution(ctx context.Context, run *model.Run
 	if run.RecurringRunId == "" || !apierrors.IsAlreadyExists(err) {
 		return nil, false, err
 	}
-	existing, err := client.Get(ctx, execution.ExecutionName(), metav1.GetOptions{})
-	if err != nil {
-		return nil, false, util.Wrap(err, "Failed to retrieve the existing recurring-run workflow")
+	existing, getErr := client.Get(ctx, execution.ExecutionName(), metav1.GetOptions{})
+	if getErr != nil {
+		// Keep AlreadyExists in the chain: the Workflow exists, so this is not a rejection.
+		return nil, false, fmt.Errorf("failed to retrieve the existing recurring-run workflow: %v: %w", getErr, err)
 	}
 	if !sameRecurringRunExecution(run, execution, existing) {
 		return nil, false, util.NewPermissionDeniedError(

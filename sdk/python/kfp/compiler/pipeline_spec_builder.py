@@ -15,6 +15,7 @@
 
 import copy
 import json
+import math
 import typing
 import warnings
 from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Tuple, Union
@@ -1257,6 +1258,16 @@ def _single_binary_operation_to_cel_condition(
     left_operand = operation.left_operand
     right_operand = operation.right_operand
 
+    # nan and inf are not valid CEL literals
+    for value_or_reference in [left_operand, right_operand]:
+        if isinstance(value_or_reference, float) and not math.isfinite(
+            value_or_reference
+        ):
+            raise ValueError(
+                'Non-finite float values (nan, inf) are not supported in '
+                f'conditions. Found {value_or_reference!r} in a comparison.'
+            )
+
     # cannot make comparisons involving particular types
     for value_or_reference in [left_operand, right_operand]:
         if isinstance(value_or_reference, pipeline_channel.PipelineChannel):
@@ -1885,7 +1896,13 @@ def build_spec_by_group(
                 subgroup_component_name
             )
 
-        # Add task spec
+        # Add task spec. Never overwrite an entry: tasks and groups share the
+        # map, and replacing one would silently drop it from the pipeline.
+        if subgroup.name in group_component_spec.dag.tasks:
+            raise ValueError(
+                f'Duplicate task or group name "{subgroup.name}" in a DAG. '
+                'Task and group names must be unique within a pipeline.'
+            )
         group_component_spec.dag.tasks[subgroup.name].CopyFrom(
             subgroup_task_spec
         )
