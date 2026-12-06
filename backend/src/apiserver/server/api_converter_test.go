@@ -25,6 +25,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	swapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/pkg/errors"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -756,7 +757,7 @@ func TestToApiRecurringRun(t *testing.T) {
 			},
 			PipelineRoot: "job-1-root",
 		},
-		Status: apiv2.RecurringRun_ENABLED,
+		Status: apiv2.RecurringRun_STATUS_UNSPECIFIED,
 	}
 	modelJob2 := &model.Job{
 		UUID:        "job1",
@@ -809,7 +810,7 @@ func TestToApiRecurringRun(t *testing.T) {
 			},
 			PipelineRoot: "job-1-root",
 		},
-		Status: apiv2.RecurringRun_DISABLED,
+		Status: apiv2.RecurringRun_STATUS_UNSPECIFIED,
 	}
 	apiRecurringRun := toAPIRecurringRun(modelJob)
 	// Compare the string representation of ApiRuns, since these structs have internal fields
@@ -824,6 +825,129 @@ func TestToApiRecurringRun(t *testing.T) {
 	// exported fields into string format.
 	// See https://github.com/stretchr/testify/issues/758
 	assert.Equal(t, expectedRecurringRun2.String(), apiRecurringRun2.String())
+}
+
+func TestToApiRecurringRun_DesiredModeChangeDoesNotReleaseStatus(t *testing.T) {
+	tests := []struct {
+		name           string
+		enabled        bool
+		conditions     string
+		expectedMode   apiv2.RecurringRun_Mode
+		expectedStatus apiv2.RecurringRun_Status
+	}{
+		{
+			name:           "disable with lagging ENABLED condition keeps ENABLED status",
+			enabled:        false,
+			conditions:     string(model.StatusStateEnabled),
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_ENABLED,
+		},
+		{
+			name:           "disable with absent condition returns STATUS_UNSPECIFIED",
+			enabled:        false,
+			conditions:     "",
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "disable with unspecified condition returns STATUS_UNSPECIFIED",
+			enabled:        false,
+			conditions:     string(model.StatusStateUnspecified),
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "disable with unknown condition returns STATUS_UNSPECIFIED",
+			enabled:        false,
+			conditions:     string(model.StatusStateUnspecifiedV1),
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "disable with unrecognized condition returns STATUS_UNSPECIFIED",
+			enabled:        false,
+			conditions:     "UNKNOWN_STATUS",
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "disable with Error condition returns STATUS_UNSPECIFIED",
+			enabled:        false,
+			conditions:     string(swapi.ScheduledWorkflowError),
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "disable with observed DISABLED condition returns DISABLED",
+			enabled:        false,
+			conditions:     string(model.StatusStateDisabled),
+			expectedMode:   apiv2.RecurringRun_DISABLE,
+			expectedStatus: apiv2.RecurringRun_DISABLED,
+		},
+		{
+			name:           "enable with lagging DISABLED condition keeps DISABLED status",
+			enabled:        true,
+			conditions:     string(model.StatusStateDisabled),
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_DISABLED,
+		},
+		{
+			name:           "enable with absent condition returns STATUS_UNSPECIFIED",
+			enabled:        true,
+			conditions:     "",
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "enable with unspecified condition returns STATUS_UNSPECIFIED",
+			enabled:        true,
+			conditions:     string(model.StatusStateUnspecified),
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "enable with unknown condition returns STATUS_UNSPECIFIED",
+			enabled:        true,
+			conditions:     string(model.StatusStateUnspecifiedV1),
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "enable with unrecognized condition returns STATUS_UNSPECIFIED",
+			enabled:        true,
+			conditions:     "UNKNOWN_STATUS",
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "enable with Error condition returns STATUS_UNSPECIFIED",
+			enabled:        true,
+			conditions:     string(swapi.ScheduledWorkflowError),
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+		},
+		{
+			name:           "enable with observed ENABLED condition returns ENABLED",
+			enabled:        true,
+			conditions:     string(model.StatusStateEnabled),
+			expectedMode:   apiv2.RecurringRun_ENABLE,
+			expectedStatus: apiv2.RecurringRun_ENABLED,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			modelJob := &model.Job{
+				UUID:        "job1",
+				DisplayName: "test",
+				Enabled:     tc.enabled,
+				Conditions:  tc.conditions,
+			}
+			apiRun := toAPIRecurringRun(modelJob)
+			assert.Equal(t, tc.expectedMode, apiRun.Mode)
+			assert.Equal(t, tc.expectedStatus, apiRun.Status)
+		})
+	}
 }
 
 func Test_toModelRuntimeState(t *testing.T) {
