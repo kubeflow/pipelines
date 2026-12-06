@@ -202,7 +202,10 @@ const github = {{rest: {{
     calls.push({{route:'repository',options}});
     if (f.repositoryError) throw new Error('Repository unavailable');
     return {{data:{{full_name:'owner/repo',default_branch:f.defaultBranch || f.branch}}}};
-  }}, getCombinedStatusForRef: async options => ({{data:{{statuses:f.diagnosticStatuses || []}}}}),
+  }}, getCombinedStatusForRef: async options => {{
+    if (f.trackDiagnosticReads) calls.push({{route:'diagnostic-read',options}});
+    return {{data:{{statuses:f.diagnosticsByHead?.[options.ref] || f.diagnosticStatuses || []}}}};
+  }},
   listCommitStatusesForRef:'statuses', createCommitStatus: async options => {{
     if (options.context === 'merge-queue-admission') {{
       diagnostics.push(options);
@@ -266,6 +269,11 @@ const github = {{rest: {{
         createdAt:'2026-11-13T13:00:00Z',beforeCommit:{{oid:{json.dumps(CANDIDATE)}}}}}];
     }}
     return result;
+  }}
+  if (query.includes('query AdmissionDiscovery')) {{
+    calls.push({{route:'discovery',query}});
+    if (f.discoveryError) throw new Error('Discovery unavailable');
+    return {{errors:f.discoveryErrors, repository:{{nameWithOwner:'owner/repo', ...f.discoveryCommits}}}};
   }}
   if (query.includes('query DispatchSnapshot')) {{
     calls.push({{route:'dispatch-snapshot',options,query}});
@@ -1818,6 +1826,123 @@ class QueueAdmissionTest(unittest.TestCase):
         )
         self.assertEqual(ambiguous['result'], [])
         self.assertEqual(ambiguous['writes'], [])
+
+    def test_scheduled_unchanged_blockers_share_one_discovery_read(self):
+        prs = [pr(7), pr(8, labels=[], head={'sha': OTHER})]
+        results = {}
+        diagnostics = {}
+        for item, reason in zip(
+            prs,
+            [
+                'Waiting for current-head CI or eligible queue retry.',
+                'Prow lgtm and approved are required',
+            ],
+        ):
+            number = item['number']
+            url = f'https://github.com/owner/repo/pull/{number}'
+            diagnostics[item['head']['sha']] = [
+                {
+                    'context': 'merge-queue-admission',
+                    'state': 'pending',
+                    'description': reason,
+                    'target_url': url,
+                }
+            ]
+            results[f'pr{number}'] = {
+                'oid': item['head']['sha'],
+                'status': {
+                    'ci': {'state': 'PENDING'},
+                    'diagnostic': {
+                        'state': 'PENDING',
+                        'description': reason,
+                        'targetUrl': url,
+                    },
+                },
+            }
+        result = run_case(
+            'sweep',
+            listed=prs,
+            prs={str(item['number']): [item] for item in prs},
+            statuses=[[{'context': 'ci-passed', 'state': 'pending'}]],
+            discoveryCommits=results,
+            diagnosticsByHead=diagnostics,
+            trackDiagnosticReads=True,
+        )
+        self.assertNotIn('error', result)
+        routes = [call['route'] for call in result['calls']]
+        self.assertEqual(routes.count('pr'), 0)
+        self.assertEqual(routes.count('diagnostic-read'), 0)
+        self.assertEqual(routes.count('statuses'), 0)
+        self.assertEqual(routes.count('queue'), 1)
+        self.assertEqual(routes.count('discovery'), 1)
+        self.assertEqual(result['diagnostics'], [])
+        self.assertEqual(result['writes'], [])
+
+    def test_scheduled_discovery_rechecks_failures_and_new_heads(self):
+        commit = {
+            'oid': HEAD,
+            'status': {
+                'ci': {'state': 'FAILURE'},
+                'diagnostic': {
+                    'state': 'PENDING',
+                    'description': 'Waiting for current-head CI or eligible queue retry.',
+                    'targetUrl': 'https://github.com/owner/repo/pull/7',
+                },
+            },
+        }
+        result = run_case(
+            'sweep',
+            listed=[pr()],
+            discoveryCommits={'pr7': commit},
+            mockGateRecovery=True,
+            statuses=[[{'context': 'ci-passed', 'state': 'failure'}]],
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual([w['route'] for w in result['writes']], ['gate-rerun'])
+
+        # A hint can trigger a fresh read, but cannot authorize a mutation
+        # on an old head or bypass a hold that appeared after listing.
+        pending = {**commit['status'], 'ci': {'state': 'PENDING'}}
+        for extra in (
+            {
+                'discoveryCommits': {
+                    'pr7': {
+                        'oid': HEAD,
+                        'status': {**pending, 'ci': {'state': 'SUCCESS'}},
+                    }
+                },
+            },
+            {'discoveryCommits': {'pr7': {'oid': OTHER, 'status': pending}}},
+            {
+                'discoveryCommits': {'pr7': {'oid': HEAD, 'status': pending}},
+                'discoveryErrors': [{'message': 'Partial response'}],
+            },
+            {
+                'discoveryCommits': {
+                    'pr7': {
+                        'oid': HEAD,
+                        'status': {'diagnostic': pending['diagnostic']},
+                    }
+                },
+            },
+            {'discoveryCommits': {'pr7': None}},
+            {'discoveryError': True},
+        ):
+            with self.subTest(extra=extra):
+                result = run_case(
+                    'sweep',
+                    listed=[pr()],
+                    prs={'7': [pr(head={'sha': OTHER}, labels=[])]},
+                    **extra,
+                )
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+                self.assertEqual(len(result['diagnostics']), 1)
+                self.assertEqual(result['diagnostics'][0]['sha'], OTHER)
+                self.assertEqual(
+                    result['diagnostics'][0]['description'],
+                    'Prow lgtm and approved are required',
+                )
 
     def test_schedule_sweeps_all_open_prs_and_unsupported_events_fail_closed(
         self,
