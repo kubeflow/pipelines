@@ -557,6 +557,11 @@ func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldr
 	util.TerminateIfError(err)
 	dbDialect := sqldrv.NewDBDialect(driverName)
 
+	// Validate the upgrade source before any schema or data migration.
+	if common.IsMultiUserMode() {
+		util.TerminateIfError(requireCompletedRecurringRunAdoption(db))
+	}
+
 	legacy, err := isLegacySchema(db)
 	if err != nil {
 		glog.Fatalf("failed to detect schema version: %v", err)
