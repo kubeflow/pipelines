@@ -280,13 +280,13 @@ def display_run(
     while True:
         time.sleep(1)
         run_detail = client.get_run(run_id)
-        run = run_detail
+        # PAUSED is omitted deliberately: a paused run can be resumed, so it is
+        # not a state the run has finished in.
         if run_detail.state in [
             'SUCCEEDED',
             'SKIPPED',
             'FAILED',
             'CANCELED',
-            'PAUSED',
         ]:
             click.echo(f'Run is finished with state {run_detail.state}.')
             return

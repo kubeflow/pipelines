@@ -133,6 +133,10 @@
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
 
+* Fix `kfp run create --watch` and `kfp run get --watch` stopping on a `PAUSED`
+  run and reporting it as finished. A paused run can be resumed, so watching
+  now continues until the run reaches a terminal state.
+
 # 2.15.2
 
 ## Bug fixes and other changes
