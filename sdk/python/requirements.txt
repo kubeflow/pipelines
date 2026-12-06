@@ -25,7 +25,7 @@ google-api-core==2.30.3 ; python_full_version < '3.10'
     #   -r requirements.in
     #   google-cloud-core
     #   google-cloud-storage
-google-api-core==2.44.0 ; python_full_version >= '3.10'
+google-api-core==2.45.0 ; python_full_version >= '3.10'
     # via
     #   -r requirements.in
     #   google-cloud-core
