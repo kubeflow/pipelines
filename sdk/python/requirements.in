@@ -9,7 +9,7 @@ docstring-parser>=0.7.3,<1
 # 2.30.3 is the final Google API Core release for Python 3.9.
 # Newer supported interpreters use the current release.
 google-api-core>=2.30.3,<3; python_version < "3.10"
-google-api-core>=2.44.0,<3; python_version >= "3.10"
+google-api-core>=2.45.0,<3; python_version >= "3.10"
 google-auth>=1.6.1,<3
 # https://github.com/googleapis/python-storage/blob/main/CHANGELOG.md#221-2022-03-15
 google-cloud-storage>=2.2.1,<4
