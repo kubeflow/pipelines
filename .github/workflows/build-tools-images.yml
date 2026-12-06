@@ -60,6 +60,9 @@ jobs:
             --build-arg "NODE_VERSION=${{ steps.frontend_node.outputs.version }}" \
             --tag "$IMAGE" \
             .
+          version=$(docker run --rm --network none --user "$(id -u):$(id -g)" "$IMAGE" \
+            java -jar /usr/local/share/openapi-generator-cli-4.3.1.jar version)
+          test "$version" = 4.3.1
 
   build-tools:
     name: Publish tools images
