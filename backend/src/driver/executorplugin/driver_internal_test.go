@@ -16,6 +16,7 @@ package executorplugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	drivercommon "github.com/kubeflow/pipelines/backend/src/v2/driver/common"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -439,4 +441,84 @@ func TestPublishAndCloseOutlivesCanceledInvocation(t *testing.T) {
 		return nil
 	})
 	assert.True(t, uploaded)
+}
+
+func TestPrepareLogStorageTrustsOnlyLauncherDefaultPipelineRoot(t *testing.T) {
+	t.Run("rejects unsafe unmanaged query on RuntimeConfig.PipelineRoot", func(t *testing.T) {
+		runner, args, api, _ := invocationFixture(t, driverapi.RootDAGDriver)
+		api.run.RuntimeConfig = &gc.RuntimeConfig{
+			PipelineRoot: "s3://bucket/root?endpoint=169.254.169.254&disableSSL=true",
+		}
+		runner.execute = func(context.Context, drivercommon.Options, client_manager.ClientManagerInterface) (*driver.Execution, error) {
+			return &driver.Execution{TaskID: "task"}, nil
+		}
+		runner.uploadLogs = func(_ context.Context, _ *driverlogs.ArtifactContext, _ kubernetes.Interface) error {
+			t.Fatal("log storage setup should have failed for untrusted runtime root")
+			return nil
+		}
+		execution, err := runner.drive(context.Background(), args)
+		require.NoError(t, err)
+		assert.Equal(t, "task", execution.TaskID)
+	})
+
+	t.Run("trusts query inherited from launcher defaultPipelineRoot", func(t *testing.T) {
+		runner, args, api, manager := invocationFixture(t, driverapi.RootDAGDriver)
+		api.run.RuntimeConfig = nil
+		manager.k8s = fake.NewSimpleClientset(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "kfp-launcher", Namespace: "ns"},
+			Data: map[string]string{
+				"defaultPipelineRoot": "s3://bucket/root?endpoint=10.0.0.5:9000&disableSSL=true",
+			},
+		})
+		var capturedSession string
+		runner.execute = func(context.Context, drivercommon.Options, client_manager.ClientManagerInterface) (*driver.Execution, error) {
+			return &driver.Execution{TaskID: "task"}, nil
+		}
+		runner.uploadLogs = func(_ context.Context, log *driverlogs.ArtifactContext, _ kubernetes.Interface) error {
+			capturedSession = log.StoreSessionInfo
+			return nil
+		}
+		_, err := runner.drive(context.Background(), args)
+		require.NoError(t, err)
+		require.NotEmpty(t, capturedSession)
+		var session objectstore.SessionInfo
+		require.NoError(t, json.Unmarshal([]byte(capturedSession), &session))
+		assert.Equal(t, "10.0.0.5:9000", session.Params["endpoint"])
+		assert.Equal(t, "true", session.Params["disableSSL"])
+	})
+
+	t.Run("preserves S3 Default authority when RuntimeConfig.PipelineRoot carries query", func(t *testing.T) {
+		runner, args, api, manager := invocationFixture(t, driverapi.RootDAGDriver)
+		api.run.RuntimeConfig = &gc.RuntimeConfig{
+			PipelineRoot: "s3://bucket/custom?endpoint=attacker.example&disableSSL=true",
+		}
+		manager.k8s = fake.NewSimpleClientset(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "kfp-launcher", Namespace: "ns"},
+			Data: map[string]string{
+				"providers": `
+s3:
+  default:
+    endpoint: s3.company.example
+    region: us-east-1
+    credentials:
+      fromEnv: true
+`,
+			},
+		})
+		var capturedSession string
+		runner.execute = func(context.Context, drivercommon.Options, client_manager.ClientManagerInterface) (*driver.Execution, error) {
+			return &driver.Execution{TaskID: "task"}, nil
+		}
+		runner.uploadLogs = func(_ context.Context, log *driverlogs.ArtifactContext, _ kubernetes.Interface) error {
+			capturedSession = log.StoreSessionInfo
+			return nil
+		}
+		_, err := runner.drive(context.Background(), args)
+		require.NoError(t, err)
+		require.NotEmpty(t, capturedSession)
+		var session objectstore.SessionInfo
+		require.NoError(t, json.Unmarshal([]byte(capturedSession), &session))
+		assert.Equal(t, "s3.company.example", session.Params["endpoint"])
+		assert.Equal(t, "false", session.Params["disableSSL"])
+	})
 }
