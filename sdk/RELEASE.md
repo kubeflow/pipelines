@@ -133,6 +133,11 @@
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
 
+* Comparing a pipeline channel to `None` in `dsl.If`, `dsl.Elif` or
+  `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
+  the comparison is written, instead of failing with `AssertionError: None`
+  during compilation. Comparisons with the string `"None"` are unchanged.
+
 # 2.15.2
 
 ## Bug fixes and other changes
