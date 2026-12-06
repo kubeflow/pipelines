@@ -790,19 +790,27 @@ class SharedImageTests(unittest.TestCase):
                 self.api, state, self.consumer, self.directory, 'flat'
             )
 
-    def test_manual_consumers_allow_push_but_never_pr(self):
-        manual = dict(
-            self.consumer,
-            event='workflow_dispatch',
-            ref='refs/heads/main',
-            pr=None,
-        )
-        push = dict(manual, event='push', run_id=10)
-        shared.same_source(push, manual)
-        with self.assertRaises(shared.InvalidEvidence):
-            shared.same_source(self.producer, manual)
-        with self.assertRaises(shared.InvalidEvidence):
-            shared.same_source(dict(push, ref='refs/heads/release-3'), manual)
+    def test_manual_and_scheduled_consumers_require_matching_branch_images(
+        self,
+    ):
+        for event in ('workflow_dispatch', 'schedule'):
+            with self.subTest(event=event):
+                consumer = dict(
+                    self.consumer, event=event, ref='refs/heads/main', pr=None
+                )
+                push = dict(consumer, event='push', run_id=10)
+                shared.same_source(push, consumer)
+                shared.same_source(
+                    dict(push, event='workflow_dispatch'), consumer
+                )
+                for invalid in (
+                    self.producer,
+                    dict(push, ref='refs/heads/release-3'),
+                    dict(push, source_sha='0' * 40),
+                    dict(push, event='schedule'),
+                ):
+                    with self.assertRaises(shared.InvalidEvidence):
+                        shared.same_source(invalid, consumer)
 
     def test_output_uses_immutable_ids_and_flat_required_files(self):
         records = self.api.images('amd64', self.directory)

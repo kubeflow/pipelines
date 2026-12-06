@@ -12,6 +12,12 @@ paths:
       - '^property "workflow_sha" is not defined in object type \{check_run_id: number; container: \{id: string; network: string\}; services: \{string => \{id: string; network: string; ports: \{string => string\}\}\}; status: string\}$'
       # gh-aw v1.2 isolates the agent from cache writes; actionlint lacks this field.
       - '^unexpected key "cache\-mode" for "job" section\. expected one of "concurrency", "container", "continue\-on\-error", "defaults", "env", "environment", "if", "name", "needs", "outputs", "permissions", "runs\-on", "secrets", "services", "snapshot", "steps", "strategy", "timeout\-minutes", "uses", "with"$'
+  .github/workflows/frontend-browser-qualification.yml:
+    ignore:
+      # GitHub-hosted preview label absent from the pinned actionlint inventory.
+      # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
+      # Keep the runtime github-hosted guard; remove this when actionlint knows the label.
+      - '^label "xcode-27" is unknown\.'
   .github/workflows/upgrade-test.yml:
     ignore:
       # This deliberate checked-in pause is required until #14029 is delivered.
