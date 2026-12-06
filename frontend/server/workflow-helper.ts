@@ -27,7 +27,7 @@ import {
   parseArtifactStoreEndpoint,
 } from './artifact-store.js';
 import {
-  formatArtifactEndpointNotAllowedMessage,
+  ArtifactEndpointNotAllowedError,
   isTrustedArtifactEndpoint,
 } from './handlers/domain-checker.js';
 import { CORE_SCHEMA, load as jsYamlLoad, mergeTag } from 'js-yaml';
@@ -363,7 +363,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     );
   }
   if (!isTrustedArtifactEndpoint(endpoint.origin, trustedEndpoints)) {
-    throw new Error(formatArtifactEndpointNotAllowedMessage(endpoint.origin));
+    throw new ArtifactEndpointNotAllowedError(endpoint.origin);
   }
   // Security: Only read the object-store credential Secret from the server's own
   // namespace. In multi-user deployments the run namespace is a customer/user

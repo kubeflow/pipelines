@@ -159,7 +159,7 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       const response = await createRequest()
         .get('/k8s/pod/logs')
         .query({ podname: podName, ...(namespace ? { podnamespace: namespace } : {}) })
-        .expect(500);
+        .expect(400);
 
       expect(response.text).toContain(
         'Artifact store endpoint is not allowed: "https://untrusted.example.com". ' +
@@ -189,7 +189,7 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       })
         .get('/k8s/pod/logs')
         .query({ podname: podName, podnamespace: 'kubeflow' })
-        .expect(500);
+        .expect(400);
 
       expect(response.text).toContain(operatorManagedRejection);
       expect(getK8sSecret).not.toHaveBeenCalled();
@@ -388,7 +388,7 @@ describe('/k8s/pod/logs workflow artifact endpoints', () => {
       })
         .get('/k8s/pod/logs')
         .query({ podname: podName, podnamespace: 'tenant' })
-        .expect(500);
+        .expect(400);
 
       expect(response.text).toContain(operatorManagedRejection);
       expect(getK8sSecret).not.toHaveBeenCalled();

@@ -56,6 +56,17 @@ export function formatArtifactEndpointNotAllowedMessage(endpoint?: string): stri
   );
 }
 
+/**
+ * An artifact store endpoint that the allowlist rejects. The archived pod-log
+ * handler answers it with HTTP 400, as artifact reads do: the request names a
+ * store the server will not read, which is not a server failure.
+ */
+export class ArtifactEndpointNotAllowedError extends Error {
+  constructor(endpoint?: string) {
+    super(formatArtifactEndpointNotAllowedMessage(endpoint));
+  }
+}
+
 function toHttpOrigin(endpoint: string | undefined): string | undefined {
   try {
     const { protocol, origin } = new URL(endpoint ?? '');
