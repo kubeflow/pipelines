@@ -2024,7 +2024,9 @@ def validate_pipeline_display_name(name: str) -> None:
 def _extract_pipeline_yaml(package_file: str) -> _PipelineDoc:
 
     def _choose_pipeline_file(file_list: List[str]) -> str:
-        pipeline_files = [file for file in file_list if file.endswith('.yaml')]
+        pipeline_files = [
+            file for file in file_list if file.endswith(('.yaml', '.yml'))
+        ]
         if not pipeline_files:
             raise ValueError(
                 'Invalid package. Missing pipeline yaml file in the package.'
@@ -2036,8 +2038,8 @@ def _extract_pipeline_yaml(package_file: str) -> _PipelineDoc:
             return pipeline_files[0]
         else:
             raise ValueError(
-                'Invalid package. There is no pipeline.json file or there '
-                'are multiple yaml files.'
+                'Invalid package. Multiple YAML files found without '
+                f'pipeline.yaml: {", ".join(sorted(pipeline_files))}.'
             )
 
     def _safe_load_yaml(stream: TextIO) -> _PipelineDoc:
