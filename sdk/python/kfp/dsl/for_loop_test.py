@@ -274,6 +274,72 @@ class ForLoopTest(parameterized.TestCase):
                     subvar_name=subvar_name,
                 )
 
+    @parameterized.parameters(
+        {
+            'raw_items': [{'count': 1, 'label': 'a'}],
+            'subvar_name': 'count',
+            'expected_type': 'int',
+        },
+        {
+            'raw_items': [{'count': 1, 'label': 'a'}],
+            'subvar_name': 'label',
+            'expected_type': 'str',
+        },
+        {
+            # Key order must not matter: each field keeps its own type.
+            'raw_items': [{'label': 'a', 'count': 1}],
+            'subvar_name': 'count',
+            'expected_type': 'int',
+        },
+        {
+            'raw_items': [{'a': 1, 'b': 'p', 'c': 1.5, 'd': True}],
+            'subvar_name': 'b',
+            'expected_type': 'str',
+        },
+        {
+            'raw_items': [{'a': 1, 'b': 'p', 'c': 1.5, 'd': True}],
+            'subvar_name': 'c',
+            'expected_type': 'float',
+        },
+        {
+            'raw_items': [{'a': 1, 'b': 'p', 'c': 1.5, 'd': True}],
+            'subvar_name': 'd',
+            'expected_type': 'bool',
+        },
+    )
+    def test_loop_argument_variable_types_each_field_from_own_value(
+        self, raw_items, subvar_name, expected_type
+    ):
+        """Each field of a literal dict loop item gets its own value's type."""
+        loop_argument = for_loop.LoopParameterArgument.from_raw_items(
+            raw_items, name_code='1'
+        )
+        subvar = getattr(loop_argument, subvar_name)
+        self.assertEqual(subvar.channel_type, expected_type)
+
+    def test_loop_argument_variable_unknown_key_falls_back_to_item_type(self):
+        loop_argument = for_loop.LoopParameterArgument.from_raw_items(
+            [{'a': 1, 'b': 'x'}], name_code='1'
+        )
+        # 'extra' is not a key of the first item, so the subvariable keeps
+        # the previous behavior: the first field's value type.
+        subvar = loop_argument.extra
+        self.assertEqual(subvar.channel_type, 'int')
+
+    def test_loop_argument_variable_from_channel_keeps_declared_value_type(
+        self,
+    ):
+        # Loops over a task output keep using the declared List[Dict[str, T]]
+        # value type for every field.
+        loop_argument = for_loop.LoopParameterArgument.from_pipeline_channel(
+            pipeline_channel.PipelineParameterChannel(
+                name='output1',
+                channel_type='List[Dict[str, int]]',
+                task_name='task1',
+            )
+        )
+        self.assertEqual(loop_argument.count.channel_type, 'int')
+
     def test_from_raw_items_empty_dict_raises(self):
         """Tests that an empty dict in raw items raises a ValueError."""
         with self.assertRaisesRegex(

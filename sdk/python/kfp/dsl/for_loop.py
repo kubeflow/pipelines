@@ -69,6 +69,38 @@ def _get_subvar_type(type_name: str) -> Optional[str]:
     return match['value_type'].lstrip().rstrip() if match else None
 
 
+def _get_literal_subvar_type(
+    loop_argument: 'LoopParameterArgument',
+    subvar_name: str,
+) -> Optional[str]:
+    """Returns the type of one field of a literal dict loop item.
+
+    When ParallelFor loops over a literal list of dicts, each field of the
+    loop item takes the type of its own value in the first item. For example,
+    looping over [{'count': 1, 'label': 'a'}] types the field 'count' as
+    'int' and the field 'label' as 'str'.
+
+    Args:
+        loop_argument: The LoopParameterArgument the subvariable is attached
+            to.
+        subvar_name: The name of the dict key that spawned the subvariable.
+
+    Returns:
+        The field's own type name, or None when the loop does not wrap
+        literal dict items or the first item has no such key, so the caller
+        can fall back to the loop argument's declared item type.
+    """
+    items = loop_argument.items_or_pipeline_channel
+    if (
+        isinstance(items, list)
+        and items
+        and isinstance(items[0], dict)
+        and subvar_name in items[0]
+    ):
+        return type(items[0][subvar_name]).__name__
+    return None
+
+
 def _get_first_element_type(item_list: ItemList) -> str:
     """Returns the type of the first element of ItemList.
 
@@ -378,14 +410,19 @@ class LoopArgumentVariable(pipeline_channel.PipelineParameterChannel):
 
         self.subvar_name = subvar_name
         self.loop_argument = loop_argument
-        # Handle potential channel_type extraction errors from LoopParameterArgument by defaulting to 'String'. This maintains compilation progress.
+        # Literal dict items type each field from its own value; otherwise
+        # (for example loops over a task output) fall back to the declared
+        # item type. Handle potential channel_type extraction errors from
+        # LoopParameterArgument by defaulting to 'String'. This maintains
+        # compilation progress.
         super().__init__(
             name=self._get_name_override(
                 loop_arg_name=loop_argument.name,
                 subvar_name=subvar_name,
             ),
             task_name=loop_argument.task_name,
-            channel_type=_get_subvar_type(loop_argument.channel_type)
+            channel_type=_get_literal_subvar_type(loop_argument, subvar_name)
+            or _get_subvar_type(loop_argument.channel_type)
             or 'String',
         )
 

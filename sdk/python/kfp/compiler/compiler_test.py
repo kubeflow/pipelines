@@ -1714,6 +1714,70 @@ class TestParallelForDictItemScoping(parameterized.TestCase):
         self.assertIn('pipelinechannel--items', self._input_names(condition))
 
 
+class TestParallelForDictItemFieldTypes(parameterized.TestCase):
+    """Each field of a literal dict loop item keeps its own type (#15566)."""
+
+    def test_mixed_type_dict_fields_compile(self):
+        @dsl.component
+        def consume(count: int, label: str) -> None:
+            print(count, label)
+
+        @dsl.pipeline
+        def my_pipeline():
+            with dsl.ParallelFor(
+                items=[{'count': 1, 'label': 'a'}, {'count': 2, 'label': 'b'}]
+            ) as item:
+                consume(count=item.count, label=item.label)
+
+        spec = json_format.MessageToDict(my_pipeline.pipeline_spec)
+        (loop,) = [
+            component
+            for name, component in sorted(spec['components'].items())
+            if re.fullmatch(r'comp-for-loop-\d+', name)
+        ]
+        parameters = loop['dag']['tasks']['consume']['inputs']['parameters']
+        self.assertEqual(
+            parameters['count']['parameterExpressionSelector'],
+            'parseJson(string_value)["count"]',
+        )
+        self.assertEqual(
+            parameters['label']['parameterExpressionSelector'],
+            'parseJson(string_value)["label"]',
+        )
+
+    def test_dict_field_types_do_not_depend_on_key_order(self):
+        @dsl.component
+        def consume(count: int, label: str) -> None:
+            print(count, label)
+
+        @dsl.pipeline
+        def my_pipeline():
+            with dsl.ParallelFor(items=[{'label': 'a', 'count': 1}]) as item:
+                consume(count=item.count, label=item.label)
+
+        # Compilation succeeding is the assertion: before the fix, the field
+        # 'count' was typed 'str' from the first field and this raised.
+        json_format.MessageToDict(my_pipeline.pipeline_spec)
+
+    def test_mismatched_field_type_still_rejected(self):
+        @dsl.component
+        def consume(count: int) -> None:
+            print(count)
+
+        with self.assertRaisesRegex(
+            type_utils.InconsistentTypeException,
+            "Argument type 'STRING' is incompatible with the input type"
+            " 'NUMBER_INTEGER'",
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                with dsl.ParallelFor(
+                    items=[{'count': 1, 'label': 'a'}]
+                ) as item:
+                    consume(count=item.label)
+
+
 class TestCompilePipelineCaching(unittest.TestCase):
     def test_compile_pipeline_with_caching_enabled(self):
         """Test pipeline compilation with caching enabled."""
