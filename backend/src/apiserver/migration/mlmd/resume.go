@@ -39,32 +39,73 @@ type migrationStream struct {
 	records [][]migrationRow
 }
 
+const (
+	migrationBatchRows  = 100
+	migrationBatchBytes = 1 << 20
+	// A split artifact may exceed the ordinary batch target to keep its rows
+	// atomic, but it must fit this estimated-byte ceiling.
+	maxArtifactTransactionBytes = 16 << 20
+)
+
+func (row migrationRow) estimatedBytes() uint64 {
+	size := uint64(256)
+	for _, value := range row.values {
+		switch value := value.(type) {
+		case string:
+			size += 2 * uint64(len(value))
+		case *string:
+			if value != nil {
+				size += 2 * uint64(len(*value))
+			}
+		default:
+			size += 32
+		}
+	}
+	return size
+}
+
+func estimatedRecordBytes(record []migrationRow) uint64 {
+	var bytes uint64
+	for _, row := range record {
+		bytes += row.estimatedBytes()
+	}
+	return bytes
+}
+
 // Limit the size of an individual SQL statement. A single legacy row can
 // exceed the soft byte limit and is sent alone. A split artifact still commits
 // atomically even if it needs several statements.
 func migrationStatementSize(rows []migrationRow, sqlBytesPerRow int) int {
-	const maxRows, maxBytes = 100, 1 << 20
-	bytes := 0
-	for i, row := range rows[:min(len(rows), maxRows)] {
-		size := sqlBytesPerRow + 256
-		for _, value := range row.values {
-			switch value := value.(type) {
-			case string:
-				size += 2 * len(value)
-			case *string:
-				if value != nil {
-					size += 2 * len(*value)
-				}
-			default:
-				size += 32
-			}
-		}
-		bytes += size
-		if bytes > maxBytes {
+	var bytes uint64
+	for i, row := range rows[:min(len(rows), migrationBatchRows)] {
+		bytes += row.estimatedBytes() + uint64(sqlBytesPerRow)
+		if bytes > migrationBatchBytes {
 			return max(1, i)
 		}
 	}
-	return min(len(rows), maxRows)
+	return min(len(rows), migrationBatchRows)
+}
+
+// Size a transaction by destination work while keeping each source record atomic.
+func migrationTransactionSize(records [][]migrationRow) (int, uint64) {
+	var rows int
+	var bytes uint64
+	for i, record := range records {
+		if i > 0 && len(record) > migrationBatchRows-rows {
+			return i, bytes
+		}
+		recordBytes := estimatedRecordBytes(record)
+		if i > 0 && recordBytes > migrationBatchBytes-bytes {
+			return i, bytes
+		}
+		rows += len(record)
+		bytes += recordBytes
+		if rows >= migrationBatchRows || bytes >= migrationBatchBytes {
+			// A single oversized record consumes the entire transaction.
+			return i + 1, bytes
+		}
+	}
+	return len(records), bytes
 }
 
 func migrationRows(records [][]migrationRow) []migrationRow {
@@ -213,8 +254,10 @@ func (stream migrationStream) sync(ctx context.Context, db *gorm.DB, dialect mig
 		offset += len(batch)
 	}
 
-	for batch := range slices.Chunk(stream.records[start:], 100) {
-		expected := migrationRows(batch)
+	for start < len(stream.records) {
+		recordCount, _ := migrationTransactionSize(stream.records[start:])
+		expected := migrationRows(stream.records[start : start+recordCount])
+		start += recordCount
 		missing, err := check(db, expected)
 		if err != nil {
 			return err
@@ -291,21 +334,66 @@ func (dialect migrationDialect) syncTasks(ctx context.Context, db *gorm.DB, tabl
 	return stream.sync(ctx, db, dialect, plan.sourceByUUID, verifyOnly)
 }
 
-func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
-	stream := migrationStream{table: "artifacts",
+func artifactMigrationStream() migrationStream {
+	return migrationStream{table: "artifacts",
 		columns: strings.Split("UUID,Namespace,Type,URI,URIHash,Name,Description,CreatedAtInSec,LastUpdateInSec,Metadata,NumberValue", ","),
 		json:    map[string]bool{"Metadata": true},
 	}
+}
+
+func artifactMigrationRecord(artifacts []model.Artifact) ([]migrationRow, error) {
+	// The metrics transform copies a single metadata map to every split row.
+	metadata, err := encodeMigrationJSON(artifacts[0].Metadata)
+	if err != nil {
+		return nil, err
+	}
+	record := make([]migrationRow, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		record = append(record, migrationRow{[]any{artifact.UUID, artifact.Namespace, int32(artifact.Type), artifact.URI,
+			artifact.URIHash, artifact.Name, artifact.Description, artifact.CreatedAtInSec, artifact.LastUpdateInSec, metadata[0], artifact.NumberValue}})
+	}
+	return record, nil
+}
+
+func (dialect migrationDialect) checkArtifactTransactionLimits(ctx context.Context, db *gorm.DB, plan Plan, targetExists bool) error {
 	artifacts := plan.Artifacts
 	for _, size := range plan.artifactSizes {
-		record := make([]migrationRow, 0, size)
-		for _, artifact := range artifacts[:size] {
-			metadata, err := encodeMigrationJSON(artifact.Metadata)
-			if err != nil {
-				return err
-			}
-			record = append(record, migrationRow{[]any{artifact.UUID, artifact.Namespace, int32(artifact.Type), artifact.URI,
-				artifact.URIHash, artifact.Name, artifact.Description, artifact.CreatedAtInSec, artifact.LastUpdateInSec, metadata[0], artifact.NumberValue}})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		record, err := artifactMigrationRecord(artifacts[:size])
+		if err != nil {
+			return err
+		}
+		artifacts = artifacts[size:]
+		bytes := estimatedRecordBytes(record)
+		if size <= migrationBatchRows && bytes <= maxArtifactTransactionBytes {
+			continue
+		}
+		source := plan.sourceByUUID[record[0].values[0].(string)]
+		limitErr := fmt.Errorf("%s exceeds the artifact transaction limit: %d destination rows, %d estimated bytes (maximum %d rows and %d estimated bytes); preserve the source and use a migration path that supports this record",
+			source, size, bytes, migrationBatchRows, maxArtifactTransactionBytes)
+		if !targetExists {
+			return limitErr
+		}
+		// A retry may encounter a complete record committed by an older
+		// migrator. Verify its fields without requiring it to be written again.
+		stream := artifactMigrationStream()
+		stream.records = [][]migrationRow{record}
+		if err := stream.sync(ctx, db, dialect, plan.sourceByUUID, true); err != nil {
+			return fmt.Errorf("%w: verify existing artifact: %w", limitErr, err)
+		}
+	}
+	return nil
+}
+
+func (dialect migrationDialect) syncArtifacts(ctx context.Context, db *gorm.DB, plan Plan, verifyOnly bool) error {
+	stream := artifactMigrationStream()
+	artifacts := plan.Artifacts
+	for _, size := range plan.artifactSizes {
+		record, err := artifactMigrationRecord(artifacts[:size])
+		if err != nil {
+			return err
 		}
 		stream.records = append(stream.records, record)
 		artifacts = artifacts[size:]

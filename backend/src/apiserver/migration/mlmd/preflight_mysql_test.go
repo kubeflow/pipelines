@@ -346,3 +346,123 @@ func TestMySQLRecoversCleanupWithLowDisk(t *testing.T) {
 	require.NoError(t, db.QueryRow(backupCount).Scan(&backups))
 	require.Zero(t, backups)
 }
+
+func capturedMetricsArtifact(t *testing.T, source fixtureClient) *pb.Artifact {
+	t.Helper()
+	artifacts := source.artifacts.GetArtifacts()
+	index := slices.IndexFunc(artifacts, func(artifact *pb.Artifact) bool {
+		return artifact.GetId() == releasedMetricsID
+	})
+	require.NotEqual(t, -1, index)
+	return artifacts[index]
+}
+
+func TestMySQLRejectsOversizedArtifactBeforeWrites(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		noteBytes int
+		metrics   int
+		wantRows  int
+	}{
+		{name: "encoded bytes", noteBytes: 512 << 10, metrics: 30, wantRows: 32},
+		{name: "destination rows", metrics: 99, wantRows: 101},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, _, _, _ := releasedDatabase(t)
+			source := sourceClient(t)
+			artifact := capturedMetricsArtifact(t, source)
+			properties := artifact.GetCustomProperties()
+			properties["note"] = &pb.Value{Value: &pb.Value_StringValue{StringValue: strings.Repeat("x", test.noteBytes)}}
+			for i := range test.metrics {
+				properties[fmt.Sprintf("metric_%02d", i)] = &pb.Value{Value: &pb.Value_DoubleValue{DoubleValue: float64(i)}}
+			}
+			options := fixtureMigrationOptions
+			options.DiskBudget = mlmd.DiskBudget{}
+			options.SkipCapacityCheck = true
+			var legacyRows int
+			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks WHERE MLMDExecutionID IS NOT NULL").Scan(&legacyRows))
+
+			_, err := mlmd.Migrate(t.Context(), source, db, options)
+			require.ErrorContains(t, err, "exceeds the artifact transaction limit")
+			require.ErrorContains(t, err, fmt.Sprintf("MLMD artifact %d", artifact.GetId()))
+			require.ErrorContains(t, err, fmt.Sprintf("%d destination rows", test.wantRows))
+			require.ErrorContains(t, err, "estimated bytes")
+			assertLegacyTasksUnchanged(t, db, legacyRows)
+		})
+	}
+}
+
+func TestMySQLWideMetricArtifactRemainsAtomicOnRetry(t *testing.T) {
+	db, _, _, schema := releasedDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	source := sourceClient(t)
+	artifact := capturedMetricsArtifact(t, source)
+	properties := artifact.GetCustomProperties()
+	properties["note"] = &pb.Value{Value: &pb.Value_StringValue{StringValue: strings.Repeat("x", 240<<10)}}
+	for i := range 30 {
+		properties[fmt.Sprintf("metric_%02d", i)] = &pb.Value{Value: &pb.Value_DoubleValue{DoubleValue: float64(i)}}
+	}
+
+	// Save the legacy table so the retry can start from an interrupted copy.
+	_, err := db.Exec("CREATE TABLE released_tasks LIKE tasks; INSERT INTO released_tasks SELECT * FROM tasks")
+	require.NoError(t, err)
+	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	require.NoError(t, err)
+	clean := readNativeRows(t, db)
+	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
+	require.NoError(t, err)
+	_, err = db.Exec("DELETE FROM artifacts WHERE URI=?", artifact.GetUri())
+	require.NoError(t, err)
+
+	gate, marker := schema+"-gate", schema+"-marker"
+	control, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer control.Close()
+	var locked int
+	require.NoError(t, control.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", gate).Scan(&locked))
+	require.Equal(t, 1, locked)
+	defer func() { _, _ = control.ExecContext(ctx, "DO RELEASE_LOCK(?)", gate) }()
+	lastMetric := mlmd.MetricUUID(artifact.GetId(), "metric_29")
+	_, err = db.Exec(fmt.Sprintf(`CREATE TRIGGER interrupt_metric_copy BEFORE INSERT ON artifacts FOR EACH ROW
+		BEGIN IF NEW.UUID = '%s' THEN
+			DO GET_LOCK('%s', 0);
+			DO GET_LOCK('%s', 10);
+			DO RELEASE_LOCK('%s');
+			DO RELEASE_LOCK('%s');
+			SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'metric copy interrupted';
+		END IF; END`, lastMetric, marker, gate, gate, marker))
+	require.NoError(t, err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+		result <- err
+	}()
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var writer sql.NullInt64
+		assert.NoError(c, control.QueryRowContext(ctx, "SELECT IS_USED_LOCK(?)", marker).Scan(&writer))
+		assert.True(c, writer.Valid, "migration must reach the final metric INSERT")
+	}, 5*time.Second, 20*time.Millisecond)
+	var visibleRows int
+	const countRows = "SELECT COUNT(*) FROM artifacts WHERE URI=?"
+	require.NoError(t, control.QueryRowContext(ctx, countRows, artifact.GetUri()).Scan(&visibleRows))
+	require.Zero(t, visibleRows, "a separate connection must see no partial artifact before commit")
+	_, err = control.ExecContext(ctx, "DO RELEASE_LOCK(?)", gate)
+	require.NoError(t, err)
+	select {
+	case err := <-result:
+		require.ErrorContains(t, err, "metric copy interrupted")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, control.QueryRowContext(ctx, countRows, artifact.GetUri()).Scan(&visibleRows))
+	require.Zero(t, visibleRows, "interruption must roll back all split rows")
+	_, err = db.Exec("DROP TRIGGER interrupt_metric_copy")
+	require.NoError(t, err)
+	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	require.NoError(t, err)
+	require.NoError(t, control.QueryRowContext(ctx, countRows, artifact.GetUri()).Scan(&visibleRows))
+	require.Equal(t, 32, visibleRows)
+	require.Equal(t, clean, readNativeRows(t, db))
+}

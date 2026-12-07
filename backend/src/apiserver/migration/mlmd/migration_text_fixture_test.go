@@ -296,6 +296,14 @@ func assertTaskMappings(t *testing.T, fixture migrationFixture) {
 	require.Len(t, tasks, len(mlmd["executions"]))
 	runTaskIDs := map[string][]string{}
 	rootStates := map[string]int{}
+	derivedDAGStates := map[float64]apiv2.PipelineTask_TaskState{
+		1005: apiv2.PipelineTask_SUCCEEDED,
+		1007: apiv2.PipelineTask_SKIPPED,
+		1025: apiv2.PipelineTask_CACHED,
+		1026: apiv2.PipelineTask_CACHED,
+		1027: apiv2.PipelineTask_CACHED,
+		1028: apiv2.PipelineTask_CACHED,
+	}
 	for _, source := range mlmd["executions"] {
 		executionID := source["id"]
 		ref := fmt.Sprintf("mlmd.executions[id=%v]", executionID)
@@ -341,6 +349,9 @@ func assertTaskMappings(t *testing.T, fixture migrationFixture) {
 			rootStates[runState]++
 			require.Equal(t, terminalStates[runState], row.Fields["State"], ref)
 			require.Equal(t, run["FinishedAtInSec"], row.Fields["FinishedInSec"], ref)
+		} else if derived, ok := derivedDAGStates[executionID.(float64)]; ok {
+			require.Equal(t, 2, state, ref)
+			require.Equal(t, float64(derived), row.Fields["State"], ref)
 		} else {
 			require.Equal(t, wantStates[state], row.Fields["State"], ref)
 		}

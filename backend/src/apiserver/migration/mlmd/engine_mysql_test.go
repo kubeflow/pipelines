@@ -585,6 +585,16 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NoError(t, db.QueryRow("CHECKSUM TABLE tasks EXTENDED").Scan(&tableName, &afterChecksum))
 	require.Equal(t, legacyChecksum, afterChecksum)
 	assertNoMigrationObjects()
+	missingCapacity := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+config.FormatDSN(),
+		"--multi-user=true")
+	output, err = missingCapacity.CombinedOutput()
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
+	require.Contains(t, string(output), "--skip-capacity-check")
+	assertNoMigrationObjects()
+	require.NoError(t, db.QueryRow("CHECKSUM TABLE tasks EXTENDED").Scan(&tableName, &afterChecksum))
+	require.Equal(t, legacyChecksum, afterChecksum)
+
 	insufficient := exec.Command(binary, "--mlmd-address="+listener.Addr().String(), "--mysql-dsn="+config.FormatDSN(),
 		"--available-disk-bytes=1", "--mlmd-database-bytes=1024", "--multi-user=true")
 	output, err = insufficient.CombinedOutput()
@@ -695,7 +705,7 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	_, diagnostics, err = runMigration(singleUserConfig, false, "--skip-capacity-check=false")
 	require.Error(t, err, diagnostics)
 	require.Contains(t, diagnostics, "supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
-	output, diagnostics, err = runMigration(singleUserConfig, false)
+	output, diagnostics, err = runMigration(singleUserConfig, false, "--skip-capacity-check")
 	require.NoError(t, err, diagnostics)
 	require.Contains(t, diagnostics, "WARNING: disk capacity check skipped; verify available space on the destination database volume")
 	var skippedCapacityReport mlmd.Report

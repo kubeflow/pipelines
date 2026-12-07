@@ -554,6 +554,11 @@ func migrateOnce(ctx context.Context, source pb.MetadataStoreServiceClient, data
 	plan.Skipped = append(plan.Skipped, skippedLegacy...)
 	plan.Skipped = append(plan.Skipped, skippedCandidates...)
 	projectParameterOrigins(plan.Tasks, cacheRuns)
+	if !cleanupOnly {
+		if err := dialect.checkArtifactTransactionLimits(ctx, db, plan, nativeTablesPresent); err != nil {
+			return report, err
+		}
+	}
 	var cutoff int64
 	if cleanupOnly {
 		cutoff, err = readCacheCutoff(ctx, db)

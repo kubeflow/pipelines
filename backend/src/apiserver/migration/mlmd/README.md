@@ -47,13 +47,21 @@ values to run the check during migration. The CLI rejects a single measurement
 or an explicit zero. To run only the read-only check before migration, use
 `--check-capacity` with both measurements.
 
-If you verify capacity independently, omit both measurements when running the
-migration. The CLI proceeds, warns on stderr, and sets `disk_capacity_skipped`
-to `true` in the completion report. You can also explicitly
-skip the check with `--skip-capacity-check` and no measurement flags. In scripts
-that must require the check for a legacy migration, pass
-`--skip-capacity-check=false`. Recheck capacity before resuming an interrupted
-migration.
+If you verify capacity independently, pass `--skip-capacity-check` and omit the
+measurement flags. The CLI warns on stderr and sets `disk_capacity_skipped` to
+`true` in the completion report. A legacy migration requires measurements or
+this explicit waiver. Already-native reports need neither. Recheck capacity
+before resuming an interrupted migration.
+
+The preview checks the final migration plan before writing. Each source
+artifact must fit in one transaction of at most 100 destination rows and
+16 MiB of estimated payload. The usual batch target is 1 MiB. An artifact
+above that target gets its own transaction so its metric rows commit together.
+The estimate counts metadata for every destination row. More free disk space
+or a disk-capacity waiver does not override the transaction limit. If a source
+artifact exceeds it, preserve the source and use a migrator that supports larger
+records. A retry can validate and reuse a complete oversized record that an
+older migrator already committed.
 
 ## Run from the API-server image
 

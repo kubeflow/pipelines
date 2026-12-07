@@ -390,6 +390,7 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 	verifiedRoots := map[string]bool{}
 	iterations := map[int64]int64{}
 	legacyJoinErrors := map[int64]error{}
+	outputAttempts := map[int64]string{}
 	for _, execution := range snapshot.Executions {
 		id := execution.GetId()
 		owner := ownership[id]
@@ -430,6 +431,15 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("execution %d has no display_name; using an empty display name", id))
 		}
 		tasks[id] = task
+		if execution.GetLastKnownState() == pb.Execution_COMPLETE {
+			props := execution.GetCustomProperties()
+			if marker := propertyString(props, "output_artifact_pod_uid"); marker != "" {
+				if marker != propertyString(props, "pod_uid") {
+					marker = "" // An older launcher published untagged outputs after rollback.
+				}
+				outputAttempts[id] = marker
+			}
+		}
 		if task.Type == model.TaskType(apiv2.PipelineTask_ROOT) && execution.GetName() == "run/"+runUUID {
 			verifiedRoots[task.UUID] = true
 		}
@@ -498,7 +508,6 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 			if task.Type == model.TaskType(apiv2.PipelineTask_ROOT) && execution.GetLastKnownState() == pb.Execution_CANCELED &&
 				verifiedCanceledImport(execution, task.RunUUID, terminalRuns[task.RunUUID], cacheRuns[task.RunUUID]) {
 				task.State = model.TaskStatus(apiv2.PipelineTask_FAILED)
-				tasks[id] = task
 			}
 			if task.State == model.TaskStatus(apiv2.PipelineTask_CACHED) {
 				producerID, _ := strconv.ParseInt(propertyString(execution.GetCustomProperties(), "cached_execution_id"), 10, 64)
@@ -508,6 +517,13 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 					plan.Warnings = append(plan.Warnings, fmt.Sprintf("execution %d: cached producer %d could not be verified", id, producerID))
 				}
 			}
+			tasks[id] = task
+		}
+	}
+	projectStaleDAGStates(tasks, parents, snapshot.Executions, terminalRuns)
+	for _, execution := range snapshot.Executions {
+		id := execution.GetId()
+		if task, found := tasks[id]; found {
 			plan.Tasks = append(plan.Tasks, task)
 			plan.sourceByUUID[task.UUID] = fmt.Sprintf("MLMD execution %d", id)
 		}
@@ -629,25 +645,54 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 			plan.Skipped = append(plan.Skipped, Skip{Kind: "artifact", ID: artifact.GetId(), Reason: "no retained execution event owns the artifact"})
 		}
 	}
+	type outputSlot struct {
+		executionID int64
+		key         string
+	}
+	selectedArtifacts := map[outputSlot]int64{}
+	ambiguous := map[outputSlot]bool{}
 	var candidates []artifactEvent
 	for _, event := range snapshot.Events {
-		_, hasTask := tasks[event.GetExecutionId()]
+		executionID := event.GetExecutionId()
+		_, hasTask := tasks[executionID]
 		_, hasArtifact := artifactSources[event.GetArtifactId()]
 		_, hasNamespace := artifactNamespace[event.GetArtifactId()]
 		if !hasTask {
 			plan.skipUnverifiedEvent(event, "execution was skipped")
 			continue
 		}
+		key, attempt := "", ""
+		steps := event.GetPath().GetSteps()
+		switch {
+		case len(steps) == 1:
+			key = steps[0].GetKey()
+		case event.GetType() == pb.Event_OUTPUT && len(steps) == 2 && steps[1].GetKey() != "":
+			key, attempt = steps[0].GetKey(), steps[1].GetKey()
+		}
+		if event.GetType() == pb.Event_OUTPUT && key != "" {
+			selected, found := outputAttempts[executionID]
+			if found && attempt != selected {
+				plan.skipEvent(event, "output belongs to a superseded attempt")
+				continue
+			}
+			if !found && attempt != "" {
+				plan.skipUnverifiedEvent(event, "published output attempt is unverified")
+				continue
+			}
+			if found {
+				slot := outputSlot{executionID, key}
+				artifactID := event.GetArtifactId()
+				if first, seen := selectedArtifacts[slot]; seen && first != artifactID {
+					ambiguous[slot] = true
+				}
+				selectedArtifacts[slot] = artifactID
+			}
+		}
 		if !hasArtifact || !hasNamespace {
 			plan.skipUnverifiedEvent(event, "artifact is missing or skipped")
 			continue
 		}
-		key := ""
-		steps := event.GetPath().GetSteps()
-		if len(steps) == 1 {
-			key = steps[0].GetKey()
-		}
-		if len(steps) != 1 || key == "" {
+		if key == "" {
 			plan.skipUnverifiedEvent(event, "indexed, empty, or composite path is unsupported")
 			continue
 		}
@@ -662,6 +707,14 @@ func buildPlanWithArtifactLookup(snapshot *Snapshot, runs map[string]string, own
 			plan.skipEvent(event, fmt.Sprintf("unsupported artifact event type: %s", event.GetType()))
 		}
 	}
+	candidates = slices.DeleteFunc(candidates, func(candidate artifactEvent) bool {
+		event := candidate.event
+		if event.GetType() == pb.Event_OUTPUT && ambiguous[outputSlot{event.GetExecutionId(), candidate.key}] {
+			plan.skipUnverifiedEvent(event, "published output attempt has multiple artifacts for the same key")
+			return true
+		}
+		return false
+	})
 	projectArtifactLineage(&plan, candidates, cacheRuns, verifiedRoots, detached, iterations)
 	// MLMD gRPC does not expose Event.id. The native relationship identity
 	// supplies a stable source order even when gRPC returns links in a different order.

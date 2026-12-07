@@ -161,6 +161,69 @@ func projectParameterOrigins(tasks []model.Task, runs map[string]*cacheRun) {
 	}
 }
 
+// A released nested DAG can stay RUNNING when no child invokes the launcher.
+func projectStaleDAGStates(tasks map[int64]model.Task, parents map[int64]int64, executions []*pb.Execution, runs map[string]terminalRun) {
+	children := map[int64][]int64{}
+	for id, parent := range parents {
+		if tasks[id].ParentTaskUUID != nil {
+			children[parent] = append(children[parent], id)
+		}
+	}
+	pending := map[int64]bool{}
+	for _, execution := range executions {
+		id := execution.GetId()
+		task := tasks[id]
+		run := runs[task.RunUUID]
+		if task.ParentTaskUUID == nil || execution.GetType() != "system.DAGExecution" || execution.GetLastKnownState() != pb.Execution_RUNNING ||
+			task.State != model.TaskStatus(apiv2.PipelineTask_RUNNING) || (run.state != model.RuntimeStateSucceeded && run.state != model.RuntimeStateFailed) {
+			continue
+		}
+		props := execution.GetCustomProperties()
+		count := props["total_dag_tasks"]
+		if iterations, present := props["iteration_count"]; present {
+			count = iterations
+		}
+		if expected := count.GetIntValue(); expected > 0 && int64(len(children[id])) == expected {
+			pending[id] = true
+		}
+	}
+	var resolve func(int64) apiv2.PipelineTask_TaskState
+	resolve = func(id int64) apiv2.PipelineTask_TaskState {
+		task := tasks[id]
+		if !pending[id] {
+			return apiv2.PipelineTask_TaskState(task.State)
+		}
+		delete(pending, id)
+		allCached, allSkipped, anyFailed := true, true, false
+		for _, child := range children[id] {
+			state := resolve(child)
+			switch state {
+			case apiv2.PipelineTask_SUCCEEDED, apiv2.PipelineTask_FAILED, apiv2.PipelineTask_CACHED, apiv2.PipelineTask_SKIPPED:
+			default:
+				return apiv2.PipelineTask_RUNNING
+			}
+			allCached = allCached && state == apiv2.PipelineTask_CACHED
+			allSkipped = allSkipped && state == apiv2.PipelineTask_SKIPPED
+			anyFailed = anyFailed || state == apiv2.PipelineTask_FAILED
+		}
+		state := apiv2.PipelineTask_SUCCEEDED
+		switch {
+		case anyFailed:
+			state = apiv2.PipelineTask_FAILED
+		case allCached:
+			state = apiv2.PipelineTask_CACHED
+		case allSkipped:
+			state = apiv2.PipelineTask_SKIPPED
+		}
+		task.State = model.TaskStatus(state)
+		tasks[id] = task
+		return state
+	}
+	for id := range pending {
+		resolve(id)
+	}
+}
+
 type artifactEvent struct {
 	event *pb.Event
 	key   string

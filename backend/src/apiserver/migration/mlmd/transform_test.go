@@ -431,3 +431,46 @@ func TestMigrationRejectsUnrepresentableEventPath(t *testing.T) {
 	require.Contains(t, plan.Skipped[0].Source, "execution=1 artifact=2")
 	require.Contains(t, plan.Skipped[0].Reason, "composite")
 }
+
+func TestMigrationSelectsPublishedOutputAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, podUID string
+		attempts             []string
+		want                 int64
+	}{
+		{"published attempt", "current", "current", []string{"older", "current", ""}, 3},
+		{"older launcher rollback", "current", "rollback", []string{"current", ""}, 3},
+		{"ambiguous publication", "current", "current", []string{"current", "current"}, 0},
+		{"missing attempt marker", "", "current", []string{"current"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := &mlmd.Snapshot{
+				Executions: []*pb.Execution{{
+					Id: proto.Int64(1), Type: proto.String("system.ContainerExecution"), LastKnownState: pb.Execution_COMPLETE.Enum(),
+					CustomProperties: map[string]*pb.Value{
+						"output_artifact_pod_uid": stringValue(tc.marker), "pod_uid": stringValue(tc.podUID),
+					},
+				}},
+				Contexts: map[int64][]*pb.Context{1: {{Type: proto.String("system.PipelineRun"), Name: proto.String("run")}}},
+			}
+			for i, attempt := range tc.attempts {
+				id := int64(i + 2)
+				path := namedEventPath("data")
+				if attempt != "" {
+					path.Steps = append(path.Steps, namedEventPath(attempt).Steps[0])
+				}
+				snapshot.Artifacts = append(snapshot.Artifacts, &pb.Artifact{Id: proto.Int64(id), Type: proto.String("system.Dataset")})
+				snapshot.Events = append(snapshot.Events, &pb.Event{ExecutionId: proto.Int64(1), ArtifactId: proto.Int64(id), Type: pb.Event_OUTPUT.Enum(), Path: path})
+			}
+			plan := mlmd.BuildPlan(snapshot, map[string]string{"run": "team"}, nil)
+			if tc.want == 0 {
+				require.Empty(t, plan.Links)
+				require.Len(t, plan.Skipped, len(tc.attempts))
+				return
+			}
+			require.Len(t, plan.Links, 1)
+			require.Equal(t, mlmd.ArtifactUUID(tc.want), plan.Links[0].ArtifactID)
+			require.Equal(t, "data", plan.Links[0].ArtifactKey)
+		})
+	}
+}

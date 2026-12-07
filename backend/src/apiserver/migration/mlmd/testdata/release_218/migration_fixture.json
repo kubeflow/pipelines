@@ -48763,12 +48763,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1005].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=6513b879-576b-5697-90e8-5011cd876f8b].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -48863,12 +48861,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1007].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=3b8a5dab-66e1-58cf-baa0-b37e287e345a].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -49745,12 +49741,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1025].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=aae22248-7ab6-5545-8977-a000c68a099b].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -49795,12 +49789,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1026].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=c5b15c4c-72a3-533e-81c6-4cf194f2a52b].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -49845,12 +49837,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1027].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=60c71917-baf0-5d21-bc14-645e55959d26].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -49895,12 +49885,10 @@
       ]
     },
     {
-      "reason": "",
+      "reason": "Legacy RUNNING nested DAG uses verified child states",
       "source": "mlmd.executions[1028].last_known_state",
-      "status": "mapped",
-      "targets": [
-        "expected.tasks[UUID=d3fc34ba-5e35-5f7c-99e8-0c4de5fd218d].fields.State"
-      ]
+      "status": "lookup_only",
+      "targets": []
     },
     {
       "reason": "No source execution value",
@@ -97287,7 +97275,7 @@
           "Pods": [],
           "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 3,
           "Type": 8,
           "TypeAttrs": {
             "iterationIndex": "0"
@@ -97639,7 +97627,7 @@
           "Pods": [],
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 5,
           "Type": 8,
           "TypeAttrs": {
             "iterationIndex": "0"
@@ -97698,7 +97686,7 @@
           "Pods": [],
           "RunUUID": "41b48d5d-ec23-4951-a09f-4aa14a304872",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 2,
           "Type": 5,
           "TypeAttrs": {
             "iterationCount": "3"
@@ -98078,7 +98066,7 @@
           "Pods": [],
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 5,
           "Type": 5,
           "TypeAttrs": {
             "iterationCount": "3"
@@ -98486,7 +98474,7 @@
           "Pods": [],
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 5,
           "Type": 8,
           "TypeAttrs": {
             "iterationIndex": "1"
@@ -98688,7 +98676,7 @@
           "Pods": [],
           "RunUUID": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
           "StartedInSec": 0,
-          "State": 1,
+          "State": 5,
           "Type": 8,
           "TypeAttrs": {
             "iterationIndex": "2"

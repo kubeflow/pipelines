@@ -59,19 +59,17 @@ func run() error {
 	flag.CommandLine.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: mlmd-migrate [options]")
 		fmt.Fprintln(flag.CommandLine.Output(), "Expert preview. Use a disposable database for evaluation. Do not use for production migration.")
-		fmt.Fprintln(flag.CommandLine.Output(), "For migration, supply both disk measurements or omit both and verify capacity independently.")
+		fmt.Fprintln(flag.CommandLine.Output(), "For migration, supply both disk measurements or verify capacity independently and pass --skip-capacity-check.")
 		flag.PrintDefaults()
 	}
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		return err
 	}
-	var capacityMeasurementsProvided, skipCapacitySpecified bool
+	var capacityMeasurementsProvided bool
 	flag.CommandLine.Visit(func(option *flag.Flag) {
 		switch option.Name {
 		case "multi-user":
 			options.DestinationModeUnspecified = false
-		case "skip-capacity-check":
-			skipCapacitySpecified = true
 		case "available-disk-bytes", "mlmd-database-bytes", "legacy-tasks-bytes":
 			capacityMeasurementsProvided = true
 		}
@@ -83,8 +81,6 @@ func run() error {
 		if options.DiskBudget.AvailableBytes == 0 || options.DiskBudget.MLMDDatabaseBytes == 0 {
 			return fmt.Errorf("supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
 		}
-	} else if !skipCapacitySpecified {
-		options.SkipCapacityCheck = true
 	}
 	config, err := mysqlConfig(dsn, dsnFile)
 	if err != nil {
