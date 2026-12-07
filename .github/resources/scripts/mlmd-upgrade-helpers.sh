@@ -70,17 +70,21 @@ startup_schema_snapshot() {
 
 # Keep released table definitions except for intentional cutover changes.
 stable_fixture_schema() {
-  awk '
+  local snapshot="$1" cutover_tables="$2"
+  awk -v cutover_tables="$cutover_tables" '
     /^CREATE TABLE `/ { split($0, fields, "`"); table = fields[2] }
-    table && table !~ /^(tasks|transfer_identities|artifacts|artifact_tasks|mlmd_migration_complete)$/ {
+    table && table !~ ("^" cutover_tables "$") {
       if (table !~ /^(jobs|run_details)$/ || $0 !~ /^  `EnableCaching` tinyint\(1\) DEFAULT NULL,?$/) print
     }
     /^\) ENGINE=/ { table = "" }
-  ' "$1"
+  ' "$snapshot"
 }
 
 verify_fixture_startup_schema() {
-  local evidence="$1" table before_id ready_id
+  local evidence="$1" table before_id ready_id added_pattern cutover_tables
+  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete)
+  added_pattern=$(IFS='|'; printf '%s' "${added_tables[*]}")
+  cutover_tables="(tasks|transfer_identities|$added_pattern)"
   # Migration replaces tasks and transfer_identities. Other released tables
   # keep their IDs, including those that receive EnableCaching instantly.
   for table in tasks transfer_identities; do
@@ -98,26 +102,30 @@ verify_fixture_startup_schema() {
   cat "$evidence/enable-caching-table-ids.tsv"
   diff -u \
     <(awk '$1 !~ /^mlpipeline\/(tasks|transfer_identities)$/' "$evidence/innodb-before.tsv") \
-    <(awk '$1 !~ /^mlpipeline\/(tasks|transfer_identities|artifacts|artifact_tasks|mlmd_migration_complete)$/' "$evidence/innodb-ready.tsv") || return
-  for table in artifacts artifact_tasks mlmd_migration_complete; do
+    <(awk -v cutover_tables="$cutover_tables" '$1 !~ ("^mlpipeline/" cutover_tables "$")' "$evidence/innodb-ready.tsv") || return
+  for table in "${added_tables[@]}"; do
     awk -v name="mlpipeline/$table" '$1 == name {found = 1} END {exit !found}' "$evidence/innodb-ready.tsv" || {
       echo "Missing expected native table $table" >&2
       return 1
     }
   done
   diff -u \
-    <(stable_fixture_schema "$evidence/schema-before.sql") \
-    <(stable_fixture_schema "$evidence/schema-ready.sql") || return
+    <(stable_fixture_schema "$evidence/schema-before.sql" "$cutover_tables") \
+    <(stable_fixture_schema "$evidence/schema-ready.sql" "$cutover_tables") || return
   diff -u "$evidence/innodb-ready.tsv" "$evidence/innodb-restarted.tsv" || return
   diff -u "$evidence/schema-ready.sql" "$evidence/schema-restarted.sql"
+}
+
+task_staging_ddl() {
+  awk '{gsub(/`tasks`/, "`tasks_migration_tmp`"); print} /;$/ {exit}' \
+    backend/src/apiserver/migration/mlmd/schema.sql
 }
 
 # Arm a failure inside a later copy transaction using the engine's staging DDL.
 create_task_copy_failure_trigger() {
   local stop_uuid="$1"
   {
-    awk '{gsub(/`tasks`/, "`tasks_migration_tmp`"); print} /;$/ {exit}' \
-      backend/src/apiserver/migration/mlmd/schema.sql
+    task_staging_ddl
     cat <<SQL
 DELIMITER //
 CREATE TRIGGER mlmd_resume_interrupt BEFORE INSERT ON tasks_migration_tmp

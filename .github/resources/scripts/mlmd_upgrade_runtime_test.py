@@ -201,6 +201,163 @@ class UpgradeRuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'scheduled-child'):
             runtime.exercise_runtime(wrong_output, spec)
 
+    def test_service_probes_detect_regular_and_native_istio_sidecars(self):
+        regular_proxy = {'containers': [{'name': 'istio-proxy'}]}
+        native_proxy = {
+            'initContainers': [
+                {'name': 'istio-proxy', 'restartPolicy': 'Always'}
+            ]
+        }
+        for mesh, plain, failing_pod in (
+            (native_proxy, {}, None),
+            (regular_proxy, {}, None),
+            ({}, {}, 'mlmd-probe-mesh'),
+            (
+                {'initContainers': [{'name': 'istio-proxy'}]},
+                {},
+                'mlmd-probe-mesh',
+            ),
+            (native_proxy, native_proxy, 'mlmd-probe-plain'),
+        ):
+            with (
+                self.subTest(mesh=mesh, plain=plain),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                app = {'containers': [{'name': 'probe'}]}
+                result = subprocess.run(
+                    [
+                        'bash',
+                        '-euc',
+                        """
+root="$1"
+evidence="$root"
+kube=(kubectl -n kubeflow)
+observers=()
+go() { touch "$3"; }
+kubectl() {
+  shift 2
+  case "$1:$2" in
+    get:pod/mlmd-probe-mesh) printf '%s\\n' "$mesh" ;;
+    get:pod/mlmd-probe-plain) printf '%s\\n' "$plain" ;;
+    exec:-i) cat >/dev/null ;;
+    run:*|wait:*|exec:*) ;;
+    *) return 2 ;;
+  esac
+}
+source .github/resources/scripts/mlmd-upgrade-ingress.sh
+wait_for_service_probe() { wait "${observers[-1]}"; }
+start_upgrade_service_probes
+""",
+                        'bash',
+                        directory,
+                    ],
+                    cwd=ROOT,
+                    env={
+                        **os.environ,
+                        'mesh': json.dumps({'spec': {**app, **mesh}}),
+                        'plain': json.dumps({'spec': {**app, **plain}}),
+                    },
+                    timeout=10,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if failing_pod:
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(failing_pod, result.stderr)
+                else:
+                    self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_ingress_cutover_forwards_measured_capacity(self):
+        result = subprocess.run(
+            [
+                'bash',
+                '-euc',
+                """
+root=/tmp
+evidence="$root"
+binary="$BASH"
+ingress_primary=http://primary.kfp.test/pipeline
+ingress_alternate=http://alternate.kfp.test/pipeline
+available_disk_bytes=12345678
+mlmd_database_bytes=12345
+timeout() { printf '%s\\n' "$@"; }
+source .github/resources/scripts/mlmd-upgrade-ingress.sh
+run_upgrade_cutover
+""",
+            ],
+            cwd=ROOT,
+            timeout=10,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(
+            [
+                '120s',
+                'bash',
+                'backend/src/apiserver/migration/mlmd/cutover.sh',
+                '--available-disk-bytes=12345678',
+                '--mlmd-database-bytes=12345',
+            ],
+            result.stdout.splitlines(),
+        )
+
+    def test_offline_check_accepts_empty_endpoint_slices(self):
+        for endpoints, expected in (
+            (None, 0),
+            ([], 0),
+            ([{'conditions': {'ready': False}}], 0),
+            ([{'conditions': {'ready': True}}], 1),
+            ([{'conditions': {}}], 1),
+        ):
+            with (
+                self.subTest(endpoints=endpoints),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                result = subprocess.run(
+                    [
+                        'bash',
+                        '-euc',
+                        """
+evidence="$1"
+mode=cli-first
+kube=(kubectl -n kubeflow)
+kubectl() {
+  case "$*" in
+    *'get pods -l app=ml-pipeline'*) echo '{"items":[]}' ;;
+    *'get endpointslices'*) printf '%s\\n' "$endpoint_slices" ;;
+    *'get --raw'*) echo 'no endpoints available for service' >&2; return 1 ;;
+    *) return 2 ;;
+  esac
+}
+source .github/resources/scripts/mlmd-upgrade-ingress.sh
+service_probe_pods=()
+check_upgrade_ingress_offline() { :; }
+check_upgrade_ingress() { :; }
+verify_upgrade_api_unavailable
+""",
+                        'bash',
+                        directory,
+                    ],
+                    cwd=ROOT,
+                    env={
+                        **os.environ,
+                        'endpoint_slices': json.dumps(
+                            {'items': [{'endpoints': endpoints}]}
+                        ),
+                    },
+                    timeout=10,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(expected, result.returncode, result.stderr)
+                self.assertEqual(
+                    expected == 0,
+                    (Path(directory) / 'ingress-migration-direct.log').exists(),
+                )
+
     def test_workflow_status_patch_uses_the_pinned_argo_resource(self):
         result = subprocess.run(
             [
@@ -229,6 +386,98 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
         )
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(['Running', 'Succeeded'], result.stdout.splitlines())
+
+    def test_startup_schema_accepts_new_artifact_write_identities(self):
+        before = {
+            'jobs': 1104,
+            'run_details': 1113,
+            'tasks': 1114,
+            'transfer_identities': 1115,
+        }
+        ready = {
+            **before,
+            'tasks': 1134,
+            'transfer_identities': 1135,
+            'artifacts': 1136,
+            'artifact_tasks': 1137,
+            'mlmd_migration_complete': 1138,
+            'artifact_write_identities': 1139,
+        }
+        missing_identity = ready.copy()
+        del missing_identity['artifact_write_identities']
+        for case, ready_ids, restarted_ids, expected_failure in (
+            ('expected cutover', ready, ready, None),
+            (
+                'missing native table',
+                missing_identity,
+                missing_identity,
+                'Missing expected native table artifact_write_identities',
+            ),
+            (
+                'unexpected native table',
+                {**ready, 'unexpected': 1140},
+                {**ready, 'unexpected': 1140},
+                '+mlpipeline/unexpected',
+            ),
+            (
+                'rebuilt released table',
+                {**ready, 'jobs': 1140},
+                {**ready, 'jobs': 1140},
+                '+mlpipeline/jobs\t1140',
+            ),
+            (
+                'rebuilt native table on restart',
+                ready,
+                {**ready, 'artifact_write_identities': 1140},
+                '+mlpipeline/artifact_write_identities\t1140',
+            ),
+        ):
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                path = Path(directory)
+                for stage, ids in (
+                    ('before', before),
+                    ('ready', ready_ids),
+                    ('restarted', restarted_ids),
+                ):
+                    tables = sorted(ids)
+                    (path / f'innodb-{stage}.tsv').write_text(
+                        ''.join(
+                            f'mlpipeline/{table}\t{ids[table]}\n'
+                            for table in tables
+                        )
+                    )
+                    (path / f'schema-{stage}.sql').write_text(
+                        ''.join(
+                            f'CREATE TABLE `{table}` (\n'
+                            '  `id` bigint NOT NULL\n'
+                            ') ENGINE=InnoDB;\n'
+                            for table in tables
+                        )
+                    )
+                result = subprocess.run(
+                    [
+                        'bash',
+                        '-euc',
+                        'source .github/resources/scripts/mlmd-upgrade-helpers.sh\n'
+                        'verify_fixture_startup_schema "$1"',
+                        'bash',
+                        directory,
+                    ],
+                    cwd=ROOT,
+                    timeout=10,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                output = result.stdout + result.stderr
+                if expected_failure is None:
+                    self.assertEqual(0, result.returncode, output)
+                else:
+                    self.assertEqual(1, result.returncode, output)
+                    self.assertIn(expected_failure, output)
 
     def test_mysql_replay_and_contention_share_the_verified_pod(self):
         with tempfile.TemporaryDirectory() as directory:

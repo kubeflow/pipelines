@@ -39,11 +39,16 @@ func releasedMariaDB(t *testing.T, dsnVariable string) (*sql.DB, string) {
 	var version string
 	require.NoError(t, db.QueryRow("SELECT VERSION()").Scan(&version))
 	require.Contains(t, version, "MariaDB")
+	restorePinnedReleaseDatabaseForMariaDB(t, db)
+	return db, schema
+}
+
+func restorePinnedReleaseDatabaseForMariaDB(t *testing.T, db *sql.DB) {
+	t.Helper()
 	_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
 	require.NoError(t, err)
 	dump := string(releaseFixtureFile(t, "source.sql"))
 	mlmdfixture.RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
-	return db, schema
 }
 
 func TestMariaDBReleasedSchemaMigration(t *testing.T) {

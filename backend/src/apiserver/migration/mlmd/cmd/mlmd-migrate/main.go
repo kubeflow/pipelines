@@ -69,20 +69,22 @@ func run() error {
 		return validateCandidate(os.Stdin)
 	}
 	var address, dsn, dsnFile, headerFile, namespace, deployment, recurringDeployment string
-	var useTLS, drainCheck, gateOnly, capacityOnly, waitForPods, sourceSingleUser bool
+	var useTLS, drainCheck, gateOnly, capacityOnly, waitForPods, sourceSingleUser, sourceOnly, scheduleInventory bool
 	options := mlmd.MigrationOptions{DestinationModeUnspecified: true}
 	var extraHeaders headers
 	if len(args) == 1 && args[0] == "--check-release-eligibility" {
 		return nil
 	}
 	validate := len(args) != 0 && args[0] == "validate"
-	if validate {
+	cutoverCapacity := len(args) != 0 && args[0] == "check-cutover-capacity"
+	if validate || cutoverCapacity {
 		args = args[1:]
 	}
-	flags := flag.NewFlagSet("mlmd-migrate [validate|validate-candidate]", flag.ContinueOnError)
+	const usage = "mlmd-migrate [validate|validate-candidate|check-cutover-capacity]"
+	flags := flag.NewFlagSet(usage, flag.ContinueOnError)
 	flags.SetOutput(flag.CommandLine.Output())
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: mlmd-migrate [validate|validate-candidate] [options]")
+		fmt.Fprintln(flags.Output(), "Usage: "+usage+" [options]")
 		fmt.Fprintln(flags.Output(), "Use a planned maintenance window and back up the KFP database before migration.")
 		fmt.Fprintln(flags.Output(), "For migration, supply both disk measurements or verify capacity independently and pass --skip-capacity-check.")
 		flags.PrintDefaults()
@@ -94,6 +96,8 @@ func run() error {
 	flags.StringVar(&recurringDeployment, "recurring-deployment", "", "expected recurring-run Deployment (defaults to the recorded Deployment)")
 	flags.BoolVar(&sourceSingleUser, "source-single-user", false, "allow verified stored Workflow ownership for a legacy single-user source")
 	flags.BoolVar(&useTLS, "mlmd-tls", false, "use TLS for the MLMD connection")
+	flags.BoolVar(&sourceOnly, "source-only", false, "validate the source and supplied capacity independently of active runs")
+	flags.BoolVar(&scheduleInventory, "schedule-inventory", false, "compare recurring jobs with ScheduledWorkflows for a dedicated installation")
 	flags.BoolVar(&drainCheck, "drain-check", false, "verify terminal KFP runs and Workflow reports before fencing old replicas")
 	flags.BoolVar(&gateOnly, "gate-only", false, "verify the full writer fence without migrating")
 	flags.BoolVar(&waitForPods, "wait-for-deployment-pods", false, "wait for the scaled-down --deployment's pods to terminate")
@@ -128,8 +132,20 @@ func run() error {
 			return fmt.Errorf("supply positive values for both --available-disk-bytes and --mlmd-database-bytes")
 		}
 	}
+	if cutoverCapacity && !options.SkipCapacityCheck && !capacityMeasurementsProvided {
+		return fmt.Errorf("supply positive values for both --available-disk-bytes and --mlmd-database-bytes, or verify capacity independently and pass --skip-capacity-check")
+	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if sourceOnly && !validate {
+		return fmt.Errorf("--source-only requires validate")
+	}
+	if scheduleInventory && (validate || drainCheck || gateOnly || capacityOnly || waitForPods) {
+		return fmt.Errorf("choose one migration check mode")
+	}
+	if cutoverCapacity && (drainCheck || gateOnly || capacityOnly || waitForPods || scheduleInventory) {
+		return fmt.Errorf("check-cutover-capacity cannot be combined with another check mode")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -176,7 +192,20 @@ func run() error {
 	}
 	database := sql.OpenDB(connector)
 	defer database.Close()
-	if capacityOnly {
+	if sourceOnly {
+		checkCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		return validateSourceOnly(checkCtx, database, address, useTLS, metadataValues, options.DiskBudget)
+	}
+	if cutoverCapacity && options.SkipCapacityCheck {
+		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"disk_capacity_skipped": true})
+	}
+	if capacityOnly || cutoverCapacity {
+		if cutoverCapacity {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+		}
 		report, err := mlmd.CheckDiskCapacity(ctx, database, options.DiskBudget)
 		if err != nil {
 			return err
@@ -186,7 +215,7 @@ func run() error {
 
 	var gate mlmd.DrainGate
 	var state mlmd.StartupState
-	if !drainCheck && !gateOnly && !validate {
+	if !drainCheck && !gateOnly && !validate && !scheduleInventory {
 		state, err = mlmd.ClassifyStartup(ctx, database, "mysql")
 		if err != nil {
 			return err
@@ -196,7 +225,7 @@ func run() error {
 		}
 	}
 	checkFence := state == mlmd.MigrationRequired || state == mlmd.CleanupPending
-	if checkFence || drainCheck || gateOnly || validate {
+	if checkFence || drainCheck || gateOnly || validate || scheduleInventory {
 		kubeConfig, err := util.GetKubernetesConfig()
 		if err != nil {
 			return fmt.Errorf("load Kubernetes config for writer fence: %w", err)
@@ -213,11 +242,44 @@ func run() error {
 				return err
 			}
 		}
+		if scheduleInventory {
+			checkCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			report, err := mlmd.InspectSchedules(checkCtx, database, workflowClient, namespace)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(report)
+		}
 		if drainCheck {
-			if err := gate.CheckDrained(ctx); err != nil {
+			checkCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			activeRuns, err := gate.CountActiveRuns(checkCtx)
+			if err != nil {
 				return fmt.Errorf("drain check failed: %w", err)
 			}
-			return json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "drained"})
+			var blocked error
+			if activeRuns > 0 {
+				blocked = fmt.Errorf("drain check blocked: at least one KFP run is not terminal (%d active runs)", activeRuns)
+			} else {
+				blockers, err := gate.Blockers(checkCtx)
+				if err != nil {
+					return fmt.Errorf("drain check failed: %w", err)
+				}
+				if len(blockers) > 0 {
+					blocked = fmt.Errorf("drain check blocked: %s", strings.Join(blockers[:min(len(blockers), 10)], "; "))
+				}
+			}
+			status := "drained"
+			if blocked != nil {
+				status = "blocked"
+			}
+			outputErr := json.NewEncoder(os.Stdout).Encode(struct {
+				Version    int    `json:"version"`
+				Status     string `json:"status"`
+				ActiveRuns int64  `json:"activeRuns"`
+			}{Version: 1, Status: status, ActiveRuns: activeRuns})
+			return errors.Join(blocked, outputErr)
 		}
 		if checkFence || gateOnly {
 			if err := gate.Check(ctx); err != nil {
@@ -270,6 +332,49 @@ func run() error {
 		Status string `json:"status"`
 		mlmd.Report
 	}{Status: "complete", Report: report})
+}
+
+func validateSourceOnly(ctx context.Context, database *sql.DB, address string, useTLS bool, headers metadata.MD, budget mlmd.DiskBudget) error {
+	state, err := mlmd.ClassifyStartup(ctx, database, "mysql")
+	if err != nil {
+		return err
+	}
+	report := struct {
+		Version int    `json:"version"`
+		Status  string `json:"status"`
+		Schema  string `json:"schema"`
+	}{Version: 1, Status: "classified"}
+	report.Schema = map[mlmd.StartupState]string{
+		mlmd.Fresh:             "fresh",
+		mlmd.Native:            "native",
+		mlmd.MigrationRequired: "migrationRequired",
+		mlmd.CleanupPending:    "cleanupPending",
+	}[state]
+	if report.Schema == "" {
+		return fmt.Errorf("unrecognized KFP schema state")
+	}
+	if address == "" {
+		return json.NewEncoder(os.Stdout).Encode(report)
+	}
+	if state != mlmd.MigrationRequired {
+		return fmt.Errorf("source database is not in a legacy MLMD migration state")
+	}
+	connection, err := mlmd.DialSource(address, useTLS)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	ctx = metadata.NewOutgoingContext(ctx, headers)
+	if err := mlmd.ValidateSource(ctx, database, pb.NewMetadataStoreServiceClient(connection)); err != nil {
+		return err
+	}
+	if budget.AvailableBytes > 0 {
+		if _, err := mlmd.CheckDiskCapacity(ctx, database, budget); err != nil {
+			return err
+		}
+	}
+	report.Status = "validated"
+	return json.NewEncoder(os.Stdout).Encode(report)
 }
 
 func main() {

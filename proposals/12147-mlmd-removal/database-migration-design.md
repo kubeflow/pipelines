@@ -392,14 +392,19 @@ Both migration paths require a full KFP API service stop after active runs drain
 and their final reports are stored. Keep the service offline until migration and
 validation succeed or rollback is complete.
 
-During the drain, block new submissions and keep runtime traffic to the old API available so active runs can finish and store their final reports. During schema migration, data migration, and validation, the API service is unavailable to users and runtime clients. An upgraded API pod running the startup migration stays unready until validation and cleanup finish.
+During the drain, pause new submissions at their sources and keep the old API
+available so active runs can finish and store their final reports. During
+schema migration, data migration, and validation, the API service is
+unavailable to users and runtime clients. An upgraded API pod running the
+startup migration stays unready until validation and cleanup finish.
 
-Route public API calls to an independent responder before stopping the old API,
-keeping the old API reachable for runtime reports during the drain. The responder
-returns `Service down while migration underway` with HTTP `503` for REST and
-`UNAVAILABLE` for gRPC. Keep it active through retries. Restore public traffic
-after the upgraded API passes migration validation and is ready, or after the
-restored API is verified and ready following rollback.
+Prepare a gateway response that remains available when the API is offline.
+During drain, keep normal API routing and responses. After the legacy API
+Pods terminate, return HTTP `503` with JSON `code: 14` and
+`message: "Service down while migration underway"` on public REST routes. Where
+public gRPC is exposed, return `UNAVAILABLE` with the same message. Preserve
+configured authentication and keep the offline response active through retries.
+Reopen only after the upgraded or restored API is ready and has passed validation.
 
 #### Handling In-Flight Runs
 
@@ -416,11 +421,11 @@ read-only. Rehearse the upgrade on a
 
 Recommended upgrade flow:
 
-1. Enter maintenance mode (block new user submissions, keep persistence agent / driver / launcher working so the current step can still finish and report).
+1. Pause recurring and external submissions and coordinate with users to pause new work. Keep the API, persistence agent, driver, and launcher working so current runs can finish and report.
 2. Wait for all KFP runs and Argo Workflows to reach terminal state and confirm their final reports are stored. If any remain active, do not migrate.
-   Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new work blocked.
+   Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new submissions paused at their sources.
    Before shutdown, pass `mlmd-migrate --check-capacity` and reuse both measured byte counts in the [CLI flags or API startup environment](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
-3. Drain and terminate every old API replica; verify none can still serve requests or write to the database, then recheck that no run or Workflow became active. Keep the upgraded API in maintenance mode.
+3. After the drain, terminate every old API replica, enable the offline response, and verify that no old replica can still serve requests or write to the database. Recheck that no run or Workflow became active.
    To terminate the old replicas, scale the old API Deployment to zero and wait for all its Pods to terminate before starting the upgraded API.
 4. Back up the KFP database, then run schema and data migration (Phases 2–3). Refuse startup only if migration cannot proceed.
    The upgraded API can run migration automatically at startup once the prerequisites are met.

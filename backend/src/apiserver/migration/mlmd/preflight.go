@@ -30,6 +30,33 @@ import (
 
 var collationIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+func (dialect migrationDialect) qualifyCutoverCachingColumns(ctx context.Context, db *gorm.DB) error {
+	if dialect != mysqlMigration {
+		return nil
+	}
+	// The candidate API adds this column after the migration engine finishes.
+	// Reject a known unsupported layout before the engine replaces legacy tasks.
+	const query = `SELECT t.TABLE_NAME FROM information_schema.TABLES t
+		WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME IN ('jobs', 'run_details')
+			AND t.ROW_FORMAT='Compressed'
+			AND NOT EXISTS (
+				SELECT 1 FROM information_schema.COLUMNS c
+				WHERE c.TABLE_SCHEMA=t.TABLE_SCHEMA AND c.TABLE_NAME=t.TABLE_NAME
+					AND c.COLUMN_NAME='EnableCaching'
+			)
+		ORDER BY t.TABLE_NAME LIMIT 1`
+	var table string
+	err := db.WithContext(ctx).Raw(query).Row().Scan(&table)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspect pending EnableCaching columns for MLMD cutover: %w", err)
+	default:
+		return fmt.Errorf("cannot add %s.EnableCaching with MySQL ALGORITHM=INSTANT on ROW_FORMAT=COMPRESSED; keep the legacy API on the current release until the table layout is supported", table)
+	}
+}
+
 func (dialect migrationDialect) qualifyLegacyCutover(ctx context.Context, db *gorm.DB, legacyTable string) (string, error) {
 	const query = `SELECT c.DATA_TYPE, COALESCE(c.CHARACTER_SET_NAME, ''), COALESCE(c.COLLATION_NAME, ''),
 		COALESCE(t.ENGINE, ''), EXISTS (

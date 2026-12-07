@@ -61,10 +61,107 @@ func publishTestFence(t *testing.T, db *sql.DB, namespace, writer string) {
 	t.Helper()
 	installer, err := os.ReadFile("writer-fence.sql")
 	require.NoError(t, err)
-	_, err = db.Exec(fmt.Sprintf(`SET @namespace='%s', @old_api='old-api', @old_api_uid='old-api',
+	_, err = db.Exec(fmt.Sprintf(`SET @writer_fence_preflight=0, @namespace='%s', @old_api='old-api', @old_api_uid='old-api',
 		@scheduler='renamed-scheduler', @scheduler_uid='renamed-scheduler',
 		@legacy_writer='%s'; %s`, namespace, writer, installer))
 	require.NoError(t, err)
+}
+
+func preflightTestFence(t *testing.T, db *sql.DB, writer string) (bool, error) {
+	t.Helper()
+	installer, err := os.ReadFile("writer-fence.sql")
+	require.NoError(t, err)
+	var ready bool
+	err = db.QueryRow(fmt.Sprintf("SET @writer_fence_preflight=1, @legacy_writer='%s'; %s", writer, installer)).Scan(&ready)
+	return ready, err
+}
+
+func TestMariaDBWriterFenceOperatorProcedure(t *testing.T) {
+	ctx := t.Context()
+	db, _, config, schema := scratchMigrationDatabase(t, mariaDBTestDSN)
+	const namespace = "kubeflow"
+	user := "legacy_" + schema[len(schema)-16:]
+	account := "'" + user + "'@'%'"
+	otherHost := "'" + user + "'@'localhost'"
+	definerName := "fence_" + schema[len(schema)-16:]
+	definerAccount := "'" + definerName + "'@'%'"
+	candidateName := "candidate_" + schema[len(schema)-16:]
+	candidateAccount := "'" + candidateName + "'@'%'"
+	accounts := strings.Join([]string{account, otherHost, definerAccount, candidateAccount}, ", ")
+	_, err := db.Exec("CREATE USER " + accounts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP USER " + accounts)
+		require.NoError(t, err)
+	})
+	_, err = db.Exec("GRANT SELECT ON `" + schema + "`.* TO " + account)
+	require.NoError(t, err)
+	config.User, config.Passwd = user, ""
+	writer, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer writer.Close()
+	writer.SetMaxIdleConns(0)
+	legacy, err := writer.Conn(ctx)
+	require.NoError(t, err)
+	defer legacy.Close()
+
+	config.User = definerName
+	definer, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer definer.Close()
+	_, err = db.Exec("GRANT CREATE VIEW, DROP ON `" + schema + "`.* TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT SELECT ON mysql.user TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = preflightTestFence(t, definer, user)
+	require.ErrorContains(t, err, "global_priv")
+	_, err = db.Exec("GRANT SELECT ON mysql.global_priv TO " + definerAccount)
+	require.NoError(t, err)
+	ready, err := preflightTestFence(t, definer, user)
+	require.NoError(t, err)
+	require.False(t, ready, "preflight requires visibility into other sessions")
+	_, err = db.Exec("GRANT PROCESS ON *.* TO " + definerAccount)
+	require.NoError(t, err)
+	// Global privilege changes take effect on new connections.
+	definer.SetMaxIdleConns(0)
+	ready, err = preflightTestFence(t, definer, user)
+	require.NoError(t, err)
+	require.True(t, ready, "preflight must pass while the legacy session is still active")
+	var views int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mlmd_cutover_fence'").Scan(&views))
+	require.Zero(t, views, "preflight must leave the schema unchanged")
+
+	restorePinnedReleaseDatabaseForMariaDB(t, db)
+	publishTestFence(t, definer, namespace, user)
+	_, err = db.Exec("GRANT SELECT ON `" + schema + "`.* TO " + candidateAccount)
+	require.NoError(t, err)
+	config.User = candidateName
+	candidate, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer candidate.Close()
+	oldAPI := fencedDeployment(namespace, "old-api")
+	gate := mlmd.DrainGate{
+		Database: candidate, Kubernetes: kubefake.NewClientset(oldAPI, fencedDeployment(namespace, "renamed-scheduler")),
+		Workflows: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), drainWorkflowListKinds),
+		Namespace: namespace, Deployment: oldAPI.Name,
+	}
+	_, err = db.Exec("ALTER USER " + account + " ACCOUNT LOCK")
+	require.NoError(t, err)
+	require.ErrorContains(t, writer.PingContext(ctx), "locked")
+	_, err = db.Exec("ALTER USER " + otherHost + " ACCOUNT LOCK")
+	require.NoError(t, err)
+	require.ErrorContains(t, gate.Check(ctx), "fence is inactive")
+	require.NoError(t, legacy.Close())
+	require.Eventually(t, func() bool { return gate.Check(ctx) == nil }, 2*time.Second, 10*time.Millisecond)
+	_, err = db.Exec("REVOKE PROCESS ON *.* FROM " + definerAccount)
+	require.NoError(t, err)
+	require.ErrorContains(t, gate.Check(ctx), "fence is inactive")
+	_, err = db.Exec("GRANT PROCESS ON *.* TO " + definerAccount)
+	require.NoError(t, err)
+	require.NoError(t, gate.Check(ctx))
+	_, err = db.Exec("ALTER USER " + otherHost + " ACCOUNT UNLOCK")
+	require.NoError(t, err)
+	require.ErrorContains(t, gate.Check(ctx), "fence is inactive")
 }
 
 func TestMySQLWriterFenceBlocksReconnectAndChecksExistingSession(t *testing.T) {
@@ -96,7 +193,35 @@ func TestMySQLWriterFenceBlocksReconnectAndChecksExistingSession(t *testing.T) {
 	defer legacy.Close()
 	var sessionID int
 	require.NoError(t, legacy.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&sessionID))
-	publishTestFence(t, db, namespace, user)
+	definerName := "fence_" + schema[len(schema)-16:]
+	definerAccount := "'" + definerName + "'@'%'"
+	processRole := "'fence_process_" + schema[len(schema)-16:] + "'"
+	_, err = db.Exec("CREATE USER " + definerAccount)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, err := db.Exec("DROP USER " + definerAccount); require.NoError(t, err) })
+	_, err = db.Exec("CREATE ROLE " + processRole)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, err := db.Exec("DROP ROLE " + processRole); require.NoError(t, err) })
+	_, err = db.Exec("GRANT PROCESS ON *.* TO " + processRole)
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT " + processRole + " TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = db.Exec("SET DEFAULT ROLE " + processRole + " TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT CREATE VIEW, DROP ON `" + schema + "`.* TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT SELECT ON mysql.user TO " + definerAccount)
+	require.NoError(t, err)
+	_, err = db.Exec("GRANT SELECT ON performance_schema.processlist TO " + definerAccount)
+	require.NoError(t, err)
+	config.User = definerName
+	definer, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer definer.Close()
+	ready, err := preflightTestFence(t, definer, user)
+	require.NoError(t, err)
+	require.True(t, ready, "preflight must accept a MySQL definer with PROCESS through a role")
+	publishTestFence(t, definer, namespace, user)
 	require.ErrorContains(t, gate.Check(ctx), "fence is inactive")
 
 	_, err = db.Exec("ALTER USER " + account + " ACCOUNT LOCK")

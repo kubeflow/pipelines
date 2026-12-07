@@ -40,6 +40,18 @@ def workflow(name):
 
 
 class SharedImageProducerTest(unittest.TestCase):
+    def test_checked_in_inventory_selects_arm64_for_presubmit(self) -> None:
+        script = """
+const assert = require('node:assert/strict');
+const {loadLocalInventory} = require('./.github/resources/scripts/ci_expected_workflows');
+const {architectures} = require('./.github/resources/scripts/shared_ci_image_plan');
+const {inventory} = loadLocalInventory(process.cwd());
+const event = {pull_request: {base: {ref: 'master'}}};
+assert.deepEqual(architectures(inventory, 'pull_request', event,
+  ['.github/workflows/arm64-presubmit.yml']), {amd64: false, arm64: true});
+"""
+        subprocess.run(['node', '-e', script], cwd=ROOT, check=True)
+
     def test_queue_architectures_accept_only_supported_base_branches(
         self,
     ) -> None:

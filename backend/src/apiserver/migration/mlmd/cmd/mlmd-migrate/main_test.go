@@ -113,6 +113,11 @@ func TestRunValidatesCapacityOptions(t *testing.T) {
 		{"skip and read-only check", []string{"--skip-capacity-check", "--check-capacity"}, "cannot be combined"},
 		{"skip and supplied budget", []string{"--skip-capacity-check", "--available-disk-bytes=0"}, "cannot be combined"},
 		{"skip and supplied legacy size", []string{"--skip-capacity-check", "--legacy-tasks-bytes=1"}, "cannot be combined"},
+		{"cutover without measurements", []string{"check-cutover-capacity"}, "pass --skip-capacity-check"},
+		{"cutover without measurements or waiver", []string{"check-cutover-capacity", "--skip-capacity-check=false"}, "pass --skip-capacity-check"},
+		{"cutover with partial measurements", []string{"check-cutover-capacity", "--available-disk-bytes=1"}, "supply positive values for both"},
+		{"cutover with a waiver and measurements", []string{"check-cutover-capacity", "--skip-capacity-check", "--available-disk-bytes=1"}, "cannot be combined"},
+		{"cutover with another check mode", []string{"check-cutover-capacity", "--skip-capacity-check", "--gate-only"}, "cannot be combined with another check mode"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := runTestCLI(t, io.Discard, tt.args...)
@@ -121,6 +126,11 @@ func TestRunValidatesCapacityOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCutoverCapacityAcceptsExplicitWaiver(t *testing.T) {
+	require.NoError(t, runTestCLI(t, io.Discard, "check-cutover-capacity", "--skip-capacity-check",
+		"--mysql-dsn=operator@tcp(127.0.0.1:1)/kfp"))
 }
 
 func TestCapacityCheckRequiresVerifiedMySQLTLS(t *testing.T) {
@@ -289,4 +299,16 @@ func TestDefaultCLIPermitsCutover(t *testing.T) {
 	t.Setenv("KFP_MLMD_MYSQL_DSN", "")
 	require.NoError(t, runTestCLI(t, io.Discard, "--check-release-eligibility"))
 	require.ErrorContains(t, runTestCLI(t, io.Discard), "KFP_MLMD_MYSQL_DSN is required")
+}
+
+func TestSourceOnlyRequiresValidate(t *testing.T) {
+	for _, args := range [][]string{
+		{"--source-only"},
+		{"--source-only", "--mlmd-address=127.0.0.1:1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			err := runTestCLI(t, io.Discard, args...)
+			require.ErrorContains(t, err, "--source-only requires validate")
+		})
+	}
 }

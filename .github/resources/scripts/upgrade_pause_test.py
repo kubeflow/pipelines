@@ -1,8 +1,12 @@
 """Verify the pinned MLMD upgrade lanes."""
 
+import os
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 import yaml
@@ -12,6 +16,59 @@ RUNNER = ROOT / '.github/resources/scripts/run-mlmd-upgrade.sh'
 
 
 class UpgradeWorkflowTest(unittest.TestCase):
+    def test_ingress_drain_fixture_keeps_sql_run_terminal(self):
+        run_id = '11111111-1111-1111-1111-111111111111'
+        workflow_uid = '22222222-2222-2222-2222-222222222222'
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [
+                    'bash',
+                    '-euc',
+                    """
+                    source .github/resources/scripts/mlmd-upgrade-ingress.sh
+                    root=$1
+                    fixture_workflow_uid=$3
+                    kube=(get_workflow)
+                    get_workflow() {
+                      case "$5" in
+                        json) echo '{"status":{"phase":"Succeeded"}}' ;;
+                        jsonpath=*) echo "$fixture_workflow_uid" ;;
+                      esac
+                    }
+                    # Capture the fixture update before cutover starts.
+                    mysql_db() { printf '%s\\n' "$3"; exit 0; }
+                    verify_upgrade_drain "$2" replayed-workflow
+                    """,
+                    'bash',
+                    directory,
+                    run_id,
+                    workflow_uid,
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute(
+                'CREATE TABLE run_details (UUID, State, Conditions, '
+                'FinishedAtInSec, WorkflowRuntimeManifest)'
+            )
+            db.execute(
+                'INSERT INTO run_details VALUES (?, ?, ?, ?, ?)',
+                (run_id, 'SUCCEEDED', 'Succeeded', 1, '{"metadata":{}}'),
+            )
+            db.execute(result.stdout)
+            row = db.execute(
+                'SELECT State, Conditions, FinishedAtInSec, '
+                "JSON_EXTRACT(WorkflowRuntimeManifest, '$.metadata.uid') "
+                'FROM run_details WHERE UUID = ?',
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(('SUCCEEDED', 'Succeeded', None, workflow_uid), row)
+
     def test_upgrade_harness_provisions_node_before_shared_image_tests(self):
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/upgrade-test.yml').read_text()
@@ -51,6 +108,42 @@ class UpgradeWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(2, result.returncode)
         self.assertIn('Usage:', result.stderr)
+
+    def test_upgrade_provisions_missing_gcc_after_cluster_cleanup(self):
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/upgrade-test.yml').read_text()
+        )
+        steps = workflow['jobs']['upgrade-test']['steps']
+        names = [step['name'] for step in steps]
+        self.assertIn('Ensure a C toolchain for the rehearsal build', names)
+        setup_index = names.index(
+            'Ensure a C toolchain for the rehearsal build'
+        )
+        self.assertLess(names.index('Create cluster'), setup_index)
+        setup = steps[setup_index]
+        self.assertNotIn('if', setup)
+
+        # An empty PATH models cleanup removing gcc. Stub sudo to record the
+        # package-manager calls without changing the test runner.
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [
+                    'bash',
+                    '-ec',
+                    'sudo() { printf "%s\\n" "$*"; }\nPATH=$1\n' + setup['run'],
+                    'bash',
+                    directory,
+                ],
+                env={**os.environ, 'BASH_ENV': ''},
+                capture_output=True,
+                check=True,
+                text=True,
+                timeout=10,
+            )
+        self.assertEqual(
+            ['apt-get update', 'apt-get install -y build-essential'],
+            result.stdout.splitlines(),
+        )
 
     def test_both_upgrade_modes_run_the_pinned_fixture(self):
         workflow = yaml.safe_load(

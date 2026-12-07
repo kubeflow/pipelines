@@ -19,6 +19,7 @@ binary="${3:?expected release migration CLI}"
 evidence="${4:?expected verification evidence directory}"
 scale_executions="${MLMD_UPGRADE_SCALE_EXECUTIONS:-}"
 scenario="${MLMD_UPGRADE_SCENARIO:-clean}"
+test_ingress="${MLMD_UPGRADE_TEST_INGRESS:-false}"
 case "$scenario" in
   clean) ;;
   resume)
@@ -48,7 +49,7 @@ writer_fence=backend/src/apiserver/migration/mlmd/writer-fence.sql
 root="$(mktemp -d)"
 migration_rbac="$root/migration-rbac.yaml"
 migration_rbac_needs_cleanup=false
-context="kind-kfp-mlmd-upgrade"
+context="kind-${CLUSTER_NAME:-kfp-mlmd-upgrade}"
 kubectl config view --minify --flatten --raw --context "$context" > "$root/kubeconfig"
 export KUBECONFIG="$root/kubeconfig"
 kube=(kubectl -n kubeflow)
@@ -93,10 +94,15 @@ deployment_selector() {
 
 scale_down() {
   local deployment="$1" selector pods node uid
+  shift
   selector=$(deployment_selector "$deployment")
   pods=$("${kube[@]}" get pods -l "$selector" -o json |
     jq -r '.items[] | select(.spec.nodeName != null) | [.spec.nodeName, .metadata.uid] | @tsv')
-  "${kube[@]}" scale deployment "$deployment" --replicas=0
+  if (( $# )); then
+    "$@"
+  else
+    "${kube[@]}" scale deployment "$deployment" --replicas=0
+  fi
   "${kube[@]}" rollout status "deployment/$deployment" --timeout=120s
   if [[ -n "$("${kube[@]}" get pods -l "$selector" -o name)" ]]; then
     "${kube[@]}" wait --for=delete pods -l "$selector" --timeout=120s
@@ -109,9 +115,9 @@ scale_down() {
 }
 
 port_forward() {
-  local resource="$1" mapping="$2"
+  local resource="$1" mapping="$2" namespace="${3:-kubeflow}"
   local log="$root/${resource#*/}.forward"
-  "${kube[@]}" port-forward "$resource" "$mapping" > "$log" 2>&1 &
+  kubectl -n "$namespace" port-forward "$resource" "$mapping" > "$log" 2>&1 &
   local pid=$!
   forwards+=("$pid")
   for _ in {1..30}; do
@@ -253,7 +259,33 @@ stop_last_forward
 
 export KFP_MLMD_MYSQL_DSN='root@tcp(127.0.0.1:13306)/mlpipeline?parseTime=true'
 export KFP_MLMD_ADDRESS='127.0.0.1:18080'
+if [[ -n "${KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET:-}" ]]; then
+  # The test restores separate scratch schemas on this lane's disposable MySQL.
+  KFP_MLMD_MYSQL_TEST_DSN='root@tcp(127.0.0.1:13306)/?parseTime=true' \
+    go test ./backend/src/apiserver/migration/mlmd \
+    -run '^TestMySQLCutoverForegroundWriteQualification$' -count=1 -v 2>&1 |
+    tee "$evidence/foreground-write-qualification.log"
+fi
+if [[ "$test_ingress" == true ]]; then
+  # Exercise the unsupported layout while the legacy API is still running.
+  mysql_db mlpipeline -e 'ALTER TABLE jobs ROW_FORMAT=COMPRESSED'
+  if "$binary" validate > "$evidence/blocked-compressed-caching-column.log" 2>&1; then
+    echo 'Preflight accepted a compressed jobs table that needs EnableCaching.' >&2
+    exit 1
+  fi
+  grep -q 'cannot add jobs.EnableCaching with MySQL ALGORITHM=INSTANT on ROW_FORMAT=COMPRESSED' \
+    "$evidence/blocked-compressed-caching-column.log"
+  mysql_db mlpipeline -e 'ALTER TABLE jobs ROW_FORMAT=DYNAMIC'
+fi
 "$binary" validate | tee "$evidence/validate-before-shutdown.json"
+{
+  echo "SET @writer_fence_preflight=1, @legacy_writer='kfp_legacy_cutover';"
+  cat "$writer_fence"
+} | mysql_import -N mlpipeline > "$evidence/writer-fence-preflight.txt"
+if ! grep -qx '1' "$evidence/writer-fence-preflight.txt"; then
+  echo 'Writer-fence preflight could not verify the legacy account or session visibility.' >&2
+  exit 1
+fi
 if "$binary" --gate-only > "$evidence/old-api.log" 2>&1; then
   echo 'The writer fence accepted a running old API' >&2
   exit 1
@@ -313,7 +345,18 @@ if [[ -n "$scale_executions" ]]; then
 fi
 mark_scale shutdown_requested
 mark_scale drain_started
-scale_down ml-pipeline
+if [[ "$test_ingress" == true ]]; then
+  # shellcheck source=.github/resources/scripts/mlmd-upgrade-ingress.sh
+  source .github/resources/scripts/mlmd-upgrade-ingress.sh
+  prepare_upgrade_ingress
+  port_forward service/ml-pipeline 18878:8888
+  # Keep the existing container-runtime check around the real cutover script.
+  scale_down ml-pipeline verify_upgrade_drain "$run_id" "$workflow"
+  stop_last_forward
+  check_upgrade_ingress_offline legacy-offline
+else
+  scale_down ml-pipeline
+fi
 mysql_db -e "ALTER USER 'kfp_legacy_cutover'@'%' ACCOUNT LOCK"
 old_api_uid=$("${kube[@]}" get deployment ml-pipeline -o jsonpath='{.metadata.uid}')
 scheduler_uid=$("${kube[@]}" get deployment ml-pipeline-scheduledworkflow -o jsonpath='{.metadata.uid}')
@@ -427,8 +470,13 @@ if [[ "$mode" == cli-first ]]; then
   else
     verify_cli_contention "$evidence/contended.log" "$binary" "${migration_args[@]}"
   fi
-  "${cli[@]}" "${migration_args[@]}" \
-    2> "$evidence/migration.log" | tee "$evidence/migration.json"
+  if [[ "$test_ingress" == true ]]; then
+    with_migration_offline_check "${cli[@]}" "${migration_args[@]}" \
+      2> "$evidence/migration.log" | tee "$evidence/migration.json"
+  else
+    "${cli[@]}" "${migration_args[@]}" \
+      2> "$evidence/migration.log" | tee "$evidence/migration.json"
+  fi
   if [[ -n "$scale_executions" ]]; then
     mark_scale cli_finished
     sql_finished=$(mysql_db -N -e 'SELECT NOW(6)')
@@ -445,8 +493,15 @@ if [[ "$mode" == cli-first ]]; then
 fi
 
 mark_scale target_start_requested
-"${kube[@]}" scale deployment ml-pipeline --replicas=1
-"${kube[@]}" rollout status deployment/ml-pipeline --timeout="${rollout_timeout_seconds}s"
+start_upgrade_api() {
+  "${kube[@]}" scale deployment ml-pipeline --replicas=1
+  "${kube[@]}" rollout status deployment/ml-pipeline --timeout="${rollout_timeout_seconds}s"
+}
+if [[ "$test_ingress" == true && "$mode" == startup-only ]]; then
+  with_migration_offline_check start_upgrade_api
+else
+  start_upgrade_api
+fi
 if [[ -n "$scale_executions" && "$mode" == startup-only ]]; then
   sql_finished=$(mysql_db -N -e 'SELECT NOW(6)')
 fi
@@ -581,8 +636,17 @@ mlmd_checksum > "$root/mlmd-after-runtime"
 diff -u "$root/mlmd-before" "$root/mlmd-after-runtime"
 stop_last_forward
 
+if [[ "$test_ingress" == true ]]; then
+  check_upgrade_ingress_offline candidate-ready-gated
+  reopen_upgrade_ingress native-reopened
+fi
+
 # Roll back only the KFP database and API. The paired MLMD schema was never replaced.
 scale_down ml-pipeline
+if [[ "$test_ingress" == true ]]; then
+  gate_offline_upgrade_ingress
+  check_upgrade_ingress_offline rollback-offline
+fi
 mysql_db -e 'DROP DATABASE mlpipeline; CREATE DATABASE mlpipeline'
 mysql_import mlpipeline < "$root/kfp-backup.sql"
 mysql_db -e "ALTER USER 'kfp_legacy_cutover'@'%' ACCOUNT UNLOCK"
@@ -592,3 +656,6 @@ mysql_db -e "ALTER USER 'kfp_legacy_cutover'@'%' ACCOUNT UNLOCK"
 "${kube[@]}" rollout status deployment/ml-pipeline --timeout=180s
 port_forward service/ml-pipeline 18888:8888
 verify_api legacy-rollback --legacy
+if [[ "$test_ingress" == true ]]; then
+  reopen_upgrade_ingress legacy-reopened
+fi

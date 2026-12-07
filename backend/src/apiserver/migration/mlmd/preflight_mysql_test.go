@@ -159,6 +159,40 @@ func TestMySQLMigrationPreflightCatalog(t *testing.T) {
 	})
 }
 
+func TestMySQLMigrationRejectsCompressedCachingColumnLayout(t *testing.T) {
+	for _, table := range []string{"jobs", "run_details"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := t.Context()
+			db, _, _, _ := releasedDatabase(t)
+			_, err := db.Exec("ALTER TABLE " + table + " ROW_FORMAT=COMPRESSED")
+			require.NoError(t, err)
+			_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN EnableCaching BOOLEAN NULL, ALGORITHM=INSTANT")
+			require.ErrorContains(t, err, "ALGORITHM=INSTANT")
+
+			fixture := sourceClient(t)
+			endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: fixture})
+			conn, err := mlmd.DialSource(endpoint, false)
+			require.NoError(t, err)
+			defer conn.Close()
+			source := pb.NewMetadataStoreServiceClient(conn)
+
+			const unsupported = "ROW_FORMAT=COMPRESSED"
+			err = mlmd.ValidateSource(ctx, db, source)
+			require.ErrorContains(t, err, table+".EnableCaching")
+			require.ErrorContains(t, err, unsupported)
+			_, err = mlmd.Migrate(ctx, fixture, db, fixtureMigrationOptions)
+			require.ErrorContains(t, err, table+".EnableCaching")
+			require.ErrorContains(t, err, unsupported)
+			assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
+
+			// A compressed table is eligible when startup needs no column add.
+			_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN EnableCaching BOOLEAN NULL")
+			require.NoError(t, err)
+			require.NoError(t, mlmd.ValidateSource(ctx, db, source))
+		})
+	}
+}
+
 func TestMySQLMigrationPreflightSource(t *testing.T) {
 	ctx := context.Background()
 	fixture := readMigrationFixture(t)

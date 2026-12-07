@@ -21,6 +21,10 @@ on:
         description: Compare interruption and resume with a clean run at the selected scale
         type: boolean
         default: false
+      mlmd_foreground_write_budget:
+        description: Foreground write latency limit for production qualification (for example 500ms)
+        type: string
+        default: ''
       queue_head_sha:
         description: Exact queue candidate SHA (internal queue dispatch)
         required: false
@@ -184,6 +188,14 @@ jobs:
           bash .github/resources/scripts/build-mlmd-migrate.sh \
             "$RUNNER_TEMP/mlmd-migrate-release" "$RUNNER_TEMP/mlmd-upgrade-evidence"
 
+      - name: Ensure a C toolchain for the rehearsal build
+        run: |
+          # Cluster setup can autoremove GCC, which the API server's SQLite driver needs.
+          if ! command -v gcc >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential
+          fi
+
       - name: Deploy pinned KFP 2.18.0
         run: |
           release=555bfa60a70da88c594960bdacfd78fa7c061043
@@ -193,12 +205,22 @@ jobs:
           kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
           kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
 
+      - name: Install Istio for the maintenance ingress test
+        if: matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled')
+        run: |
+          source .github/resources/scripts/ci-istio.sh
+          apply_ci_istio
+          kubectl -n istio-system rollout status deployment/istiod --timeout=300s
+          kubectl -n istio-system rollout status deployment/istio-ingressgateway --timeout=300s
+
       - name: Verify pinned upgrade and rollback
         env:
           UPGRADE_MODE: ${{ matrix.upgrade_mode }}
           UPGRADE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
           MLMD_UPGRADE_SCALE_EXECUTIONS: ${{ inputs.mlmd_scale_executions != 'disabled' && inputs.mlmd_scale_executions || '' }}
           MLMD_UPGRADE_SCENARIO: ${{ matrix.scenario }}
+          MLMD_UPGRADE_TEST_INGRESS: ${{ matrix.scenario == 'clean' && (inputs.mlmd_scale_executions == '' || inputs.mlmd_scale_executions == 'disabled') }}
+          KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET: ${{ inputs.mlmd_foreground_write_budget }}
         run: >-
           bash .github/resources/scripts/run-mlmd-upgrade.sh
           "$UPGRADE_MODE" kfp-api-server:upgrade-ci

@@ -301,6 +301,18 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 				require.NoError(t, blocker.Rollback())
 				start(false)
 			} else {
+				_, err := db.Exec("ALTER TABLE jobs ROW_FORMAT=COMPRESSED")
+				require.NoError(t, err)
+				output, err := runMigrationStartup(t, settings, 120*time.Second, kubeconfig, endpoint, true)
+				require.Error(t, err, string(output))
+				require.Contains(t, string(output), "cannot add jobs.EnableCaching with MySQL ALGORITHM=INSTANT on ROW_FORMAT=COMPRESSED")
+				state, err := mlmd.ClassifyStartup(t.Context(), db, "mysql")
+				require.NoError(t, err)
+				require.Equal(t, mlmd.MigrationRequired, state)
+
+				_, err = db.Exec("ALTER TABLE jobs ROW_FORMAT=DYNAMIC")
+				require.NoError(t, err)
+				cachingTableIDs = readCachingTableIDs()
 				start(true)
 			}
 			required, err := mlmd.NeedsMigration(context.Background(), db)

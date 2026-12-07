@@ -155,7 +155,13 @@ approved lookup rules. Production CLI and startup migration wait for PR 3.
   Verify that both entry points refuse migration until the old process is
   confirmed stopped, even if the Deployment reports zero replicas.
   Both entry points must use the same advisory lock for each destination MySQL database.
-- **Maintenance response.** Implement the [offline API response](database-migration-design.md#maintenance-mode) for both entry points. Update the cutover probe to require HTTP `503` and the agreed message. Verify `ListRuns` returns that response with the API replicas stopped and succeeds after traffic is restored.
+- **Maintenance response.** Document how to configure the existing gateway
+  for the [public response](database-migration-design.md#maintenance-mode)
+  during either migration path.
+  Verify that the old API serves its regular responses during drain. After
+  final reports are stored, stop the legacy API and verify the offline response
+  on every REST operation, including retired KFP 2.18 routes. Verify `ListRuns`
+  succeeds after reopening and check public gRPC where exposed.
 - **Preflight CLI.** Add the read-only `validate` command for administrators to
   run before scaling down the old API. Reuse the PR 2 connectivity and schema
   checks. Test active-run and Workflow output and nonzero exits.

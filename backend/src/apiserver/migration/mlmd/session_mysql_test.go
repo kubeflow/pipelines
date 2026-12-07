@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -117,15 +116,12 @@ func TestMySQLMigrationRetriesLostDropResponse(t *testing.T) {
 }
 
 func TestMySQLCutoverLateMetadataLock(t *testing.T) {
-	const budgetEnv = "KFP_MLMD_MYSQL_LATE_LOCK_WRITE_BUDGET"
-	var budget time.Duration
-	if value := os.Getenv(budgetEnv); value != "" {
-		var err error
-		budget, err = time.ParseDuration(value)
-		require.NoError(t, err, budgetEnv)
-		require.Positive(t, budget, budgetEnv)
-	}
+	// The recovery test allows the one-second server timeout plus scheduling margin.
+	verifyLateMetadataLock(t, 1250*time.Millisecond)
+}
 
+func verifyLateMetadataLock(t *testing.T, budget time.Duration) {
+	t.Helper()
 	db, _, config, schema := releasedDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -186,9 +182,7 @@ func TestMySQLCutoverLateMetadataLock(t *testing.T) {
 		result := results[table]
 		assert.NoError(t, result.err, "%s update must finish while the blocker is still open", table)
 		assert.EqualValues(t, 1, result.rows, table)
-		if budget > 0 {
-			assert.LessOrEqual(t, result.elapsed, budget, "%s update exceeded the late-lock qualification budget", table)
-		}
+		assert.LessOrEqual(t, result.elapsed, budget, "%s update exceeded the foreground write budget", table)
 	}
 }
 

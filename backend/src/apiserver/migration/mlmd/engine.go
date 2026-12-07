@@ -814,6 +814,9 @@ func (dialect migrationDialect) inspectMigrationSchema(ctx context.Context, db *
 	if catalog.state == Native {
 		return migrationSchema{}, nil
 	}
+	if err := dialect.qualifyCutoverCachingColumns(ctx, db); err != nil {
+		return migrationSchema{}, err
+	}
 	legacyTable := "tasks"
 	if backupExists {
 		legacyTable = "tasks_pre_migration"

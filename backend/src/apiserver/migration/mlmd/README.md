@@ -64,6 +64,25 @@ metadata-lock information and checks that instrumentation is enabled.
 It exits nonzero on blockers or failed checks. Success reflects a point in
 time.
 
+Before draining, have the database administrator connect to the KFP schema
+as the account that will define the writer-fence view. In the MySQL or
+MariaDB client, set `@legacy_writer` to the dedicated legacy writer username
+and run the read-only check from the same SQL file used to publish the fence.
+
+```sql
+SET @legacy_writer = 'legacy_writer', @writer_fence_preflight = 1;
+SOURCE backend/src/apiserver/migration/mlmd/writer-fence.sql
+```
+
+Continue only if the SQL runs without errors and `WriterFencePreflightReady`
+is `1`. The definer needs read access to `mysql.user` and the schema
+privileges for `CREATE OR REPLACE VIEW`. On MySQL,
+`performance_schema.processlist` must be enabled and the definer must be able
+to see the legacy writer's sessions. MySQL supports `PROCESS` through a
+default role. On MariaDB, the definer needs a direct global `PROCESS` grant
+for `information_schema.PROCESSLIST` and read access to `mysql.global_priv`
+for account lock state.
+
 The CLI operator needs `list` on `argoproj.io/workflows` across all namespaces.
 Use `--namespace` and `--deployment` if the API Deployment differs from
 `kubeflow/ml-pipeline`. For historical single-user databases whose run and
@@ -85,7 +104,10 @@ can delay the swap and a queued swap can briefly delay writes to that table.
 If the lock timeout expires, close the blocking transaction before retrying.
 The candidate API adds missing `EnableCaching` columns on the released
 `jobs` and `run_details` tables using MySQL `ALGORITHM=INSTANT` with a bounded
-metadata-lock wait. Startup fails if MySQL cannot apply the instant change.
+metadata-lock wait. Run `validate` while the legacy API is serving. On MySQL,
+it refuses cutover if either table is compressed and still needs the column.
+The migrator repeats the check before writing. If it fails, keep the legacy
+release in service until the schema is eligible.
 
 Measure the bytes available on the destination MySQL data volume, for example
 with `df -B1` on that volume or the database provider's free-storage metric.
@@ -114,7 +136,7 @@ measurements nor a waiver.
 
 Rehearse on a fresh disposable KFP 2.18.0 cluster and databases. For production,
 use the released CLI from [preflight](#read-only-preflight). Use Bash on a
-workstation with `kubectl`, `curl`, and access to the intended cluster, KFP MySQL
+workstation with `kubectl`, `curl`, `jq`, and access to the intended cluster, KFP MySQL
 database, and original MLMD gRPC endpoint. Verify your Kubernetes context and put
 the CLI on `PATH` for `cutover.sh`. To build the CLI for a rehearsal:
 
@@ -187,18 +209,56 @@ before starting the maintenance window.
 mlmd-migrate validate "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
 ```
 
-### 2. Block public traffic and drain
+### 2. Drain and stop the legacy API
 
-`cutover.sh` performs the drain and scale-down sequence after the operator
-has installed a public ingress gate that returns HTTP 503 with a maintenance
-message. Configure the installation's ingress or gateway to return that
-response and block public gRPC access. Keep the old internal `ml-pipeline`
-Service reachable by the persistence agent, driver, and launcher during drain.
-Keep the public gate in place through validation or rollback.
+During drain, keep normal API routing and responses. Coordinate a pause in new
+work with users and any external submitters. After the legacy API Pods terminate, return HTTP `503` with
+`Content-Type: application/json` on all public KFP REST routes, including the
+v1 routes served by KFP 2.18.
+
+```json
+{"code":14,"message":"Service down while migration underway"}
+```
+
+For [Istio](https://istio.io/latest/docs/reference/config/networking/virtual-service/#HTTPDirectResponse)
+with the standard `/pipeline` base path, `cutover.sh` adds the offline rule to
+the existing `ml-pipeline-ui` VirtualService after shutdown. Preserve gateway
+authentication and keep routing reconciliation from removing the rule during
+maintenance.
+
+To reopen after validation or rollback, remove the temporary rule. The check
+guards the original routes if another change has reordered the rules.
+
+```bash
+kubectl -n "$kfp_namespace" patch virtualservice ml-pipeline-ui --type=json \
+  -p '[{"op":"test","path":"/spec/http/0/name","value":"mlmd-maintenance"},{"op":"remove","path":"/spec/http/0"}]'
+```
+
+Where public gRPC is exposed, switch to `UNAVAILABLE` with the same maintenance
+message after shutdown and verify it with a native client. Keep the old internal
+`ml-pipeline` Service reachable by the persistence agent, driver, and launcher
+during drain. Keep the offline response active through retries and validation
+or rollback.
 
 Suspend any automation that could restore the old replicas or recurring
 triggers. Set `KFP_MLMD_MAINTENANCE_URL` to the public KFP API base URL, without
-the `/apis/v2/runs` suffix. Run the drain script from the repository root.
+the `/apis/v2/runs` suffix. If the gateway requires credentials, set
+`KFP_MLMD_MAINTENANCE_CURL_CONFIG` to a private curl config file containing the
+authentication options, such as an authorization header or client certificate.
+For a multi-user source, set `KFP_MLMD_SOURCE_RUN_NAMESPACE` to a source
+profile namespace where those credentials can list runs. This scopes the
+public `ListRuns` probe before shutdown. Use the profile namespace even when
+the API Deployment lives in a different namespace. Leave the variable unset
+for a single-user source.
+For additional public hosts, list their base URLs in
+`KFP_MLMD_MAINTENANCE_ALTERNATE_URLS`, one per line ending in `/pipeline`.
+Bind each host explicitly to the same `ml-pipeline-ui` VirtualService. The
+script uses the same curl config for every host.
+
+If `STREAM_LOGS_FROM_SERVER_API` is enabled on the UI, set
+`KFP_MLMD_MAINTENANCE_API_LOGS=true` to include the log alias in the offline rule.
+
+Run the drain script from the repository root.
 The script requires `KFP_MLMD_MYSQL_DSN` even when you pass a DSN file. The
 example sets it only for the script invocation.
 
@@ -206,15 +266,32 @@ example sets it only for the script invocation.
 KFP_MLMD_MAINTENANCE_URL="$KFP_MLMD_MAINTENANCE_URL" \
 KFP_MLMD_MYSQL_DSN="$(cat "$KFP_MYSQL_DSN_FILE")" \
   bash backend/src/apiserver/migration/mlmd/cutover.sh \
-  "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}"
+  "${deployment_args[@]}" "${mysql_args[@]}" "${source_args[@]}" \
+  --available-disk-bytes="$KFP_MYSQL_FREE_BYTES" \
+  --mlmd-database-bytes="$MLMD_DATABASE_BYTES"
 ```
 
-The script pauses recurring triggers, waits for terminal reports, runs
-`validate`, and scales the old API Deployment to zero. It waits for Pods from
-both Deployments to terminate. If the script fails, inspect the output and
-resolve the blockers before proceeding. If you abandon the attempt before any
-migration writes, verify the old API and MLMD are healthy before restoring the
-original routing and controller replicas.
+The script requires read and patch access to the `ml-pipeline-ui` VirtualService.
+It checks the normal public routing, verifies that `ListRuns` succeeds, and
+checks the preliminary disk estimate before pausing recurring triggers. For a
+CLI-first cutover with independently verified capacity, replace the measurement
+flags with `--skip-capacity-check` here and on the migration command. Startup-only
+migration still requires the byte counts in the API deployment configuration.
+The script waits for terminal reports and runs `validate` with
+the old API still running. After scaling it to zero and waiting for its Pods to
+terminate, the script adds the offline rule and checks every REST method and route. If you
+abandon the attempt before migration writes, verify the old API and MLMD are
+healthy before restoring routing and controller replicas.
+
+On other gateways or custom base paths, prepare an equivalent offline rule for
+use after shutdown. For a manual cutover,
+check release eligibility and run `mlmd-migrate check-cutover-capacity` with the
+same MySQL and capacity options before scaling the recurring controller to zero. Wait
+for its Pods to terminate. Run `mlmd-migrate --drain-check` until it passes,
+then run `mlmd-migrate validate` with the same deployment and source options.
+Scale the legacy API to zero after validation and wait for its Pods to
+terminate. Then enable and verify the offline response. Both
+Deployment waits use `mlmd-migrate --wait-for-deployment-pods`.
 
 ### 3. Establish the writer fence
 
@@ -224,26 +301,27 @@ node or container runtime. Stop MLMD writers, including the legacy
 `metadata-writer` Deployment if your installation uses it, and leave the
 original MLMD gRPC endpoint reachable for reads.
 
-Have the database administrator lock every MySQL account entry for the
+Have the database administrator lock every database account entry for the
 legacy username and close any remaining sessions. Confirm old clients have
 no other writer credentials or proxy route. The shipped
 [`writer-fence.sql`](writer-fence.sql) creates an administrator-owned view
-in the destination KFP schema after these checks. In the MySQL client,
+in the destination KFP schema after these checks. In the database client,
 set the following session values before sourcing the file.
 
 | SQL session value | Input |
 | --- | --- |
+| `@writer_fence_preflight` | `0` to publish the view |
 | `@namespace`, `@old_api`, `@old_api_uid` | Namespace, name, and UID of the stopped legacy API Deployment |
 | `@scheduler`, `@scheduler_uid` | Name selected by `--recurring-deployment` and UID of that stopped Deployment |
-| `@legacy_writer` | Dedicated legacy MySQL username |
+| `@legacy_writer` | Dedicated legacy database username |
 
 In that same MySQL session, run `SOURCE` with the path to `writer-fence.sql`.
 Startup uses this record for scheduler discovery, including after a CLI-first
 upgrade.
 
-Grant the CLI and candidate API accounts `SELECT` access to the view. Its
-definer needs visibility into `mysql.user` and `performance_schema.processlist`,
-including the legacy account's sessions. From the workstation, verify the fence.
+Grant the CLI and candidate API accounts `SELECT` access to the view. Keep the
+definer's catalog and session visibility in place through validation. From the
+workstation, verify the fence.
 
 ```bash
 mlmd-migrate --gate-only "${deployment_args[@]}" "${mysql_args[@]}"
@@ -387,7 +465,8 @@ kubectl -n "$kfp_namespace" logs "deployment/$target_api_deployment" -c ml-pipel
    to run a disposable pipeline that produces an artifact, with caching disabled.
    Verify that native task and artifact data and the final Workflow report are
    stored. Restore the intended API and controller replicas and the public
-   routes. Leave the old MySQL account locked.
+   routes. Verify that public `ListRuns` succeeds again. Leave the old MySQL
+   account locked.
    The [disposable CI runner](../../../../../.github/resources/scripts/run-mlmd-upgrade.sh)
    exercises the restart, native runtime, and one-off and recurring run checks.
 
@@ -440,7 +519,8 @@ triggers paused throughout the restore.
    to the restored database. Keep recurring runs paused through validation.
 3. Point the internal Service back to the old API if its routing changed. Verify
    legacy run and task reads through that Service. Restore the original public
-   routing, recurring-run controller, and deployment automation.
+   routing, recurring-run controller, and deployment automation. Verify that
+   public `ListRuns` succeeds again.
 
 **After traffic reopens, restoring the backup is disaster recovery and can
 discard writes accepted since the backup.**
@@ -651,6 +731,14 @@ peaks are sampled values. Repeat each size on comparable runners and report
 the range alongside the MySQL settings and input sizes. Use these measurements
 to size the maintenance window. The migration design lists the
 [release qualification criteria](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#production-cutover-qualification).
+
+For foreground write qualification, dispatch the pinned upgrade workflow with
+`mlmd_foreground_write_budget` set to the agreed limit, such as `500ms`.
+Both lanes apply that limit to writes with a blocker already present and
+writes queued after a blocker arrives between the guard and the rename.
+The test records the measured latencies in `foreground-write-qualification.log`
+and fails the lane if a write exceeds the budget. The late-lock test may
+observe a delay near MySQL's one-second metadata-lock timeout.
 
 ## KFP 2.18.0 migration fixtures
 

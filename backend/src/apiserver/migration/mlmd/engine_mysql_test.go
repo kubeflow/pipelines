@@ -701,6 +701,8 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	oldPodPresent.Store(true)
 	var unreportedWorkflow atomic.Bool
 	var activeWorkflow atomic.Bool
+	var workflowLists atomic.Int32
+	var scheduleList atomic.Value
 	kubeconfig := mlmdfixture.ServeKubernetes(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/apis/apps/v1/namespaces/kubeflow/deployments/ml-pipeline-scheduledworkflow":
@@ -717,7 +719,10 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 			} else {
 				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
 			}
+		case "/apis/kubeflow.org/v1beta1/namespaces/kubeflow/scheduledworkflows":
+			_, _ = w.Write([]byte(scheduleList.Load().(string)))
 		case "/apis/argoproj.io/v1alpha1/workflows":
+			workflowLists.Add(1)
 			switch {
 			case activeWorkflow.Load():
 				_, _ = w.Write([]byte(`{"apiVersion":"argoproj.io/v1alpha1","kind":"WorkflowList","items":[{"metadata":{"namespace":"kubeflow","name":"active","labels":{"pipeline/runid":"` + runID + `","pipeline/persistedFinalState":"true"}},"status":{"phase":"Running"}}]}`))
@@ -735,6 +740,45 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	build := exec.Command("go", "build", "-o", binary, "./cmd/mlmd-migrate")
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, string(output))
+	t.Run("read-only schema classification", func(t *testing.T) {
+		command := exec.Command(binary, "validate", "--source-only", "--mysql-dsn="+config.FormatDSN())
+		command.Env = append(os.Environ(), "KFP_MLMD_ADDRESS=")
+		output, err := command.Output()
+		require.NoError(t, err)
+		require.JSONEq(t, `{"version":1,"status":"classified","schema":"migrationRequired"}`, string(output))
+	})
+	t.Run("schedule inventory", func(t *testing.T) {
+		const jobID = "cfbc9eda-eca2-4782-95cc-a5836606b708"
+		_, err := db.Exec(`INSERT INTO jobs (UUID, DisplayName, Name, Namespace, ServiceAccount,
+			Description, MaxConcurrency, NoCatchup, CreatedAtInSec, Enabled, ExperimentUUID, PipelineId,
+			PipelineName, Conditions) VALUES (?, 'scheduled', 'scheduled', 'kubeflow', '', '', 1, false, 0, false, '', '', '', '')`, jobID)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := db.Exec("DELETE FROM jobs WHERE UUID=?", jobID)
+			require.NoError(t, err)
+		})
+		for _, scenario := range []struct {
+			uid, want string
+			enabled   bool
+		}{
+			{jobID, "matched", false},
+			{jobID, "enabledMismatch", true},
+			{"replacement", "identityMismatch", false},
+		} {
+			scheduleList.Store(fmt.Sprintf(`{"apiVersion":"kubeflow.org/v1beta1","kind":"ScheduledWorkflowList","items":[{"metadata":{"name":"scheduled","namespace":"kubeflow","uid":%q},"spec":{"enabled":%t}}]}`,
+				scenario.uid, scenario.enabled))
+			command := exec.Command(binary, "--schedule-inventory", "--mysql-dsn="+config.FormatDSN())
+			command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+			output, err := command.Output()
+			require.NoError(t, err)
+			var report mlmd.ScheduleInventory
+			require.NoError(t, json.Unmarshal(output, &report))
+			require.Equal(t, scenario.want, report.Status)
+			if scenario.want == "matched" {
+				require.Len(t, report.Digest, 64)
+			}
+		}
+	})
 	t.Run("candidate image preflight", func(t *testing.T) {
 		fixture := newCutoverImageFixture()
 		makeCandidate := func(index string) []byte {
@@ -835,6 +879,20 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.Equal(t, 2*fixtureMigrationOptions.DiskBudget.MLMDDatabaseBytes+measured.LegacyTasksBytes, measured.RequiredBytes)
 	assertNoMigrationObjects()
 
+	cutoverCapacity := func(availableBytes string) ([]byte, error) {
+		return exec.Command(binary, "check-cutover-capacity", "--mysql-dsn="+config.FormatDSN(),
+			"--available-disk-bytes="+availableBytes, "--mlmd-database-bytes=1048576").CombinedOutput()
+	}
+	output, err = cutoverCapacity("1")
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), "insufficient MySQL disk capacity")
+	output, err = cutoverCapacity("1073741824")
+	require.NoError(t, err, string(output))
+	var cutoverReport mlmd.CapacityReport
+	require.NoError(t, json.Unmarshal(output, &cutoverReport))
+	require.Equal(t, measured, cutoverReport)
+	assertNoMigrationObjects()
+
 	capacityFlags := []string{"--available-disk-bytes=1073741824", "--mlmd-database-bytes=1048576"}
 	runMigration := func(database mysqlDriver.Config, multiUser bool, capacityFlags ...string) ([]byte, string, error) {
 		args := []string{"--mlmd-address=" + endpoint, "--mysql-dsn=" + database.FormatDSN(),
@@ -855,6 +913,11 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	output, err = validate(endpoint).CombinedOutput()
 	require.NoError(t, err, string(output))
 	require.Contains(t, string(output), `"status":"validated"`)
+	drainCheck := func() *exec.Cmd {
+		command := exec.Command(binary, "--drain-check", "--mysql-dsn="+config.FormatDSN())
+		command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+		return command
+	}
 	t.Run("validate rejects a running SQL row", func(t *testing.T) {
 		// Keep the finish time so the run's state alone blocks preflight.
 		_, err := db.Exec("UPDATE run_details SET State='Running' WHERE UUID=?", runID)
@@ -876,6 +939,26 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 		require.Equal(t, "blocked", preflight.Status)
 		require.Len(t, preflight.Blockers, 1)
 		require.Contains(t, preflight.Blockers[0], fmt.Sprintf("KFP run %s is not terminal (%q)", runID, "Running"))
+
+		listsBefore := workflowLists.Load()
+		stdout, err = drainCheck().Output()
+		require.Equal(t, listsBefore, workflowLists.Load())
+		require.ErrorAs(t, err, &exitErr)
+		require.NotZero(t, exitErr.ExitCode())
+		require.Contains(t, string(exitErr.Stderr), "is not terminal")
+		require.JSONEq(t, `{"status":"blocked","version":1,"activeRuns":1}`, string(stdout))
+	})
+	t.Run("drain blocks on a pending Workflow report even with zero active runs", func(t *testing.T) {
+		unreportedWorkflow.Store(true)
+		t.Cleanup(func() { unreportedWorkflow.Store(false) })
+		listsBefore := workflowLists.Load()
+		stdout, err := drainCheck().Output()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		require.NotZero(t, exitErr.ExitCode())
+		require.Contains(t, string(exitErr.Stderr), "has no stored terminal report")
+		require.JSONEq(t, `{"status":"blocked","version":1,"activeRuns":0}`, string(stdout))
+		require.Equal(t, listsBefore+1, workflowLists.Load())
 	})
 	_, err = db.Exec("UPDATE run_details SET FinishedAtInSec=NULL WHERE UUID=?", runID)
 	require.NoError(t, err)
@@ -900,18 +983,18 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
 		AND TABLE_NAME IN ('mlmd_migration_state','mlmd_migration_complete','tasks_migration_tmp','tasks_pre_migration','artifacts','artifact_tasks')`).Scan(&migrationObjects))
 	require.Zero(t, migrationObjects, "preflight must not write")
-	check := exec.Command(binary, "--drain-check", "--mysql-dsn="+config.FormatDSN())
-	check.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
-	output, err = check.CombinedOutput()
-	require.NoError(t, err, string(output))
-	require.Contains(t, string(output), `"status":"drained"`)
+	listsBefore := workflowLists.Load()
+	output, err = drainCheck().Output()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"status":"drained","version":1,"activeRuns":0}`, string(output))
+	require.Equal(t, listsBefore+1, workflowLists.Load())
 	command := exec.Command(binary, "--mlmd-address="+endpoint, "--mysql-dsn="+config.FormatDSN())
 	command.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 	output, err = command.CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "no remaining pods")
 	oldPodPresent.Store(false)
-	check = exec.Command(binary, "--gate-only", "--mysql-dsn="+config.FormatDSN())
+	check := exec.Command(binary, "--gate-only", "--mysql-dsn="+config.FormatDSN())
 	check.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
 	output, err = check.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -1245,7 +1328,11 @@ func TestMySQLRejectsNarrowedMigrationColumn(t *testing.T) {
 }
 
 func TestMySQLCutoverRefusesConflictingMetadataLock(t *testing.T) {
-	verifyGuardedTaskSwap(t, "tasks", time.Second)
+	for _, table := range []string{"tasks", "run_details"} {
+		t.Run(table, func(t *testing.T) {
+			verifyGuardedTaskSwap(t, table, 500*time.Millisecond)
+		})
+	}
 }
 
 func verifyGuardedTaskSwap(t *testing.T, lockedTable string, budget time.Duration) {
@@ -1318,12 +1405,16 @@ func TestMySQLCutoverForegroundWriteQualification(t *testing.T) {
 	budget, err := time.ParseDuration(value)
 	require.NoError(t, err, budgetEnv)
 	require.Positive(t, budget, budgetEnv)
+	t.Logf("foreground write budget: %s", budget)
 
 	for _, table := range []string{"tasks", "run_details"} {
 		t.Run(table, func(t *testing.T) {
 			verifyGuardedTaskSwap(t, table, budget)
 		})
 	}
+	t.Run("late_lock", func(t *testing.T) {
+		verifyLateMetadataLock(t, budget)
+	})
 }
 
 type foregroundWriteResult struct {

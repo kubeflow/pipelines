@@ -43,9 +43,12 @@ import (
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	authzv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Counts and success-first IDs from the combined 2.18 release capture.
@@ -911,6 +914,91 @@ func TestMySQLPinned218ExactArtifactURI(t *testing.T) {
 	}
 }
 
+type migrationTenantAccess map[string]string
+
+func (access migrationTenantAccess) Create(_ context.Context, review *authzv1.SubjectAccessReview, _ metav1.CreateOptions) (*authzv1.SubjectAccessReview, error) {
+	namespace, known := access[review.Spec.User]
+	allowed := known && review.Spec.ResourceAttributes != nil && review.Spec.ResourceAttributes.Namespace == namespace
+	return &authzv1.SubjectAccessReview{Status: authzv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
+}
+
+func TestMySQLPinned218TenantIsolation(t *testing.T) {
+	previousMode := viper.Get(apiservercommon.MultiUserMode)
+	t.Cleanup(func() { viper.Set(apiservercommon.MultiUserMode, previousMode) })
+	viper.Set(apiservercommon.MultiUserMode, true)
+	db, _, _, _ := scratchMySQLDatabase(t)
+	fixture := readMigrationFixture(t)
+	loadPinnedReleaseDatabase(t, db, fixture)
+	source := pinnedReleaseClient(t, fixture)
+	tenants := []struct {
+		user, namespace, run, artifact string
+	}{
+		{"first@example.com", "kubeflow", releasedRunID(t, fixture, "success-first"), mlmd.ArtifactUUID(releasedDatasetID)},
+		{"second@example.com", "profile-two", releasedRunID(t, fixture, "success-optional"), mlmd.ArtifactUUID(9)},
+	}
+
+	// The release capture has one namespace. Move the optional-output run
+	// and its MLMD ownership records to a second namespace before migration.
+	second := tenants[1]
+	const secondExperimentID = "97c3501f-2b4f-4117-a2e6-6350db399d61"
+	_, err := db.Exec(`INSERT INTO experiments (UUID, Name, Description, CreatedAtInSec, LastRunCreatedAtInSec, Namespace, StorageState)
+		SELECT ?, Name, Description, CreatedAtInSec, LastRunCreatedAtInSec, ?, StorageState
+		FROM experiments WHERE UUID = (SELECT ExperimentUUID FROM run_details WHERE UUID = ?)`, secondExperimentID, second.namespace, second.run)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?", second.namespace, secondExperimentID, second.run)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE tasks SET Namespace = ? WHERE RunUUID = ?", second.namespace, second.run)
+	require.NoError(t, err)
+	namespace := &pb.Value{Value: &pb.Value_StringValue{StringValue: second.namespace}}
+	for _, execution := range source.executions.GetExecutions() {
+		for _, owner := range source.contexts[execution.GetId()].GetContexts() {
+			if owner.GetType() == "system.PipelineRun" && owner.GetName() == second.run {
+				execution.GetCustomProperties()["namespace"] = namespace
+			}
+		}
+	}
+	for _, attribution := range source.attributions {
+		for _, owner := range attribution {
+			if owner.GetType() == "system.PipelineRun" && owner.GetName() == second.run {
+				owner.GetCustomProperties()["namespace"] = namespace
+			}
+		}
+	}
+	options := fixtureMigrationOptions
+	options.MultiUser = true
+	_, err = mlmd.Migrate(context.Background(), source, db, options)
+	require.NoError(t, err)
+
+	ensureMigratedRunReadSchema(t, db)
+	clients := migrationReadClients(t, db)
+	clients.SubjectAccessReviewClientFake = migrationTenantAccess{tenants[0].user: tenants[0].namespace, second.user: second.namespace}
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	runs := server.NewRunServer(manager, &server.RunServerOptions{})
+	artifacts := server.NewArtifactServer(manager)
+
+	for _, caller := range tenants {
+		t.Run(caller.namespace, func(t *testing.T) {
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(
+				apiservercommon.GetKubeflowUserIDHeader(), apiservercommon.GetKubeflowUserIDPrefix()+caller.user,
+			))
+			for _, owner := range tenants {
+				run, runErr := runs.GetRun(ctx, &apiv2.GetRunRequest{RunId: owner.run})
+				artifact, artifactErr := artifacts.GetArtifact(ctx, &apiv2.GetArtifactRequest{ArtifactId: owner.artifact})
+				if caller == owner {
+					require.NoError(t, runErr)
+					require.Equal(t, owner.run, run.GetRunId())
+					require.NoError(t, artifactErr)
+					require.Equal(t, owner.artifact, artifact.GetArtifactId())
+					require.Equal(t, owner.namespace, artifact.GetNamespace())
+				} else {
+					require.True(t, util.IsUserErrorCodeMatch(runErr, codes.PermissionDenied), "foreign run: %v", runErr)
+					require.True(t, util.IsUserErrorCodeMatch(artifactErr, codes.PermissionDenied), "foreign artifact: %v", artifactErr)
+				}
+			}
+		})
+	}
+}
+
 func TestMySQLPinned218RejectsNonFiniteMetricBeforeCutover(t *testing.T) {
 	fixture := readMigrationFixture(t)
 	for _, test := range []struct {
@@ -1164,15 +1252,25 @@ func (c migratedReadClients) ArtifactTaskStore() storage.ArtifactTaskStoreInterf
 
 func migratedReadServers(t *testing.T, db *sql.DB) (*server.RunServer, *server.ArtifactServer) {
 	t.Helper()
-	// The surrounding KFP schema is reconciled by startup in PR 3.
-	// This nullable column is required to read runs with the current API.
-	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
-	require.NoError(t, err)
+	ensureMigratedRunReadSchema(t, db)
 	manager := migrationReadManager(t, db)
 	return server.NewRunServer(manager, &server.RunServerOptions{}), server.NewArtifactServer(manager)
 }
 
+func ensureMigratedRunReadSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	// The surrounding KFP schema is reconciled by startup in PR 3.
+	// This nullable column is required to read runs with the current API.
+	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
+	require.NoError(t, err)
+}
+
 func migrationReadManager(t *testing.T, db *sql.DB) *resource.ResourceManager {
+	t.Helper()
+	return resource.NewResourceManager(migrationReadClients(t, db), &resource.ResourceManagerOptions{})
+}
+
+func migrationReadClients(t *testing.T, db *sql.DB) migratedReadClients {
 	t.Helper()
 	clock, uuid := util.NewFakeTimeForEpoch(), util.NewUUIDGenerator()
 	d := dialect.NewDBDialect("mysql")
@@ -1184,7 +1282,7 @@ func migrationReadManager(t *testing.T, db *sql.DB) *resource.ResourceManager {
 	experiments, err := storage.NewExperimentStore(db, clock, uuid, d)
 	require.NoError(t, err)
 	clients.SetExperimentStore(experiments)
-	return resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	return clients
 }
 
 func assertMigratedAPI(t *testing.T, db *sql.DB, fixture migrationFixture, experimentID, fingerprint string, linkByID map[string]map[string]any) {

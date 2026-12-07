@@ -46,6 +46,14 @@ class ScaleUpgradeTest(unittest.TestCase):
         self.assertEqual(
             run['env']['MLMD_UPGRADE_SCENARIO'], '${{ matrix.scenario }}'
         )
+        budget = spec['on']['workflow_dispatch']['inputs'][
+            'mlmd_foreground_write_budget'
+        ]
+        self.assertEqual(budget['default'], '')
+        self.assertEqual(
+            run['env']['KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET'],
+            '${{ inputs.mlmd_foreground_write_budget }}',
+        )
 
     def test_scale_runner_rejects_a_previous_runs_evidence_directory(self):
         with tempfile.TemporaryDirectory() as directory:

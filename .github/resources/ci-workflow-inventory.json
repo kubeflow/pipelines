@@ -1431,7 +1431,7 @@
     {
       "path": ".github/workflows/upgrade-test.yml",
       "name": "KFP upgrade tests",
-      "header_sha256": "c86ff782fa6434ad1f682330025861b0cd62e36a28d23105326e2d8b82c16c00",
+      "header_sha256": "bc833f569ee0db775924d01be7f1b94bd8da6c9c15b9b92027c775845f1e2fc6",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
