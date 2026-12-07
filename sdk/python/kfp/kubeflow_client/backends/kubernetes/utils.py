@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import ssl
@@ -123,20 +124,76 @@ def discover_host(namespace: str) -> str:
     return fallback
 
 
+def _read_context_namespace() -> str | None:
+    """Read the user namespace persisted by ``kfp.Client``.
+
+    Reads only the ``namespace`` key from ``~/.config/kfp/context.json``,
+    the file written by ``kfp.Client.set_user_namespace()``.
+    Authentication-related keys in the file are intentionally ignored.
+
+    Returns:
+        The namespace from the context file, or ``None`` when the file is
+        missing, unreadable, malformed, or holds no usable namespace
+        string, so resolution falls through to cluster detection.
+    """
+    try:
+        with open(constants.KFP_CONTEXT_PATH, 'r') as f:
+            context = json.load(f)
+    except FileNotFoundError:
+        logger.debug('No KFP context file at %s.', constants.KFP_CONTEXT_PATH)
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            'Could not read KFP context file %s: %s. Ignoring it.',
+            constants.KFP_CONTEXT_PATH,
+            exc,
+        )
+        return None
+
+    if not isinstance(context, dict):
+        logger.warning(
+            'KFP context file %s does not contain a JSON object. Ignoring it.',
+            constants.KFP_CONTEXT_PATH,
+        )
+        return None
+
+    namespace = context.get('namespace')
+    if isinstance(namespace, str) and namespace:
+        logger.debug(
+            'Namespace resolved from KFP context file %s: %r.',
+            constants.KFP_CONTEXT_PATH,
+            namespace,
+        )
+        return namespace
+    if namespace is not None and not isinstance(namespace, str):
+        logger.warning(
+            'Namespace in KFP context file %s is not a string. Ignoring it.',
+            constants.KFP_CONTEXT_PATH,
+        )
+    return None
+
+
 def resolve_namespace(configured_namespace: str | None) -> str:
     """Return the configured namespace, auto-detecting if needed.
 
     Resolution order:
         1. Explicitly configured via ``KubernetesBackendConfig.namespace``.
-        2. In-cluster: ``/var/run/secrets/kubernetes.io/serviceaccount/namespace``.
-        3. Out-of-cluster: namespace from the current kubeconfig context.
-        4. Fallback: ``"kubeflow"``.
+        2. ``namespace`` from ``~/.config/kfp/context.json``, the file
+           written by ``kfp.Client.set_user_namespace()``.
+        3. In-cluster: ``/var/run/secrets/kubernetes.io/serviceaccount/namespace``.
+        4. Out-of-cluster: namespace from the current kubeconfig context.
+        5. Fallback: ``"kubeflow"``.
 
-    Note: Does not read ~/.config/kfp/context.json (used by kfp.Client's
-    set_user_namespace). This will be implemented in further phases.
+    Only the ``namespace`` key of the context file is read; a missing,
+    unreadable or malformed file, or a non-string or empty value, logs and
+    falls through, so client construction never fails because of it.
     """
     if configured_namespace:
         return configured_namespace
+
+    context_namespace = _read_context_namespace()
+    if context_namespace:
+        return context_namespace
 
     try:
         with open(constants.NAMESPACE_PATH, 'r') as f:

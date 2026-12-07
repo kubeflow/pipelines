@@ -13,10 +13,16 @@
 # limitations under the License.
 """Constants for the Kubernetes backend."""
 
+import os
+
 IN_CLUSTER_DNS_NAME = 'http://ml-pipeline.{}.svc.cluster.local:8888'
 KUBE_PROXY_PATH = 'api/v1/namespaces/{}/services/ml-pipeline:http/proxy/'
 NAMESPACE_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/namespace'
 DEFAULT_NAMESPACE = 'kubeflow'
+
+# Context file written by kfp.Client.set_user_namespace(); the backend reads
+# only its 'namespace' key. Must stay in sync with kfp.Client's context path.
+KFP_CONTEXT_PATH = os.path.expanduser('~/.config/kfp/context.json')
 
 KFP_SA_TOKEN_PATH = '/var/run/secrets/kubeflow/pipelines/token'
 K8S_SA_TOKEN_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/token'

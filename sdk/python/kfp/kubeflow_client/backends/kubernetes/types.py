@@ -34,7 +34,10 @@ class KubernetesBackendConfig:
             scheme. Inferred from scheme if omitted (``True`` for https,
             ``False`` for http).
         custom_ca: Path to PEM-encoded root certificates.
-        namespace: Kubernetes namespace. If omitted, auto-detected.
+        namespace: Kubernetes namespace. If omitted, auto-detected from
+            ``~/.config/kfp/context.json`` (the file written by
+            ``kfp.Client.set_user_namespace()``), the in-cluster service
+            account, the current kubeconfig context, or ``"kubeflow"``.
     """
 
     base_url: str | None = None

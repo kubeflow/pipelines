@@ -22,7 +22,7 @@ import tempfile
 import warnings
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import MagicMock, Mock, mock_open, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -263,51 +263,139 @@ def test_build_api_configuration_custom_ca_overrides_system_ca():
     [
         TestCase(
             name='explicit namespace returned as-is',
-            config={'namespace': 'explicit-ns'},
+            config={
+                'namespace': 'explicit-ns',
+                'context_file': '{"namespace": "ctx-ns"}',
+                'sa_file': 'sa-ns\n',
+                'kubeconfig_namespace': 'kube-ns',
+            },
             expected_output='explicit-ns',
         ),
         TestCase(
-            name='in-cluster namespace file read',
-            config={'namespace': None, 'mock_file': 'file-namespace\n'},
-            expected_output='file-namespace',
+            name='context file namespace used before cluster detection',
+            config={
+                'namespace': None,
+                'context_file': '{"namespace": "ctx-ns"}',
+            },
+            expected_output='ctx-ns',
+        ),
+        TestCase(
+            name='context file wins over service account and kubeconfig',
+            config={
+                'namespace': None,
+                'context_file': '{"namespace": "ctx-ns"}',
+                'sa_file': 'sa-ns\n',
+                'kubeconfig_namespace': 'kube-ns',
+            },
+            expected_output='ctx-ns',
+        ),
+        TestCase(
+            name='context file auth keys ignored, namespace read',
+            config={
+                'namespace': None,
+                'context_file': (
+                    '{"client_authentication_cookie": "secret",'
+                    ' "namespace": "ctx-ns"}'
+                ),
+                'sa_file': 'sa-ns\n',
+            },
+            expected_output='ctx-ns',
+        ),
+        TestCase(
+            name='missing context file falls through to service account',
+            config={
+                'namespace': None,
+                'sa_file': 'sa-ns\n',
+            },
+            expected_output='sa-ns',
+        ),
+        TestCase(
+            name='malformed context file falls through to service account',
+            config={
+                'namespace': None,
+                'context_file': '{not json',
+                'sa_file': 'sa-ns\n',
+            },
+            expected_output='sa-ns',
+        ),
+        TestCase(
+            name='empty context namespace falls through to kubeconfig',
+            config={
+                'namespace': None,
+                'context_file': '{"namespace": ""}',
+                'kubeconfig_namespace': 'kube-ns',
+            },
+            expected_output='kube-ns',
+        ),
+        TestCase(
+            name='non-string context namespace falls through to kubeconfig',
+            config={
+                'namespace': None,
+                'context_file': '{"namespace": 42}',
+                'kubeconfig_namespace': 'kube-ns',
+            },
+            expected_output='kube-ns',
+        ),
+        TestCase(
+            name='non-object context file falls through to kubeconfig',
+            config={
+                'namespace': None,
+                'context_file': '["ctx-ns"]',
+                'kubeconfig_namespace': 'kube-ns',
+            },
+            expected_output='kube-ns',
+        ),
+        TestCase(
+            name='kubeconfig namespace used without context or cluster',
+            config={
+                'namespace': None,
+                'kubeconfig_namespace': 'kube-ns',
+            },
+            expected_output='kube-ns',
         ),
         TestCase(
             name='default fallback to kubeflow',
-            config={'namespace': None, 'mock_file': None},
+            config={'namespace': None},
             expected_output='kubeflow',
         ),
     ],
 )
-def test_resolve_namespace(test_case):
+def test_resolve_namespace(test_case, tmp_path):
     """Test utils.resolve_namespace across discovery scenarios."""
-    ns = test_case.config['namespace']
-    mock_file_content = test_case.config.get('mock_file')
+    config = test_case.config
 
-    if ns is not None:
-        assert utils.resolve_namespace(ns) == test_case.expected_output
-    elif mock_file_content is not None:
-        with patch('builtins.open', mock_open(read_data=mock_file_content)):
-            assert utils.resolve_namespace(None) == test_case.expected_output
+    context_path = tmp_path / 'context.json'
+    if config.get('context_file') is not None:
+        context_path.write_text(config['context_file'])
+    sa_path = tmp_path / 'namespace'
+    if config.get('sa_file') is not None:
+        sa_path.write_text(config['sa_file'])
+
+    class _ConfigException(Exception):
+        pass
+
+    mock_k8s = MagicMock()
+    mock_k8s.config.ConfigException = _ConfigException
+    kubeconfig_namespace = config.get('kubeconfig_namespace')
+    if kubeconfig_namespace is not None:
+        mock_k8s.config.list_kube_config_contexts.return_value = (
+            {},
+            {'context': {'namespace': kubeconfig_namespace}},
+        )
     else:
-        original_open = open
-
-        def mock_open_fn(path, *args, **kwargs):
-            if 'serviceaccount' in str(path):
-                raise FileNotFoundError
-            return original_open(path, *args, **kwargs)
-
-        import kubernetes
-
-        mock_k8s = MagicMock()
-        mock_k8s.config.ConfigException = kubernetes.config.ConfigException
         mock_k8s.config.list_kube_config_contexts.side_effect = (
             FileNotFoundError
         )
-        with patch('builtins.open', side_effect=mock_open_fn):
-            with patch.dict('sys.modules', {'kubernetes': mock_k8s}):
-                assert (
-                    utils.resolve_namespace(None) == test_case.expected_output
-                )
+
+    with (
+        patch.object(utils.constants, 'KFP_CONTEXT_PATH', str(context_path)),
+        patch.object(utils.constants, 'NAMESPACE_PATH', str(sa_path)),
+        patch.dict('sys.modules', {'kubernetes': mock_k8s}),
+    ):
+        assert (
+            utils.resolve_namespace(config['namespace'])
+            == test_case.expected_output
+        )
 
 
 # ------------------------------------------------------------------
