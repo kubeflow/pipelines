@@ -779,7 +779,6 @@ func TestUploadPipeline_UpdatesPipelineCountMetric(t *testing.T) {
 		defer clientManager.Close()
 		resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: true})
 		uploadServer := NewPipelineUploadServer(resourceManager, &PipelineUploadServerOptions{CollectMetrics: true})
-		pipelineServer := NewPipelineServer(resourceManager, &PipelineServerOptions{CollectMetrics: true})
 
 		pipelinesBefore := promtestutil.ToFloat64(pipelineCount)
 		versionsBefore := promtestutil.ToFloat64(pipelineVersionCount)
@@ -808,7 +807,7 @@ func TestUploadPipeline_UpdatesPipelineCountMetric(t *testing.T) {
 		clientManager.UpdateUUID(util.NewFakeUUIDGeneratorOrFatal("123e4567-e89b-12d3-a456-426655440001", nil))
 		resourceManager = resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: true})
 		uploadServer = NewPipelineUploadServer(resourceManager, &PipelineUploadServerOptions{CollectMetrics: true})
-		pipelineServer = NewPipelineServer(resourceManager, &PipelineServerOptions{CollectMetrics: true})
+		pipelineServer := NewPipelineServer(resourceManager, &PipelineServerOptions{CollectMetrics: true})
 		bytesBuffer, writer = setupWriter("")
 		setWriterWithBuffer("uploadfile", "hello-world-v2.yaml", v2SpecHelloWorldDash, writer)
 		verResponse := uploadPipeline("/apis/v2beta1/pipelines/upload_version?name=v2&pipelineid="+DefaultFakeUUID,
