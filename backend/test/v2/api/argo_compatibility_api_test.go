@@ -193,7 +193,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		testutil.WaitForRunToBeInState(
 			runClient,
 			&createdRun.RunID,
-			[]run_model.V2beta1RuntimeState{run_model.V2beta1RuntimeStateFAILED},
+			[]run_model.V2RuntimeState{run_model.V2RuntimeStateFAILED},
 			&retryTimeout,
 		)
 
@@ -221,12 +221,12 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		testutil.WaitForRunToBeInState(
 			runClient,
 			&createdRun.RunID,
-			[]run_model.V2beta1RuntimeState{run_model.V2beta1RuntimeStateFAILED},
+			[]run_model.V2RuntimeState{run_model.V2RuntimeStateFAILED},
 			&retryTimeout,
 		)
 		retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
 		Expect(len(retriedRun.StateHistory)).To(BeNumerically(">", stateHistoryLengthBeforeRetry))
-		Expect(runtimeStateAppearsAfter(retriedRun.StateHistory, stateHistoryLengthBeforeRetry, run_model.V2beta1RuntimeStateRUNNING)).To(BeTrue())
+		Expect(runtimeStateAppearsAfter(retriedRun.StateHistory, stateHistoryLengthBeforeRetry, run_model.V2RuntimeStateRUNNING)).To(BeTrue())
 	})
 
 	It("writes task artifacts and serves archived logs after pod deletion", func() {
