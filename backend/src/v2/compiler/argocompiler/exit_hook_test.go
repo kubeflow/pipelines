@@ -913,6 +913,75 @@ func TestMultiUpstreamGateAvoidsExistingTaskNames(t *testing.T) {
 	assert.Len(t, invocations, 1, "the exit task must run exactly once, invoked from %v", invocations)
 }
 
+// Argo rejects template and DAG task names longer than 128 characters. The
+// wrapper and gate names are built by appending to user task names, so a name
+// the compiler accepts for an ordinary exit hook must not push the generated
+// names past that limit.
+func TestGeneratedExitHookNamesStayWithinArgoLimit(t *testing.T) {
+	const maxArgoNameLength = 128
+	// Two 110-character producers that differ only in their last characters,
+	// so their wrapper names can only stay distinct if shortening keeps them so.
+	producerA := strings.Repeat("p", 108) + "-a"
+	producerB := strings.Repeat("p", 108) + "-b"
+	// The longest exit task name an ordinary "exit-hook-root-<name>" fits.
+	longCleanup := strings.Repeat("c", maxArgoNameLength-len("exit-hook-root-"))
+
+	wf := compileExitHookPipeline(t,
+		[]string{producerA, producerB},
+		[]exitTask{
+			{name: "cleanup-a1", deps: []string{producerA}},
+			{name: "cleanup-a2", deps: []string{producerA}},
+			{name: "cleanup-b1", deps: []string{producerB}},
+			{name: "cleanup-b2", deps: []string{producerB}},
+			{name: longCleanup, deps: []string{producerA, producerB}},
+		},
+		true,
+	)
+
+	require.NoError(t, util.NewWorkflow(wf).Validate(false, false),
+		"the compiled workflow must pass the Argo validation the API server runs")
+	for _, tmpl := range wf.Spec.Templates {
+		assert.LessOrEqual(t, len(tmpl.Name), maxArgoNameLength, "template name %q", tmpl.Name)
+		if tmpl.DAG == nil {
+			continue
+		}
+		for _, task := range tmpl.DAG.Tasks {
+			assert.LessOrEqual(t, len(task.Name), maxArgoNameLength,
+				"template %q task name %q", tmpl.Name, task.Name)
+		}
+	}
+	assertNoDuplicateTaskNames(t, wf)
+	assert.Empty(t, unreachableTemplates(wf))
+
+	wrapperA := dagTask(t, wf, "root", producerA).Hooks.GetExitHook().Template
+	wrapperB := dagTask(t, wf, "root", producerB).Hooks.GetExitHook().Template
+	assert.NotEqual(t, wrapperA, wrapperB, "each producer needs its own wrapper")
+	for _, name := range []string{
+		"exit-hook-root-cleanup-a1", "exit-hook-root-cleanup-a2",
+		"exit-hook-root-cleanup-b1", "exit-hook-root-cleanup-b2",
+		"exit-hook-root-" + longCleanup,
+	} {
+		invocations := exitHookInvocations(wf)[name]
+		assert.Len(t, invocations, 1, "%q must run exactly once, invoked from %v", name, invocations)
+	}
+	assert.ElementsMatch(t,
+		[]string{"exit-hook-root-cleanup-a1", "exit-hook-root-cleanup-a2"},
+		dagTaskTemplates(t, wf, wrapperA))
+	assert.ElementsMatch(t,
+		[]string{"exit-hook-root-cleanup-b1", "exit-hook-root-cleanup-b2"},
+		dagTaskTemplates(t, wf, wrapperB))
+}
+
+// dagTaskTemplates returns the templates invoked by the tasks of a DAG template.
+func dagTaskTemplates(t *testing.T, wf *wfapi.Workflow, name string) []string {
+	t.Helper()
+	var templates []string
+	for _, task := range dagTemplate(t, wf, name).DAG.Tasks {
+		templates = append(templates, task.Template)
+	}
+	return templates
+}
+
 // dependsReferences returns the task names a depends expression refers to.
 func dependsReferences(expr string) []string {
 	var refs []string

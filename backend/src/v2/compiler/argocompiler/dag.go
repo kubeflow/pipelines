@@ -14,6 +14,8 @@
 package argocompiler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -819,27 +821,44 @@ func (c *workflowCompiler) upstreamGateTasks(gated gatedExitTask, usedTaskNames 
 	return []wfapi.DAGTask{gate, status}, nil
 }
 
+// maxArgoNameLength is the longest template or DAG task name Argo accepts.
+const maxArgoNameLength = 128
+
+// boundedName returns base followed by suffix. When that would exceed
+// maxArgoNameLength, base is shortened first and ends in a hash of the full
+// base, so distinct long names stay distinct and the suffix always fits.
+func boundedName(base, suffix string) string {
+	if len(base)+len(suffix) <= maxArgoNameLength {
+		return base + suffix
+	}
+	sum := sha256.Sum256([]byte(base))
+	hash := hex.EncodeToString(sum[:4])
+	return base[:maxArgoNameLength-len(suffix)-len(hash)-1] + "-" + hash + suffix
+}
+
 // uniqueSuffixedName returns base, or base with the smallest numeric suffix
-// that used does not already hold, and records the result in used.
+// that used does not already hold, bounded by boundedName, and records the
+// result in used.
 func uniqueSuffixedName(base string, used map[string]bool) string {
-	name := base
+	name := boundedName(base, "")
 	for i := 2; used[name]; i++ {
-		name = fmt.Sprintf("%s-%d", base, i)
+		name = boundedName(base, fmt.Sprintf("-%d", i))
 	}
 	used[name] = true
 	return name
 }
 
 // uniqueTemplateName returns base, or base with the smallest numeric suffix
-// that no template has registered yet. Generated template names derive from
-// user-chosen task names, which can collide.
+// that no template has registered yet, bounded by boundedName. Generated
+// template names derive from user-chosen task names, which can collide and can
+// be long enough that an appended part exceeds Argo's limit.
 func (c *workflowCompiler) uniqueTemplateName(base string) string {
-	name := base
+	name := boundedName(base, "")
 	for i := 2; ; i++ {
 		if _, taken := c.templates[c.templateName(name)]; !taken {
 			return name
 		}
-		name = fmt.Sprintf("%s-%d", base, i)
+		name = boundedName(base, fmt.Sprintf("-%d", i))
 	}
 }
 
