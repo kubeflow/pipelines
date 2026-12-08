@@ -108,6 +108,10 @@ type Template interface {
 	Bytes() []byte
 	GetTemplateType() TemplateType
 
+	// PipelineJob returns the validated pipeline spec and runtime
+	// configuration of a run, for any execution engine.
+	PipelineJob(modelRun *model.Run, options RunWorkflowOptions) (*pipelinespec.PipelineJob, error)
+
 	// Get workflow
 	RunWorkflow(modelRun *model.Run, options RunWorkflowOptions) (util.ExecutionSpec, error)
 
