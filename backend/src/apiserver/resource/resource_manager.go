@@ -723,6 +723,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -820,6 +825,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")

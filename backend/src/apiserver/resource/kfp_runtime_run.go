@@ -1,0 +1,61 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package resource
+
+import (
+	"fmt"
+
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+// createKFPRuntimeRun stores a run for the KFP-owned runtime (KEP-15214).
+// Nothing is submitted here: inserting the pending run is what makes it
+// available to a runtime worker, which finds unfinished runs in the database.
+func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Template, options template.RunWorkflowOptions) (*model.Run, error) {
+	job, err := tmpl.PipelineJob(run, options)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to create a run due to invalid pipeline inputs")
+	}
+	manifest, err := protojson.Marshal(job)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to serialize the pipeline job of run %s", run.UUID)
+	}
+	if run.Namespace == "" {
+		run.Namespace = common.GetPodNamespace()
+	}
+	// There is no Kubernetes object to name the run after.
+	run.K8SName = run.UUID
+	// The worker executes this validated job; an Argo-backed run stores its
+	// Workflow in the same column.
+	run.PipelineRuntimeManifest = model.LargeText(manifest)
+	if run.ScheduledAtInSec == 0 {
+		run.ScheduledAtInSec = run.CreatedAtInSec
+	}
+	run.State = model.RuntimeStatePending
+	run.Conditions = string(run.State.ToExecutionPhase())
+
+	newRun, err := r.runStore.CreateRun(run)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to create a run")
+	}
+	if err := r.experimentStore.SetLastRunTimestamp(newRun); err != nil {
+		return nil, util.Wrap(err, fmt.Sprintf("Failed to set last run timestamp on experiment %s for run %s", newRun.ExperimentId, newRun.UUID))
+	}
+	return newRun, nil
+}
