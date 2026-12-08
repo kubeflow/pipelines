@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -107,4 +109,41 @@ func (s *RuntimeStore) ListAttempts(runID string) ([]*model.RuntimeTask, error) 
 		return nil, fmt.Errorf("list the unfinished attempts of run %s: %w", runID, err)
 	}
 	return attempts, nil
+}
+
+// ListRunIDsInState returns the runs in any of the given states, oldest
+// first.
+func (s *RuntimeStore) ListRunIDsInState(states ...model.RuntimeState) ([]string, error) {
+	var runIDs []string
+	err := s.db.Model(&model.Run{}).
+		Where(map[string]any{"State": states}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "CreatedAtInSec"}}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "UUID"}}).
+		Pluck("UUID", &runIDs).Error
+	if err != nil {
+		return nil, fmt.Errorf("list runs in states %v: %w", states, err)
+	}
+	return runIDs, nil
+}
+
+// FailRunningTasks marks the run's tasks that are still running as failed
+// with message. It is for a run that stopped being executed: the tasks have
+// no executor left to finish them.
+func (s *RuntimeStore) FailRunningTasks(runID string, finishedAtInSec int64, message string) error {
+	// Encoded the way the task store writes the column.
+	statusMetadata, err := protojson.Marshal(&apiv2.PipelineTask_StatusMetadata{Message: message})
+	if err != nil {
+		return err
+	}
+	err = s.db.Model(&model.Task{}).
+		Where(map[string]any{"RunUUID": runID, "State": model.TaskStatus(apiv2.PipelineTask_RUNNING)}).
+		Updates(map[string]any{
+			"State":          model.TaskStatus(apiv2.PipelineTask_FAILED),
+			"FinishedInSec":  finishedAtInSec,
+			"StatusMetadata": string(statusMetadata),
+		}).Error
+	if err != nil {
+		return fmt.Errorf("fail the running tasks of run %s: %w", runID, err)
+	}
+	return nil
 }

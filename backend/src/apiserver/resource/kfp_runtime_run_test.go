@@ -16,6 +16,7 @@ package resource
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -93,6 +94,30 @@ func TestCreateRun_KFPRuntimeValidatesInputs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, total)
 	assert.Empty(t, runs)
+}
+
+func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	looping := strings.Replace(v2SpecHelloWorld, "taskInfo:", "retryPolicy: {maxRetryCount: 2}\n        taskInfo:", 1)
+	require.NotEqual(t, v2SpecHelloWorld, looping)
+
+	_, err := manager.CreateRun(context.Background(), &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(looping),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), err)
+	assert.Contains(t, err.Error(), "uses a retry policy")
+
+	_, total, _, err := store.RunStore().ListRuns(&model.FilterContext{}, list.EmptyOptions(), false)
+	require.NoError(t, err)
+	assert.Zero(t, total, "a rejected run is not stored")
 }
 
 func TestCreateRun_KFPRuntimeRejectsRecurringRuns(t *testing.T) {

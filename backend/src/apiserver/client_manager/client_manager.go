@@ -205,6 +205,11 @@ func (c *ClientManager) DefaultExperimentStore() storage.DefaultExperimentStoreI
 	return c.defaultExperimentStore
 }
 
+// RuntimeStore returns the coordination state of the KFP runtime.
+func (c *ClientManager) RuntimeStore() *storage.RuntimeStore {
+	return storage.NewRuntimeStore(c.backfillDB)
+}
+
 func (c *ClientManager) ObjectStore() storage.ObjectStore {
 	return c.objectStore
 }
