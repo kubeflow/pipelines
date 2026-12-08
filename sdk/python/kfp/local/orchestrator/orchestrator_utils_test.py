@@ -91,7 +91,11 @@ class StaticListTest(unittest.TestCase):
         self.store.put_parent_input('bad', 'not-json')
         self.store.put_parent_input('raw', '{"name": "first", "sizes": [3]}')
         self.store.put_parent_input('infinity', '{"size": -Infinity}')
+        self.store.put_parent_input('nan', float('nan'))
+        self.store.put_parent_input('inf', float('inf'))
         for parent, selector, error in [
+            ('nan', 'parseJson(string_value)', ValueError),
+            ('inf', 'parseJson(string_value)', ValueError),
             ('bad', 'parseJson(string_value)["name"]', ValueError),
             ('infinity', 'parseJson(string_value)["size"]', ValueError),
             ('raw', 'parseJson(string_value)["missing"]', KeyError),
@@ -150,6 +154,12 @@ class StaticListTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'null'):
             OrchestratorUtils._apply_strict_selector(
                 None, 'parseJson(string_value)'
+            )
+        null_constant = _static_list_spec('struct_value.name')
+        null_constant.parameter_list.items.add().constant.null_value = 0
+        with self.assertRaisesRegex(ValueError, 'item 1 .* must not be null'):
+            OrchestratorUtils._resolve_parameter_list(
+                'values', null_constant, self.store
             )
 
     def test_struct_value_field_paths_follow_cel_identifiers(self):

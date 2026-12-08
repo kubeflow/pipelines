@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import math
 import re
 from typing import Any, Dict, List
 
@@ -32,6 +33,9 @@ def _parse_json_string_value(value: Any) -> Any:
         return json.loads(value, parse_constant=reject_constant)
     if value is None:
         raise ValueError('Cannot parse JSON from a null value.')
+    if isinstance(value, float) and not math.isfinite(value):
+        # The backend's JSON text for NaN or an infinity is not valid JSON.
+        raise ValueError(f'Invalid JSON number "{value}".')
     return value
 
 
@@ -189,9 +193,15 @@ class OrchestratorUtils:
                         f'{input_name} cannot apply a selector to a '
                         'constant.'
                     )
-                values.append(
-                    executor_output_utils.pb2_value_to_python(item.constant)
+                constant = executor_output_utils.pb2_value_to_python(
+                    item.constant
                 )
+                if constant is None:
+                    raise ValueError(
+                        f'Static list item {index} for parameter '
+                        f'{input_name} must not be null.'
+                    )
+                values.append(constant)
                 continue
             if item.HasField('task_output_parameter'):
                 value = io_store.get_task_output(
