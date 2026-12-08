@@ -25,6 +25,8 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"gocloud.dev/blob/memblob"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 var testDialect = dialect.NewDBDialect("sqlite")
@@ -174,6 +176,15 @@ func (f *FakeClientManager) UUID() util.UUIDGeneratorInterface {
 
 func (f *FakeClientManager) DB() *sql.DB {
 	return f.db
+}
+
+// RuntimeStore returns the KFP runtime's store over the fake database.
+func (f *FakeClientManager) RuntimeStore() *storage.RuntimeStore {
+	db, err := gorm.Open(sqlite.New(sqlite.Config{Conn: f.db}), &gorm.Config{})
+	if err != nil {
+		glog.Fatalf("Failed to open the fake database for the runtime store: %v", err)
+	}
+	return storage.NewRuntimeStore(db)
 }
 
 func (f *FakeClientManager) ExecClient() util.ExecutionClient {

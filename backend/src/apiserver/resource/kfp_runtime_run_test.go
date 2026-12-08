@@ -136,3 +136,65 @@ func TestCreateRun_KFPRuntimeRejectsRecurringRuns(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
 }
+
+func TestTerminateRun_KFPRuntimeRecordsTheRequestWithoutAWorkflow(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	created, err := manager.CreateRun(context.Background(), &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, manager.TerminateRun(context.Background(), created.UUID))
+
+	stored, err := manager.GetRun(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCancelling, stored.State, "the worker carries the request out")
+}
+
+func TestDeleteRun_KFPRuntimeWaitsForTheRunToBeSettled(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	ctx := context.Background()
+	created, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+
+	// Still pending: its workloads could start at any moment.
+	err = manager.DeleteRun(ctx, created.UUID)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+	assert.Contains(t, err.Error(), "has not finished")
+
+	// Finished, but one attempt's workload has not been cleaned up yet.
+	stored, err := store.RunStore().GetRun(created.UUID, false)
+	require.NoError(t, err)
+	stored.State = model.RuntimeStateFailed
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+	runtimeStore := store.RuntimeStore()
+	_, err = runtimeStore.ClaimRun(created.UUID, "docker")
+	require.NoError(t, err)
+	require.NoError(t, runtimeStore.StartAttempt(created.UUID, "task-1", "attempt-1"))
+	err = manager.DeleteRun(ctx, created.UUID)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+	assert.Contains(t, err.Error(), "still have a workload to stop or clean up")
+	_, err = manager.GetRun(created.UUID)
+	require.NoError(t, err, "a refused deletion deletes nothing")
+
+	require.NoError(t, runtimeStore.FinishAttempt("task-1", "attempt-1"))
+	require.NoError(t, manager.DeleteRun(ctx, created.UUID))
+	_, err = manager.GetRun(created.UUID)
+	require.Error(t, err)
+	// The runtime's own record of the run is gone too.
+	executor, err := runtimeStore.ClaimRun(created.UUID, "subprocess")
+	require.NoError(t, err)
+	assert.Equal(t, "subprocess", executor)
+}

@@ -147,3 +147,12 @@ func (s *RuntimeStore) FailRunningTasks(runID string, finishedAtInSec int64, mes
 	}
 	return nil
 }
+
+// DeleteRun removes the runtime's record of a run. The caller must have
+// checked that the run has no unfinished attempts.
+func (s *RuntimeStore) DeleteRun(runID string) error {
+	if err := s.db.Where(map[string]any{"RunUUID": runID}).Delete(&model.RuntimeRun{}).Error; err != nil {
+		return fmt.Errorf("delete the runtime record of run %s: %w", runID, err)
+	}
+	return nil
+}

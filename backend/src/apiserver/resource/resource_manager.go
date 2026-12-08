@@ -154,10 +154,12 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is nil unless the client manager serves the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -331,6 +333,11 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	if provider, ok := clientManager.(interface {
+		RuntimeStore() *storage.RuntimeStore
+	}); ok {
+		rm.runtimeStore = provider.RuntimeStore()
+	}
 	return rm
 }
 
@@ -1184,6 +1191,9 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
+	if common.UsesKFPRuntime() {
+		return r.deleteKFPRuntimeRun(run)
+	}
 	if run.Namespace == "" {
 		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
 		if err != nil {
@@ -1358,6 +1368,11 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
+	}
+	if common.UsesKFPRuntime() {
+		// There is no workflow to stop. The runtime worker sees the
+		// recorded request and stops the run's workloads.
+		return nil
 	}
 
 	if namespace == "" {
