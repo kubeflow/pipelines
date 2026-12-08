@@ -1252,7 +1252,7 @@ type terminalReportBeforeRetryPersistStore struct {
 }
 
 func (s *terminalReportBeforeRetryPersistStore) UpdateRunIfClaimStillPending(run *model.Run) (bool, error) {
-	existing, err := s.RunStoreInterface.GetRun(run.UUID, false)
+	existing, err := s.GetRun(run.UUID, false)
 	if err != nil {
 		return false, err
 	}
@@ -1260,7 +1260,7 @@ func (s *terminalReportBeforeRetryPersistStore) UpdateRunIfClaimStillPending(run
 	existing.Conditions = string(model.RuntimeStateSucceeded.ToExecutionPhase())
 	existing.FinishedAtInSec = 777
 	existing.WorkflowRuntimeManifest = s.oldManifest
-	if err := s.RunStoreInterface.UpdateRun(existing); err != nil {
+	if err := s.UpdateRun(existing); err != nil {
 		return false, err
 	}
 	return s.RunStoreInterface.UpdateRunIfClaimStillPending(run)
