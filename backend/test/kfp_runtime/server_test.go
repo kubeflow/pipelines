@@ -1,0 +1,397 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package kfpruntime runs the real API server binary on the KFP runtime
+// (KEP-15214): SQLite, a local artifact root and the Docker executor, with no
+// Kubernetes cluster and no kubeconfig.
+//
+// The suite builds the binary and needs a Docker daemon, so it only runs when
+// KFP_RUNTIME_E2E is set:
+//
+//	KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1
+package kfpruntime
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+)
+
+// enableEnv opts in to this suite.
+const enableEnv = "KFP_RUNTIME_E2E"
+
+// attemptLabel is on every container the Docker executor creates.
+const attemptLabel = "pipelines.kubeflow.org/attempt-id"
+
+// binary is the API server built once for the suite.
+var binary string
+
+func TestMain(m *testing.M) {
+	if os.Getenv(enableEnv) == "" {
+		// Each test skips with an explanation.
+		os.Exit(m.Run())
+	}
+	directory, err := os.MkdirTemp("", "kfp-runtime-e2e")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	binary = filepath.Join(directory, "apiserver")
+	build := exec.Command("go", "build", "-o", binary, "./backend/src/apiserver")
+	build.Dir = repositoryRoot()
+	if output, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to build the API server: %v\n%s", err, output)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(directory)
+	os.Exit(code)
+}
+
+func repositoryRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..", "..")
+}
+
+// requireSuite skips unless the suite is enabled.
+func requireSuite(t *testing.T) {
+	t.Helper()
+	if os.Getenv(enableEnv) == "" {
+		t.Skipf("set %s=1 to run the KFP runtime end-to-end suite; it builds the API server and needs Docker", enableEnv)
+	}
+}
+
+// dockerHost returns the daemon address for a process whose HOME, and with it
+// the Docker CLI's context, is replaced.
+func dockerHost(t *testing.T) string {
+	t.Helper()
+	if host := os.Getenv("DOCKER_HOST"); host != "" {
+		return host
+	}
+	output, err := exec.Command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	require.NoError(t, err, "the suite needs a reachable Docker daemon")
+	return strings.TrimSpace(string(output))
+}
+
+// server is one API server process over a data directory.
+type server struct {
+	t       *testing.T
+	data    string
+	home    string
+	base    string
+	logPath string
+	process *exec.Cmd
+}
+
+// freePort returns a TCP port that was free a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// newServer returns a server over a new data directory. Start it with start.
+func newServer(t *testing.T) *server {
+	t.Helper()
+	root := t.TempDir()
+	return &server{t: t, data: filepath.Join(root, "data"), home: filepath.Join(root, "home"), logPath: filepath.Join(root, "apiserver.log")}
+}
+
+// start launches the API server and waits until it serves requests. The data
+// directory is kept across restarts.
+func (s *server) start() {
+	s.t.Helper()
+	require.NoError(s.t, os.MkdirAll(s.home, 0o755))
+	httpPort, rpcPort := freePort(s.t), freePort(s.t)
+	s.base = fmt.Sprintf("http://127.0.0.1:%d/apis/v2", httpPort)
+
+	logFile, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	require.NoError(s.t, err)
+	s.process = exec.Command(binary,
+		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
+		"--sampleconfig=",
+		fmt.Sprintf("--rpcPortFlag=:%d", rpcPort),
+		fmt.Sprintf("--httpPortFlag=:%d", httpPort),
+		"-logtostderr=true",
+	)
+	// Nothing of the developer's or runner's Kubernetes access is inherited.
+	s.process.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + s.home,
+		"KUBECONFIG=" + filepath.Join(s.home, "absent-kubeconfig"),
+		"DOCKER_HOST=" + dockerHost(s.t),
+		"DBDRIVERNAME=sqlite",
+		"DBCONFIG_SQLITECONFIG_PATH=" + filepath.Join(s.data, "metadata.sqlite"),
+		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
+		"RUNTIME_EXECUTOR=docker",
+		"POD_NAMESPACE=local",
+	}
+	s.process.Stdout, s.process.Stderr = logFile, logFile
+	require.NoError(s.t, s.process.Start())
+	logFile.Close()
+
+	exited := make(chan error, 1)
+	process := s.process
+	go func() { exited <- process.Wait() }()
+	s.t.Cleanup(func() {
+		process.Process.Kill()
+		<-exited
+		if s.t.Failed() {
+			if log, err := os.ReadFile(s.logPath); err == nil {
+				s.t.Logf("API server log:\n%s", tail(string(log), 60))
+			}
+		}
+	})
+
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		response, err := http.Get(s.base + "/healthz")
+		if err == nil {
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		select {
+		case err := <-exited:
+			exited <- err
+			log, _ := os.ReadFile(s.logPath)
+			s.t.Fatalf("the API server exited during startup: %v\n%s", err, tail(string(log), 40))
+		default:
+		}
+		require.True(s.t, time.Now().Before(deadline), "the API server did not become healthy")
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// kill stops the server without letting it shut down, as a crash would.
+func (s *server) kill() {
+	s.t.Helper()
+	require.NoError(s.t, s.process.Process.Kill())
+	// Wait for the port and the database lock to be released.
+	time.Sleep(500 * time.Millisecond)
+}
+
+func (s *server) artifactRoot() string {
+	return filepath.Join(s.data, "artifacts")
+}
+
+func tail(text string, lines int) string {
+	all := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n")
+}
+
+// call sends a JSON request and decodes the JSON response into result. It
+// returns the HTTP status and the response's error message, if any.
+func (s *server) call(method, path string, body, result any) (int, string) {
+	s.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		require.NoError(s.t, err)
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequest(method, s.base+path, reader)
+	require.NoError(s.t, err)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(s.t, err)
+	defer response.Body.Close()
+	content, err := io.ReadAll(response.Body)
+	require.NoError(s.t, err)
+	if response.StatusCode != http.StatusOK {
+		var failure struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(content, &failure) != nil || failure.Message == "" {
+			failure.Message = string(content)
+		}
+		return response.StatusCode, failure.Message
+	}
+	if result != nil {
+		require.NoError(s.t, json.Unmarshal(content, result), string(content))
+	}
+	return response.StatusCode, ""
+}
+
+// get is call for a request that must succeed.
+func (s *server) get(path string, result any) {
+	s.t.Helper()
+	status, message := s.call(http.MethodGet, path, nil, result)
+	require.Equal(s.t, http.StatusOK, status, "%s: %s", path, message)
+}
+
+// pipelineSpec reads a pipeline from testdata as the JSON object the run API
+// takes.
+func pipelineSpec(t *testing.T, name string) map[string]any {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	spec := map[string]any{}
+	require.NoError(t, yaml.Unmarshal(content, &spec))
+	return spec
+}
+
+// uploadPipeline uploads a pipeline from testdata and returns its ID and
+// version ID.
+func (s *server) uploadPipeline(name, file string) (string, string) {
+	s.t.Helper()
+	content, err := os.ReadFile(filepath.Join("testdata", file))
+	require.NoError(s.t, err)
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	part, err := writer.CreateFormFile("uploadfile", file)
+	require.NoError(s.t, err)
+	_, err = part.Write(content)
+	require.NoError(s.t, err)
+	require.NoError(s.t, writer.Close())
+
+	response, err := http.Post(s.base+"/pipelines/upload?name="+name, writer.FormDataContentType(), &form)
+	require.NoError(s.t, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(s.t, err)
+	require.Equal(s.t, http.StatusOK, response.StatusCode, string(body))
+	var pipeline struct {
+		PipelineID string `json:"pipeline_id"`
+	}
+	require.NoError(s.t, json.Unmarshal(body, &pipeline))
+
+	var versions struct {
+		PipelineVersions []struct {
+			PipelineVersionID string `json:"pipeline_version_id"`
+		} `json:"pipeline_versions"`
+	}
+	s.get("/pipelines/"+pipeline.PipelineID+"/versions", &versions)
+	require.Len(s.t, versions.PipelineVersions, 1)
+	return pipeline.PipelineID, versions.PipelineVersions[0].PipelineVersionID
+}
+
+// run is the part of a run the tests read.
+type run struct {
+	RunID       string `json:"run_id"`
+	DisplayName string `json:"display_name"`
+	State       string `json:"state"`
+	FinishedAt  string `json:"finished_at"`
+}
+
+// task is the part of a task the tests read.
+type task struct {
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	StatusMetadata struct {
+		Message string `json:"message"`
+	} `json:"status_metadata"`
+	Outputs struct {
+		Parameters []struct {
+			Key   string `json:"parameter_key"`
+			Value any    `json:"value"`
+		} `json:"parameters"`
+		Artifacts []struct {
+			Key       string `json:"artifact_key"`
+			Artifacts []struct {
+				URI string `json:"uri"`
+			} `json:"artifacts"`
+		} `json:"artifacts"`
+	} `json:"outputs"`
+}
+
+// artifactPath returns where the task's output artifact is stored.
+func (t task) artifactPath(test *testing.T, key string) string {
+	test.Helper()
+	for _, output := range t.Outputs.Artifacts {
+		if output.Key == key {
+			require.Len(test, output.Artifacts, 1)
+			path, isFile := strings.CutPrefix(output.Artifacts[0].URI, "file://")
+			require.True(test, isFile, output.Artifacts[0].URI)
+			return filepath.FromSlash(path)
+		}
+	}
+	test.Fatalf("task %s has no output artifact %q", t.Name, key)
+	return ""
+}
+
+// createRun submits a run of the uploaded pipeline version with the given
+// value of the "name" parameter.
+func (s *server) createRun(displayName, pipelineID, versionID, name string) run {
+	s.t.Helper()
+	var created run
+	status, message := s.call(http.MethodPost, "/runs", map[string]any{
+		"display_name":               displayName,
+		"pipeline_version_reference": map[string]string{"pipeline_id": pipelineID, "pipeline_version_id": versionID},
+		"runtime_config":             map[string]any{"parameters": map[string]string{"name": name}},
+	}, &created)
+	require.Equal(s.t, http.StatusOK, status, message)
+	return created
+}
+
+// waitFor polls the run until it reaches one of the states.
+func (s *server) waitFor(runID string, states ...string) run {
+	s.t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var current run
+		s.get("/runs/"+runID, &current)
+		for _, state := range states {
+			if current.State == state {
+				return current
+			}
+		}
+		require.True(s.t, time.Now().Before(deadline), "run %s is %s; waited for %v", runID, current.State, states)
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// tasks returns the run's tasks by name.
+func (s *server) tasks(runID string) map[string]task {
+	s.t.Helper()
+	var listed struct {
+		Tasks []task `json:"tasks"`
+	}
+	s.get("/runs/"+runID+"/tasks?page_size=100", &listed)
+	byName := map[string]task{}
+	for _, listedTask := range listed.Tasks {
+		byName[listedTask.Name] = listedTask
+	}
+	return byName
+}
+
+// attemptContainers lists the executor's containers on the daemon, running or
+// not. The suite assumes no other KFP runtime uses the daemon meanwhile.
+func attemptContainers(t *testing.T) []string {
+	t.Helper()
+	command := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "label="+attemptLabel)
+	output, err := command.Output()
+	require.NoError(t, err)
+	return strings.Fields(string(output))
+}
