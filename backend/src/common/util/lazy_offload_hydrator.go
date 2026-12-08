@@ -64,12 +64,32 @@ func newLazyOffloadHydrator(initFn func(context.Context) (hydrator.Interface, st
 	return &lazyOffloadHydrator{initFn: initFn}
 }
 
-// TryInitLazyOffloadHydrator attempts to initialize the underlying hydrator once at startup.
-// The returned bool is true when node status offload is enabled and a real hydrator was created.
+// TryInitLazyOffloadHydrator probes offload configuration once at startup.
+// For the production ConfigMap loader it only reads Kubernetes configuration and
+// never opens the offload database, so a hung PostgreSQL ping cannot block
+// API-server startup past the caller's deadline. The lazy hydrator remains
+// installed and connects on the first Hydrate/Dehydrate that needs offload.
+// Test-only initFn builders still eagerly construct their inner hydrator.
 func TryInitLazyOffloadHydrator(h hydrator.Interface, ctx context.Context) (bool, error) {
 	lazy, ok := h.(*lazyOffloadHydrator)
 	if !ok {
 		return false, nil
+	}
+	if lazy.loadConfig != nil {
+		persist, _, revision, err := lazy.loadConfig(ctx)
+		if err != nil {
+			return false, err
+		}
+		lazy.mu.Lock()
+		defer lazy.mu.Unlock()
+		if persist == nil || !persist.NodeStatusOffload {
+			_ = lazy.replaceInnerLocked(hydratorfake.Noop, revision)
+			return false, nil
+		}
+		// Cache the ConfigMap revision without creating a SessionProxy so the
+		// first request-scoped ensure can rebuild under its own context.
+		lazy.configRevision = revision
+		return true, nil
 	}
 	inner, err := lazy.ensureInner(ctx)
 	if err != nil {
@@ -114,21 +134,13 @@ func (l *lazyOffloadHydrator) replaceInnerLocked(next hydrator.Interface, revisi
 	return l.inner
 }
 
-func (l *lazyOffloadHydrator) acquireInner(ctx context.Context) (hydrator.Interface, func(), error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	inner, err := l.ensureInnerLocked(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if l.activeOps == nil {
-		l.activeOps = make(map[hydrator.Interface]int)
-	}
-	l.activeOps[inner]++
-	release := func() {
+func (l *lazyOffloadHydrator) releaseInner(inner hydrator.Interface) func() {
+	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if l.activeOps == nil {
+			return
+		}
 		l.activeOps[inner]--
 		if l.activeOps[inner] <= 0 {
 			delete(l.activeOps, inner)
@@ -138,62 +150,120 @@ func (l *lazyOffloadHydrator) acquireInner(ctx context.Context) (hydrator.Interf
 			}
 		}
 	}
-	return inner, release, nil
+}
+
+func (l *lazyOffloadHydrator) acquireInner(ctx context.Context) (hydrator.Interface, func(), error) {
+	// Config load and hydrator construction happen outside l.mu so release()
+	// never waits on Kubernetes or database I/O held by another acquire.
+	inner, err := l.ensureInner(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	l.mu.Lock()
+	if l.activeOps == nil {
+		l.activeOps = make(map[hydrator.Interface]int)
+	}
+	l.activeOps[inner]++
+	l.mu.Unlock()
+	return inner, l.releaseInner(inner), nil
 }
 
 func (l *lazyOffloadHydrator) ensureInner(ctx context.Context) (hydrator.Interface, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.ensureInnerLocked(ctx)
-}
-
-func (l *lazyOffloadHydrator) ensureInnerLocked(ctx context.Context) (hydrator.Interface, error) {
 	if l.loadConfig != nil {
-		return l.ensureInnerFromConfigLocked(ctx)
+		return l.ensureInnerFromConfig(ctx)
 	}
-	return l.ensureInnerFromInitFnLocked(ctx)
+	return l.ensureInnerFromInitFn(ctx)
 }
 
-func (l *lazyOffloadHydrator) ensureInnerFromConfigLocked(ctx context.Context) (hydrator.Interface, error) {
-	persist, secretsNamespace, revision, err := l.loadConfig(ctx)
-	if err != nil {
-		if l.inner != nil {
+func (l *lazyOffloadHydrator) ensureInnerFromConfig(ctx context.Context) (hydrator.Interface, error) {
+	l.mu.Lock()
+	if l.inner != nil && l.configRevision != "" {
+		// Fast path when we already have a revision-scoped cache entry; still
+		// re-probe below when revision is empty so disabled→enabled flips work
+		// after TryInit recorded only the revision.
+		cachedRevision := l.configRevision
+		cached := l.inner
+		l.mu.Unlock()
+		persist, secretsNamespace, revision, err := l.loadConfig(ctx)
+		if err != nil {
 			// Keep serving the cached hydrator if the ConfigMap is temporarily
 			// unreadable; session-recovery paths still clear on hard DB errors.
+			return cached, nil
+		}
+		if revision != "" && revision == cachedRevision && cached != nil {
+			return cached, nil
+		}
+		return l.installFromPersist(ctx, persist, secretsNamespace, revision)
+	}
+	l.mu.Unlock()
+
+	persist, secretsNamespace, revision, err := l.loadConfig(ctx)
+	if err != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.inner != nil {
 			return l.inner, nil
 		}
 		return nil, err
 	}
-	if l.inner != nil && revision != "" && revision == l.configRevision {
-		return l.inner, nil
-	}
+	return l.installFromPersist(ctx, persist, secretsNamespace, revision)
+}
+
+func (l *lazyOffloadHydrator) installFromPersist(
+	ctx context.Context,
+	persist *argoconfig.PersistConfig,
+	secretsNamespace string,
+	revision string,
+) (hydrator.Interface, error) {
 	if persist == nil || !persist.NodeStatusOffload {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.inner != nil && revision != "" && revision == l.configRevision {
+			return l.inner, nil
+		}
 		return l.replaceInnerLocked(hydratorfake.Noop, revision), nil
 	}
-	inner, err := CreateWorkflowHydrator(ctx, l.kube, persist, secretsNamespace)
+	// Build outside the lock so concurrent release() calls stay responsive.
+	built, err := CreateWorkflowHydrator(ctx, l.kube, persist, secretsNamespace)
 	if err != nil {
 		return nil, err
 	}
-	return l.replaceInnerLocked(inner, revision), nil
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inner != nil && revision != "" && revision == l.configRevision {
+		if built != l.inner {
+			closeHydratorIfPossible(built)
+		}
+		return l.inner, nil
+	}
+	return l.replaceInnerLocked(built, revision), nil
 }
 
-func (l *lazyOffloadHydrator) ensureInnerFromInitFnLocked(ctx context.Context) (hydrator.Interface, error) {
+func (l *lazyOffloadHydrator) ensureInnerFromInitFn(ctx context.Context) (hydrator.Interface, error) {
 	if l.initFn == nil {
 		return nil, fmt.Errorf("argo offload hydrator is not initialized")
 	}
-	// When a revision-aware test initFn is cached, re-probe on each ensure so
-	// config flips are observed. Unversioned initFns (empty revision) keep the
-	// previous "init once" behavior for session-recovery tests.
+	l.mu.Lock()
+	// Unversioned initFns (empty revision) keep the previous "init once"
+	// behavior for session-recovery tests.
 	if l.inner != nil && l.configRevision == "" {
-		return l.inner, nil
+		inner := l.inner
+		l.mu.Unlock()
+		return inner, nil
 	}
+	l.mu.Unlock()
+
 	inner, revision, err := l.initFn(ctx)
 	if err != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
 		if l.inner != nil {
 			return l.inner, nil
 		}
 		return nil, err
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.inner != nil && revision != "" && revision == l.configRevision {
 		if inner != l.inner {
 			closeHydratorIfPossible(inner)

@@ -1564,6 +1564,10 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	if precheckErr := r.rejectForeignRetryWorkflowBeforeTaskReset(ctx, namespace, run, retryWorkflowName, claimGeneration); precheckErr != nil {
 		if rollbackError := r.runStore.RollbackRetryClaim(runId, originalState, originalConditions, originalFinishedAtInSec, claimGeneration); rollbackError != nil {
 			glog.Errorf("Failed to rollback retry claim for run %s after foreign workflow precheck: %v", runId, rollbackError)
+		} else if completed, completeErr := r.runStore.CompleteCancelingUnappliedRetry(runId, claimGeneration); completeErr != nil {
+			glog.Errorf("Failed to complete CANCELING after foreign workflow precheck for run %s: %v", runId, completeErr)
+		} else if completed {
+			glog.Warningf("Completed CANCELING for run %s generation %d after foreign workflow precheck rejected an unapplied retry", runId, claimGeneration)
 		}
 		return precheckErr
 	}
@@ -1852,19 +1856,38 @@ func adoptExecutionIdentity(dst, src util.ExecutionSpec) {
 }
 
 // preserveLiveTerminationPatch copies ActiveDeadlineSeconds=0 from a live
-// Workflow onto the activating retry spec. GenerateRetryExecution clears the
-// previous attempt's termination deadline; a TerminateRun patch issued against
-// the current claim's placeholder must survive activation.
+// Workflow onto the activating retry spec only when that live object belongs to
+// the current claim (owned placeholder or already-activated retry).
+// GenerateRetryExecution clears the previous attempt's termination deadline; a
+// TerminateRun patch issued against the current claim must survive activation.
+// A prior attempt that was itself terminated (ADS already 0) must not force the
+// new retry into an immediate terminating state.
 func preserveLiveTerminationPatch(dst, live util.ExecutionSpec) {
 	dstWF, dstOK := dst.(*util.Workflow)
 	liveWF, liveOK := live.(*util.Workflow)
 	if !dstOK || !liveOK || dstWF == nil || liveWF == nil {
 		return
 	}
-	if liveWF.Spec.ActiveDeadlineSeconds != nil && *liveWF.Spec.ActiveDeadlineSeconds == 0 {
-		zero := int64(0)
-		dstWF.Spec.ActiveDeadlineSeconds = &zero
+	if liveWF.Spec.ActiveDeadlineSeconds == nil || *liveWF.Spec.ActiveDeadlineSeconds != 0 {
+		return
 	}
+	dstMeta := dst.ExecutionObjectMeta()
+	liveMeta := live.ExecutionObjectMeta()
+	if dstMeta == nil || liveMeta == nil {
+		return
+	}
+	gen := reportedRetryGeneration(dstMeta)
+	nonce := liveMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	if nonce == "" {
+		nonce = dstMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	}
+	runID := dstMeta.Labels[util.LabelKeyWorkflowRunId]
+	if !retryWorkflowActivatedForClaim(liveMeta, gen, nonce) &&
+		!retryWorkflowOwnedPlaceholderForClaim(live, runID, gen, nonce) {
+		return
+	}
+	zero := int64(0)
+	dstWF.Spec.ActiveDeadlineSeconds = &zero
 }
 
 // rejectForeignRetryWorkflowBeforeTaskReset fails closed when a foreign
@@ -1897,7 +1920,7 @@ func (r *ResourceManager) rejectForeignRetryWorkflowBeforeTaskReset(
 		return repairErr
 	}
 	storedIdentity = repairedIdentity
-	if !retryReconcileForeignWorkflowNameConflict(run.UUID, storedIdentity.uid, claimGeneration, run.RetryClaimNonce, latestWorkflow) {
+	if liveWorkflowOwnedForRetryReconcile(run.UUID, storedIdentity.uid, claimGeneration, run.RetryClaimNonce, latestWorkflow) {
 		return nil
 	}
 	glog.Warningf(
@@ -1933,7 +1956,29 @@ func (r *ResourceManager) retryPersistTracksReplacement(
 	if identityErr != nil {
 		return false, identityErr
 	}
-	return storedIdentity.uid == replacementMeta.UID, nil
+	if storedIdentity.uid != replacementMeta.UID {
+		return false, nil
+	}
+	// UID alone is insufficient for in-place retries that keep the old
+	// Workflow object: the durable manifest must also identify this claim's
+	// activated attempt (generation, and nonce when present on the replacement).
+	storedManifest := string(stored.WorkflowRuntimeManifest)
+	if storedManifest == "" {
+		storedManifest = string(stored.PipelineRuntimeManifest)
+	}
+	if storedManifest == "" {
+		return false, nil
+	}
+	storedSpec, parseErr := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(storedManifest))
+	if parseErr != nil {
+		return false, parseErr
+	}
+	storedMeta := storedSpec.ExecutionObjectMeta()
+	nonce := replacementMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	if nonce == "" {
+		nonce = stored.RetryClaimNonce
+	}
+	return retryWorkflowActivatedForClaim(storedMeta, claimGeneration, nonce), nil
 }
 
 // copyStoredWorkflowIdentityFields copies only Kubernetes identity metadata
@@ -2871,6 +2916,14 @@ func (r *ResourceManager) reportWorkflowResource(
 	// workflow that a retry has since resubmitted under the same name.
 	if updateError == nil && run.RetryGeneration > 0 && execStatus.IsInFinalState() {
 		if reportedGeneration := reportedRetryGeneration(objMeta); reportedGeneration < run.RetryGeneration {
+			// CompleteCancelingUnappliedRetry clears the claim timestamp while
+			// leaving the prior attempt's manifest. A delayed terminal report
+			// for that earlier attempt must not undo CANCELED.
+			if run.State == model.RuntimeStateCanceled && run.FinishedAtInSec > 0 {
+				glog.Infof("Skipping stale terminal report for run %s: unapplied retry already completed as CANCELED (reported generation %d < claimed generation %d)",
+					runId, reportedGeneration, run.RetryGeneration)
+				return execSpec, nil
+			}
 			claimAge := r.time.Now().Unix() - run.RetryClaimedAtInSec
 			if run.RetryClaimedAtInSec > 0 && claimAge <= int64(retryClaimGracePeriod()/time.Second) {
 				// The retry is (or was moments ago) in flight; the retried
@@ -3944,16 +3997,10 @@ func retryReconcileForeignWorkflowNameConflict(
 	claimNonce string,
 	live util.ExecutionSpec,
 ) bool {
-	if liveWorkflowOwnedForRetryReconcile(runID, storedUID, claimGeneration, claimNonce, live) {
-		return false
-	}
-	liveMeta := live.ExecutionObjectMeta()
-	if liveMeta == nil {
-		return false
-	}
-	return liveMeta.Labels[util.LabelKeyWorkflowRunId] == runID &&
-		storedUID != "" &&
-		liveMeta.UID != storedUID
+	// Any successfully observed Workflow at the target name that is not
+	// verified as owned (including objects that lack the run label) is a
+	// conflict. NotFound is handled by callers before invoking this helper.
+	return !liveWorkflowOwnedForRetryReconcile(runID, storedUID, claimGeneration, claimNonce, live)
 }
 
 // isAmbiguousWorkflowMutationError reports Kubernetes write failures where the

@@ -1230,10 +1230,12 @@ type genericUpdateFailureWorkflowClient struct {
 // then returns an error so RetryRun exercises post-apply adoption.
 type applyThenErrorOnUpdateWorkflowClient struct {
 	*client.FakeWorkflowClient
-	updateErr error
+	updateErr   error
+	updateCalls int
 }
 
 func (c *applyThenErrorOnUpdateWorkflowClient) Update(ctx context.Context, execSpec util.ExecutionSpec, opts v1.UpdateOptions) (util.ExecutionSpec, error) {
+	c.updateCalls++
 	updated, err := c.FakeWorkflowClient.Update(ctx, execSpec, opts)
 	if err != nil {
 		return nil, err
@@ -4050,6 +4052,42 @@ func TestRetryRun_RejectsForeignSuspendedSameNameWorkflowWithoutClaimMarker(t *t
 	assert.Equal(t, originalUID, storedWorkflowUID(t, unchangedRun))
 	// RetryGeneration stays monotonic across RollbackRetryClaim.
 	assert.Equal(t, int64(1), unchangedRun.RetryGeneration)
+}
+
+func TestRetryRun_RejectsSameNameWorkflowWithoutRunLabelBeforeTaskReset(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	run, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	originalUID := storedWorkflowUID(t, run)
+	workflowClient := store.ExecClient().Execution(run.Namespace)
+
+	require.NoError(t, workflowClient.Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+	foreign := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name:      run.K8SName,
+			Namespace: run.Namespace,
+			// Intentionally no run label: previously treated as eligible for create.
+		},
+		Status: v1alpha1.WorkflowStatus{Phase: v1alpha1.WorkflowRunning},
+	})
+	created, err := workflowClient.Create(ctx, foreign, v1.CreateOptions{})
+	require.NoError(t, err)
+
+	err = manager.RetryRun(ctx, runDetail.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not belong to this run")
+
+	live, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, created.ExecutionObjectMeta().UID, live.ExecutionObjectMeta().UID)
+
+	unchangedRun, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateFailed, unchangedRun.State)
+	assert.Equal(t, originalUID, storedWorkflowUID(t, unchangedRun))
 }
 
 func TestRetryRun_RejectsForeignWorkflowWithForgedRetryGenerationOnly(t *testing.T) {
@@ -10097,15 +10135,18 @@ func TestRetryRun_AdoptsAppliedWorkflowInsteadOfRollingBack(t *testing.T) {
 
 	baseClient, ok := store.ExecClientFake.Execution("ns1").(*client.FakeWorkflowClient)
 	require.True(t, ok)
+	applyClient := &applyThenErrorOnUpdateWorkflowClient{
+		FakeWorkflowClient: baseClient,
+		updateErr:          apierrors.NewTimeoutError("etcdserver: request timed out", 1),
+	}
 	manager.execClient = &retryWorkflowExecClient{
-		workflowClient: &applyThenErrorOnUpdateWorkflowClient{
-			FakeWorkflowClient: baseClient,
-			updateErr:          apierrors.NewTimeoutError("etcdserver: request timed out", 1),
-		},
+		workflowClient: applyClient,
 	}
 
 	err := manager.RetryRun(context.Background(), runDetail.UUID)
 	require.NoError(t, err, "an applied retry must be adopted, not treated as failed")
+	assert.Equal(t, 1, applyClient.updateCalls,
+		"adoption must not send a second activation Update after the applied write")
 
 	adopted, err := manager.GetRun(runDetail.UUID)
 	require.NoError(t, err)
@@ -10144,23 +10185,77 @@ func TestRetryRun_CASMissWithoutReplacementTrackingReturnsError(t *testing.T) {
 	assert.Equal(t, int64(777), after.FinishedAtInSec)
 }
 
-func TestPreserveLiveTerminationPatch_CopiesZeroDeadline(t *testing.T) {
+func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *testing.T) {
 	zero := int64(0)
-	live := util.NewWorkflow(&v1alpha1.Workflow{
+	priorAttempt := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+		},
 		Spec: v1alpha1.WorkflowSpec{ActiveDeadlineSeconds: &zero},
 	})
 	dst := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration:  "1",
+				util.AnnotationKeyRetryClaimNonce:  "nonce-1",
+			},
+		},
 		Spec: v1alpha1.WorkflowSpec{},
 	})
-	preserveLiveTerminationPatch(dst, live)
-	require.NotNil(t, dst.Spec.ActiveDeadlineSeconds)
-	assert.Equal(t, int64(0), *dst.Spec.ActiveDeadlineSeconds)
+	preserveLiveTerminationPatch(dst, priorAttempt)
+	assert.Nil(t, dst.Spec.ActiveDeadlineSeconds,
+		"prior terminated attempt ADS=0 must not be copied onto a new retry")
+
+	suspend := true
+	placeholder := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryClaimNonce:       "nonce-1",
+				util.AnnotationKeyRetryPlaceholderClaim: util.RetryPlaceholderClaimValue("run-1", 1, "nonce-1"),
+			},
+		},
+		Spec: v1alpha1.WorkflowSpec{
+			Suspend:                &suspend,
+			ActiveDeadlineSeconds:  &zero,
+		},
+	})
+	dstPlaceholder := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "1",
+				util.AnnotationKeyRetryClaimNonce: "nonce-1",
+			},
+		},
+		Spec: v1alpha1.WorkflowSpec{},
+	})
+	preserveLiveTerminationPatch(dstPlaceholder, placeholder)
+	require.NotNil(t, dstPlaceholder.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(0), *dstPlaceholder.Spec.ActiveDeadlineSeconds)
 
 	nonZero := int64(30)
 	liveNonZero := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "1",
+				util.AnnotationKeyRetryClaimNonce: "nonce-1",
+			},
+		},
 		Spec: v1alpha1.WorkflowSpec{ActiveDeadlineSeconds: &nonZero},
 	})
-	dst2 := util.NewWorkflow(&v1alpha1.Workflow{Spec: v1alpha1.WorkflowSpec{}})
+	dst2 := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "1",
+				util.AnnotationKeyRetryClaimNonce: "nonce-1",
+			},
+		},
+		Spec: v1alpha1.WorkflowSpec{},
+	})
 	preserveLiveTerminationPatch(dst2, liveNonZero)
 	assert.Nil(t, dst2.Spec.ActiveDeadlineSeconds)
 }
@@ -10205,6 +10300,41 @@ func TestRetryRun_PreservesTerminatePatchOnPlaceholderActivation(t *testing.T) {
 	require.NotNil(t, live.(*util.Workflow).Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, int64(0), *live.(*util.Workflow).Spec.ActiveDeadlineSeconds,
 		"TerminateRun's activeDeadlineSeconds=0 on the current claim placeholder must survive activation")
+}
+
+func TestReportWorkflowResource_CanceledUnappliedRetryRejectsStaleTerminalReport(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	before, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	oldUID := storedWorkflowUID(t, before)
+
+	_, _, _, claimGeneration, _, claimErr := store.RunStore().ClaimRunForRetry(runDetail.UUID, false)
+	require.NoError(t, claimErr)
+	require.NoError(t, store.RunStore().TerminateRun(runDetail.UUID))
+	completed, err := store.RunStore().CompleteCancelingUnappliedRetry(runDetail.UUID, claimGeneration)
+	require.NoError(t, err)
+	require.True(t, completed)
+
+	stale := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name:      before.K8SName,
+			Namespace: before.Namespace,
+			UID:       oldUID,
+			Labels:    map[string]string{util.LabelKeyWorkflowRunId: runDetail.UUID},
+		},
+		Status: v1alpha1.WorkflowStatus{Phase: v1alpha1.WorkflowFailed},
+	})
+	_, err = manager.ReportWorkflowResource(ctx, stale)
+	require.NoError(t, err)
+
+	after, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCanceled, after.State,
+		"delayed terminal report for the prior attempt must not undo completed cancellation")
+	assert.Greater(t, after.FinishedAtInSec, int64(0))
 }
 
 func TestRetryRun_CompletesCancelingWhenCreateForbidden(t *testing.T) {

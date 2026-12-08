@@ -1697,7 +1697,53 @@ func (s *RunStore) CompleteCancelingUnappliedRetry(runID string, claimGeneration
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to start transaction for completing canceling run %s", runID)
+	}
+	defer tx.Rollback()
+
+	completable := sq.And{
+		sq.Eq{q("UUID"): runID},
+		sq.Eq{q("RetryGeneration"): claimGeneration},
+		effectiveStatePredicate(q, model.RuntimeStateCancelling),
+		// Do not overwrite a same-generation terminal report that already
+		// recorded a finish time.
+		sq.Eq{q("FinishedAtInSec"): 0},
+	}
+	selectSQL, selectArgs, err := qb.
+		Select(q("StateHistory")).
+		From(q("run_details")).
+		Where(completable).
+		ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build canceling-completion lock query for run %s", runID)
+	}
+	var stateHistoryString sql.NullString
+	if err := tx.QueryRow(s.dbDialect.SelectForUpdate(selectSQL), selectArgs...).Scan(&stateHistoryString); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, util.NewInternalServerError(err, "Failed to lock run %s for canceling completion", runID)
+	}
+	var stateHistory []*model.RuntimeStatus
+	if stateHistoryString.Valid && stateHistoryString.String != "" {
+		if err := json.Unmarshal([]byte(stateHistoryString.String), &stateHistory); err != nil {
+			return false, util.NewInternalServerError(err, "Failed to parse state history of run %s", runID)
+		}
+	}
 	finishedAt := s.time.Now().Unix()
+	if len(stateHistory) == 0 || stateHistory[len(stateHistory)-1].State != model.RuntimeStateCanceled {
+		stateHistory = append(stateHistory, &model.RuntimeStatus{
+			UpdateTimeInSec: finishedAt,
+			State:           model.RuntimeStateCanceled,
+		})
+	}
+	updatedHistory, err := json.Marshal(stateHistory)
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to serialize state history of run %s", runID)
+	}
+
 	completeSQL, completeArgs, err := qb.
 		Update(q("run_details")).
 		Set(q("State"), model.RuntimeStateCanceled.ToString()).
@@ -1705,19 +1751,13 @@ func (s *RunStore) CompleteCancelingUnappliedRetry(runID string, claimGeneration
 		Set(q("FinishedAtInSec"), finishedAt).
 		Set(q("RetryClaimedAtInSec"), 0).
 		Set(q("RetryClaimNonce"), "").
-		Where(sq.And{
-			sq.Eq{q("UUID"): runID},
-			sq.Eq{q("RetryGeneration"): claimGeneration},
-			effectiveStatePredicate(q, model.RuntimeStateCancelling),
-			// Do not overwrite a same-generation terminal report that already
-			// recorded a finish time.
-			sq.Eq{q("FinishedAtInSec"): 0},
-		}).
+		Set(q("StateHistory"), string(updatedHistory)).
+		Where(completable).
 		ToSql()
 	if err != nil {
 		return false, util.NewInternalServerError(err, "Failed to build canceling-completion query for run %s", runID)
 	}
-	result, err := s.db.Exec(completeSQL, completeArgs...)
+	result, err := tx.Exec(completeSQL, completeArgs...)
 	if err != nil {
 		return false, util.NewInternalServerError(err, "Failed to complete canceling unapplied retry for run %s", runID)
 	}
@@ -1725,7 +1765,13 @@ func (s *RunStore) CompleteCancelingUnappliedRetry(runID string, claimGeneration
 	if rowsErr != nil {
 		return false, util.NewInternalServerError(rowsErr, "Failed to complete canceling unapplied retry for run %s", runID)
 	}
-	return rows == 1, nil
+	if rows != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, util.NewInternalServerError(err, "Failed to commit canceling completion for run %s", runID)
+	}
+	return true, nil
 }
 
 func (s *RunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (int64, error) {

@@ -251,11 +251,12 @@ func TestInitWorkflowHydrator_InstallsLazyWhenConfigMapMissing(t *testing.T) {
 	assert.Contains(t, err.Error(), "not ready")
 }
 
-// Offload enabled in ConfigMap but credential Secret absent: TryInit fails, yet
-// compressed/inline hydrate still works. Offloaded hydrate stays fail-closed until
-// Secrets + DB are reachable (lazy retry). Creating the Secret alone is not enough
-// without a real DB — see util.TestLazyOffloadHydrator_SecretMissingThenPresent for
-// the injectable success path and the README Validation checklist for real Postgres.
+// Offload enabled in ConfigMap but credential Secret absent: startup TryInit only
+// probes the ConfigMap (no DB ping) and reports offload enabled. Compressed/inline
+// hydrate still works. Offloaded hydrate stays fail-closed until Secrets + DB are
+// reachable (lazy retry). Creating the Secret alone is not enough without a real
+// DB — see util.TestLazyOffloadHydrator_SecretMissingThenPresent for the injectable
+// success path and the README Validation checklist for real Postgres.
 func TestInitWorkflowHydrator_OffloadEnabledSecretMissing_CompressedHydrateWorks(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Reset()
@@ -301,8 +302,8 @@ postgresql:
 	require.NotSame(t, hydratorfake.Noop, h)
 
 	lazyOK, tryErr := util.TryInitLazyOffloadHydrator(h, context.Background())
-	require.Error(t, tryErr, "missing persist Secret must keep offload init failing")
-	assert.False(t, lazyOK)
+	require.NoError(t, tryErr, "startup probe must not open the offload DB / require Secrets")
+	assert.True(t, lazyOK, "ConfigMap with nodeStatusOffLoad must report offload enabled")
 
 	inline := &workflowapi.Workflow{
 		ObjectMeta: metav1.ObjectMeta{Name: "inline-wf", UID: "inline-uid"},

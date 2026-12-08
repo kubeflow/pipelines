@@ -2903,6 +2903,8 @@ func TestCompleteCancelingUnappliedRetry_CompletesCancelingClaim(t *testing.T) {
 	assert.Greater(t, persisted.FinishedAtInSec, int64(0))
 	assert.Equal(t, "", persisted.RetryClaimNonce)
 	assert.Equal(t, int64(0), persisted.RetryClaimedAtInSec)
+	require.NotEmpty(t, persisted.StateHistory)
+	assert.Equal(t, model.RuntimeStateCanceled, persisted.StateHistory[len(persisted.StateHistory)-1].State)
 }
 
 func TestCompleteCancelingUnappliedRetry_DoesNotOverwriteTerminal(t *testing.T) {

@@ -28,10 +28,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// argoHydratorEagerInitTimeout bounds the optional startup ConfigMap/Secret probe so a
-// hung Kubernetes endpoint cannot block ClientManager.init indefinitely. The lazy
-// hydrator remains installed and retries on demand after this deadline.
-// Overridable in tests.
+// argoHydratorEagerInitTimeout bounds the optional startup ConfigMap probe so a
+// hung Kubernetes endpoint cannot block ClientManager.init indefinitely. The
+// probe does not open the offload database; the lazy hydrator remains installed
+// and connects on demand after this deadline. Overridable in tests.
 var argoHydratorEagerInitTimeout = 5 * time.Second
 
 func (c *ClientManager) initWorkflowHydrator(ctx context.Context) {
