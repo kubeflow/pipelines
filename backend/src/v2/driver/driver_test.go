@@ -1201,6 +1201,24 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 }
 
 // listParameterInput returns an ExecutorInput with one list parameter.
+func TestMentionsWorkspacePath(t *testing.T) {
+	for text, expected := range map[string]bool{
+		"/kfp-workspace":                       true,
+		"/kfp-workspace/data/file.txt":         true,
+		"--output=/kfp-workspace/data":         true,
+		"a /kfp-workspace/b":                   true,
+		"s3://bucket/kfp-workspace-backup/x":   false,
+		"s3://bucket/kfp-workspace/x":          false,
+		"/kfp-workspace-backup/x":              false,
+		"/data/kfp-workspace/x":                false,
+		"s3://bucket/x /kfp-workspace/y":       true,
+		"/kfp-workspaces then /kfp-workspace/": true,
+	} {
+		assert.Equal(t, expected, mentionsWorkspacePath(text), text)
+	}
+	assert.False(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace-backup/x"})))
+}
+
 func listParameterInput(t *testing.T, items []interface{}) *pipelinespec.ExecutorInput {
 	t.Helper()
 	value, err := structpb.NewValue(items)

@@ -532,12 +532,13 @@ func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 }
 
 // refersToWorkspace reports whether a string value, or a string in a list or
-// struct value at any depth, contains the workspace path or its placeholder.
+// struct value at any depth, contains the workspace path placeholder or a path
+// under the workspace mount path (see mentionsWorkspacePath).
 func refersToWorkspace(value *structpb.Value) bool {
 	switch kind := value.GetKind().(type) {
 	case *structpb.Value_StringValue:
 		return strings.Contains(kind.StringValue, component.WorkspacePathPlaceholder) ||
-			strings.Contains(kind.StringValue, component.WorkspaceMountPath)
+			mentionsWorkspacePath(kind.StringValue)
 	case *structpb.Value_ListValue:
 		for _, element := range kind.ListValue.GetValues() {
 			if refersToWorkspace(element) {
@@ -552,6 +553,33 @@ func refersToWorkspace(value *structpb.Value) bool {
 		}
 	}
 	return false
+}
+
+// mentionsWorkspacePath reports whether text holds the workspace mount path as
+// a path of its own, such as /kfp-workspace/data or --out=/kfp-workspace/data:
+// at the start of text or after a character that cannot be part of a path, and
+// followed by "/" or the end of text. A URI or a longer name that only contains
+// it, such as s3://bucket/kfp-workspace-backup/x, does not count, since
+// mounting the workspace for it fails when the run has no workspace.
+func mentionsWorkspacePath(text string) bool {
+	for offset := 0; offset < len(text); {
+		found := strings.Index(text[offset:], component.WorkspaceMountPath)
+		if found < 0 {
+			return false
+		}
+		start := offset + found
+		end := start + len(component.WorkspaceMountPath)
+		if (start == 0 || !isPathCharacter(text[start-1])) && (end == len(text) || text[end] == '/') {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+// isPathCharacter reports whether c can be part of a path or a URI.
+func isPathCharacter(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("/._-~:", c) >= 0
 }
 
 // getWorkspaceMount gets the workspace volume and volume mount.
