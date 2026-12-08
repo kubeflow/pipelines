@@ -170,6 +170,12 @@
   `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
   substituted in constants and component input defaults, but not in lists or
   dicts passed as pipeline arguments.
+* On KFP backend 3.0.0 or later, a `List[Metrics]` input built with
+  `dsl.Collected` receives one Metrics artifact per task run, including in
+  nested loops, instead of one artifact that merges all of their metrics.
+  `dsl.Collected` also keeps every member when loop iterations are cache hits,
+  and a collection passed into a nested pipeline keeps its order. The cache
+  keys of tasks that consume collected Metrics change once.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
