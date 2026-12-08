@@ -18,6 +18,7 @@ package clientmanager
 import (
 	"context"
 	"strings"
+	"time"
 
 	argoconfig "github.com/argoproj/argo-workflows/v4/config"
 	"github.com/golang/glog"
@@ -26,6 +27,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
+
+// argoHydratorEagerInitTimeout bounds the optional startup ConfigMap/Secret probe so a
+// hung Kubernetes endpoint cannot block ClientManager.init indefinitely. The lazy
+// hydrator remains installed and retries on demand after this deadline.
+const argoHydratorEagerInitTimeout = 5 * time.Second
 
 func (c *ClientManager) initWorkflowHydrator(ctx context.Context) {
 	kube := c.k8sCoreClient.GetClientSet()
@@ -37,7 +43,9 @@ func (c *ClientManager) initWorkflowHydrator(ctx context.Context) {
 		return loadArgoPersistConfig(ctx, kube)
 	})
 	util.SetWorkflowHydrator(lazy)
-	offloadEnabled, err := util.TryInitLazyOffloadHydrator(lazy, ctx)
+	initCtx, cancel := context.WithTimeout(ctx, argoHydratorEagerInitTimeout)
+	defer cancel()
+	offloadEnabled, err := util.TryInitLazyOffloadHydrator(lazy, initCtx)
 	if err != nil {
 		glog.Warningf(
 			"Failed to initialize Argo offload hydrator: %v. ConfigMap and Secret access will be retried on demand.",

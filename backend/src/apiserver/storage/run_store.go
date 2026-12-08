@@ -265,6 +265,12 @@ type RunStoreInterface interface {
 	// and the row must still be in the claimed PENDING state so a current-
 	// generation terminal report cannot be undone by a stale rollback.
 	RollbackRetryClaim(runID string, originalState string, originalConditions string, originalFinishedAtInSec int64, claimGeneration int64) error
+
+	// CompleteCancelingUnappliedRetry finishes a CANCELING row when RetryRun
+	// definitively failed to apply a replacement Workflow. Generation-fenced so
+	// a same-generation terminal report is not overwritten. Returns true when a
+	// CANCELING row was completed to CANCELED.
+	CompleteCancelingUnappliedRetry(runID string, claimGeneration int64) (bool, error)
 }
 
 type RunStore struct {
@@ -1681,6 +1687,45 @@ func (s *RunStore) RollbackRetryClaim(runID string, originalState string, origin
 		glog.Warningf("RollbackRetryClaim for run %s generation %d matched no PENDING row (likely superseded by a same-generation report)", runID, claimGeneration)
 	}
 	return nil
+}
+
+// CompleteCancelingUnappliedRetry completes CANCELING when an unapplied retry
+// cannot roll back to the pre-retry terminal state because TerminateRun already
+// moved the claim to CANCELING. Without this, FinishedAtInSec stays 0 and later
+// retries remain blocked (claim takeover accepts only PENDING).
+func (s *RunStore) CompleteCancelingUnappliedRetry(runID string, claimGeneration int64) (bool, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+
+	finishedAt := s.time.Now().Unix()
+	completeSQL, completeArgs, err := qb.
+		Update(q("run_details")).
+		Set(q("State"), model.RuntimeStateCanceled.ToString()).
+		Set(q("Conditions"), string(model.RuntimeStateCanceled.ToExecutionPhase())).
+		Set(q("FinishedAtInSec"), finishedAt).
+		Set(q("RetryClaimedAtInSec"), 0).
+		Set(q("RetryClaimNonce"), "").
+		Where(sq.And{
+			sq.Eq{q("UUID"): runID},
+			sq.Eq{q("RetryGeneration"): claimGeneration},
+			effectiveStatePredicate(q, model.RuntimeStateCancelling),
+			// Do not overwrite a same-generation terminal report that already
+			// recorded a finish time.
+			sq.Eq{q("FinishedAtInSec"): 0},
+		}).
+		ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build canceling-completion query for run %s", runID)
+	}
+	result, err := s.db.Exec(completeSQL, completeArgs...)
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to complete canceling unapplied retry for run %s", runID)
+	}
+	rows, rowsErr := result.RowsAffected()
+	if rowsErr != nil {
+		return false, util.NewInternalServerError(rowsErr, "Failed to complete canceling unapplied retry for run %s", runID)
+	}
+	return rows == 1, nil
 }
 
 func (s *RunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (int64, error) {

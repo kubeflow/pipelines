@@ -598,6 +598,82 @@ func (h *syncClosedSessionHydrator) HydrateWithNodes(wf *workflowapi.Workflow, n
 	wf.Status.OffloadNodeStatusVersion = ""
 }
 
+func TestLazyOffloadHydrator_DefersCloseUntilActiveOpsDrain(t *testing.T) {
+	repo := NewMemoryOffloadNodeStatusRepo()
+	repo.Put("wf-uid", "offload-hash", workflowapi.Nodes{
+		"ok": {ID: "ok", Name: "my-wf", Phase: workflowapi.NodeSucceeded, Type: workflowapi.NodeTypePod},
+	})
+	closer1 := &trackingCloser{}
+	closer2 := &trackingCloser{}
+	revision := "rv1"
+	call := 0
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	blocking := &blockingHydrator{
+		inner:   NewMemoryWorkflowHydrator(repo),
+		entered: entered,
+		release: release,
+	}
+	lazy := newLazyOffloadHydrator(func(ctx context.Context) (hydrator.Interface, string, error) {
+		call++
+		if call == 1 {
+			return newClosableOffloadHydrator(blocking, closer1), revision, nil
+		}
+		return newClosableOffloadHydrator(NewMemoryWorkflowHydrator(repo), closer2), "rv2", nil
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	errCh := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		wf := &workflowapi.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-wf", UID: "wf-uid"},
+			Status:     workflowapi.WorkflowStatus{OffloadNodeStatusVersion: "offload-hash"},
+		}
+		errCh <- lazy.Hydrate(context.Background(), wf)
+	}()
+	<-entered
+	assert.Equal(t, int32(0), closer1.closed.Load(), "active operation must keep retired hydrator open")
+
+	revision = "rv2"
+	wf2 := &workflowapi.Workflow{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-wf", UID: "wf-uid"},
+		Status:     workflowapi.WorkflowStatus{OffloadNodeStatusVersion: "offload-hash"},
+	}
+	require.NoError(t, lazy.Hydrate(context.Background(), wf2))
+	assert.Equal(t, int32(0), closer1.closed.Load(), "Close must wait until the in-flight op finishes")
+
+	close(release)
+	wg.Wait()
+	require.NoError(t, <-errCh)
+	assert.Equal(t, int32(1), closer1.closed.Load(), "retired hydrator must Close after active ops drain")
+}
+
+type blockingHydrator struct {
+	inner   hydrator.Interface
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *blockingHydrator) IsHydrated(wf *workflowapi.Workflow) bool {
+	return h.inner.IsHydrated(wf)
+}
+
+func (h *blockingHydrator) Hydrate(ctx context.Context, wf *workflowapi.Workflow) error {
+	h.entered <- struct{}{}
+	<-h.release
+	return h.inner.Hydrate(ctx, wf)
+}
+
+func (h *blockingHydrator) Dehydrate(ctx context.Context, wf *workflowapi.Workflow) error {
+	return h.inner.Dehydrate(ctx, wf)
+}
+
+func (h *blockingHydrator) HydrateWithNodes(wf *workflowapi.Workflow, nodes workflowapi.Nodes) {
+	h.inner.HydrateWithNodes(wf, nodes)
+}
+
 func TestLazyOffloadHydrator_ConcurrentClosedSessionRecovery(t *testing.T) {
 	repo := NewMemoryOffloadNodeStatusRepo()
 	repo.Put("wf-uid", "offload-hash", workflowapi.Nodes{

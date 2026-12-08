@@ -425,12 +425,25 @@ Checklist:
    ([`ml-pipeline-apiserver-role.yaml`](base/pipeline/ml-pipeline-apiserver-role.yaml),
    multi-user
    [`cluster-role.yaml`](base/installs/multi-user/api-service/cluster-role.yaml)).
-2. **Namespace** — Place or mirror those Secrets in the namespace the API server
-   uses for persistence credentials (the workflow-controller ConfigMap
-   namespace unless your installation overrides it).
-3. **DB network** — Allow the API server pods to reach the same offload
+2. **Controller namespace / ConfigMap** — The API server reads persistence
+   settings via `GetArgoWorkflowControllerNamespace()` (env
+   `ARGO_WORKFLOW_CONTROLLER_NAMESPACE`, defaulting to the API-server pod
+   namespace) and `ARGO_WORKFLOW_CONTROLLER_CONFIGMAP` (default
+   `workflow-controller-configmap`). When the workflow-controller ConfigMap
+   lives in a different namespace than the API server (for example ConfigMap in
+   `argo`, API server in `kubeflow`), set
+   `ARGO_WORKFLOW_CONTROLLER_NAMESPACE=argo` on the API-server Deployment and
+   grant that ServiceAccount ConfigMap `get` there (Role + RoleBinding in the
+   controller namespace for namespace-scoped RBAC). Set
+   `ARGO_WORKFLOW_CONTROLLER_CONFIGMAP` when the ConfigMap name is not the
+   default.
+3. **Persistence Secrets namespace** — Place or mirror the
+   `persistence.*.*Secret` Secrets in the namespace the API server uses for
+   persistence credentials (the workflow-controller ConfigMap namespace unless
+   your installation overrides it).
+4. **DB network** — Allow the API server pods to reach the same offload
    PostgreSQL/MySQL endpoint Argo uses.
-4. **Verify before relying on cleanup** — Confirm API server logs include
+5. **Verify before relying on cleanup** — Confirm API server logs include
    `Argo offload hydrator initialized`, or dry-run hydrate a known offloaded
    Workflow. Only then enable aggressive Workflow/offload cleanup expectations.
 

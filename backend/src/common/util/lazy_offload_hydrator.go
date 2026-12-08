@@ -40,6 +40,12 @@ type lazyOffloadHydrator struct {
 	initFn         func(context.Context) (hydrator.Interface, string, error)
 	inner          hydrator.Interface
 	configRevision string
+	// activeOps counts in-flight Hydrate/Dehydrate calls per inner instance so
+	// a ConfigMap reload can retire an instance without Close() racing an
+	// operation that may still reopen Argo's SessionProxy pool.
+	activeOps map[hydrator.Interface]int
+	// pendingClose holds retired instances that still have activeOps > 0.
+	pendingClose map[hydrator.Interface]struct{}
 }
 
 // PersistConfigLoader loads Argo persistence config, the namespace for persistence
@@ -81,9 +87,23 @@ func closeHydratorIfPossible(h hydrator.Interface) {
 	}
 }
 
+func (l *lazyOffloadHydrator) retireInnerLocked(prev hydrator.Interface) {
+	if prev == nil || prev == hydratorfake.Noop {
+		return
+	}
+	if l.activeOps != nil && l.activeOps[prev] > 0 {
+		if l.pendingClose == nil {
+			l.pendingClose = make(map[hydrator.Interface]struct{})
+		}
+		l.pendingClose[prev] = struct{}{}
+		return
+	}
+	closeHydratorIfPossible(prev)
+}
+
 func (l *lazyOffloadHydrator) replaceInnerLocked(next hydrator.Interface, revision string) hydrator.Interface {
 	if l.inner != nil && l.inner != next {
-		closeHydratorIfPossible(l.inner)
+		l.retireInnerLocked(l.inner)
 	}
 	l.inner = nil
 	l.configRevision = revision
@@ -94,10 +114,40 @@ func (l *lazyOffloadHydrator) replaceInnerLocked(next hydrator.Interface, revisi
 	return l.inner
 }
 
-func (l *lazyOffloadHydrator) ensureInner(ctx context.Context) (hydrator.Interface, error) {
+func (l *lazyOffloadHydrator) acquireInner(ctx context.Context) (hydrator.Interface, func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	inner, err := l.ensureInnerLocked(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.activeOps == nil {
+		l.activeOps = make(map[hydrator.Interface]int)
+	}
+	l.activeOps[inner]++
+	release := func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.activeOps[inner]--
+		if l.activeOps[inner] <= 0 {
+			delete(l.activeOps, inner)
+			if _, pending := l.pendingClose[inner]; pending {
+				delete(l.pendingClose, inner)
+				closeHydratorIfPossible(inner)
+			}
+		}
+	}
+	return inner, release, nil
+}
+
+func (l *lazyOffloadHydrator) ensureInner(ctx context.Context) (hydrator.Interface, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ensureInnerLocked(ctx)
+}
+
+func (l *lazyOffloadHydrator) ensureInnerLocked(ctx context.Context) (hydrator.Interface, error) {
 	if l.loadConfig != nil {
 		return l.ensureInnerFromConfigLocked(ctx)
 	}
@@ -166,7 +216,7 @@ func (l *lazyOffloadHydrator) clearInnerIfSame(failed hydrator.Interface) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.inner == failed {
-		closeHydratorIfPossible(l.inner)
+		l.retireInnerLocked(l.inner)
 		l.inner = nil
 		l.configRevision = ""
 	}
@@ -187,11 +237,12 @@ func (l *lazyOffloadHydrator) callWithSessionRecovery(
 	ctx context.Context,
 	op func(hydrator.Interface) error,
 ) error {
-	inner, err := l.ensureInner(ctx)
+	inner, release, err := l.acquireInner(ctx)
 	if err != nil {
 		return fmt.Errorf("argo offload hydrator is not ready: %w", err)
 	}
 	err = op(inner)
+	release()
 	if err == nil || !isUnusableOffloadSessionError(err) {
 		return err
 	}
@@ -201,10 +252,11 @@ func (l *lazyOffloadHydrator) callWithSessionRecovery(
 	// rebuild at most once on this call.
 	failed := inner
 	l.clearInnerIfSame(failed)
-	inner, initErr := l.ensureInner(ctx)
+	inner, release, initErr := l.acquireInner(ctx)
 	if initErr != nil {
 		return fmt.Errorf("argo offload hydrator is not ready: %w", initErr)
 	}
+	defer release()
 	return op(inner)
 }
 

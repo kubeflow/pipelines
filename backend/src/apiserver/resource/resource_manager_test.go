@@ -1226,6 +1226,24 @@ type genericUpdateFailureWorkflowClient struct {
 	createCalls int
 }
 
+// applyThenErrorOnUpdateWorkflowClient commits the Update into the fake store,
+// then returns an error so RetryRun exercises post-apply adoption.
+type applyThenErrorOnUpdateWorkflowClient struct {
+	*client.FakeWorkflowClient
+	updateErr error
+}
+
+func (c *applyThenErrorOnUpdateWorkflowClient) Update(ctx context.Context, execSpec util.ExecutionSpec, opts v1.UpdateOptions) (util.ExecutionSpec, error) {
+	updated, err := c.FakeWorkflowClient.Update(ctx, execSpec, opts)
+	if err != nil {
+		return nil, err
+	}
+	if c.updateErr != nil {
+		return updated, c.updateErr
+	}
+	return updated, errors.New("applied update returned error")
+}
+
 type deleteFailureWorkflowClient struct {
 	*client.FakeWorkflowClient
 }
@@ -3393,7 +3411,9 @@ func TestRetryRun_CreatesWorkflowAfterRetryableGetFailure(t *testing.T) {
 	err := manager.RetryRun(context.Background(), runDetail.UUID)
 
 	require.NoError(t, err)
-	assert.Equal(t, 9, workflowClient.getFailuresRemaining)
+	// Ownership precheck performs one Get before reconcile; reconcile then
+	// consumes another retryable failure before creating the replacement.
+	assert.Equal(t, 8, workflowClient.getFailuresRemaining)
 	assert.Equal(t, 1, workflowClient.createCalls)
 }
 
@@ -3869,6 +3889,77 @@ func TestRetryRun_RejectsForeignSameNameWorkflow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.RuntimeStateFailed, unchangedRun.State)
 	assert.Equal(t, originalUID, storedWorkflowUID(t, unchangedRun))
+}
+
+// Foreign same-name rejection must happen before attempt-local task/artifact
+// cleanup so a rejected retry cannot strand the failed attempt without links.
+func TestRetryRun_RejectsForeignSameNameWorkflow_PreservesTaskArtifactLinks(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	run, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	workflowClient := store.ExecClient().Execution(run.Namespace)
+
+	failedTask, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:     "ns1",
+		RunUUID:       runDetail.UUID,
+		Name:          "failed-task",
+		ScopePath:     "root.failed-task",
+		Type:          model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:         model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Fingerprint:   "fp-failed-foreign",
+		TypeAttrs:     model.JSONData{},
+		FinishedInSec: 10,
+	})
+	require.NoError(t, err)
+	artifact, err := store.ArtifactStore().CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       util.StringPointer("s3://bucket/foreign-reject-artifact"),
+		Name:      "foreign-reject-artifact",
+	})
+	require.NoError(t, err)
+	producer, err := model.ProtoMessageToJSONData(&apiv2.IOProducer{TaskName: failedTask.Name})
+	require.NoError(t, err)
+	_, err = store.ArtifactTaskStore().CreateArtifactTask(&model.ArtifactTask{
+		ArtifactID:  artifact.UUID,
+		TaskID:      failedTask.UUID,
+		RunUUID:     runDetail.UUID,
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		Producer:    producer,
+		ArtifactKey: "result",
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, workflowClient.Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+	foreignWorkflow := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name:      run.K8SName,
+			Namespace: run.Namespace,
+			Labels:    map[string]string{util.LabelKeyWorkflowRunId: run.UUID},
+		},
+		Status: v1alpha1.WorkflowStatus{Phase: v1alpha1.WorkflowFailed},
+	})
+	_, err = workflowClient.Create(ctx, foreignWorkflow, v1.CreateOptions{})
+	require.NoError(t, err)
+
+	err = manager.RetryRun(ctx, runDetail.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not belong to this run")
+
+	opts, optsErr := list.NewOptions(&model.ArtifactTask{}, 20, "", nil)
+	require.NoError(t, optsErr)
+	links, total, _, listErr := store.ArtifactTaskStore().ListArtifactTasks(
+		[]*model.FilterContext{{ReferenceKey: &model.ReferenceKey{Type: model.TaskResourceType, ID: failedTask.UUID}}},
+		nil,
+		opts,
+	)
+	require.NoError(t, listErr)
+	assert.Equal(t, 1, total)
+	require.Len(t, links, 1)
+	assert.Equal(t, artifact.UUID, links[0].ArtifactID)
 }
 
 func TestRetryRun_RejectsForeignSuspendedSameNameWorkflowWithoutClaimMarker(t *testing.T) {
@@ -4977,7 +5068,8 @@ func TestReportWorkflowResource_RecurringHydrateCASRejectsStaleOverwrite(t *test
 	})
 
 	hook.hook = func() {
-		// Concurrent report saved a newer hydrated snapshot (artifact GC).
+		// Concurrent report wins the insert with a newer hydrated snapshot
+		// (artifact GC) while this report is still hydrating before CreateRun.
 		newer := util.NewWorkflow(workflow.DeepCopy())
 		newer.Status.OffloadNodeStatusVersion = ""
 		newer.Status.Nodes = map[string]v1alpha1.NodeStatus{
@@ -4986,10 +5078,23 @@ func TestReportWorkflowResource_RecurringHydrateCASRejectsStaleOverwrite(t *test
 				Outputs: &v1alpha1.Outputs{Artifacts: []v1alpha1.Artifact{{Name: "a", Deleted: true}}},
 			},
 		}
-		created, err := manager.GetRun(runID)
+		_, err := store.RunStore().CreateRun(&model.Run{
+			UUID:           runID,
+			ExperimentId:   job.ExperimentId,
+			RecurringRunId: job.UUID,
+			DisplayName:    newer.ExecutionName(),
+			K8SName:        newer.ExecutionName(),
+			StorageState:   model.StorageStateAvailable,
+			Namespace:      job.Namespace,
+			RunDetails: model.RunDetails{
+				CreatedAtInSec:          time.Now().Unix(),
+				FinishedAtInSec:         time.Now().Unix(),
+				Conditions:              string(model.RuntimeStateFailed.ToExecutionPhase()),
+				State:                   model.RuntimeStateFailed,
+				WorkflowRuntimeManifest: model.LargeText(newer.ToStringForStore()),
+			},
+		})
 		require.NoError(t, err)
-		created.WorkflowRuntimeManifest = model.LargeText(newer.ToStringForStore())
-		require.NoError(t, store.RunStore().UpdateRun(created))
 	}
 
 	_, err := manager.ReportWorkflowResource(ctx, workflow)
@@ -4999,7 +5104,7 @@ func TestReportWorkflowResource_RecurringHydrateCASRejectsStaleOverwrite(t *test
 	persisted, err := manager.GetRun(runID)
 	require.NoError(t, err)
 	assert.Contains(t, string(persisted.WorkflowRuntimeManifest), `"deleted":true`,
-		"CAS must keep the newer concurrent snapshot that marked the artifact deleted")
+		"concurrent insert must keep the newer snapshot that marked the artifact deleted")
 	assert.NotContains(t, string(persisted.WorkflowRuntimeManifest), `"deleted":false`)
 }
 
@@ -7072,8 +7177,10 @@ func TestReportWorkflowResource_DuplicateRecurringRunOwnershipMismatchRejected(t
 
 	_, err := manager.ReportWorkflowResource(context.Background(), workflow)
 	require.Error(t, err)
-	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
-	assert.Equal(t, "Failed to report workflow: persisted run ownership does not match recurring run", err.(*util.UserError).ExternalMessage())
+	// Concurrent CreateRun returns the existing row; retry rather than validating
+	// ownership against the winner from this older report.
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable),
+		"expected Unavailable, got: %v", err)
 }
 
 func TestReportWorkflowResource_DuplicateRecurringRunIdentityMismatchRejected(t *testing.T) {
@@ -7123,8 +7230,10 @@ func TestReportWorkflowResource_DuplicateRecurringRunIdentityMismatchRejected(t 
 
 	_, err := manager.ReportWorkflowResource(ctx, replacement)
 	require.Error(t, err)
-	assert.Equal(t, codes.InvalidArgument, err.(*util.UserError).ExternalStatusCode())
-	assert.Equal(t, "Failed to report workflow: reported identity does not match the stored workflow", err.(*util.UserError).ExternalMessage())
+	// Concurrent CreateRun returns the existing row; the reporter must not
+	// authorize this older snapshot against that winner (Unavailable retry).
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable),
+		"expected Unavailable, got: %v", err)
 	_, getErr := store.ExecClient().Execution(job.Namespace).Get(ctx, replacement.ExecutionName(), v1.GetOptions{})
 	require.NoError(t, getErr, "identity rejection must not delete the replacement workflow")
 }
@@ -9899,48 +10008,31 @@ func TestRetryRun_StampsRetryGenerationAnnotation(t *testing.T) {
 
 // Regression: when the workflow mutation errors but was actually applied (the
 // live workflow carries this claim's retry-generation annotation and nonce),
-// RetryRun must adopt the live workflow — even if it already reached a terminal
-// state — instead of rolling back the claim, which would restore a GC-eligible
-// FinishedAtInSec under a live retried workflow and permit a duplicate retry.
+// RetryRun must adopt the live workflow instead of rolling back the claim.
+// Expired-claim adoption is covered separately; this test keeps the claim live
+// and forces the write-applies-then-errors recovery branch.
 func TestRetryRun_AdoptsAppliedWorkflowInsteadOfRollingBack(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeFailedRun(t)
 	defer store.Close()
 
-	// Claim first so the seeded "already applied" workflow can carry the
-	// unpredictable nonce, then expire the claim so RetryRun adopts it.
-	_, _, _, claimGeneration, claimNonce, claimErr := store.RunStore().ClaimRunForRetry(runDetail.UUID, false)
-	require.NoError(t, claimErr)
-	require.Equal(t, int64(1), claimGeneration)
-	require.NotEmpty(t, claimNonce)
-	_, err := store.DB().Exec(`UPDATE run_details SET RetryClaimedAtInSec = 0 WHERE UUID = ?`, runDetail.UUID)
-	require.NoError(t, err)
+	baseClient, ok := store.ExecClientFake.Execution("ns1").(*client.FakeWorkflowClient)
+	require.True(t, ok)
+	manager.execClient = &retryWorkflowExecClient{
+		workflowClient: &applyThenErrorOnUpdateWorkflowClient{
+			FakeWorkflowClient: baseClient,
+			updateErr:          apierrors.NewTimeoutError("etcdserver: request timed out", 1),
+		},
+	}
 
-	run, err := manager.GetRun(runDetail.UUID)
-	require.NoError(t, err)
-	execSpec, err := util.NewExecutionSpecJSON(util.ArgoWorkflow, []byte(run.WorkflowRuntimeManifest))
-	require.NoError(t, err)
-	require.NoError(t, execSpec.Decompress())
-	retryExecSpec, _, err := execSpec.GenerateRetryExecution()
-	require.NoError(t, err)
-	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryGeneration, "1")
-	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, claimNonce)
-	appliedWorkflow := retryExecSpec.(*util.Workflow)
-	appliedWorkflow.Status.Phase = v1alpha1.WorkflowSucceeded
-	appliedWorkflow.Status.FinishedAt = v1.Time{Time: time.Unix(500, 0)}
-
-	workflowClient := client.NewWorkflowClientFake()
-	_, err = workflowClient.Create(context.Background(), appliedWorkflow, v1.CreateOptions{})
-	require.NoError(t, err)
-	manager.execClient = &retryWorkflowExecClient{workflowClient: workflowClient}
-
-	err = manager.RetryRun(context.Background(), runDetail.UUID)
+	err := manager.RetryRun(context.Background(), runDetail.UUID)
 	require.NoError(t, err, "an applied retry must be adopted, not treated as failed")
 
 	adopted, err := manager.GetRun(runDetail.UUID)
 	require.NoError(t, err)
-	assert.Equal(t, model.RuntimeStateSucceeded, adopted.State, "run must reflect the adopted live workflow")
 	assert.Equal(t, int64(1), adopted.RetryGeneration, "claim must not be rolled back")
-	assert.Equal(t, int64(500), adopted.FinishedAtInSec, "adopted terminal workflow's finish time must be persisted")
+	assert.NotEqual(t, model.RuntimeStatePending, adopted.State, "adopted applied workflow must leave PENDING")
+	assert.Contains(t, string(adopted.WorkflowRuntimeManifest), util.AnnotationKeyRetryGeneration)
+	assert.Contains(t, string(adopted.WorkflowRuntimeManifest), util.AnnotationKeyRetryClaimNonce)
 }
 
 // Regression: an expired retry claim is not necessarily abandoned. When the

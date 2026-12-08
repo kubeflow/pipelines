@@ -2865,6 +2865,89 @@ func TestRollbackRetryClaim_RejectsAfterSameGenerationTerminalReport(t *testing.
 	assert.Equal(t, int64(200), persisted.FinishedAtInSec)
 }
 
+func TestCompleteCancelingUnappliedRetry_CompletesCancelingClaim(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+
+	_, err = runStore.CreateRun(&model.Run{
+		UUID:         "run-cancel-unapplied",
+		ExperimentId: defaultFakeExpId,
+		K8SName:      "run-cancel-unapplied",
+		DisplayName:  "run-cancel-unapplied",
+		Namespace:    "ns1",
+		StorageState: model.StorageStateAvailable,
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:  1,
+			FinishedAtInSec: 100,
+			State:           model.RuntimeStateFailed,
+			Conditions:      string(model.RuntimeStateFailedV1),
+		},
+	})
+	require.NoError(t, err)
+
+	_, _, _, claimGeneration, _, claimErr := runStore.ClaimRunForRetry("run-cancel-unapplied", false)
+	require.NoError(t, claimErr)
+	require.NoError(t, runStore.TerminateRun("run-cancel-unapplied"))
+
+	completed, err := runStore.CompleteCancelingUnappliedRetry("run-cancel-unapplied", claimGeneration)
+	require.NoError(t, err)
+	assert.True(t, completed)
+
+	persisted, err := runStore.GetRun("run-cancel-unapplied", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCanceled, persisted.State)
+	assert.Greater(t, persisted.FinishedAtInSec, int64(0))
+	assert.Equal(t, "", persisted.RetryClaimNonce)
+	assert.Equal(t, int64(0), persisted.RetryClaimedAtInSec)
+}
+
+func TestCompleteCancelingUnappliedRetry_DoesNotOverwriteTerminal(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+
+	_, err = runStore.CreateRun(&model.Run{
+		UUID:         "run-cancel-terminal",
+		ExperimentId: defaultFakeExpId,
+		K8SName:      "run-cancel-terminal",
+		DisplayName:  "run-cancel-terminal",
+		Namespace:    "ns1",
+		StorageState: model.StorageStateAvailable,
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:  1,
+			FinishedAtInSec: 100,
+			State:           model.RuntimeStateFailed,
+			Conditions:      string(model.RuntimeStateFailedV1),
+		},
+	})
+	require.NoError(t, err)
+
+	_, _, _, claimGeneration, _, claimErr := runStore.ClaimRunForRetry("run-cancel-terminal", false)
+	require.NoError(t, claimErr)
+	reported, err := runStore.GetRun("run-cancel-terminal", false)
+	require.NoError(t, err)
+	reported.State = model.RuntimeStateSucceeded
+	reported.Conditions = string(model.RuntimeStateSucceeded.ToExecutionPhase())
+	reported.FinishedAtInSec = 250
+	require.NoError(t, runStore.UpdateRun(reported))
+
+	completed, err := runStore.CompleteCancelingUnappliedRetry("run-cancel-terminal", claimGeneration)
+	require.NoError(t, err)
+	assert.False(t, completed)
+
+	persisted, err := runStore.GetRun("run-cancel-terminal", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateSucceeded, persisted.State)
+	assert.Equal(t, int64(250), persisted.FinishedAtInSec)
+}
+
 // Regression: the delete pass selects candidates with two index-aligned
 // queries (archival-time-driven and legacy finish-time-driven) and must pick
 // up both kinds in one call while respecting the batch cap.
