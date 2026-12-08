@@ -1,0 +1,362 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package docker runs KFP runtime workloads as containers on a local Docker
+// daemon.
+package docker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+)
+
+// Labels locate an attempt's container even when its ID was never recorded.
+const (
+	labelRunID     = "pipelines.kubeflow.org/run-id"
+	labelTaskID    = "pipelines.kubeflow.org/task-id"
+	labelAttemptID = "pipelines.kubeflow.org/attempt-id"
+)
+
+// Container statuses reported by the Docker daemon.
+const (
+	statusCreated = "created"
+	statusRunning = "running"
+	statusExited  = "exited"
+)
+
+// Mount binds a host directory or file into the container.
+type Mount struct {
+	HostPath      string
+	ContainerPath string
+	ReadOnly      bool
+}
+
+// ContainerSpec is the container to run for one attempt.
+type ContainerSpec struct {
+	Identity runtime.TaskAttemptIdentity
+	Image    string
+	// Command is the executable followed by its arguments. It replaces the
+	// image's entrypoint and command.
+	Command []string
+	Env     map[string]string
+	Mounts  []Mount
+}
+
+// ContainerState is the daemon's view of an attempt's container.
+type ContainerState struct {
+	ID       string
+	Identity runtime.TaskAttemptIdentity
+	Status   string
+	ExitCode int
+	// OOMKilled reports that the kernel killed the container for exceeding
+	// its memory limit.
+	OOMKilled bool
+	// Error is the daemon's reason for a container that could not start.
+	Error string
+}
+
+// Finished reports whether the container ran and stopped.
+func (s ContainerState) Finished() bool {
+	return s.Status == statusExited || s.Status == "dead"
+}
+
+// commandRunner runs the Docker CLI. Canceling ctx stops the CLI process, not
+// the container it was observing.
+type commandRunner func(ctx context.Context, env []string, stdout, stderr io.Writer, args ...string) error
+
+// Engine manages attempt containers through the Docker CLI.
+type Engine struct {
+	run commandRunner
+}
+
+// NewEngine returns an Engine that invokes the given Docker CLI binary.
+func NewEngine(binary string) *Engine {
+	return &Engine{run: func(ctx context.Context, env []string, stdout, stderr io.Writer, args ...string) error {
+		command := exec.CommandContext(ctx, binary, args...)
+		command.Env = append(os.Environ(), env...)
+		command.Stdout = stdout
+		command.Stderr = stderr
+		return command.Run()
+	}}
+}
+
+// output runs a CLI command and returns its trimmed standard output.
+func (e *Engine) output(ctx context.Context, env []string, args ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	if err := e.run(ctx, env, &stdout, &stderr, args...); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// Check verifies that the Docker CLI is installed and its daemon reachable.
+func (e *Engine) Check(ctx context.Context) error {
+	if _, err := e.output(ctx, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
+		return fmt.Errorf("the Docker daemon is not reachable; install Docker and start the daemon: %w", err)
+	}
+	return nil
+}
+
+// containerName is derived from the attempt so that creating the same attempt
+// twice collides instead of launching a second container.
+func containerName(identity runtime.TaskAttemptIdentity) string {
+	return "kfp-" + identity.AttemptID
+}
+
+// Create creates, without starting, the attempt's container and returns its
+// state. If the attempt already has a container, that container's state is
+// returned and nothing is created.
+func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState, error) {
+	if err := spec.Identity.Validate(); err != nil {
+		return ContainerState{}, err
+	}
+	if spec.Image == "" || len(spec.Command) == 0 {
+		return ContainerState{}, errors.New("a container needs an image and a command; set both")
+	}
+	if existing, err := e.Find(ctx, spec.Identity); err != nil || existing != nil {
+		if err != nil {
+			return ContainerState{}, err
+		}
+		return *existing, nil
+	}
+
+	args := []string{
+		"create",
+		"--name", containerName(spec.Identity),
+		"--label", labelRunID + "=" + spec.Identity.RunID,
+		"--label", labelTaskID + "=" + spec.Identity.TaskID,
+		"--label", labelAttemptID + "=" + spec.Identity.AttemptID,
+		"--entrypoint", spec.Command[0],
+	}
+	// Values travel in the CLI's environment rather than its arguments, which
+	// other users on the host can read.
+	names := make([]string, 0, len(spec.Env))
+	for name := range spec.Env {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	env := make([]string, 0, len(names))
+	for _, name := range names {
+		args = append(args, "--env", name)
+		env = append(env, name+"="+spec.Env[name])
+	}
+	for _, mount := range spec.Mounts {
+		option := "type=bind,source=" + mount.HostPath + ",target=" + mount.ContainerPath
+		if mount.ReadOnly {
+			option += ",readonly"
+		}
+		args = append(args, "--mount", option)
+	}
+	args = append(args, spec.Image)
+	args = append(args, spec.Command[1:]...)
+
+	if _, err := e.output(ctx, env, args...); err != nil {
+		// A concurrent or earlier create for the same attempt owns the name.
+		if existing, findErr := e.Find(ctx, spec.Identity); findErr == nil && existing != nil {
+			return *existing, nil
+		}
+		return ContainerState{}, err
+	}
+	created, err := e.Find(ctx, spec.Identity)
+	if err != nil {
+		return ContainerState{}, err
+	}
+	if created == nil {
+		return ContainerState{}, fmt.Errorf("container for attempt %q is missing right after creation; check whether another process removes KFP containers", spec.Identity.AttemptID)
+	}
+	return *created, nil
+}
+
+// Start starts a container that has never run. It refuses any other status:
+// Docker would rerun an exited container, repeating the attempt's
+// computation. The status is read here rather than taken from the caller so
+// that a stale view cannot authorize a rerun.
+func (e *Engine) Start(ctx context.Context, id string) error {
+	state, err := e.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		return fmt.Errorf("container %s does not exist; create it before starting it", id)
+	}
+	if state.Status != statusCreated {
+		return fmt.Errorf("container %s is %s, not %s; it was already started", id, state.Status, statusCreated)
+	}
+	_, err = e.output(ctx, nil, "start", id)
+	return err
+}
+
+// Find returns the attempt's container, or nil when it has none.
+func (e *Engine) Find(ctx context.Context, identity runtime.TaskAttemptIdentity) (*ContainerState, error) {
+	ids, err := e.output(ctx, nil, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label="+labelAttemptID+"="+identity.AttemptID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range strings.Fields(ids) {
+		state, err := e.Inspect(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if state == nil {
+			continue
+		}
+		if state.Identity != identity {
+			return nil, fmt.Errorf("container %s is labeled for %+v but was looked up as %+v; remove the mislabeled container", id, state.Identity, identity)
+		}
+		return state, nil
+	}
+	return nil, nil
+}
+
+// Inspect returns a container's state, or nil when it does not exist.
+func (e *Engine) Inspect(ctx context.Context, id string) (*ContainerState, error) {
+	out, err := e.output(ctx, nil, "inspect", "--type", "container", id)
+	if err != nil {
+		if isNoSuchContainer(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var inspected []struct {
+		ID    string `json:"Id"`
+		State struct {
+			Status    string
+			ExitCode  int
+			OOMKilled bool
+			Error     string
+		}
+		Config struct {
+			Labels map[string]string
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &inspected); err != nil {
+		return nil, fmt.Errorf("parse docker inspect output for %s: %w", id, err)
+	}
+	if len(inspected) != 1 {
+		return nil, fmt.Errorf("docker inspect returned %d containers for %s; expected one", len(inspected), id)
+	}
+	container := inspected[0]
+	return &ContainerState{
+		ID: container.ID,
+		Identity: runtime.TaskAttemptIdentity{
+			RunID:     container.Config.Labels[labelRunID],
+			TaskID:    container.Config.Labels[labelTaskID],
+			AttemptID: container.Config.Labels[labelAttemptID],
+		},
+		Status:    container.State.Status,
+		ExitCode:  container.State.ExitCode,
+		OOMKilled: container.State.OOMKilled,
+		Error:     container.State.Error,
+	}, nil
+}
+
+// Wait blocks until the container stops and returns its final state.
+// Canceling ctx stops waiting; the container keeps running.
+func (e *Engine) Wait(ctx context.Context, id string) (ContainerState, error) {
+	if _, err := e.output(ctx, nil, "wait", id); err != nil {
+		return ContainerState{}, err
+	}
+	state, err := e.Inspect(ctx, id)
+	if err != nil {
+		return ContainerState{}, err
+	}
+	if state == nil {
+		return ContainerState{}, fmt.Errorf("container %s was removed before its result was read", id)
+	}
+	return *state, nil
+}
+
+// Logs copies the container's standard output and error to destination. With
+// follow it continues until the container stops or ctx is canceled.
+func (e *Engine) Logs(ctx context.Context, id string, follow bool, destination io.Writer) error {
+	args := []string{"logs"}
+	if follow {
+		args = append(args, "--follow")
+	}
+	// The CLI replays the container's stderr on its own stderr, where the
+	// daemon's errors also arrive. Keep only the end for the error message:
+	// a container can write without bound.
+	stderr := &tailBuffer{limit: 2048}
+	// The CLI's two streams are copied by separate goroutines.
+	destination = &lockedWriter{writer: destination}
+	if err := e.run(ctx, nil, destination, io.MultiWriter(destination, stderr), append(args, id)...); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("docker logs: %w: %s", err, strings.TrimSpace(string(stderr.data)))
+	}
+	return nil
+}
+
+// lockedWriter serializes writes from concurrent goroutines.
+type lockedWriter struct {
+	mutex  sync.Mutex
+	writer io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return w.writer.Write(p)
+}
+
+// tailBuffer keeps the last limit bytes written to it.
+type tailBuffer struct {
+	limit int
+	data  []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.data = append(b.data, p...)
+	if excess := len(b.data) - b.limit; excess > 0 {
+		b.data = b.data[excess:]
+	}
+	return len(p), nil
+}
+
+// Stop asks the container to exit and kills it after grace. It returns once
+// the container has stopped, and succeeds if it already had.
+func (e *Engine) Stop(ctx context.Context, id string, grace time.Duration) error {
+	_, err := e.output(ctx, nil, "stop", "--time", strconv.Itoa(int(grace.Seconds())), id)
+	return err
+}
+
+// Remove deletes the container and succeeds if it is already gone. A removed
+// container's logs and exit status are no longer available.
+func (e *Engine) Remove(ctx context.Context, id string) error {
+	if _, err := e.output(ctx, nil, "rm", "--force", "--volumes", id); err != nil && !isNoSuchContainer(err) {
+		return err
+	}
+	return nil
+}
+
+func isNoSuchContainer(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "no such container")
+}

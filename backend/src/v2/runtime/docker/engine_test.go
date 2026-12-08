@@ -1,0 +1,188 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package docker
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// testImage must already be present or pullable on the Docker host.
+const testImage = "busybox:1.37"
+
+// requireDockerEnv turns a missing daemon into a failure instead of a skip,
+// for lanes whose purpose is to exercise Docker.
+const requireDockerEnv = "KFP_REQUIRE_DOCKER"
+
+// newTestEngine returns an Engine for the local daemon and an identity whose
+// container is removed when the test ends.
+func newTestEngine(t *testing.T) (*Engine, runtime.TaskAttemptIdentity) {
+	t.Helper()
+	engine := NewEngine("docker")
+	if err := engine.Check(context.Background()); err != nil {
+		if os.Getenv(requireDockerEnv) != "" {
+			t.Fatalf("%s is set: %v", requireDockerEnv, err)
+		}
+		t.Skipf("skipping: %v", err)
+	}
+	identity := runtime.TaskAttemptIdentity{RunID: uuid.NewString(), TaskID: uuid.NewString(), AttemptID: uuid.NewString()}
+	t.Cleanup(func() {
+		state, err := engine.Find(context.Background(), identity)
+		require.NoError(t, err)
+		if state != nil {
+			require.NoError(t, engine.Remove(context.Background(), state.ID))
+		}
+	})
+	return engine, identity
+}
+
+func TestEngine_RunsAnAttemptOnce(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	outputs := t.TempDir()
+	spec := ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command:  []string{"sh", "-c", `echo "to stdout"; echo "to stderr" >&2; printf '%s' "$GREETING" > /outputs/greeting; echo ran >> /outputs/runs`},
+		Env:      map[string]string{"GREETING": "hello\nworld"},
+		Mounts:   []Mount{{HostPath: outputs, ContainerPath: "/outputs"}},
+	}
+
+	created, err := engine.Create(ctx, spec)
+	require.NoError(t, err)
+	assert.Equal(t, statusCreated, created.Status)
+	assert.Equal(t, identity, created.Identity)
+
+	// Submitting the same attempt again finds the container instead of
+	// creating another.
+	again, err := engine.Create(ctx, spec)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, again.ID)
+
+	require.NoError(t, engine.Start(ctx, created.ID))
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	assert.True(t, finished.Finished())
+	assert.Zero(t, finished.ExitCode)
+
+	written, err := os.ReadFile(filepath.Join(outputs, "greeting"))
+	require.NoError(t, err)
+	assert.Equal(t, "hello\nworld", string(written))
+
+	var logs bytes.Buffer
+	require.NoError(t, engine.Logs(ctx, created.ID, false, &logs))
+	assert.Contains(t, logs.String(), "to stdout")
+	assert.Contains(t, logs.String(), "to stderr")
+
+	// Docker would rerun an exited container; the engine must refuse.
+	require.ErrorContains(t, engine.Start(ctx, created.ID), "already started")
+	runs, err := os.ReadFile(filepath.Join(outputs, "runs"))
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(runs), "the command ran exactly once")
+
+	require.NoError(t, engine.Remove(ctx, created.ID))
+	require.NoError(t, engine.Remove(ctx, created.ID), "removing twice succeeds")
+	gone, err := engine.Find(ctx, identity)
+	require.NoError(t, err)
+	assert.Nil(t, gone)
+}
+
+func TestEngine_ReportsNonzeroExit(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	created, err := engine.Create(ctx, ContainerSpec{Identity: identity, Image: testImage, Command: []string{"sh", "-c", "exit 3"}})
+	require.NoError(t, err)
+	require.NoError(t, engine.Start(ctx, created.ID))
+
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, finished.ExitCode)
+	assert.False(t, finished.OOMKilled)
+}
+
+func TestEngine_CancelingWaitLeavesTheContainerRunning(t *testing.T) {
+	engine, identity := newTestEngine(t)
+	created, err := engine.Create(context.Background(), ContainerSpec{Identity: identity, Image: testImage, Command: []string{"sleep", "300"}})
+	require.NoError(t, err)
+	require.NoError(t, engine.Start(context.Background(), created.ID))
+
+	observing, stopObserving := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer stopObserving()
+	_, err = engine.Wait(observing, created.ID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// A restarted worker finds the same attempt by its labels alone.
+	recovered, err := engine.Find(context.Background(), identity)
+	require.NoError(t, err)
+	require.NotNil(t, recovered)
+	assert.Equal(t, created.ID, recovered.ID)
+	assert.Equal(t, statusRunning, recovered.Status)
+
+	require.NoError(t, engine.Stop(context.Background(), created.ID, time.Second))
+	stopped, err := engine.Inspect(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stopped)
+	assert.True(t, stopped.Finished())
+	require.NoError(t, engine.Stop(context.Background(), created.ID, time.Second), "stopping twice succeeds")
+}
+
+func TestEngine_MissingContainer(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+
+	found, err := engine.Find(ctx, identity)
+	require.NoError(t, err)
+	assert.Nil(t, found)
+	inspected, err := engine.Inspect(ctx, "kfp-"+identity.AttemptID)
+	require.NoError(t, err)
+	assert.Nil(t, inspected)
+	require.ErrorContains(t, engine.Start(ctx, "kfp-"+identity.AttemptID), "does not exist")
+}
+
+func TestEngine_CreateRejectsIncompleteSpec(t *testing.T) {
+	engine := &Engine{run: func(context.Context, []string, io.Writer, io.Writer, ...string) error {
+		t.Fatal("the Docker CLI must not run for an invalid spec")
+		return nil
+	}}
+	identity := runtime.TaskAttemptIdentity{RunID: "run", TaskID: "task", AttemptID: "attempt"}
+
+	_, err := engine.Create(context.Background(), ContainerSpec{Image: testImage, Command: []string{"true"}})
+	require.ErrorContains(t, err, "is incomplete")
+	_, err = engine.Create(context.Background(), ContainerSpec{Identity: identity, Command: []string{"true"}})
+	require.ErrorContains(t, err, "needs an image and a command")
+	_, err = engine.Create(context.Background(), ContainerSpec{Identity: identity, Image: testImage})
+	require.ErrorContains(t, err, "needs an image and a command")
+}
+
+func TestTailBuffer_KeepsOnlyTheEnd(t *testing.T) {
+	buffer := &tailBuffer{limit: 8}
+	for _, chunk := range []string{"0123", "4567", "89ab"} {
+		_, err := buffer.Write([]byte(chunk))
+		require.NoError(t, err)
+	}
+	assert.Equal(t, "456789ab", string(buffer.data))
+	assert.False(t, strings.Contains(string(buffer.data), "0123"))
+}
