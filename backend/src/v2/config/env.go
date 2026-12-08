@@ -72,6 +72,12 @@ type ServerConfig struct {
 	Port    string
 }
 
+// NewLocalConfig returns a launcher config for a deployment without a
+// kfp-launcher ConfigMap, such as the KFP runtime on a single host.
+func NewLocalConfig(defaultPipelineRoot string) *Config {
+	return &Config{data: map[string]string{configKeyDefaultPipelineRoot: defaultPipelineRoot}}
+}
+
 // DefaultPipelineRoot gets the configured default pipeline root.
 func (c *Config) DefaultPipelineRoot() string {
 	// The key defaultPipelineRoot is optional in launcher config.

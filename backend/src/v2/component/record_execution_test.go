@@ -138,6 +138,24 @@ func TestRecordExecution_RecordsAFailure(t *testing.T) {
 	assert.Empty(t, fixture.objectStore.UploadCalls, "a failed task publishes nothing")
 }
 
+func TestRecordExecution_RecordsTheLogOfAFailedComponent(t *testing.T) {
+	const logURI = "file:///data/artifacts/pipeline/run/train/executor-logs"
+	fixture := newRecordingFixture(t)
+	fixture.launcher.options.PublishLogs = "true"
+	fixture.launcher.executorInput.Outputs.Artifacts["executor-logs"] = &pipelinespec.ArtifactList{
+		Artifacts: []*pipelinespec.RuntimeArtifact{{Name: "executor-logs", Uri: logURI}},
+	}
+
+	err := fixture.launcher.RecordExecution(context.Background(), nil, errors.New("the component exited with code 7"))
+	require.ErrorContains(t, err, "exited with code 7")
+
+	assert.Equal(t, apiv2.PipelineTask_FAILED, fixture.storedTask(t).GetState())
+	logs, err := fixture.api.ListArtifactsByURI(context.Background(), logURI, "default")
+	require.NoError(t, err)
+	require.Len(t, logs, 1, "the log is what explains the failure")
+	assert.Empty(t, fixture.objectStore.GetUploadCallsForKey("model"))
+}
+
 func TestRecordExecution_FailsTheTaskWhenPublicationFails(t *testing.T) {
 	fixture := newRecordingFixture(t)
 	fixture.objectStore.UploadError = errors.New("disk full")
