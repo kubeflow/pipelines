@@ -73,8 +73,8 @@ const (
 
 var (
 	logLevelFlag                  = flag.String("logLevel", "", "Defines the log level for the application.")
-	rpcPortFlag                   = flag.String("rpcPortFlag", ":8887", "RPC Port")
-	httpPortFlag                  = flag.String("httpPortFlag", ":8888", "Http Proxy Port")
+	rpcPortFlag                   = flag.String("rpcPortFlag", ":8887", "RPC listen address as [host]:port. Without a host the server listens on all interfaces")
+	httpPortFlag                  = flag.String("httpPortFlag", ":8888", "HTTP listen address as [host]:port. Without a host the server listens on all interfaces")
 	webhookPortFlag               = flag.String("webhookPortFlag", ":8443", "Https Proxy Port")
 	webhookTLSCertPath            = flag.String("webhookTLSCertPath", "", "Path to the webhook TLS certificate. Defaults to tlsCertPath value")
 	webhookTLSKeyPath             = flag.String("webhookTLSKeyPath", "", "Path to the webhook TLS private key. Defaults to tlsCertKeyPath value")
@@ -781,7 +781,10 @@ func resolveWebhookTLSPaths(webhookCert, webhookKey, serverCert, serverKey strin
 }
 
 func registerHTTPHandlerFromEndpoint(ctx context.Context, handler RegisterHttpHandlerFromEndpoint, serviceName string, mux *runtime.ServeMux, tlsCfg *tls.Config) error {
-	endpoint := "localhost" + *rpcPortFlag
+	endpoint, err := loopbackEndpoint(*rpcPortFlag)
+	if err != nil {
+		return err
+	}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
@@ -796,6 +799,21 @@ func registerHTTPHandlerFromEndpoint(ctx context.Context, handler RegisterHttpHa
 		return fmt.Errorf("failed to register %v handler: %w", serviceName, err)
 	}
 	return nil
+}
+
+// loopbackEndpoint returns the address at which this process reaches a
+// listener it opened on listenAddress.
+func loopbackEndpoint(listenAddress string) (string, error) {
+	host, port, err := net.SplitHostPort(listenAddress)
+	if err != nil {
+		return "", fmt.Errorf("invalid listen address %q; use [host]:port: %w", listenAddress, err)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		// Listening on every interface includes loopback.
+		host = "localhost"
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 func initConfig() error {

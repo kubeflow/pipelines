@@ -212,7 +212,11 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 		return nil, fmt.Errorf("%s=%q is not a supported executor; use %q", common.RuntimeExecutor, name, docker.ExecutorType)
 	}
 
-	apiClient, err := apiclient.New(&apiclient.Config{Endpoint: "localhost" + *rpcPortFlag}, tlsCfg)
+	endpoint, err := loopbackEndpoint(*rpcPortFlag)
+	if err != nil {
+		return nil, err
+	}
+	apiClient, err := apiclient.New(&apiclient.Config{Endpoint: endpoint}, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
