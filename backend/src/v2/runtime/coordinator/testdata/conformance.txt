@@ -78,7 +78,7 @@ essential/placeholder_with_if_placeholder_none_input_value.yaml: accepted
 failing/fail_v2.yaml: accepted
 failing/pipeline_with_exit_handler.yaml: accepted
 failing/pipeline_with_multiple_exit_handlers.yaml: accepted
-gpu-scheduling/nvidia_gpu_scheduling_check.yaml: rejected: task "verify-gpu-scheduled" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "verify-gpu-scheduled" uses resource requests or limits
+gpu-scheduling/nvidia_gpu_scheduling_check.yaml: rejected: task "verify-gpu-scheduled" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "verify-gpu-scheduled" uses an accelerator, such as a GPU
 hello_world.yaml: accepted
 identity.yaml: accepted
 if_elif_else_complex.yaml: accepted
@@ -89,7 +89,7 @@ input_artifact.yaml: accepted
 integration/ray_integration_compiled.yaml: accepted
 local_execution/local_execution_pipeline_with_exit_handler.yaml: accepted
 local_execution/local_execution_pipeline_with_ignore_upstream_failure.yaml: accepted
-local_execution/local_execution_pipeline_with_k8s_only_methods.yaml: rejected: task "echo" uses resource requests or limits
+local_execution/local_execution_pipeline_with_k8s_only_methods.yaml: rejected: task "echo" uses an accelerator, such as a GPU
 local_execution/local_execution_pipeline_with_oneof.yaml: accepted
 local_execution/local_execution_pipeline_with_retry.yaml: accepted
 local_execution/pipeline_with_caching.yaml: accepted
@@ -133,8 +133,8 @@ pipeline_with_parallelfor_parallelism.yaml: accepted
 pipeline_with_parallelfor_pipeline_param.yaml: accepted
 pipeline_with_retry_policy.yaml: accepted
 pipeline_with_secret_as_volume.yaml: rejected: task "comp" uses Kubernetes-specific settings, such as a Secret, volume or node selector
-pipeline_with_string_machine_fields_pipeline_input.yaml: rejected: task "sum-numbers" uses resource requests or limits
-pipeline_with_string_machine_fields_task_output.yaml: rejected: task "sum-numbers" uses resource requests or limits
+pipeline_with_string_machine_fields_pipeline_input.yaml: rejected: task "sum-numbers" uses an accelerator, such as a GPU
+pipeline_with_string_machine_fields_task_output.yaml: rejected: task "sum-numbers" uses an accelerator, such as a GPU
 pipeline_with_task_final_status.yaml: accepted
 pipeline_with_task_final_status_yaml.yaml: accepted
 pipeline_with_task_using_ignore_upstream_failure.yaml: accepted

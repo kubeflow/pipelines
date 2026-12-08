@@ -116,18 +116,17 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 
 	t.Run("an unsupported pipeline is rejected at submission", func(t *testing.T) {
 		spec := pipelineSpec(t, "greet.yaml")
-		// A CPU limit that the Docker executor does not apply must not be
-		// accepted as if it were applied.
+		// A task that needs a GPU must not be run without one.
 		executors := spec["deploymentSpec"].(map[string]any)["executors"].(map[string]any)
-		executors["exec-produce"].(map[string]any)["container"].(map[string]any)["resources"] = map[string]any{"cpuLimit": 1}
+		executors["exec-produce"].(map[string]any)["container"].(map[string]any)["resources"] = map[string]any{"accelerator": map[string]any{"type": "nvidia.com/gpu", "count": 1}}
 
 		status, message := s.call(http.MethodPost, "/runs", map[string]any{
-			"display_name":   "with a CPU limit",
+			"display_name":   "with a GPU",
 			"pipeline_spec":  spec,
 			"runtime_config": map[string]any{"parameters": map[string]string{"name": "alex"}},
 		}, nil)
 		assert.Equal(t, http.StatusBadRequest, status)
-		assert.Contains(t, message, `task "produce" uses resource requests or limits`)
+		assert.Contains(t, message, `task "produce" uses an accelerator`)
 	})
 
 	t.Run("operations that need Kubernetes are rejected with a reason", func(t *testing.T) {

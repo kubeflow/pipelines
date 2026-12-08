@@ -64,6 +64,7 @@ type ContainerSpec struct {
 	Command []string
 	Env     map[string]string
 	Mounts  []Mount
+	Limits  Limits
 }
 
 // ContainerState is the daemon's view of an attempt's container.
@@ -175,6 +176,12 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 			option += ",readonly"
 		}
 		args = append(args, "--mount", option)
+	}
+	if spec.Limits.CPUs != "" {
+		args = append(args, "--cpus", spec.Limits.CPUs)
+	}
+	if spec.Limits.MemoryBytes > 0 {
+		args = append(args, "--memory", strconv.FormatInt(spec.Limits.MemoryBytes, 10))
 	}
 	args = append(args, spec.Image)
 	args = append(args, spec.Command[1:]...)

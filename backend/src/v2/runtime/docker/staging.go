@@ -185,6 +185,10 @@ func (e *Executor) stage(ctx context.Context, request runtime.TaskExecutionReque
 	if err != nil {
 		return ContainerSpec{}, failed(runtime.FatalInfrastructureFailure, err)
 	}
+	limits, err := limitsOf(view, request.Container.GetResources())
+	if err != nil {
+		return ContainerSpec{}, failed(runtime.FatalInfrastructureFailure, err)
+	}
 	env := map[string]string{}
 	for _, variable := range request.Container.GetEnv() {
 		env[variable.GetName()] = variable.GetValue()
@@ -198,6 +202,7 @@ func (e *Executor) stage(ctx context.Context, request runtime.TaskExecutionReque
 		Command:  append([]string{command}, args...),
 		Env:      env,
 		Mounts:   mounts,
+		Limits:   limits,
 	}, nil
 }
 
