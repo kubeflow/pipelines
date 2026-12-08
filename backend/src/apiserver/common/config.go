@@ -229,6 +229,23 @@ func GetDurationConfigWithDefault(configName string, value time.Duration) time.D
 	return duration
 }
 
+// RuntimeExecutor names the workload executor of the KFP-owned runtime
+// (KEP-15214), such as "docker". When it is empty, runs execute on Argo
+// Workflows.
+const RuntimeExecutor = "Runtime.Executor"
+
+// GetRuntimeExecutor returns the configured KFP runtime executor, or "" for
+// an Argo Workflows deployment.
+func GetRuntimeExecutor() string {
+	return GetStringConfigWithDefault(RuntimeExecutor, "")
+}
+
+// UsesKFPRuntime reports whether runs execute on the KFP-owned runtime, which
+// needs neither Kubernetes nor Argo Workflows.
+func UsesKFPRuntime() bool {
+	return GetRuntimeExecutor() != ""
+}
+
 func IsMultiUserMode() bool {
 	return GetBoolConfigWithDefault(MultiUserMode, false)
 }

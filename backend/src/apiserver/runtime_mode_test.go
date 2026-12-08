@@ -1,0 +1,164 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// useKFPRuntime selects the KFP runtime for one test.
+func useKFPRuntime(t *testing.T, executor string) {
+	t.Helper()
+	previous := viper.Get(common.RuntimeExecutor)
+	t.Cleanup(func() { viper.Set(common.RuntimeExecutor, previous) })
+	viper.Set(common.RuntimeExecutor, executor)
+}
+
+// TestKFPRuntimeClassifiesEveryAPIMethod makes adding an API method a
+// conscious decision: it must be listed as working without Kubernetes or as
+// rejected, never left to the default.
+func TestKFPRuntimeClassifiesEveryAPIMethod(t *testing.T) {
+	clients := resource.NewFakeClientManagerOrFatalV2()
+	t.Cleanup(func() { require.NoError(t, clients.Close()) })
+	rpc := grpc.NewServer()
+	registerRPCServices(rpc, resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	registered := map[string]bool{}
+	for service, info := range rpc.GetServiceInfo() {
+		for _, method := range info.Methods {
+			registered[serviceMethod("/"+service+"/"+method.Name)] = true
+		}
+	}
+	require.NotEmpty(t, registered)
+
+	for method := range registered {
+		_, rejected := kfpRuntimeUnsupportedMethods[method]
+		assert.True(t, kfpRuntimeMethods[method] != rejected,
+			"%s must be in exactly one of kfpRuntimeMethods and kfpRuntimeUnsupportedMethods", method)
+	}
+	for method := range kfpRuntimeMethods {
+		assert.True(t, registered[method], "%s is classified but not registered", method)
+	}
+	for method := range kfpRuntimeUnsupportedMethods {
+		assert.True(t, registered[method], "%s is classified but not registered", method)
+	}
+}
+
+func TestKFPRuntimeInterceptor(t *testing.T) {
+	useKFPRuntime(t, "docker")
+	called := false
+	handler := func(context.Context, interface{}) (interface{}, error) {
+		called = true
+		return "ok", nil
+	}
+
+	response, err := kfpRuntimeInterceptor(context.Background(), nil,
+		&grpc.UnaryServerInfo{FullMethod: "/kubeflow.pipelines.backend.api.v2.RunService/ListRuns"}, handler)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", response)
+	assert.True(t, called)
+
+	for method, wantReason := range map[string]string{
+		"/kubeflow.pipelines.backend.api.v2.RecurringRunService/CreateRecurringRun":      recurringRunsUnsupported,
+		"/kubeflow.pipelines.backend.api.v2beta1.RecurringRunService/CreateRecurringRun": recurringRunsUnsupported,
+		"/kubeflow.pipelines.backend.api.v2.ReportService/ReportWorkflow":                argoOnly,
+		"/kubeflow.pipelines.backend.api.v2.RunService/RetryRun":                         notPortedYet,
+		// A method added without classification is rejected, not passed on.
+		"/kubeflow.pipelines.backend.api.v2.RunService/SomeFutureMethod": notPortedYet,
+	} {
+		called = false
+		_, err := kfpRuntimeInterceptor(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: method}, handler)
+		assert.False(t, called, method)
+		assert.Equal(t, codes.Unimplemented, status.Code(err), method)
+		assert.Contains(t, err.Error(), wantReason, method)
+		assert.Contains(t, err.Error(), "Runtime.Executor=docker", method)
+	}
+}
+
+func TestUnaryInterceptors_GateOnlyWithKFPRuntime(t *testing.T) {
+	// invoke runs a request through the chain as the gRPC server would.
+	invoke := func(method string) (bool, error) {
+		reached := false
+		handler := func(context.Context, interface{}) (interface{}, error) {
+			reached = true
+			return nil, nil
+		}
+		chain := unaryInterceptors()
+		for index := len(chain) - 1; index >= 0; index-- {
+			interceptor, next := chain[index], handler
+			handler = func(ctx context.Context, req interface{}) (interface{}, error) {
+				return interceptor(ctx, req, &grpc.UnaryServerInfo{FullMethod: method}, next)
+			}
+		}
+		_, err := handler(context.Background(), nil)
+		return reached, err
+	}
+	const createRun = "/kubeflow.pipelines.backend.api.v2.RunService/CreateRun"
+
+	useKFPRuntime(t, "")
+	reached, err := invoke(createRun)
+	require.NoError(t, err)
+	assert.True(t, reached, "Argo deployments are not gated")
+
+	useKFPRuntime(t, "docker")
+	reached, err = invoke(createRun)
+	assert.False(t, reached)
+	// The caller must see the rejection itself, not an internal error.
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+}
+
+func TestHealthzAdvertisesRecurringRunSupport(t *testing.T) {
+	read := func() map[string]capability {
+		recorder := httptest.NewRecorder()
+		router := buildHTTPRouter(HTTPRouterDeps{}, http.NotFoundHandler(), "database")
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/v2/healthz", nil))
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var body struct {
+			MultiUser     *bool                 `json:"multi_user"`
+			PipelineStore string                `json:"pipeline_store"`
+			Capabilities  map[string]capability `json:"capabilities"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+		require.NotNil(t, body.MultiUser, "existing fields are preserved")
+		require.Equal(t, "database", body.PipelineStore)
+		return body.Capabilities
+	}
+
+	useKFPRuntime(t, "")
+	assert.Equal(t, capability{Supported: true}, read()["recurring_runs"])
+
+	useKFPRuntime(t, "docker")
+	assert.Equal(t, capability{Supported: false, Reason: "The scheduled-workflow controller is not enabled."}, read()["recurring_runs"])
+}
+
+func TestKFPRuntimeUnsupportedRoute(t *testing.T) {
+	useKFPRuntime(t, "docker")
+	recorder := httptest.NewRecorder()
+	kfpRuntimeUnsupportedRoute("Reading pod logs", notPortedYet)(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusNotImplemented, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "Reading pod logs is not available")
+}
