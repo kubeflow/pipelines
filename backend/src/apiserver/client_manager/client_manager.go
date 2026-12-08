@@ -54,6 +54,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -1491,6 +1492,10 @@ func isPostgresIndexValid(db *gorm.DB, indexName string) (bool, error) {
 func initBlobObjectStore(ctx context.Context, initConnectionTimeout time.Duration) (storage.ObjectStore, error) {
 	pipelinePath := common.GetStringConfigWithDefault("ObjectStoreConfig.PipelinePath", "")
 
+	if localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, ""); localRoot != "" {
+		return initLocalObjectStore(localRoot, pipelinePath)
+	}
+
 	blobConfig, err := buildConfigFromEnvVars()
 	if err != nil {
 		return nil, fmt.Errorf("failed to build config from environment variables: %w", err)
@@ -1508,6 +1513,26 @@ func initBlobObjectStore(ctx context.Context, initConnectionTimeout time.Duratio
 	}
 
 	glog.Infof("Successfully initialized blob storage for bucket: %s", blobConfig.bucketName)
+	return storage.NewBlobObjectStore(bucket, pipelinePath), nil
+}
+
+// objectStoreLocalRoot names a directory that replaces the S3-compatible
+// object store. Setting it takes precedence over the other ObjectStoreConfig
+// connection settings.
+const objectStoreLocalRoot = "ObjectStoreConfig.LocalRoot"
+
+// initLocalObjectStore stores objects in directory and permits file://
+// pipeline roots inside it for this process.
+func initLocalObjectStore(directory, pipelinePath string) (storage.ObjectStore, error) {
+	root, err := objectstore.SetLocalRoot(directory)
+	if err != nil {
+		return nil, fmt.Errorf("%s is invalid: %w", objectStoreLocalRoot, err)
+	}
+	bucket, err := objectstore.OpenLocalBucket(root)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open %s %q; check that the directory is writable: %w", objectStoreLocalRoot, root, err)
+	}
+	glog.Infof("Successfully initialized local blob storage in directory: %s", root)
 	return storage.NewBlobObjectStore(bucket, pipelinePath), nil
 }
 
