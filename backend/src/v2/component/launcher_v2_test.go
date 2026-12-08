@@ -1238,7 +1238,7 @@ func Test_executorInput_compileCmdAndArgs(t *testing.T) {
 		"--executor_input", "{{$}}",
 		"--function_to_execute", "sayHello",
 	}
-	_, args, err = compileCmdAndArgs(executorInput, cmd, args)
+	_, args, err = CompileCmdAndArgs(executorInput, cmd, args)
 	assert.NoError(t, err)
 
 	var actualExecutorInput string
@@ -1284,7 +1284,7 @@ func Test_compileCmdAndArgs_ReplacesCommandAndComplexArgsPlaceholders(t *testing
 		},
 	}
 
-	cmd, args, err := compileCmdAndArgs(
+	cmd, args, err := CompileCmdAndArgs(
 		executorInput,
 		"{{$.inputs.parameters['entrypoint']}}",
 		[]string{
@@ -1324,7 +1324,7 @@ func Test_compileCmdAndArgs_CollectedArtifacts(t *testing.T) {
 			input := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{
 				Artifacts: map[string]*pipelinespec.ArtifactList{"in_datasets": {Artifacts: tc.artifacts}},
 			}}
-			_, args, err := compileCmdAndArgs(input, "python", []string{
+			_, args, err := CompileCmdAndArgs(input, "python", []string{
 				`{{$.inputs.artifacts['in_datasets']}}`,
 				`{{$.inputs.artifacts['in_datasets'].uri}}`,
 				`{{$.inputs.artifacts['in_datasets'].path}}`,

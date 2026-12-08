@@ -486,7 +486,7 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	}
 
 	// Fill in placeholders with runtime values.
-	compiledCmd, compiledArgs, err := compileCmdAndArgs(executorInputWithDefault, l.command, l.args)
+	compiledCmd, compiledArgs, err := CompileCmdAndArgs(executorInputWithDefault, l.command, l.args)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +619,7 @@ func (l *LauncherV2) collectOutputParameters(executorOutput *pipelinespec.Execut
 		if err != nil {
 			return msg(err)
 		}
-		value, err := textToPbValue(string(b), paramSpec.GetParameterType())
+		value, err := TextToPbValue(string(b), paramSpec.GetParameterType())
 		if err != nil {
 			return msg(err)
 		}
@@ -1029,7 +1029,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 			if artifactKey != "executor-logs" {
 				// Merge executor output artifact info with executor input.
 				if list, ok := executorOutput.Artifacts[artifactKey]; ok && len(list.Artifacts) > index {
-					mergeRuntimeArtifacts(list.Artifacts[index], outputArtifact)
+					MergeRuntimeArtifacts(list.Artifacts[index], outputArtifact)
 				}
 			}
 
@@ -1869,7 +1869,9 @@ func (l *LauncherV2) downloadArtifacts(ctx context.Context) error {
 	return nil
 }
 
-func compileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, cmd string, args []string) (string, []string, error) {
+// CompileCmdAndArgs resolves the executor input placeholders in a component's
+// command and arguments.
+func CompileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, cmd string, args []string) (string, []string, error) {
 	placeholders, err := getPlaceholders(executorInput)
 	if err != nil {
 		return "", nil, err
@@ -2023,7 +2025,9 @@ func getArtifactSchemaType(schema *pipelinespec.ArtifactTypeSchema) (string, err
 	}
 }
 
-func mergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
+// MergeRuntimeArtifacts applies the URI, metadata and custom path that an
+// executor reported in src to the declared output artifact dst.
+func MergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
 	if len(src.Uri) > 0 {
 		dst.Uri = src.Uri
 	}
