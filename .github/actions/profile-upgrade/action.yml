@@ -4,6 +4,9 @@ inputs:
   image-artifacts-ready:
     description: Whether this run has published CI image tarballs
     default: 'false'
+  image-artifact-receipt:
+    description: Run-local image readiness and expiration times.
+    default: ''
   target-tag:
     description: Release tag being qualified, to select an older published upgrade source
     default: ''
@@ -77,6 +80,7 @@ runs:
       uses: ./.github/actions/deploy
       with:
         image_artifacts_ready: ${{ inputs.image-artifacts-ready }}
+        image_artifact_receipt: ${{ inputs.image-artifact-receipt }}
         cluster_name: kfp
         image_path: images_${{ github.run_id }}
         image_tag: latest

@@ -124,6 +124,7 @@ jobs:
         if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000

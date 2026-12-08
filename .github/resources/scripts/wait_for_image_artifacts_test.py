@@ -63,6 +63,7 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         failure_headers: tuple[str, ...] = (),
         artifact_api_timeout: int = 1200,
         accounting_fails: bool = False,
+        artifact_rows=None,
     ) -> tuple[subprocess.CompletedProcess[str], int]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -115,6 +116,11 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                     fi
                     if [[ "$*" == *"--include"* ]]; then
                       printf 'HTTP/2.0 200\\nETag: "inventory-%s"\\n\\n' "$count"
+                    fi
+                    if [[ -n "${ARTIFACT_FIXTURE:-}" ]]; then
+                      while [[ "$1" != "--jq" ]]; do shift; done
+                      jq -cr "$2" "$ARTIFACT_FIXTURE"
+                      exit $?
                     fi
                     if (( count >= READY_AFTER || (READY_TIME > 0 && $(cat "$FAKE_CLOCK") >= READY_TIME) )); then
                       printf '%s\n' $ARTIFACT_NAMES
@@ -171,6 +177,18 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                 'WAIT_INTERVAL_SECONDS':
                     str(interval),
             })
+            if artifact_rows is not None:
+                payload = root / 'artifact-inventory.json'
+                payload.write_text(
+                    json.dumps({
+                        'total_count': len(artifact_rows),
+                        'artifacts': artifact_rows,
+                    }))
+                environment.update(
+                    ARTIFACT_FIXTURE=str(payload),
+                    RECORD_IMAGE_ARTIFACT_RECEIPT='true',
+                    GITHUB_OUTPUT=str(root / 'outputs'),
+                    GITHUB_RUN_ATTEMPT='2')
             if attempts is not None:
                 environment['WAIT_ATTEMPTS'] = str(attempts)
             if publication_grace_attempts is not None:
@@ -192,6 +210,45 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                 if int(value) > 0
             ]
             return result, int(counter.read_text(encoding='utf-8'))
+
+    def test_readiness_rejects_listed_but_expired_driver_on_retry(self):
+        rows = [
+            dict(
+                name=name,
+                id=index,
+                expired=name == 'driver',
+                created_at='2026-12-01T12:00:00Z',
+                expires_at='2026-12-02T12:00:00Z')
+            for index, name in enumerate(ARTIFACTS, 1)
+        ]
+        result, _ = self._run(
+            ready_after=1,
+            attempts=1,
+            artifact_rows=rows,
+            producer_jobs=(
+                ('build / image-build (driver, backend/Dockerfile.driver, .)',
+                 'completed', 'success'),),
+            publication_grace_attempts=1)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('KFP run-local image artifact unavailable', result.stdout)
+        self.assertIn('"reason":"expired"', result.stdout)
+        self.assertIn('"artifact_name":"driver"', result.stdout)
+
+    def test_readiness_quota_failure_is_never_recoverable_artifact_loss(self):
+        for status in (403, 429):
+            with self.subTest(status=status):
+                result, _ = self._run(
+                    ready_after=1,
+                    attempts=1,
+                    artifact_rows=[],
+                    artifact_api_failures=(1,),
+                    failure_status=status,
+                    failure_headers=('X-RateLimit-Remaining: 0',),
+                    artifact_api_timeout=1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('API wait budget', result.stderr)
+                self.assertNotIn('KFP run-local image artifact unavailable',
+                                 result.stdout + result.stderr)
 
     def test_succeeds_when_all_artifacts_are_available(self):
         result, attempts = self._run(ready_after=1)
