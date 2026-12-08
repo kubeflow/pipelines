@@ -10315,13 +10315,18 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 	assert.Nil(t, dst2.Spec.ActiveDeadlineSeconds)
 }
 
+// getRunErrorStore fails lightweight GetRun(hydrateTasks=false) lookups used by
+// cancel-during-activation checks, while still serving hydrated reads for RetryRun.
 type getRunErrorStore struct {
 	storage.RunStoreInterface
 	err error
 }
 
-func (s *getRunErrorStore) GetRun(string, bool) (*model.Run, error) {
-	return nil, s.err
+func (s *getRunErrorStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
+	if !hydrateTasks {
+		return nil, s.err
+	}
+	return s.RunStoreInterface.GetRun(runID, hydrateTasks)
 }
 
 func TestRetryClaimWasCanceled_GetRunErrorFailsClosed(t *testing.T) {
@@ -10346,6 +10351,56 @@ func TestRetryClaimWasCanceled_GetRunErrorFailsClosed(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, canceled, "in-memory CANCELING must short-circuit without a store read")
+}
+
+// Activation must stop when cancel lookup fails — treating the error as
+// "uncanceled" would let a committed CANCELING lose its ADS=0 patch.
+func TestRetryRun_CancelLookupErrorStopsPlaceholderActivation(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	run, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	require.NoError(t, store.ExecClient().Execution(run.Namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+
+	_, _, _, claimGeneration, claimNonce, claimErr := store.RunStore().ClaimRunForRetry(runDetail.UUID, false)
+	require.NoError(t, claimErr)
+	_, err = store.DB().Exec(`UPDATE run_details SET RetryClaimedAtInSec = 0 WHERE UUID = ?`, runDetail.UUID)
+	require.NoError(t, err)
+
+	execSpec, err := util.NewExecutionSpecJSON(util.ArgoWorkflow, []byte(run.WorkflowRuntimeManifest))
+	require.NoError(t, err)
+	require.NoError(t, execSpec.Decompress())
+	retryExecSpec, _, err := execSpec.GenerateRetryExecution()
+	require.NoError(t, err)
+	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryGeneration, strconv.FormatInt(claimGeneration, 10))
+	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, claimNonce)
+	placeholder := retryExecSpec.NewRetryPlaceholder()
+
+	workflowClient := client.NewWorkflowClientFake()
+	_, err = workflowClient.Create(ctx, placeholder, v1.CreateOptions{})
+	require.NoError(t, err)
+	manager.execClient = &retryWorkflowExecClient{workflowClient: workflowClient}
+	manager.storedWorkflowIdentities.loadOrStore(runDetail.UUID, storedWorkflowIdentity{
+		name: run.K8SName,
+		uid:  storedWorkflowUID(t, run),
+	})
+	manager.runStore = &getRunErrorStore{
+		RunStoreInterface: manager.runStore,
+		err:               errors.New("db temporarily unavailable"),
+	}
+
+	err = manager.RetryRun(ctx, runDetail.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "canceled during retry activation")
+
+	live, getErr := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, getErr)
+	assert.True(t, util.RetryPlaceholderClaimMatches(live.ExecutionObjectMeta(), runDetail.UUID, claimGeneration, claimNonce),
+		"activation must not replace the placeholder when cancel lookup fails")
+	_, hasGeneration := live.ExecutionObjectMeta().Annotations[util.AnnotationKeyRetryGeneration]
+	assert.False(t, hasGeneration, "placeholder must remain unactivated when cancel lookup fails")
 }
 
 func TestRetryRun_PreservesTerminatePatchOnPlaceholderActivation(t *testing.T) {
