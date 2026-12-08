@@ -68,7 +68,11 @@ func (l *ImportLauncher) Execute(ctx context.Context) (executionErr error) {
 	}()
 
 	// Fetch Launcher config
-	launcherConfig, executionErr := config.LoadLauncherConfig(ctx, l.clientManager.K8sClient(), l.opts.Namespace)
+	loadLauncherConfig := l.opts.LauncherConfig
+	if loadLauncherConfig == nil {
+		loadLauncherConfig = config.ClusterLauncherConfigLoader(l.clientManager.K8sClient())
+	}
+	launcherConfig, executionErr := loadLauncherConfig(ctx, l.opts.Namespace)
 	if executionErr != nil {
 		return fmt.Errorf("failed to get launcher configmap: %w", executionErr)
 	}

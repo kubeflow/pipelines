@@ -64,6 +64,9 @@ type LauncherV2Options struct {
 	Run               *apiV2.Run
 	ParentTask        *apiV2.PipelineTask
 	Task              *apiV2.PipelineTask
+	// LauncherConfig resolves the kfp-launcher config; nil reads the cluster.
+	// A deployment without Kubernetes supplies its own.
+	LauncherConfig config.LauncherConfigLoader
 	// PluginDispatcher is optional; when nil, Execute falls back to the
 	// globally registered plugin dispatcher. Tests inject a recorder here to
 	// assert the driver→launcher OnTaskEnd ownership handoff.
