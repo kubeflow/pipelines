@@ -608,7 +608,7 @@ func TestExecute_UnknownOutcomeKeepsTheAttemptForRecovery(t *testing.T) {
 func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) {
 	unsupportedPipeline := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
 		"        taskInfo: {name: produce}\n        artifactIterator: {itemInput: item, items: {inputArtifact: items}}", 1)
-	unsupportedPipeline = strings.Replace(unsupportedPipeline, "container: {image: consume,", "container: {resources: {cpuLimit: 2}, image: consume,", 1)
+	unsupportedPipeline = strings.Replace(unsupportedPipeline, "container: {image: consume,", "container: {resources: {accelerator: {type: nvidia.com/gpu, count: 1}}, image: consume,", 1)
 	f := newFixture(t, unsupportedPipeline)
 
 	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
@@ -616,7 +616,7 @@ func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) 
 	require.Len(t, f.runs.transitions, 1, "the run never starts")
 	assert.Contains(t, f.runs.transitions[0], "FAILED: the KFP runtime does not support this pipeline yet")
 	assert.Contains(t, f.runs.transitions[0], `task "produce" uses a loop over a list of artifacts`)
-	assert.Contains(t, f.runs.transitions[0], `task "consume" uses resource requests or limits`)
+	assert.Contains(t, f.runs.transitions[0], `task "consume" uses an accelerator`)
 	assert.Empty(t, f.executor.submitted)
 	assert.Empty(t, f.tasks(t))
 }
@@ -647,8 +647,8 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 	require.NoError(t, Validate(jobFromYAML(t, twoStepPipeline), nil))
 
 	limited := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
-		"container: {image: produce, command: [produce], resources: {cpuLimit: 2}}", 1)
-	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil), `task "produce" uses resource requests or limits`)
+		"container: {image: produce, command: [produce], resources: {accelerator: {type: nvidia.com/gpu, count: 1}}}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil), `task "produce" uses an accelerator`)
 
 	pvc := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"container: {image: argostub/createpvc}", 1)

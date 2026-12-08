@@ -175,8 +175,8 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 		}
 		// These would run without effect on an executor that does not
 		// implement them, which is worse than not running.
-		if executor.GetContainer().GetResources() != nil {
-			c.reject(name, "resource requests or limits")
+		if executor.GetContainer().GetResources().GetAccelerator() != nil {
+			c.reject(name, "an accelerator, such as a GPU")
 		}
 		if _, configured := c.kubernetes.GetDeploymentSpec().GetExecutors()[child.GetExecutorLabel()]; configured {
 			c.reject(name, "Kubernetes-specific settings, such as a Secret, volume or node selector")
