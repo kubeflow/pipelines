@@ -1,0 +1,93 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package kfpruntime runs the KFP-owned runtime (KEP-15214) inside the API
+// server: a worker that executes the runs stored in the database.
+package kfpruntime
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/golang/glog"
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+// Runs is the coordinator's durable state, kept in the API server's database.
+type Runs struct {
+	*storage.RuntimeStore
+	runs storage.RunStoreInterface
+	time util.TimeInterface
+}
+
+// NewRuns returns the run state backed by the given stores.
+func NewRuns(runs storage.RunStoreInterface, runtime *storage.RuntimeStore, time util.TimeInterface) *Runs {
+	return &Runs{RuntimeStore: runtime, runs: runs, time: time}
+}
+
+// PipelineJob returns the validated job that CreateRun stored with the run.
+func (r *Runs) PipelineJob(_ context.Context, runID string) (*pipelinespec.PipelineJob, error) {
+	run, err := r.runs.GetRun(runID, false)
+	if err != nil {
+		return nil, err
+	}
+	job := &pipelinespec.PipelineJob{}
+	if err := protojson.Unmarshal([]byte(run.PipelineRuntimeManifest), job); err != nil {
+		return nil, fmt.Errorf("run %s has no readable pipeline job; it was not created for the KFP runtime: %w", runID, err)
+	}
+	return job, nil
+}
+
+// runStates maps the states the coordinator reports to stored run states.
+var runStates = map[apiv2.RuntimeState]model.RuntimeState{
+	apiv2.RuntimeState_RUNNING:   model.RuntimeStateRunning,
+	apiv2.RuntimeState_SUCCEEDED: model.RuntimeStateSucceeded,
+	apiv2.RuntimeState_FAILED:    model.RuntimeStateFailed,
+}
+
+// SetRunState records a state transition. A final state records the finish
+// time, which retention and the run list rely on.
+func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeState, message string) error {
+	stored, ok := runStates[state]
+	if !ok {
+		return fmt.Errorf("the KFP runtime does not record run state %s", state)
+	}
+	run, err := r.runs.GetRun(runID, false)
+	if err != nil {
+		return err
+	}
+	run.State = stored
+	run.Conditions = string(stored.ToExecutionPhase())
+	if stored != model.RuntimeStateRunning {
+		run.FinishedAtInSec = r.time.Now().Unix()
+	}
+	if stored == model.RuntimeStateFailed {
+		// A task the coordinator finished is already recorded. Whatever is
+		// still running has nothing left to finish it.
+		if err := r.FailRunningTasks(runID, run.FinishedAtInSec, message); err != nil {
+			return err
+		}
+	}
+	if message != "" {
+		// Runs have no stored failure message. Task failures are recorded on
+		// the task; this keeps the rest in the server log.
+		glog.Warningf("Run %s is %s: %s", runID, stored, message)
+	}
+	return r.runs.UpdateRun(run)
+}

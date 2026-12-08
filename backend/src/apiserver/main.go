@@ -390,6 +390,20 @@ func main() {
 		}()
 	}
 
+	if common.UsesKFPRuntime() {
+		worker, err := newKFPRuntimeWorker(clientManager, tlsCfg)
+		if err != nil {
+			glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := worker.Run(backgroundCtx); err != nil {
+				glog.Fatalf("The KFP runtime worker stopped: %v", err)
+			}
+		}()
+	}
+
 	go startRPCServer(resourceManager, tlsCfg)
 	// This is blocking
 	runLogServer := server.NewRunLogServer(clientManager.LogResourceManager())

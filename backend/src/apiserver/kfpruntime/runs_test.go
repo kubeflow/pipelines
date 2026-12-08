@@ -1,0 +1,112 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package kfpruntime
+
+import (
+	"context"
+	"testing"
+
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+)
+
+// newStoredRun returns run state over a database holding one pending run
+// with a task that is still running.
+func newStoredRun(t *testing.T, manifest string) (*Runs, storage.RunStoreInterface, storage.TaskStoreInterface, string) {
+	t.Helper()
+	db, dbDialect := storage.NewFakeDBOrFatal()
+	t.Cleanup(func() { db.Close() })
+	gormDB, err := gorm.Open(sqlite.New(sqlite.Config{Conn: db}), &gorm.Config{})
+	require.NoError(t, err)
+
+	clock := util.NewFakeTimeForEpoch()
+	runStore := storage.NewRunStore(db, clock, dbDialect)
+	run, err := runStore.CreateRun(&model.Run{
+		UUID:        "run-1",
+		DisplayName: "run",
+		K8SName:     "run-1",
+		Namespace:   "local",
+		RunDetails: model.RunDetails{
+			State:                   model.RuntimeStatePending,
+			PipelineRuntimeManifest: model.LargeText(manifest),
+		},
+	})
+	require.NoError(t, err)
+	taskStore := storage.NewTaskStore(db, clock, util.NewUUIDGenerator(), dbDialect)
+	task, err := taskStore.CreateTask(&model.Task{RunUUID: run.UUID, Name: "train", State: model.TaskStatus(apiv2.PipelineTask_RUNNING)})
+	require.NoError(t, err)
+	return NewRuns(runStore, storage.NewRuntimeStore(gormDB), clock), runStore, taskStore, task.UUID
+}
+
+func TestRuns_PipelineJob(t *testing.T) {
+	runs, _, _, _ := newStoredRun(t, `{"displayName":"run","runtimeConfig":{"parameterValues":{"name":"alex"}}}`)
+	job, err := runs.PipelineJob(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, "alex", job.GetRuntimeConfig().GetParameterValues()["name"].GetStringValue())
+
+	// A run stored by an Argo deployment holds a Workflow, not a job.
+	argo, _, _, _ := newStoredRun(t, `{"kind":"Workflow","spec":{"entrypoint":"root"}}`)
+	_, err = argo.PipelineJob(context.Background(), "run-1")
+	require.ErrorContains(t, err, "was not created for the KFP runtime")
+}
+
+func TestRuns_SetRunStateRecordsTransitions(t *testing.T) {
+	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
+	ctx := context.Background()
+
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_RUNNING, ""))
+	run, err := runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateRunning, run.State)
+	assert.Zero(t, run.FinishedAtInSec, "a running run has not finished")
+
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_FAILED, "the worker stopped"))
+	run, err = runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateFailed, run.State)
+	assert.NotZero(t, run.FinishedAtInSec)
+	states := make([]model.RuntimeState, 0, len(run.StateHistory))
+	for _, status := range run.StateHistory {
+		states = append(states, status.State)
+	}
+	assert.Equal(t, []model.RuntimeState{model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateFailed}, states)
+
+	// A failed run leaves no task running.
+	task, err := taskStore.GetTask(taskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), task.State)
+	assert.Equal(t, "the worker stopped", task.StatusMetadata["message"])
+
+	require.ErrorContains(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_CANCELED, ""), "does not record run state")
+}
+
+func TestRuns_SucceededRunKeepsItsTasks(t *testing.T) {
+	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
+	require.NoError(t, runs.SetRunState(context.Background(), "run-1", apiv2.RuntimeState_SUCCEEDED, ""))
+
+	run, err := runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateSucceeded, run.State)
+	assert.NotZero(t, run.FinishedAtInSec)
+	task, err := taskStore.GetTask(taskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), task.State, "only a failed run fails its tasks")
+}

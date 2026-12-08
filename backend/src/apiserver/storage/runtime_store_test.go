@@ -17,7 +17,10 @@ package storage
 import (
 	"testing"
 
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -28,8 +31,28 @@ func newRuntimeStore(t *testing.T) *RuntimeStore {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.RuntimeRun{}, &model.RuntimeTask{}))
+	require.NoError(t, db.AutoMigrate(model.AllModels()...))
 	return NewRuntimeStore(db)
+}
+
+func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
+	store := newRuntimeStore(t)
+	for _, run := range []*model.Run{
+		{UUID: "newer-pending", RunDetails: model.RunDetails{State: model.RuntimeStatePending, CreatedAtInSec: 20}},
+		{UUID: "older-pending", RunDetails: model.RunDetails{State: model.RuntimeStatePending, CreatedAtInSec: 10}},
+		{UUID: "running", RunDetails: model.RunDetails{State: model.RuntimeStateRunning, CreatedAtInSec: 15}},
+		{UUID: "done", RunDetails: model.RunDetails{State: model.RuntimeStateSucceeded, CreatedAtInSec: 5}},
+	} {
+		require.NoError(t, store.db.Create(run).Error)
+	}
+
+	pending, err := store.ListRunIDsInState(model.RuntimeStatePending)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"older-pending", "newer-pending"}, pending)
+
+	unfinished, err := store.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"older-pending", "running", "newer-pending"}, unfinished)
 }
 
 func TestRuntimeStore_ClaimRunKeepsTheFirstExecutor(t *testing.T) {
@@ -111,4 +134,38 @@ func TestRuntimeStore_ListAttemptsIsPerRun(t *testing.T) {
 	require.Len(t, attempts, 2)
 	assert.Equal(t, "task-a", attempts[0].TaskUUID)
 	assert.Equal(t, "task-b", attempts[1].TaskUUID)
+}
+
+func TestRuntimeStore_FailRunningTasksOfOneRun(t *testing.T) {
+	store := newRuntimeStore(t)
+	running, succeeded := model.TaskStatus(apiv2.PipelineTask_RUNNING), model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)
+	sqlDB, err := store.db.DB()
+	require.NoError(t, err)
+	tasks := NewTaskStore(sqlDB, util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), dialect.NewDBDialect("sqlite"))
+	// The task store assigns the IDs.
+	ids := map[string]string{}
+	for label, task := range map[string]*model.Task{
+		"running":   {RunUUID: "run-1", Name: "train", State: running},
+		"done":      {RunUUID: "run-1", Name: "ingest", State: succeeded, FinishedInSec: 5},
+		"other-run": {RunUUID: "run-2", Name: "train", State: running},
+	} {
+		created, err := tasks.CreateTask(task)
+		require.NoError(t, err)
+		ids[label] = created.UUID
+	}
+
+	require.NoError(t, store.FailRunningTasks("run-1", 42, "the worker stopped"))
+
+	stored := map[string]*model.Task{}
+	for label, taskID := range ids {
+		stored[label], err = tasks.GetTask(taskID)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), stored["running"].State)
+	assert.Equal(t, int64(42), stored["running"].FinishedInSec)
+	assert.Equal(t, "the worker stopped", stored["running"].StatusMetadata["message"])
+	// Finished tasks and other runs are untouched.
+	assert.Equal(t, succeeded, stored["done"].State)
+	assert.Equal(t, int64(5), stored["done"].FinishedInSec)
+	assert.Equal(t, running, stored["other-run"].State)
 }

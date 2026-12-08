@@ -117,15 +117,15 @@ func TestUnaryInterceptors_GateOnlyWithKFPRuntime(t *testing.T) {
 		_, err := handler(context.Background(), nil)
 		return reached, err
 	}
-	const createRun = "/kubeflow.pipelines.backend.api.v2.RunService/CreateRun"
+	const retryRun = "/kubeflow.pipelines.backend.api.v2.RunService/RetryRun"
 
 	useKFPRuntime(t, "")
-	reached, err := invoke(createRun)
+	reached, err := invoke(retryRun)
 	require.NoError(t, err)
 	assert.True(t, reached, "Argo deployments are not gated")
 
 	useKFPRuntime(t, "docker")
-	reached, err = invoke(createRun)
+	reached, err = invoke(retryRun)
 	assert.False(t, reached)
 	// The caller must see the rejection itself, not an internal error.
 	assert.Equal(t, codes.Unimplemented, status.Code(err))

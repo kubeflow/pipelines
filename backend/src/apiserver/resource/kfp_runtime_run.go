@@ -21,6 +21,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -31,6 +32,11 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	job, err := tmpl.PipelineJob(run, options)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a run due to invalid pipeline inputs")
+	}
+	// The worker repeats this check before executing, in case the stored job
+	// outlives the server version that accepted it.
+	if err := coordinator.Validate(job); err != nil {
+		return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run")
 	}
 	manifest, err := protojson.Marshal(job)
 	if err != nil {

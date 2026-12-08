@@ -16,12 +16,22 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/golang/glog"
+	cm "github.com/kubeflow/pipelines/backend/src/apiserver/client_manager"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/kfpruntime"
+	"github.com/kubeflow/pipelines/backend/src/v2/apiclient"
+	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
+	kfpruntimeplugin "github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/docker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -73,6 +83,7 @@ var kfpRuntimeMethods = map[string]bool{
 	"RecurringRunService/GetRecurringRun":   true,
 	"RecurringRunService/ListRecurringRuns": true,
 	"RunService/ArchiveRun":                 true,
+	"RunService/CreateRun":                  true,
 	"RunService/CreateTask":                 true,
 	"RunService/FindCachedTask":             true,
 	"RunService/GetRun":                     true,
@@ -93,7 +104,6 @@ var kfpRuntimeUnsupportedMethods = map[string]string{
 	"RecurringRunService/EnableRecurringRun":  recurringRunsUnsupported,
 	"ReportService/ReportScheduledWorkflow":   argoOnly,
 	"ReportService/ReportWorkflow":            argoOnly,
-	"RunService/CreateRun":                    notPortedYet,
 	"RunService/DeleteRun":                    notPortedYet,
 	"RunService/RetryRun":                     notPortedYet,
 	"RunService/TerminateRun":                 notPortedYet,
@@ -160,4 +170,62 @@ func deploymentCapabilities() map[string]capability {
 		recurringRuns = capability{Reason: recurringRunsUnsupported}
 	}
 	return map[string]capability{"recurring_runs": recurringRuns}
+}
+
+const (
+	runtimeStagingRoot         = "Runtime.StagingRoot"
+	runtimeDefaultPipelineRoot = "Runtime.DefaultPipelineRoot"
+	objectStoreLocalRoot       = "ObjectStoreConfig.LocalRoot"
+	// runtimePollInterval is how often the worker looks for pending runs.
+	runtimePollInterval = 2 * time.Second
+)
+
+// newKFPRuntimeWorker builds the embedded worker that executes runs with the
+// configured executor. It talks to this server's own API, as a driver and
+// launcher do in an Argo deployment.
+func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfpruntime.Worker, error) {
+	localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, "")
+	stagingRoot := common.GetStringConfigWithDefault(runtimeStagingRoot, "")
+	if stagingRoot == "" && localRoot != "" {
+		// Beside the artifact root, so staged files and published artifacts
+		// share a filesystem.
+		stagingRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "staging")
+	}
+	pipelineRoot := common.GetStringConfigWithDefault(runtimeDefaultPipelineRoot, "")
+	if pipelineRoot == "" && localRoot != "" {
+		pipelineRoot = "file://" + filepath.ToSlash(filepath.Join(filepath.Clean(localRoot), "v2", "artifacts"))
+	}
+	if stagingRoot == "" || pipelineRoot == "" {
+		return nil, fmt.Errorf("the KFP runtime needs a staging directory and a default pipeline root; set %s, or both %s and %s",
+			objectStoreLocalRoot, runtimeStagingRoot, runtimeDefaultPipelineRoot)
+	}
+
+	var executor kfpruntimeplugin.WorkloadExecutorPlugin
+	switch name := common.GetRuntimeExecutor(); name {
+	case docker.ExecutorType:
+		dockerExecutor, err := docker.NewExecutor(docker.Options{StagingRoot: stagingRoot})
+		if err != nil {
+			return nil, err
+		}
+		executor = dockerExecutor
+	default:
+		return nil, fmt.Errorf("%s=%q is not a supported executor; use %q", common.RuntimeExecutor, name, docker.ExecutorType)
+	}
+
+	apiClient, err := apiclient.New(&apiclient.Config{Endpoint: "localhost" + *rpcPortFlag}, tlsCfg)
+	if err != nil {
+		return nil, err
+	}
+	runs := kfpruntime.NewRuns(clients.RunStore(), clients.RuntimeStore(), clients.Time())
+	runCoordinator, err := coordinator.New(coordinator.Options{
+		API:                 kfpapi.New(apiClient),
+		Runs:                runs,
+		Executor:            executor,
+		DefaultPipelineRoot: pipelineRoot,
+		CacheDisabled:       !common.GetBoolConfigWithDefault("CacheEnabled", true),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval), nil
 }

@@ -56,6 +56,14 @@ func (u unsupported) String() string {
 	return fmt.Sprintf("task %q uses %s", u.task, u.feature)
 }
 
+// Validate reports why the runtime cannot execute the job, or nil. The API
+// server calls it when a run is submitted, so that an unsupported pipeline is
+// rejected with an explanation instead of failing later.
+func Validate(job *pipelinespec.PipelineJob) error {
+	_, err := newPlan(job)
+	return err
+}
+
 // newPlan validates that the runtime can execute every task of the job and
 // orders them. All unsupported features are reported together.
 func newPlan(job *pipelinespec.PipelineJob) (*plan, error) {
