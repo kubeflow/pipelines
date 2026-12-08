@@ -1763,7 +1763,7 @@ func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, names
 				}
 				newExecSpec.SetVersion(latestWorkflow.Version())
 				adoptExecutionIdentity(newExecSpec, latestWorkflow)
-				preserveLiveTerminationPatch(newExecSpec, latestWorkflow)
+				preserveLiveTerminationPatch(newExecSpec, latestWorkflow, retryClaimWasCanceled(r, runID, run))
 				lastWorkflowAction = "dehydrating workflow node status"
 				if err := newExecSpec.Dehydrate(ctx); err != nil {
 					lastWorkflowError = err
@@ -1855,17 +1855,28 @@ func adoptExecutionIdentity(dst, src util.ExecutionSpec) {
 	dstMeta.CreationTimestamp = srcMeta.CreationTimestamp
 }
 
-// preserveLiveTerminationPatch copies ActiveDeadlineSeconds=0 from a live
-// Workflow onto the activating retry spec only when that live object belongs to
-// the current claim (owned placeholder or already-activated retry).
-// GenerateRetryExecution clears the previous attempt's termination deadline; a
-// TerminateRun patch issued against the current claim must survive activation.
-// A prior attempt that was itself terminated (ADS already 0) must not force the
-// new retry into an immediate terminating state.
-func preserveLiveTerminationPatch(dst, live util.ExecutionSpec) {
+// preserveLiveTerminationPatch applies ActiveDeadlineSeconds=0 onto the
+// activating retry spec when a cancel was accepted during the current claim, or
+// when the live object already carries that termination for this claim
+// (owned placeholder / activated retry).
+// GenerateRetryExecution clears the previous attempt's ordinary deadline on
+// purpose; a prior attempt that was itself terminated must not force a new
+// uncanceled retry into an immediate terminating state.
+func preserveLiveTerminationPatch(dst, live util.ExecutionSpec, claimCanceled bool) {
 	dstWF, dstOK := dst.(*util.Workflow)
+	if !dstOK || dstWF == nil {
+		return
+	}
+	if claimCanceled {
+		// TerminateRun may have patched the previous-attempt object (or only
+		// the DB row) before activation annotations exist. Enforce cancel on
+		// the activating Update for this claim.
+		zero := int64(0)
+		dstWF.Spec.ActiveDeadlineSeconds = &zero
+		return
+	}
 	liveWF, liveOK := live.(*util.Workflow)
-	if !dstOK || !liveOK || dstWF == nil || liveWF == nil {
+	if !liveOK || liveWF == nil {
 		return
 	}
 	if liveWF.Spec.ActiveDeadlineSeconds == nil || *liveWF.Spec.ActiveDeadlineSeconds != 0 {
@@ -1888,6 +1899,22 @@ func preserveLiveTerminationPatch(dst, live util.ExecutionSpec) {
 	}
 	zero := int64(0)
 	dstWF.Spec.ActiveDeadlineSeconds = &zero
+}
+
+// retryClaimWasCanceled reports whether TerminateRun moved this claim to
+// CANCELING while RetryRun is still activating the Workflow.
+func retryClaimWasCanceled(r *ResourceManager, runID string, run *model.Run) bool {
+	if run != nil && run.State == model.RuntimeStateCancelling {
+		return true
+	}
+	if r == nil || r.runStore == nil || runID == "" {
+		return false
+	}
+	latest, err := r.runStore.GetRun(runID, false)
+	if err != nil || latest == nil {
+		return false
+	}
+	return latest.State == model.RuntimeStateCancelling
 }
 
 // rejectForeignRetryWorkflowBeforeTaskReset fails closed when a foreign
@@ -3419,10 +3446,20 @@ func retryWorkflowMatchesActiveClaim(
 	storedIdentity storedWorkflowIdentity,
 	reportedWorkflow util.ExecutionSpec,
 ) bool {
-	return run.State == model.RuntimeStatePending &&
-		run.RetryGeneration > 0 &&
-		storedIdentity.name == reportedWorkflow.ExecutionName() &&
-		reportedRetryGeneration(reportedWorkflow.ExecutionObjectMeta()) == run.RetryGeneration
+	if run.State != model.RuntimeStatePending ||
+		run.RetryGeneration <= 0 ||
+		storedIdentity.name != reportedWorkflow.ExecutionName() ||
+		reportedRetryGeneration(reportedWorkflow.ExecutionObjectMeta()) != run.RetryGeneration {
+		return false
+	}
+	// Require the claim nonce whenever the run stores one so a same-name
+	// Workflow with only a forgeable generation annotation cannot be adopted.
+	// Pre-nonce upgrade claims keep generation-only matching.
+	if run.RetryClaimNonce != "" &&
+		!util.RetryClaimNonceMatches(reportedWorkflow.ExecutionObjectMeta(), run.RetryClaimNonce) {
+		return false
+	}
+	return true
 }
 
 func (r *ResourceManager) validateStoredWorkflowReportIdentity(
@@ -3945,7 +3982,7 @@ func (r *ResourceManager) resumeRetryPlaceholderActivation(
 	retrySpec.SetVersion(placeholder.Version())
 	adoptExecutionIdentity(retrySpec, placeholder)
 	// Keep a TerminateRun patch issued against this claim's placeholder.
-	preserveLiveTerminationPatch(retrySpec, placeholder)
+	preserveLiveTerminationPatch(retrySpec, placeholder, retryClaimWasCanceled(r, run.UUID, run))
 	if err := retrySpec.Dehydrate(ctx); err != nil {
 		return nil, err
 	}

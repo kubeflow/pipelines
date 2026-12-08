@@ -188,37 +188,27 @@ func (l *lazyOffloadHydrator) ensureInner(ctx context.Context) (hydrator.Interfa
 }
 
 func (l *lazyOffloadHydrator) ensureInnerFromConfig(ctx context.Context) (hydrator.Interface, error) {
+	// Snapshot generation before the ConfigMap load so a concurrent install of
+	// a newer revision cannot be overwritten by this older load/build.
 	l.mu.Lock()
-	if l.inner != nil && l.configRevision != "" {
-		// Fast path when we already have a revision-scoped cache entry; still
-		// re-probe below when revision is empty so disabled→enabled flips work
-		// after TryInit recorded only the revision.
-		cachedRevision := l.configRevision
-		cached := l.inner
-		l.mu.Unlock()
-		persist, secretsNamespace, revision, err := l.loadConfig(ctx)
-		if err != nil {
-			// Keep serving the cached hydrator if the ConfigMap is temporarily
-			// unreadable; session-recovery paths still clear on hard DB errors.
-			return cached, nil
-		}
-		if revision != "" && revision == cachedRevision && cached != nil {
-			return cached, nil
-		}
-		return l.installFromPersist(ctx, persist, secretsNamespace, revision)
-	}
+	gen := l.cacheGeneration
+	cachedRevision := l.configRevision
+	cached := l.inner
 	l.mu.Unlock()
 
 	persist, secretsNamespace, revision, err := l.loadConfig(ctx)
 	if err != nil {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if l.inner != nil {
-			return l.inner, nil
+		if cached != nil {
+			// Keep serving the cached hydrator if the ConfigMap is temporarily
+			// unreadable; session-recovery paths still clear on hard DB errors.
+			return cached, nil
 		}
 		return nil, err
 	}
-	return l.installFromPersist(ctx, persist, secretsNamespace, revision)
+	if cached != nil && revision != "" && revision == cachedRevision {
+		return cached, nil
+	}
+	return l.installFromPersist(ctx, persist, secretsNamespace, revision, gen)
 }
 
 func (l *lazyOffloadHydrator) installFromPersist(
@@ -226,10 +216,18 @@ func (l *lazyOffloadHydrator) installFromPersist(
 	persist *argoconfig.PersistConfig,
 	secretsNamespace string,
 	revision string,
+	expectedGen uint64,
 ) (hydrator.Interface, error) {
-	l.mu.Lock()
-	gen := l.cacheGeneration
 	if persist == nil || !persist.NodeStatusOffload {
+		l.mu.Lock()
+		if l.cacheGeneration != expectedGen {
+			cur := l.inner
+			l.mu.Unlock()
+			if cur != nil {
+				return cur, nil
+			}
+			return l.ensureInnerFromConfig(ctx)
+		}
 		if l.inner != nil && revision != "" && revision == l.configRevision {
 			cur := l.inner
 			l.mu.Unlock()
@@ -239,7 +237,6 @@ func (l *lazyOffloadHydrator) installFromPersist(
 		l.mu.Unlock()
 		return out, nil
 	}
-	l.mu.Unlock()
 
 	// Build outside the lock so concurrent release() calls stay responsive.
 	built, err := CreateWorkflowHydrator(ctx, l.kube, persist, secretsNamespace)
@@ -247,10 +244,10 @@ func (l *lazyOffloadHydrator) installFromPersist(
 		return nil, err
 	}
 	l.mu.Lock()
-	if l.cacheGeneration != gen {
-		// A newer install won while this build ran; discard the stale result.
-		// Prefer the current cache when present so concurrent recovery does not
-		// discard a healthy replacement and rebuild again.
+	if l.cacheGeneration != expectedGen {
+		// A newer install won while this load/build ran; discard the stale
+		// result. Prefer the current cache when present so concurrent recovery
+		// does not discard a healthy replacement and rebuild again.
 		closeHydratorIfPossible(built)
 		cur := l.inner
 		l.mu.Unlock()

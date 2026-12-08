@@ -10185,6 +10185,46 @@ func TestRetryRun_CASMissWithoutReplacementTrackingReturnsError(t *testing.T) {
 	assert.Equal(t, int64(777), after.FinishedAtInSec)
 }
 
+func TestRetryWorkflowMatchesActiveClaim_RequiresNonceWhenPresent(t *testing.T) {
+	run := &model.Run{
+		UUID:    "run-1",
+		K8SName: "wf-1",
+		RunDetails: model.RunDetails{
+			State:           model.RuntimeStatePending,
+			RetryGeneration: 2,
+			RetryClaimNonce: "secret-nonce",
+		},
+	}
+	stored := storedWorkflowIdentity{name: "wf-1", uid: "old-uid"}
+	sameGenDifferentUID := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name: "wf-1",
+			UID:  "other-uid",
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "2",
+			},
+		},
+	})
+	assert.False(t, retryWorkflowMatchesActiveClaim(run, stored, sameGenDifferentUID),
+		"generation-only match must not adopt a different UID when claim nonce is set")
+
+	withNonce := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name: "wf-1",
+			UID:  "other-uid",
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "2",
+				util.AnnotationKeyRetryClaimNonce: "secret-nonce",
+			},
+		},
+	})
+	assert.True(t, retryWorkflowMatchesActiveClaim(run, stored, withNonce))
+
+	run.RetryClaimNonce = ""
+	assert.True(t, retryWorkflowMatchesActiveClaim(run, stored, sameGenDifferentUID),
+		"pre-nonce claims keep generation-only matching")
+}
+
 func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *testing.T) {
 	zero := int64(0)
 	priorAttempt := util.NewWorkflow(&v1alpha1.Workflow{
@@ -10203,9 +10243,24 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 		},
 		Spec: v1alpha1.WorkflowSpec{},
 	})
-	preserveLiveTerminationPatch(dst, priorAttempt)
+	preserveLiveTerminationPatch(dst, priorAttempt, false)
 	assert.Nil(t, dst.Spec.ActiveDeadlineSeconds,
 		"prior terminated attempt ADS=0 must not be copied onto a new retry")
+
+	claimCanceledDst := util.NewWorkflow(&v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
+			Annotations: map[string]string{
+				util.AnnotationKeyRetryGeneration: "1",
+				util.AnnotationKeyRetryClaimNonce: "nonce-1",
+			},
+		},
+		Spec: v1alpha1.WorkflowSpec{},
+	})
+	preserveLiveTerminationPatch(claimCanceledDst, priorAttempt, true)
+	require.NotNil(t, claimCanceledDst.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(0), *claimCanceledDst.Spec.ActiveDeadlineSeconds,
+		"cancel accepted during the current claim must force ADS=0 on activation")
 
 	suspend := true
 	placeholder := util.NewWorkflow(&v1alpha1.Workflow{
@@ -10231,7 +10286,7 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 		},
 		Spec: v1alpha1.WorkflowSpec{},
 	})
-	preserveLiveTerminationPatch(dstPlaceholder, placeholder)
+	preserveLiveTerminationPatch(dstPlaceholder, placeholder, false)
 	require.NotNil(t, dstPlaceholder.Spec.ActiveDeadlineSeconds)
 	assert.Equal(t, int64(0), *dstPlaceholder.Spec.ActiveDeadlineSeconds)
 
@@ -10256,7 +10311,7 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 		},
 		Spec: v1alpha1.WorkflowSpec{},
 	})
-	preserveLiveTerminationPatch(dst2, liveNonZero)
+	preserveLiveTerminationPatch(dst2, liveNonZero, false)
 	assert.Nil(t, dst2.Spec.ActiveDeadlineSeconds)
 }
 
