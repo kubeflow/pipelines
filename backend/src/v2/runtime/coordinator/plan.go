@@ -21,6 +21,7 @@ import (
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -59,14 +60,17 @@ func (u unsupported) String() string {
 // Validate reports why the runtime cannot execute the job, or nil. The API
 // server calls it when a run is submitted, so that an unsupported pipeline is
 // rejected with an explanation instead of failing later.
-func Validate(job *pipelinespec.PipelineJob) error {
-	_, err := newPlan(job)
+//
+// platform is the pipeline's platform spec, or nil. The job does not carry
+// it, so only the submission-time check sees it.
+func Validate(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec) error {
+	_, err := newPlan(job, platform)
 	return err
 }
 
 // newPlan validates that the runtime can execute every task of the job and
 // orders them. All unsupported features are reported together.
-func newPlan(job *pipelinespec.PipelineJob) (*plan, error) {
+func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec) (*plan, error) {
 	specStruct := job.GetPipelineSpec()
 	// A spec submitted with a platform spec nests the pipeline spec.
 	if nested, ok := specStruct.GetFields()["pipeline_spec"]; ok {
@@ -92,6 +96,10 @@ func newPlan(job *pipelinespec.PipelineJob) (*plan, error) {
 	planned := map[string]plannedTask{}
 	var problems []unsupported
 	reject := func(task, feature string) { problems = append(problems, unsupported{task: task, feature: feature}) }
+	kubernetes := platform.GetPlatforms()["kubernetes"]
+	if kubernetes.GetPipelineConfig() != nil {
+		reject("(pipeline)", "pipeline-level Kubernetes settings, such as a workspace")
+	}
 	for name, taskSpec := range spec.GetRoot().GetDag().GetTasks() {
 		component := spec.GetComponents()[taskSpec.GetComponentRef().GetName()]
 		if component == nil {
@@ -116,6 +124,16 @@ func newPlan(job *pipelinespec.PipelineJob) (*plan, error) {
 			reject(name, "an importer")
 		case executor.GetContainer() == nil:
 			reject(name, "a component without a container")
+		case driver.IsKubernetesPlatformOp(executor.GetContainer().GetImage()):
+			reject(name, "a Kubernetes operation, such as creating or deleting a PVC")
+		}
+		// These would run without effect on an executor that does not
+		// implement them, which is worse than not running.
+		if executor.GetContainer().GetResources() != nil {
+			reject(name, "resource requests or limits")
+		}
+		if _, configured := kubernetes.GetDeploymentSpec().GetExecutors()[component.GetExecutorLabel()]; configured {
+			reject(name, "Kubernetes-specific settings, such as a Secret, volume or node selector")
 		}
 		planned[name] = plannedTask{name: name, spec: taskSpec, component: component, container: executor.GetContainer()}
 	}

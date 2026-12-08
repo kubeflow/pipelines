@@ -17,6 +17,7 @@ package resource
 import (
 	"fmt"
 
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
@@ -35,7 +36,13 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	}
 	// The worker repeats this check before executing, in case the stored job
 	// outlives the server version that accepted it.
-	if err := coordinator.Validate(job); err != nil {
+	var platform *pipelinespec.PlatformSpec
+	if withPlatform, ok := tmpl.(interface {
+		PlatformSpec() *pipelinespec.PlatformSpec
+	}); ok {
+		platform = withPlatform.PlatformSpec()
+	}
+	if err := coordinator.Validate(job, platform); err != nil {
 		return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run")
 	}
 	manifest, err := protojson.Marshal(job)

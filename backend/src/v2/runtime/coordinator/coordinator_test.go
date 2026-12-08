@@ -390,10 +390,31 @@ func TestExecute_RefusesARunStartedWithAnotherExecutor(t *testing.T) {
 func TestNewPlan_ReportsDependencyProblems(t *testing.T) {
 	cyclic := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
 		"        taskInfo: {name: produce}\n        dependentTasks: [consume]", 1)
-	_, err := newPlan(jobFromYAML(t, cyclic))
+	_, err := newPlan(jobFromYAML(t, cyclic), nil)
 	require.ErrorContains(t, err, "tasks consume, produce depend on each other in a cycle")
 
 	missing := strings.Replace(twoStepPipeline, "dependentTasks: [produce]", "dependentTasks: [produce, absent]", 1)
-	_, err = newPlan(jobFromYAML(t, missing))
+	_, err = newPlan(jobFromYAML(t, missing), nil)
 	require.ErrorContains(t, err, `task "consume" depends on task "absent"`)
+}
+
+func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
+	require.NoError(t, Validate(jobFromYAML(t, twoStepPipeline), nil))
+
+	limited := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
+		"container: {image: produce, command: [produce], resources: {cpuLimit: 2}}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil), `task "produce" uses resource requests or limits`)
+
+	pvc := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
+		"container: {image: argostub/createpvc}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, pvc), nil), `task "produce" uses a Kubernetes operation`)
+
+	platform := &pipelinespec.PlatformSpec{Platforms: map[string]*pipelinespec.SinglePlatformSpec{"kubernetes": {
+		DeploymentSpec: &pipelinespec.PlatformDeploymentConfig{Executors: map[string]*structpb.Struct{"exec-consume": {}}},
+		PipelineConfig: &pipelinespec.PipelineConfig{},
+	}}}
+	err := Validate(jobFromYAML(t, twoStepPipeline), platform)
+	require.ErrorContains(t, err, `task "consume" uses Kubernetes-specific settings`)
+	require.ErrorContains(t, err, "pipeline-level Kubernetes settings")
+	assert.NotContains(t, err.Error(), `task "produce"`, "a task without Kubernetes settings is not blamed")
 }
