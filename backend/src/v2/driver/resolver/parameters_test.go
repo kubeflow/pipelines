@@ -973,3 +973,13 @@ func TestResolveParameters_StaticListValidatesLiterals(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveParameters_StaticListRejectsNullConstant(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"name": "a"},
+		referenceItem("name", ""),
+		constantItem(t, nil),
+	)
+	_, err := resolveParameters(opts)
+	require.ErrorContains(t, err, "list item 1: static list items must not be null")
+}

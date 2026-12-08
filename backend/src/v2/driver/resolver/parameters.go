@@ -233,6 +233,9 @@ func resolveParameterList(
 			if item.GetParameterExpressionSelector() != "" {
 				return nil, fmt.Errorf("resolving parameter %q list item %d: a selector is invalid on a constant item", inputName, itemIndex)
 			}
+			if _, isNull := item.GetConstant().GetKind().(*structpb.Value_NullValue); isNull || item.GetConstant().GetKind() == nil {
+				return nil, fmt.Errorf("resolving parameter %q list item %d: static list items must not be null", inputName, itemIndex)
+			}
 			constant, _ := substituteWorkspacePath(item.GetConstant())
 			values = append(values, constant)
 			continue

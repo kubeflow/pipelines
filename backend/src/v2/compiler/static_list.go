@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const genericArtifactSchemaTitle = "system.Artifact"
@@ -56,6 +57,38 @@ func validateStaticListInputs(
 	return nil
 }
 
+// ValidateStaticLists validates the static list inputs of every task in spec,
+// so that an invalid list is rejected when the pipeline is uploaded instead of
+// when a run is created.
+func ValidateStaticLists(spec *pipelinespec.PipelineSpec) error {
+	type dag struct {
+		name      string
+		component *pipelinespec.ComponentSpec
+	}
+	dags := []dag{{name: "root", component: spec.GetRoot()}}
+	components := spec.GetComponents()
+	for _, name := range sortedKeys(components) {
+		if components[name].GetDag() != nil {
+			dags = append(dags, dag{name: name, component: components[name]})
+		}
+	}
+	for _, parent := range dags {
+		tasks := parent.component.GetDag().GetTasks()
+		for _, taskName := range sortedKeys(tasks) {
+			task := tasks[taskName]
+			component := components[task.GetComponentRef().GetName()]
+			if component == nil {
+				// The compiler reports undefined components when a run is created.
+				continue
+			}
+			if err := validateStaticListInputs(spec, parent.component, task, component); err != nil {
+				return fmt.Errorf("task %q in %q: %w", taskName, parent.name, err)
+			}
+		}
+	}
+	return nil
+}
+
 // staticListScope resolves list item sources within the consumer's DAG.
 type staticListScope struct {
 	spec   *pipelinespec.PipelineSpec
@@ -85,6 +118,9 @@ func (s staticListScope) validateParameterList(
 		case *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_Constant:
 			if item.GetParameterExpressionSelector() != "" {
 				return fmt.Errorf("static parameter list %q item %d: a selector is invalid on a constant item", name, index)
+			}
+			if isNullValue(item.GetConstant()) {
+				return fmt.Errorf("static parameter list %q item %d is null: static list items must be scalar values; remove the item or pass the list as a constant", name, index)
 			}
 			continue
 		case *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_TaskOutputParameter:
@@ -210,6 +246,15 @@ func (s staticListScope) componentInputArtifactType(name string) (*pipelinespec.
 // artifactSchemasCompatible mirrors the SDK rule that system.Artifact is
 // compatible with every artifact schema. Untitled schemas, which the SDK never
 // emits, must use the same kind and match exactly.
+// isNullValue reports whether value is unset or a protobuf null.
+func isNullValue(value *structpb.Value) bool {
+	if value == nil {
+		return true
+	}
+	_, isNull := value.GetKind().(*structpb.Value_NullValue)
+	return isNull || value.GetKind() == nil
+}
+
 func artifactSchemasCompatible(source, destination *pipelinespec.ArtifactTypeSchema) bool {
 	sourceTitle := source.GetSchemaTitle()
 	destinationTitle := destination.GetSchemaTitle()

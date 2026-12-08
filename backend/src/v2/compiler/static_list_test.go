@@ -174,6 +174,15 @@ func TestValidateStaticListInputs(t *testing.T) {
 			wantErr: "at least one reference item",
 		},
 		{
+			name: "null constant",
+			task: parameterListTask("values", "", parentInputItem("name"), &parameterItem{
+				Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_Constant{
+					Constant: structpb.NewNullValue(),
+				},
+			}),
+			wantErr: "item 1 is null",
+		},
+		{
 			name:    "selector on constant",
 			task:    parameterListTask("values", "", parentInputItem("name"), selectorOnConstant),
 			wantErr: "selector is invalid on a constant item",
@@ -262,6 +271,28 @@ func TestAccept_RejectsInvalidStaticList(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `task "task-comp-leaf"`)
+	assert.Contains(t, err.Error(), "at least one reference item")
+}
+
+func TestValidateStaticLists_ChecksEveryDAG(t *testing.T) {
+	spec, _ := staticListFixture()
+	spec.GetRoot().GetDag().GetTasks()["valid"] = parameterListTask("values", "", producerOutputItem("producer", "scalar"))
+	spec.GetRoot().GetDag().GetTasks()["valid"].ComponentRef = &pipelinespec.ComponentRef{Name: "comp-consumer"}
+	spec.Components["comp-consumer"] = consumerComponent()
+	require.NoError(t, ValidateStaticLists(spec))
+
+	nested, _ := staticListFixture()
+	nestedDAG := nested.GetRoot()
+	nestedDAG.GetDag().GetTasks()["invalid"] = parameterListTask("values", "", constantListItem("a"))
+	nestedDAG.GetDag().GetTasks()["invalid"].ComponentRef = &pipelinespec.ComponentRef{Name: "comp-consumer"}
+	spec.Components["comp-nested"] = nestedDAG
+	spec.GetRoot().GetDag().GetTasks()["nested"] = &pipelinespec.PipelineTaskSpec{
+		ComponentRef: &pipelinespec.ComponentRef{Name: "comp-nested"},
+	}
+
+	err := ValidateStaticLists(spec)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `task "invalid" in "comp-nested"`)
 	assert.Contains(t, err.Error(), "at least one reference item")
 }
 
