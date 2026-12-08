@@ -187,7 +187,7 @@ func stopWaitingArtifacts(artifacts map[string]*pipelinespec.ArtifactList) {
 				continue
 			}
 
-			localPath, err := modelcarLocalPath(inputArtifact.Uri)
+			localPath, err := LocalPathForURI(inputArtifact.Uri)
 			if err != nil {
 				continue
 			}
@@ -2085,47 +2085,9 @@ func LocalPathForURI(uri string) (string, error) {
 		return fmt.Sprintf("%s/s3/", rootPath) + strings.TrimPrefix(uri, "s3://"), nil
 	}
 	if strings.HasPrefix(uri, "oci://") {
-		reference, err := ociReference(uri)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s%s/%s/%s/models", rootPath, ociMountRoot, reference, modelcarDir), nil
+		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
 	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
-}
-
-const (
-	// ociMountRoot holds a directory per image reference. It is separate from the
-	// legacy /oci root, so these mounts never overlap the ones older SDKs read.
-	ociMountRoot = "/oci-v2"
-	// modelcarDir is the mount point inside each reference directory. Image
-	// reference segments can't start with ".", so no reference resolves to a path
-	// inside another reference's mount.
-	modelcarDir = ".kfp-modelcar"
-)
-
-// LegacyOCILocalPath returns the local path that older KFP SDKs compute for an
-// oci:// URI. They replace every "/" in the image reference with "_", so
-// different references can share this path.
-func LegacyOCILocalPath(uri string) (string, error) {
-	reference, err := ociReference(uri)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s/oci/%s/models", os.Getenv("ARTIFACT_LOCAL_PATH"), strings.ReplaceAll(reference, "/", "_")), nil
-}
-
-// ociReference returns the image reference of an oci:// URI. The reference
-// becomes a directory path under ociMountRoot, so every segment must be
-// non-empty and must not start with ".". Valid image references meet both rules.
-func ociReference(uri string) (string, error) {
-	reference := strings.TrimPrefix(uri, "oci://")
-	for _, segment := range strings.Split(reference, "/") {
-		if segment == "" || strings.HasPrefix(segment, ".") {
-			return "", fmt.Errorf("invalid OCI artifact URI %q: each path segment of the image reference must be non-empty and must not start with \".\"", uri)
-		}
-	}
-	return reference, nil
 }
 
 const (
@@ -2189,35 +2151,9 @@ func retrieveArtifactPath(artifact *pipelinespec.RuntimeArtifact) (string, error
 	customPath := artifact.CustomPath
 	if customPath != nil {
 		return *customPath, nil
-	} else if strings.HasPrefix(artifact.Uri, "oci://") {
-		return modelcarLocalPath(artifact.Uri)
 	} else {
 		return LocalPathForURI(artifact.Uri)
 	}
-}
-
-// modelcarLocalPath returns the local path of an oci:// input artifact. The
-// driver image is configured separately from the launcher and may be older, so
-// this prefers the current mount and falls back to the legacy mount, the only
-// one an older driver creates.
-func modelcarLocalPath(uri string) (string, error) {
-	localPath, err := LocalPathForURI(uri)
-	if err != nil {
-		return "", err
-	}
-	legacyPath, err := LegacyOCILocalPath(uri)
-	if err != nil {
-		return "", err
-	}
-	if !isDirectory(strings.TrimSuffix(localPath, "/models")) && isDirectory(strings.TrimSuffix(legacyPath, "/models")) {
-		return legacyPath, nil
-	}
-	return localPath, nil
-}
-
-func isDirectory(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 // LocalWorkspacePathForURI returns the local workspace path for a given artifact URI.

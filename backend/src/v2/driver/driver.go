@@ -454,9 +454,7 @@ func initPodSpecPatch(
 			return ok
 		})
 	}
-	if err := addModelcarsToPodSpec(executorInput.GetInputs().GetArtifacts(), modelcarEnvVar, podSpec); err != nil {
-		return nil, fmt.Errorf("failed to add modelcars to the pod spec: %w", err)
-	}
+	addModelcarsToPodSpec(executorInput.GetInputs().GetArtifacts(), modelcarEnvVar, podSpec)
 
 	if needsWorkspaceMount(executorInput) {
 		// Validate that no user volume mounts conflict with the workspace
@@ -582,7 +580,7 @@ func addModelcarsToPodSpec(
 	artifacts map[string]*pipelinespec.ArtifactList,
 	userEnvVar []k8score.EnvVar,
 	podSpec *k8score.PodSpec,
-) error {
+) {
 	// We need to add Modelcar containers and volumes in a deterministic order so that we can have stable naming of
 	// containers and volumes. The approach taken is sorting by input artifact name and then leveraging the index
 	// as a suffix to Modelcar containers and volumes added to the pod spec. The artifact name cannot be directly used
@@ -616,37 +614,22 @@ func addModelcarsToPodSpec(
 	// unique, so one modelcar serves every input that references it.
 	seenURIs := map[string]bool{}
 	uniqueNames := modelcarArtifactNames[:0]
-	modelcarURIs := []string{}
 	for _, name := range modelcarArtifactNames {
 		uri := modelcarArtifacts[name].GetUri()
 		if !seenURIs[uri] {
 			seenURIs[uri] = true
 			uniqueNames = append(uniqueNames, name)
-			modelcarURIs = append(modelcarURIs, uri)
 		}
 	}
 	modelcarArtifactNames = uniqueNames
 
-	mounts, err := planModelcarMounts(modelcarURIs)
-	if err != nil {
-		return err
-	}
-	// Each legacy directory shared by several images gets one writable
-	// directory, mounted in the main container and in those images' sidecars.
-	sharedLegacyVolumes := map[string]string{}
-	sharedLegacyPaths := []string{}
-	for _, uri := range modelcarURIs {
-		shared := mounts[uri].sharedLegacyPath
-		if shared != "" && sharedLegacyVolumes[shared] == "" {
-			sharedLegacyVolumes[shared] = fmt.Sprintf("oci-legacy-%d", len(sharedLegacyPaths))
-			sharedLegacyPaths = append(sharedLegacyPaths, shared)
-		}
-	}
-
 	for i, name := range modelcarArtifactNames {
 		inputArtifact := modelcarArtifacts[name]
-		mount := mounts[inputArtifact.GetUri()]
-		localPath := mount.path + "/models"
+
+		localPath, err := component.LocalPathForURI(inputArtifact.Uri)
+		if err != nil {
+			continue
+		}
 
 		// If there is at least one Modelcar image, then shareProcessNamespace must be enabled.
 		trueVal := true
@@ -700,131 +683,48 @@ func addModelcarsToPodSpec(
 			},
 		)
 
-		mountPath := mount.path
+		mountPath := strings.TrimSuffix(localPath, "/models")
 
 		emptyDirVolumeMount := k8score.VolumeMount{
 			Name:      volumeName,
 			MountPath: mountPath,
+			SubPath:   strings.TrimPrefix(mountPath, "/oci/"),
 		}
 
 		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, emptyDirVolumeMount)
-		if mount.legacyPath != "" {
-			legacyVolumeMount := emptyDirVolumeMount
-			legacyVolumeMount.MountPath = mount.legacyPath
-			podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, legacyVolumeMount)
-		}
-		sidecarVolumeMounts := []k8score.VolumeMount{emptyDirVolumeMount}
-		if mount.sharedLegacyPath != "" {
-			sidecarVolumeMounts = append(sidecarVolumeMounts, k8score.VolumeMount{
-				Name:      sharedLegacyVolumes[mount.sharedLegacyPath],
-				MountPath: mount.sharedLegacyPath,
-			})
-		}
 
 		podSpec.Containers = append(
 			podSpec.Containers,
 			k8score.Container{
-				Name:                     fmt.Sprintf("oci-%d", i),
-				Image:                    image,
-				ImagePullPolicy:          "IfNotPresent",
-				Env:                      userEnvVar,
-				VolumeMounts:             sidecarVolumeMounts,
-				SecurityContext:          modelcarSecurityContext,
-				Command:                  []string{"sh", "-c", modelcarSidecarScript(localPath, mountPath, mount.sharedLegacyPath)},
+				Name:            fmt.Sprintf("oci-%d", i),
+				Image:           image,
+				ImagePullPolicy: "IfNotPresent",
+				Env:             userEnvVar,
+				VolumeMounts:    []k8score.VolumeMount{emptyDirVolumeMount},
+				SecurityContext: modelcarSecurityContext,
+				Command: []string{
+					"sh",
+					"-c",
+					// $$$$ gets escaped by YAML to $$, which is the current PID
+					// This container will sleep until the main container finishes execution and
+					// communicates its exit via a file creation, at which point this container
+					// will then also exit.
+					// This approach is taken instead of having the main container send a SIGHUP to the
+					// sleep process to avoid the need for the SYS_PTRACE capability which is not always available
+					// depending on the security context restrictions.
+					// This approach is inspired by KServe:
+					// https://github.com/kserve/kserve/blob/v0.14.1/pkg/webhook/admission/pod/storage_initializer_injector.go#L732
+					fmt.Sprintf(
+						"ln -s /proc/$$$$/root/models \"%s\" && "+
+							"echo \"Running Modelcar container...\" && "+
+							"until [ -f \"%s/launcher-complete\" ]; do sleep 1; done",
+						localPath, mountPath,
+					),
+				},
 				TerminationMessagePolicy: k8score.TerminationMessageFallbackToLogsOnError,
 			},
 		)
 	}
-
-	for _, shared := range sharedLegacyPaths {
-		volumeName := sharedLegacyVolumes[shared]
-		podSpec.Volumes = append(podSpec.Volumes, k8score.Volume{
-			Name:         volumeName,
-			VolumeSource: k8score.VolumeSource{EmptyDir: &k8score.EmptyDirVolumeSource{}},
-		})
-		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, k8score.VolumeMount{
-			Name:      volumeName,
-			MountPath: shared,
-		})
-	}
-	return nil
-}
-
-// modelcarSidecarScript links the model into the modelcar mount and then waits
-// until the launcher creates launcher-complete there.
-//
-// $$$$ gets escaped by YAML to $$, which is the current PID. Waiting for a file
-// avoids having the main container signal the sleep process, which would need
-// the SYS_PTRACE capability that security context restrictions may remove.
-// This approach is inspired by KServe:
-// https://github.com/kserve/kserve/blob/v0.14.1/pkg/webhook/admission/pod/storage_initializer_injector.go#L732
-//
-// When other images share this image's legacy /oci directory, the script also
-// makes models in that directory a symlink to itself. A launcher that only
-// knows /oci paths then fails to stat the model instead of waiting for it
-// forever, and the completion file it writes there also ends the wait.
-func modelcarSidecarScript(localPath, mountPath, sharedLegacyPath string) string {
-	if sharedLegacyPath == "" {
-		return fmt.Sprintf(
-			"ln -s /proc/$$$$/root/models \"%s\" && "+
-				"echo \"Running Modelcar container...\" && "+
-				"until [ -f \"%s/launcher-complete\" ]; do sleep 1; done",
-			localPath, mountPath,
-		)
-	}
-	return fmt.Sprintf(
-		"ln -s /proc/$$$$/root/models \"%s\" && "+
-			"{ ln -s models \"%s/models\" 2>/dev/null || true; } && "+
-			"echo \"Running Modelcar container. Other images share %s, so launchers and SDKs that only use /oci paths cannot load this model.\" && "+
-			"until [ -f \"%s/launcher-complete\" ] || [ -f \"%s/launcher-complete\" ]; do sleep 1; done",
-		localPath, sharedLegacyPath, sharedLegacyPath, mountPath, sharedLegacyPath,
-	)
-}
-
-// modelcarMount is where a modelcar volume is mounted in the main container.
-type modelcarMount struct {
-	// path is the directory that the launcher and current SDKs use.
-	path string
-	// legacyPath is the /oci directory that older SDKs use. It is empty when
-	// another image in the pod maps to the same directory.
-	legacyPath string
-	// sharedLegacyPath is the /oci directory that older SDKs use when other
-	// images in the pod map to it too. No model is mounted there.
-	sharedLegacyPath string
-}
-
-// planModelcarMounts returns the mount directories for each distinct oci:// URI.
-// Older SDKs replace every "/" in the image reference with "_", so the driver
-// also mounts that directory whenever exactly one image in the pod maps to it.
-// Otherwise no model is mounted there, so an older SDK or launcher fails
-// instead of reading another image's model.
-func planModelcarMounts(uris []string) (map[string]modelcarMount, error) {
-	mounts := make(map[string]modelcarMount, len(uris))
-	legacyOwners := map[string]int{}
-	for _, uri := range uris {
-		localPath, err := component.LocalPathForURI(uri)
-		if err != nil {
-			return nil, err
-		}
-		legacyLocalPath, err := component.LegacyOCILocalPath(uri)
-		if err != nil {
-			return nil, err
-		}
-		mount := modelcarMount{
-			path:       strings.TrimSuffix(localPath, "/models"),
-			legacyPath: strings.TrimSuffix(legacyLocalPath, "/models"),
-		}
-		mounts[uri] = mount
-		legacyOwners[mount.legacyPath]++
-	}
-	for uri, mount := range mounts {
-		if legacyOwners[mount.legacyPath] > 1 {
-			mount.sharedLegacyPath = mount.legacyPath
-			mount.legacyPath = ""
-			mounts[uri] = mount
-		}
-	}
-	return mounts, nil
 }
 
 // provisionOutputs prepares the executorInputs.Outputs field for the executor.

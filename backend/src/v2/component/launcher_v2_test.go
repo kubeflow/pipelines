@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
@@ -2622,99 +2621,4 @@ func TestLauncherV2_Execute_FailsAttemptWhenExecutorPodWriteFails(t *testing.T) 
 	require.Len(t, recorder.endStates, 1)
 	assert.Equal(t, apiv2.PipelineTask_FAILED, recorder.endStates[0],
 		"OnTaskEnd must observe FAILED even though finalization itself succeeded")
-}
-
-func TestLocalPathForURI_OCI(t *testing.T) {
-	tests := []struct {
-		uri        string
-		want       string
-		wantLegacy string
-	}{
-		{
-			uri:        "oci://registry.example/team/a_b:v1",
-			want:       "/oci-v2/registry.example/team/a_b:v1/.kfp-modelcar/models",
-			wantLegacy: "/oci/registry.example_team_a_b:v1/models",
-		},
-		{
-			uri:        "oci://registry.example/team/a/b:v1",
-			want:       "/oci-v2/registry.example/team/a/b:v1/.kfp-modelcar/models",
-			wantLegacy: "/oci/registry.example_team_a_b:v1/models",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.uri, func(t *testing.T) {
-			got, err := LocalPathForURI(test.uri)
-			require.NoError(t, err)
-			assert.Equal(t, test.want, got)
-			gotLegacy, err := LegacyOCILocalPath(test.uri)
-			require.NoError(t, err)
-			assert.Equal(t, test.wantLegacy, gotLegacy)
-		})
-	}
-
-	for _, uri := range []string{"oci://", "oci://registry.example//b:v1", "oci://registry.example/../b:v1", "oci://registry.example/.kfp-modelcar/b:v1"} {
-		t.Run(uri, func(t *testing.T) {
-			_, err := LocalPathForURI(uri)
-			assert.ErrorContains(t, err, "invalid OCI artifact URI")
-			_, err = LegacyOCILocalPath(uri)
-			assert.ErrorContains(t, err, "invalid OCI artifact URI")
-		})
-	}
-}
-
-func TestModelcarPathsFollowTheMountedDirectory(t *testing.T) {
-	const uri = "oci://registry.example/team/model:v1"
-	tests := []struct {
-		name string
-		// mountDirs are the directories the driver mounted, relative to ARTIFACT_LOCAL_PATH.
-		mountDirs []string
-		wantDir   string
-	}{
-		{
-			name:      "an older driver mounts only the legacy directory",
-			mountDirs: []string{"oci/registry.example_team_model:v1"},
-			wantDir:   "oci/registry.example_team_model:v1",
-		},
-		{
-			name:      "the current driver mounts both directories",
-			mountDirs: []string{"oci-v2/registry.example/team/model:v1/.kfp-modelcar", "oci/registry.example_team_model:v1"},
-			wantDir:   "oci-v2/registry.example/team/model:v1/.kfp-modelcar",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("ARTIFACT_LOCAL_PATH", root)
-			// The modelcar sidecar links its model into each mounted directory.
-			for _, dir := range test.mountDirs {
-				require.NoError(t, os.MkdirAll(filepath.Join(root, dir, "models"), 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(root, dir, "models", "model.txt"), []byte(dir), 0o644))
-			}
-			artifacts := map[string]*pipelinespec.ArtifactList{
-				"model": {Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}}},
-			}
-
-			localPath, err := retrieveArtifactPath(artifacts["model"].Artifacts[0])
-			require.NoError(t, err)
-			ready := make(chan error, 1)
-			go func() { ready <- waitForModelcar(uri, localPath) }()
-			select {
-			case err := <-ready:
-				require.NoError(t, err)
-			case <-time.After(5 * time.Second):
-				t.Fatalf("waiting for the modelcar at %s did not return", localPath)
-			}
-
-			placeholders, err := getPlaceholders(&pipelinespec.ExecutorInput{
-				Inputs: &pipelinespec.ExecutorInput_Inputs{Artifacts: artifacts},
-			})
-			require.NoError(t, err)
-			content, err := os.ReadFile(filepath.Join(placeholders["{{$.inputs.artifacts['model'].path}}"], "model.txt"))
-			require.NoError(t, err)
-			assert.Equal(t, test.wantDir, string(content))
-
-			stopWaitingArtifacts(artifacts)
-			assert.FileExists(t, filepath.Join(root, test.wantDir, "launcher-complete"))
-		})
-	}
 }

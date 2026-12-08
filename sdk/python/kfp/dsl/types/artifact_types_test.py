@@ -17,7 +17,6 @@ import contextlib
 import json
 import os
 import unittest
-from unittest import mock
 
 from absl.testing import parameterized
 
@@ -161,14 +160,6 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
                     '/oci/quay.io_org_repo:latest',
                     'oci://quay.io/org/repo:latest',
                 ),
-                (
-                    '/oci-v2/quay.io/org/my_repo:latest/.kfp-modelcar/models',
-                    'oci://quay.io/org/my_repo:latest',
-                ),
-                (
-                    '/oci-v2/quay.io/org/my_repo:latest/.kfp-modelcar',
-                    'oci://quay.io/org/my_repo:latest',
-                ),
                 ('/tmp/kfp_outputs', '/tmp/kfp_outputs'),
                 ('/some/random/path', '/some/random/path'),
             ]
@@ -177,52 +168,6 @@ class TestConvertLocalPathToRemotePath(parameterized.TestCase):
     def test_gcs(self, local_path, expected):
         actual = artifact_types.convert_local_path_to_remote_path(local_path)
         self.assertEqual(actual, expected)
-
-
-class TestOCIModelPath(unittest.TestCase):
-    def test_references_differing_by_slash_and_underscore_get_distinct_paths(
-        self,
-    ):
-        for uri, expected_path in [
-            (
-                'oci://registry.example/team/a_b:v1',
-                '/oci-v2/registry.example/team/a_b:v1/.kfp-modelcar/models',
-            ),
-            (
-                'oci://registry.example/team/a/b:v1',
-                '/oci-v2/registry.example/team/a/b:v1/.kfp-modelcar/models',
-            ),
-        ]:
-            with self.subTest(uri=uri):
-                model = dsl.Model(uri=uri)
-                self.assertEqual(model.path, expected_path)
-                self.assertEqual(
-                    artifact_types.convert_local_path_to_remote_path(
-                        model.path
-                    ),
-                    uri,
-                )
-
-    def test_falls_back_to_legacy_paths_mounted_by_older_backends(self):
-        # An older backend mounts oci://org/model at /oci/org_model, which also
-        # holds that model's `models` link, and oci://org_model/models at
-        # /oci/org_model_models.
-        existing_dirs = {
-            '/oci/org_model',
-            '/oci/org_model/models',
-            '/oci/org_model_models',
-        }
-        with mock.patch.object(
-            artifact_types.os.path, 'isdir', existing_dirs.__contains__
-        ):
-            self.assertEqual(
-                dsl.Model(uri='oci://org/model').path,
-                '/oci/org_model/models',
-            )
-            self.assertEqual(
-                dsl.Model(uri='oci://org_model/models').path,
-                '/oci/org_model_models/models',
-            )
 
 
 if __name__ == '__main__':

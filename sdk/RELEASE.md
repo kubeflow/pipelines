@@ -141,14 +141,6 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
-* `Model.path` for an `oci://` (Modelcar) artifact is now
-  `/oci-v2/<image reference>/.kfp-modelcar/models`, with the reference used as
-  is. Images whose references differ only by `/` and `_`, such as `team/a_b`
-  and `team/a/b`, no longer share a path, so one task can use both. On
-  backends that mount only the previous path, which replaces each `/` in the
-  reference with `_` under `/oci/`, the SDK uses that path. The accompanying
-  backend also mounts each model at the previous path when no other image in
-  the pod maps to it, so components that run an older SDK keep working.
 * A task using `.ignore_upstream_failure()` now gets the default of an input
   whose upstream task didn't succeed and didn't produce the output, and an
   optional input without a default is left out. This applies locally and on
