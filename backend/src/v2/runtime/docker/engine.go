@@ -70,6 +70,8 @@ type ContainerSpec struct {
 type ContainerState struct {
 	ID       string
 	Identity runtime.TaskAttemptIdentity
+	// Image is the image the container was created from.
+	Image    string
 	Status   string
 	ExitCode int
 	// OOMKilled reports that the kernel killed the container for exceeding
@@ -253,6 +255,7 @@ func (e *Engine) Inspect(ctx context.Context, id string) (*ContainerState, error
 			Error     string
 		}
 		Config struct {
+			Image  string
 			Labels map[string]string
 		}
 	}
@@ -270,6 +273,7 @@ func (e *Engine) Inspect(ctx context.Context, id string) (*ContainerState, error
 			TaskID:    container.Config.Labels[labelTaskID],
 			AttemptID: container.Config.Labels[labelAttemptID],
 		},
+		Image:     container.Config.Image,
 		Status:    container.State.Status,
 		ExitCode:  container.State.ExitCode,
 		OOMKilled: container.State.OOMKilled,
@@ -355,6 +359,17 @@ func (e *Engine) Remove(ctx context.Context, id string) error {
 		return err
 	}
 	return nil
+}
+
+// EmptyDirectory deletes everything inside a host directory from within a
+// container of the given image, which must provide rm. It is for files that
+// a container created as a user this process cannot act as, typically root on
+// a Linux host.
+func (e *Engine) EmptyDirectory(ctx context.Context, image, directory string) error {
+	_, err := e.output(ctx, nil, "run", "--rm", "--network", "none", "--user", "0",
+		"--mount", "type=bind,source="+directory+",target=/staging",
+		"--entrypoint", "sh", image, "-c", "rm -rf /staging/* /staging/.[!.]* /staging/..?*")
+	return err
 }
 
 func isNoSuchContainer(err error) bool {
