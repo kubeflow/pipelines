@@ -24,7 +24,7 @@ import {
   Radio,
   Checkbox,
 } from '@mui/material';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { V2Experiment, V2ExperimentStorageState } from 'src/apisv2/experiment';
@@ -44,6 +44,7 @@ import Trigger from 'src/components/Trigger';
 import { color, commonCss, padding } from 'src/Css';
 import { loadYaml } from 'src/lib/YamlLoad';
 import { Apis, ExperimentSortKeys, PipelineSortKeys, PipelineVersionSortKeys } from 'src/lib/Apis';
+import { BuildInfoContext, Capabilities, getCapability } from 'src/lib/BuildInfo';
 import { useKeyedState } from 'src/hooks/useKeyedState';
 import {
   getInitialParameterState,
@@ -258,6 +259,7 @@ function NewRunV2(props: NewRunV2Props) {
   const [serviceAccount, setServiceAccount] = useState('');
   const [isStartingNewRun, setIsStartingNewRun] = useState(false);
   const [openNewExperiment, setOpenNewExperiment] = useState(false);
+  const recurringRuns = getCapability(useContext(BuildInfoContext), Capabilities.RECURRING_RUNS);
   const [isRecurringRun, setIsRecurringRun] = useState(
     urlParser.get(QUERY_PARAMS.isRecurring) === '1' || cloneOrigin.isRecurring,
   );
@@ -695,7 +697,14 @@ function NewRunV2(props: NewRunV2Props) {
               control={<Radio color='primary' />}
               onChange={() => setIsRecurringRun(true)}
               checked={isRecurringRun}
+              disabled={!recurringRuns.supported}
             />
+            {!recurringRuns.supported && (
+              <div id='recurringUnsupported'>
+                Recurring runs are not available on this deployment.
+                {recurringRuns.reason ? ` ${recurringRuns.reason}` : ''}
+              </div>
+            )}
           </>
         )}
 

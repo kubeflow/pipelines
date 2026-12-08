@@ -15,6 +15,7 @@
  */
 
 export enum StorageService {
+  FILE = 'file',
   GCS = 'gcs',
   HTTP = 'http',
   HTTPS = 'https',
@@ -22,6 +23,12 @@ export enum StorageService {
   S3 = 's3',
   VOLUME = 'volume',
 }
+
+/**
+ * Bucket sent for a file:// artifact. A file URI has no bucket; the key is the absolute
+ * path without its leading slash.
+ */
+export const FILE_STORAGE_BUCKET = 'local';
 
 export interface StoragePath {
   source: StorageService;
@@ -75,6 +82,13 @@ export function parseStoragePath(strPath: string): StoragePath {
       bucket: pathParts[0],
       key: pathParts.slice(1).join('/'),
       source: StorageService.VOLUME,
+    };
+  } else if (strPath.startsWith('file:///')) {
+    // Written by a KFP installation that stores artifacts in a local directory.
+    return {
+      bucket: FILE_STORAGE_BUCKET,
+      key: strPath.substr('file:///'.length),
+      source: StorageService.FILE,
     };
   } else {
     throw new Error('Unsupported storage path: ' + strPath);
