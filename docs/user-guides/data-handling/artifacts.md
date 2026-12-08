@@ -233,14 +233,13 @@ The destination must be an artifact-list input such as
 `models: Input[List[Model]]`. Every member must be a compatible scalar artifact
 channel. The component receives members in list order, including repeated
 members; the order comes from the compiled pipeline spec, so run details record
-a repeated artifact only once. Artifact lists cannot
-contain parameter channels, ordinary values, nested lists, or already-list-valued
-channels.
+a repeated artifact only once. Artifact lists cannot contain parameter
+channels, ordinary values, nested lists, already-list-valued channels such as
+`dsl.Collected` outputs, or `dsl.OneOf` channels.
 
 Static artifact lists compile to pipeline spec fields that older backends do not
-recognize, so upgrading only the SDK is not enough to run these pipelines
-remotely. Use the KFP backend from the same release as this SDK; older backends
-fail these runs.
+recognize, so running them remotely requires KFP backend 3.0.0 or later.
+Older backends reject the run when it is created.
 
 Pipelines can also return an output list of artifacts by using a `-> List[Artifact]` return annotation and returning a [`dsl.Collected`][dsl-collected] instance.
 

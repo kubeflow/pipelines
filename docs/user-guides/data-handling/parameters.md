@@ -115,23 +115,28 @@ def comparison_pipeline():
     compare_scores(scores=[first.output, second.output, 0.5])
 ```
 
-Each member must be either a scalar task output or pipeline input, or an
-ordinary Python value. For a `List[T]` input, channel members must be
-compatible with `T`; ordinary values are passed as authored and are not
+This is a *static list*. Each member must be a scalar task output, a pipeline
+input or an ordinary Python value other than `None`, and at least one member
+must be a task output or pipeline input. For a `List[T]` input, channel members
+must be compatible with `T`; ordinary values are passed as authored and are not
 checked against `T`. Components receive typed values in the authored order,
 including repeated members. A list containing only ordinary Python values keeps
 its existing constant-list behavior.
 
-A list with at least one task output or pipeline input compiles to pipeline spec
-fields that older backends do not recognize, so upgrading only the SDK is not
-enough to run it remotely. Use the KFP backend from the same release as this
-SDK; older backends fail these runs.
+Static lists compile to pipeline spec fields that older backends do not
+recognize, so running them remotely requires KFP backend 3.0.0 or later.
+Older backends reject the run when it is created.
 
-Other lists that contain pipeline channels, such as lists with channels inside
-f-strings or dictionaries, list-valued channels, `dsl.Collected` members, or
-channels incompatible with `T`, keep their earlier behavior: the list is
-compiled as a constant containing placeholder strings, and the compiler emits a
-warning. Those items reach the component as untyped strings.
+A list that contains a `dsl.OneOf` channel is rejected. Other lists that contain
+pipeline channels keep their earlier behavior: the list is compiled as a
+constant containing placeholder strings, and the compiler emits a warning.
+Their items reach the component as untyped strings, and they run on older
+backends. This applies to lists with channels inside f-strings or dictionaries,
+list-valued channels, `dsl.Collected` members, channels incompatible with `T`,
+channels whose type the SDK can't check against `T` (such as items of a
+`dsl.ParallelFor` over an untyped list, or fields of a loop item), lists that
+contain `None`, and `List[T]` inputs whose `T` has no parameter type, such as
+`Any` or `Optional[str]`.
 
 ### Output parameters
 

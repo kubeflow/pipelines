@@ -358,9 +358,11 @@ or artifact list.
 KFP v3 stores artifacts and task relationships in the native KFP task and
 artifact APIs rather than ML Metadata. Static artifact lists must preserve
 authored order and duplicates across nested DAG boundaries without changing the
-`ArtifactTask` API or database schema. Distinct outputs always have distinct
-artifact IDs, so duplicates arise only when the same artifact instance is
-repeated, and the compiled pipeline specification already records the order.
+`ArtifactTask` API or database schema. Two list items can resolve to the same
+artifact ID, either because the same output is repeated or because separate
+tasks share an artifact, such as two importers of the same URI with
+`reimport=False`. The compiled pipeline specification already records the
+order, so the resolver keeps every item.
 The driver therefore builds a list consumer's executor input from the list
 items in specification order. When a nested DAG forwards a list input, the
 driver follows the component-input bindings up through parent DAG task
