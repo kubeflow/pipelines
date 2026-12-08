@@ -1,0 +1,70 @@
+# A two-task pipeline for the KFP runtime end-to-end tests. "produce" writes a
+# dataset artifact and an integer parameter; "consume" checks one against the
+# other. The parameter "name" selects a behavior of "produce":
+#   fail   exit with code 7
+#   slow   run until terminated
+# It is written by hand rather than compiled so that it needs no image but
+# busybox and no package installation.
+components:
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      artifacts:
+        greeting: {artifactType: {schemaTitle: system.Dataset, schemaVersion: 0.0.1}}
+      parameters:
+        length: {parameterType: NUMBER_INTEGER}
+  comp-produce:
+    executorLabel: exec-produce
+    inputDefinitions:
+      parameters:
+        name: {parameterType: STRING}
+    outputDefinitions:
+      artifacts:
+        greeting: {artifactType: {schemaTitle: system.Dataset, schemaVersion: 0.0.1}}
+      parameters:
+        length: {parameterType: NUMBER_INTEGER}
+deploymentSpec:
+  executors:
+    exec-consume:
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args:
+        - 'echo "greeting: $(cat "$0") length: $1"; test "$(wc -c < "$0" | tr -d " ")" = "$1"'
+        - "{{$.inputs.artifacts['greeting'].path}}"
+        - "{{$.inputs.parameters['length']}}"
+    exec-produce:
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args:
+        - 'echo "producing for $0"; if [ "$0" = fail ]; then echo "asked to fail" >&2; exit 7; fi; if [ "$0" = slow ]; then trap "exit 0" TERM; sleep 300 & wait; fi; printf "hello %s" "$0" > "$1"; printf "%s" "$(wc -c < "$1" | tr -d " ")" > "$2"'
+        - "{{$.inputs.parameters['name']}}"
+        - "{{$.outputs.artifacts['greeting'].path}}"
+        - "{{$.outputs.parameters['length'].output_file}}"
+pipelineInfo: {name: greet}
+root:
+  dag:
+    tasks:
+      consume:
+        cachingOptions: {enableCache: true}
+        componentRef: {name: comp-consume}
+        dependentTasks: [produce]
+        inputs:
+          artifacts:
+            greeting: {taskOutputArtifact: {outputArtifactKey: greeting, producerTask: produce}}
+          parameters:
+            length: {taskOutputParameter: {outputParameterKey: length, producerTask: produce}}
+        taskInfo: {name: consume}
+      produce:
+        cachingOptions: {enableCache: true}
+        componentRef: {name: comp-produce}
+        inputs:
+          parameters:
+            name: {componentInputParameter: name}
+        taskInfo: {name: produce}
+  inputDefinitions:
+    parameters:
+      name: {parameterType: STRING, defaultValue: world}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6

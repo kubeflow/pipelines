@@ -1,0 +1,179 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package kfpruntime
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// stagingEntries lists what the executor has staged and not yet released.
+func stagingEntries(t *testing.T, s *server) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(s.data, "runtime", "staging"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+// TestRunsPipelinesWithoutKubernetes is the KEP-15214 acceptance for
+// single-host execution: a pipeline whose tasks exchange an artifact and a
+// parameter runs to completion with no cluster, object store server or
+// database server, and its results, logs and failures are visible through the
+// API.
+func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
+	requireSuite(t)
+	s := newServer(t)
+	s.start()
+	pipelineID, versionID := s.uploadPipeline("greet", "greet.yaml")
+
+	var succeeded run
+	t.Run("a run executes and records its tasks", func(t *testing.T) {
+		created := s.createRun("greet alex", pipelineID, versionID, "alex")
+		assert.Equal(t, "PENDING", created.State)
+
+		succeeded = s.waitFor(created.RunID, "SUCCEEDED", "FAILED")
+		require.Equal(t, "SUCCEEDED", succeeded.State)
+		assert.NotEqual(t, "1970-01-01T00:00:00Z", succeeded.FinishedAt, "a finished run records when it finished")
+
+		tasks := s.tasks(succeeded.RunID)
+		for _, name := range []string{"ROOT", "produce", "consume"} {
+			require.Contains(t, tasks, name)
+			assert.Equal(t, "SUCCEEDED", tasks[name].State, name)
+		}
+		require.Len(t, tasks["produce"].Outputs.Parameters, 1)
+		assert.Equal(t, "length", tasks["produce"].Outputs.Parameters[0].Key)
+		assert.EqualValues(t, 10, tasks["produce"].Outputs.Parameters[0].Value)
+
+		// The artifact is stored under its own name with nothing beside it
+		// but the task's log.
+		greeting, err := os.ReadFile(tasks["produce"].artifactPath(t, "greeting"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello alex", string(greeting))
+
+		// "consume" exits nonzero unless the artifact and the parameter it
+		// received agree, and prints both.
+		log, err := os.ReadFile(tasks["consume"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Equal(t, "greeting: hello alex length: 10\n", string(log))
+	})
+
+	t.Run("a run with the same inputs reuses the cached tasks", func(t *testing.T) {
+		before := len(attemptContainers(t))
+		cached := s.waitFor(s.createRun("greet alex again", pipelineID, versionID, "alex").RunID, "SUCCEEDED", "FAILED")
+		require.Equal(t, "SUCCEEDED", cached.State)
+
+		tasks := s.tasks(cached.RunID)
+		assert.Equal(t, "CACHED", tasks["produce"].State)
+		assert.Equal(t, "CACHED", tasks["consume"].State)
+		assert.Len(t, attemptContainers(t), before, "a cache hit launches nothing")
+	})
+
+	t.Run("a failing component fails its task and the run", func(t *testing.T) {
+		failed := s.waitFor(s.createRun("greet fail", pipelineID, versionID, "fail").RunID, "SUCCEEDED", "FAILED")
+		require.Equal(t, "FAILED", failed.State)
+
+		tasks := s.tasks(failed.RunID)
+		assert.Equal(t, "FAILED", tasks["produce"].State)
+		assert.Contains(t, tasks["produce"].StatusMetadata.Message, "exited with code 7")
+		assert.Equal(t, "FAILED", tasks["ROOT"].State)
+		assert.NotContains(t, tasks, "consume", "a task downstream of a failure never starts")
+
+		// The log that explains the failure is retained and linked.
+		log, err := os.ReadFile(tasks["produce"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Contains(t, string(log), "asked to fail")
+	})
+
+	t.Run("finished runs leave nothing behind", func(t *testing.T) {
+		assert.Empty(t, attemptContainers(t))
+		assert.Empty(t, stagingEntries(t, s))
+	})
+
+	t.Run("an unsupported pipeline is rejected at submission", func(t *testing.T) {
+		spec := pipelineSpec(t, "greet.yaml")
+		produce := spec["root"].(map[string]any)["dag"].(map[string]any)["tasks"].(map[string]any)["produce"].(map[string]any)
+		produce["retryPolicy"] = map[string]any{"maxRetryCount": 2}
+
+		status, message := s.call(http.MethodPost, "/runs", map[string]any{
+			"display_name":   "with retries",
+			"pipeline_spec":  spec,
+			"runtime_config": map[string]any{"parameters": map[string]string{"name": "alex"}},
+		}, nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, message, `task "produce" uses a retry policy`)
+	})
+
+	t.Run("operations that need Kubernetes are rejected with a reason", func(t *testing.T) {
+		status, message := s.call(http.MethodPost, "/recurringruns", map[string]any{"display_name": "nightly"}, nil)
+		assert.Equal(t, http.StatusNotImplemented, status)
+		assert.Contains(t, message, "The scheduled-workflow controller is not enabled.")
+
+		status, message = s.call(http.MethodPost, "/runs/"+succeeded.RunID+":retry", nil, nil)
+		assert.Equal(t, http.StatusNotImplemented, status)
+		assert.Contains(t, message, "does not implement this operation yet")
+
+		var health struct {
+			Capabilities map[string]struct {
+				Supported bool   `json:"supported"`
+				Reason    string `json:"reason"`
+			} `json:"capabilities"`
+		}
+		s.get("/healthz", &health)
+		assert.False(t, health.Capabilities["recurring_runs"].Supported)
+		assert.NotEmpty(t, health.Capabilities["recurring_runs"].Reason)
+	})
+
+	t.Run("a restart keeps finished runs and fails an interrupted one", func(t *testing.T) {
+		slow := s.createRun("greet slow", pipelineID, versionID, "slow")
+		require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond,
+			"the slow task's container must be running before the crash")
+
+		s.kill()
+		require.Len(t, attemptContainers(t), 1, "a crashed server cannot stop its workload")
+		s.start()
+
+		interrupted := s.waitFor(slow.RunID, "FAILED", "SUCCEEDED")
+		require.Equal(t, "FAILED", interrupted.State, "an interrupted run is failed, not replayed")
+		tasks := s.tasks(slow.RunID)
+		assert.Equal(t, "FAILED", tasks["produce"].State)
+		assert.Contains(t, tasks["produce"].StatusMetadata.Message, "was not resumed")
+		assert.Equal(t, "FAILED", tasks["ROOT"].State)
+
+		// The orphaned workload was found by its labels, stopped and released.
+		assert.Empty(t, attemptContainers(t))
+		assert.Empty(t, stagingEntries(t, s))
+
+		// What finished before the crash is intact.
+		var kept run
+		s.get("/runs/"+succeeded.RunID, &kept)
+		assert.Equal(t, "SUCCEEDED", kept.State)
+		greeting, err := os.ReadFile(s.tasks(succeeded.RunID)["produce"].artifactPath(t, "greeting"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello alex", string(greeting))
+	})
+}
