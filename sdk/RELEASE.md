@@ -170,6 +170,16 @@
   `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
   substituted in constants and component input defaults, but not in lists or
   dicts passed as pipeline arguments.
+* A task using `.ignore_upstream_failure()` now gets the default of an input
+  whose upstream task didn't succeed and didn't produce the output, and an
+  optional input without a default is left out, on KFP backend 3.0.0 or
+  later. Before, the task failed. The backend runs such a task as an exit hook
+  of each upstream task, so with several upstream tasks it uses the defaults
+  only once all of them have finished, and otherwise still fails. A failed
+  task whose retry policy retries failures doesn't count as finished, because
+  the backend can't tell whether another attempt is running. A loop item isn't
+  an upstream output, so it can be bound directly to a required input of such
+  a task without a default, as it already could in a list.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

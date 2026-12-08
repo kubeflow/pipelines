@@ -5089,7 +5089,7 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
         for task_name in ['collect-or-default', 'consume']:
             self.assertEqual(tasks[task_name].trigger_policy.strategy, 2)
 
-    def test_clean_up_task_with_loop_item_in_required_list_permitted(self):
+    def test_clean_up_task_with_required_loop_item_input_permitted(self):
 
         @dsl.component
         def vals() -> List[str]:
@@ -5108,11 +5108,19 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
             pass
 
         @dsl.component
+        def clean_up(x: str):
+            pass
+
+        @dsl.component
         def clean_up_list(xs: List[str]):
             pass
 
         @dsl.component
         def clean_up_untyped_list(xs: list):
+            pass
+
+        @dsl.component
+        def describe(model: Input[Model]):
             pass
 
         @dsl.component
@@ -5127,9 +5135,19 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
 
         # A loop item carries the name of the task that produced the items,
         # but an iteration has its item even when an upstream task fails.
+        def loop_item():
+            with dsl.ParallelFor(vals().output) as value:
+                clean_up(x=value).after(fail_op()).ignore_upstream_failure()
+
         def loop_item_list():
             with dsl.ParallelFor(vals().output) as value:
                 clean_up_list(xs=[value, 'b']).after(
+                    fail_op()
+                ).ignore_upstream_failure()
+
+        def loop_item_field():
+            with dsl.ParallelFor(records().output) as record:
+                clean_up(x=record.label).after(
                     fail_op()
                 ).ignore_upstream_failure()
 
@@ -5139,6 +5157,10 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
                     fail_op()
                 ).ignore_upstream_failure()
 
+        def loop_artifact():
+            with dsl.ParallelFor(train_all().output) as model:
+                describe(model=model).after(fail_op()).ignore_upstream_failure()
+
         def loop_artifact_list():
             with dsl.ParallelFor(train_all().output) as model:
                 describe_list(models=[model]).after(
@@ -5146,8 +5168,11 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
                 ).ignore_upstream_failure()
 
         for body, task_name in [
+            (loop_item, 'clean-up'),
             (loop_item_list, 'clean-up-list'),
+            (loop_item_field, 'clean-up'),
             (loop_item_field_list, 'clean-up-untyped-list'),
+            (loop_artifact, 'describe'),
             (loop_artifact_list, 'describe-list'),
         ]:
             with self.subTest(body.__name__):
