@@ -1,0 +1,315 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package docker
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// executorFixture is a started Executor with a local artifact root.
+type executorFixture struct {
+	executor     *Executor
+	stagingRoot  string
+	artifactRoot string
+	rootURI      string
+}
+
+func newExecutorFixture(t *testing.T) (*executorFixture, runtime.TaskAttemptIdentity) {
+	t.Helper()
+	_, identity := newTestEngine(t)
+	artifactRoot, err := objectstore.SetLocalRoot(filepath.Join(t.TempDir(), "artifacts"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
+	fixture := &executorFixture{
+		stagingRoot:  filepath.Join(t.TempDir(), "staging"),
+		artifactRoot: artifactRoot,
+		rootURI:      "file://" + filepath.ToSlash(artifactRoot),
+	}
+	fixture.executor = fixture.newExecutor(t)
+	return fixture, identity
+}
+
+// newExecutor returns another Executor over the same staging root, as a
+// restarted worker would create.
+func (f *executorFixture) newExecutor(t *testing.T) *Executor {
+	t.Helper()
+	executor, err := NewExecutor(Options{StagingRoot: f.stagingRoot, StopGracePeriod: time.Second})
+	require.NoError(t, err)
+	require.NoError(t, executor.Start(context.Background()))
+	return executor
+}
+
+// request builds a task that receives a dataset artifact and a parameter and
+// declares a parameter and a model artifact as outputs.
+func (f *executorFixture) request(t *testing.T, identity runtime.TaskAttemptIdentity, script string) runtime.TaskExecutionRequest {
+	t.Helper()
+	datasetPath := filepath.Join(f.artifactRoot, "pipeline", "run", "ingest", "dataset")
+	require.NoError(t, os.MkdirAll(filepath.Dir(datasetPath), 0o755))
+	require.NoError(t, os.WriteFile(datasetPath, []byte("1\n2\n3\n"), 0o644))
+	taskURI := f.rootURI + "/pipeline/run/train-" + identity.AttemptID
+
+	return runtime.TaskExecutionRequest{
+		Identity: identity,
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+			Image:   testImage,
+			Command: []string{"sh", "-c", script},
+			Args: []string{
+				"train",
+				"{{$.inputs.artifacts['dataset'].path}}",
+				"{{$.inputs.parameters['rate']}}",
+				"{{$.outputs.parameters['rows'].output_file}}",
+				"{{$.outputs.artifacts['model'].path}}",
+			},
+			Env: []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{{Name: "STAGE", Value: "training"}},
+		},
+		ExecutorInput: &pipelinespec.ExecutorInput{
+			Inputs: &pipelinespec.ExecutorInput_Inputs{
+				ParameterValues: map[string]*structpb.Value{"rate": structpb.NewNumberValue(0.5)},
+				Artifacts: map[string]*pipelinespec.ArtifactList{"dataset": {Artifacts: []*pipelinespec.RuntimeArtifact{{
+					Name: "dataset",
+					Uri:  f.rootURI + "/pipeline/run/ingest/dataset",
+					Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Dataset"}},
+				}}}},
+			},
+			Outputs: &pipelinespec.ExecutorInput_Outputs{
+				OutputFile: "/tmp/kfp_outputs/output_metadata.json",
+				Parameters: map[string]*pipelinespec.ExecutorInput_OutputParameter{"rows": {OutputFile: "/tmp/kfp/outputs/rows"}},
+				Artifacts: map[string]*pipelinespec.ArtifactList{"model": {Artifacts: []*pipelinespec.RuntimeArtifact{{
+					Name: "model",
+					Uri:  taskURI + "/model",
+					Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Model"}},
+				}}}},
+			},
+		},
+		OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{"rows": pipelinespec.ParameterType_NUMBER_INTEGER},
+	}
+}
+
+// trainScript counts the dataset's rows, writes a model directory and
+// reports model metadata. Its positional arguments are the request's Args. The
+// executor output file has no placeholder: real components read its location
+// from the executor input.
+const trainScript = `
+set -e
+dataset="$1"; rate="$2"; rows_file="$3"; model="$4"; output_file=/tmp/kfp_outputs/output_metadata.json
+echo "stage=$STAGE rate=$rate"
+wc -l < "$dataset" | tr -d ' ' > "$rows_file"
+mkdir -p "$model"
+echo "weights for rate $rate" > "$model/weights"
+echo ran >> "$model/runs"
+printf '{"artifacts":{"model":{"artifacts":[{"uri":"%s","metadata":{"framework":"none"}}]}}}' "$model" > "$output_file"
+`
+
+func TestExecutor_RunsATaskAndPublishesItsOutputs(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	request := fixture.request(t, identity, trainScript)
+
+	reference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	assert.Equal(t, ExecutorType, reference.Executor)
+	assert.Equal(t, identity, reference.Identity)
+
+	// A repeated submission of the attempt neither fails nor reruns it.
+	again, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	assert.Equal(t, reference, again)
+
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+	require.NoError(t, result.Validate())
+	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+
+	model := result.OutputArtifacts["model"].GetArtifacts()[0]
+	modelURI := request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri()
+	assert.Equal(t, modelURI, model.GetUri(), "the durable URI is reported, not the container's path")
+	assert.Equal(t, "none", model.GetMetadata().GetFields()["framework"].GetStringValue())
+
+	published := filepath.FromSlash(modelURI[len("file://"):])
+	weights, err := os.ReadFile(filepath.Join(published, "weights"))
+	require.NoError(t, err)
+	assert.Equal(t, "weights for rate 0.5\n", string(weights))
+	runs, err := os.ReadFile(filepath.Join(published, "runs"))
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(runs), "the component ran exactly once")
+
+	source, err := fixture.executor.Logs(ctx, reference)
+	require.NoError(t, err)
+	assert.Equal(t, identity, source.Identity())
+	var logs bytes.Buffer
+	require.NoError(t, source.Stream(ctx, false, &logs))
+	assert.Contains(t, logs.String(), "stage=training rate=0.5")
+
+	// Waiting again, as after a restart, collects the same result.
+	repeated, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, repeated.Failure)
+	assert.Equal(t, float64(3), repeated.OutputParameters["rows"].GetNumberValue())
+
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference), "cleanup is idempotent")
+	assert.NoDirExists(t, fixture.executor.attemptDirectory(identity))
+	assert.FileExists(t, filepath.Join(published, "weights"), "cleanup keeps published artifacts")
+	recovered, err := fixture.executor.Recover(ctx, identity, nil)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.RecoveryStopped, recovered.State)
+}
+
+func TestExecutor_ClassifiesFailures(t *testing.T) {
+	ctx := context.Background()
+	for name, test := range map[string]struct {
+		script string
+		want   runtime.FailureCondition
+	}{
+		"nonzero exit":               {"exit 7", runtime.UserWorkloadFailure},
+		"missing output parameter":   {`mkdir -p "$4"`, runtime.InvalidDeclaredOutput},
+		"malformed output parameter": {`echo many > "$3"; mkdir -p "$4"`, runtime.InvalidDeclaredOutput},
+		"missing output artifact":    {`echo 3 > "$3"`, runtime.InvalidDeclaredOutput},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, identity := newExecutorFixture(t)
+			request := fixture.request(t, identity, test.script)
+			reference, err := fixture.executor.Submit(ctx, request)
+			require.NoError(t, err)
+
+			result, err := fixture.executor.Wait(ctx, reference)
+			require.NoError(t, err)
+			require.NotNil(t, result.Failure)
+			assert.Equal(t, test.want, result.Failure.Condition, result.Failure.Message)
+
+			// A failed attempt publishes nothing.
+			modelURI := request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri()
+			assert.NoDirExists(t, filepath.FromSlash(modelURI[len("file://"):]))
+			require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+		})
+	}
+}
+
+func TestExecutor_RecoversAnAttemptAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	request := fixture.request(t, identity, "sleep 2\n"+trainScript)
+	_, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	require.NoError(t, fixture.executor.Shutdown(ctx))
+
+	// The restarted worker never recorded the reference.
+	restarted := fixture.newExecutor(t)
+	recovered, err := restarted.Recover(ctx, identity, nil)
+	require.NoError(t, err)
+	require.Equal(t, runtime.RecoveryRunning, recovered.State)
+	require.NotNil(t, recovered.Reference)
+
+	result, err := restarted.Wait(ctx, *recovered.Reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+	modelURI := request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri()
+	runs, err := os.ReadFile(filepath.Join(filepath.FromSlash(modelURI[len("file://"):]), "runs"))
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(runs), "recovery must not rerun the component")
+	require.NoError(t, restarted.Cleanup(ctx, *recovered.Reference))
+}
+
+func TestExecutor_CancelStopsTheContainerAndKeepsItsLogs(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	reference, err := fixture.executor.Submit(ctx, fixture.request(t, identity, "echo started; sleep 300"))
+	require.NoError(t, err)
+
+	cancellation, err := fixture.executor.Cancel(ctx, reference)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
+	cancellation, err = fixture.executor.Cancel(ctx, reference)
+	require.NoError(t, err, "cancel is idempotent")
+	assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
+
+	source, err := fixture.executor.Logs(ctx, reference)
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	require.NoError(t, source.Stream(ctx, false, &logs))
+	assert.Contains(t, logs.String(), "started")
+
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.NotNil(t, result.Failure)
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+}
+
+func TestExecutor_RejectsWorkItCannotRun(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+
+	process := fixture.request(t, identity, "true")
+	process.Container, process.Process = nil, &runtime.ProcessSpec{Command: []string{"true"}}
+	_, err := fixture.executor.Submit(ctx, process)
+	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+
+	workspace := fixture.request(t, identity, "true")
+	workspace.Workspace = &runtime.WorkspaceAttachment{Provisioner: "host-directory"}
+	_, err = fixture.executor.Submit(ctx, workspace)
+	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+
+	unsafeIdentity := fixture.request(t, identity, "true")
+	unsafeIdentity.Identity.AttemptID = "../escape"
+	_, err = fixture.executor.Submit(ctx, unsafeIdentity)
+	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+
+	require.NoError(t, fixture.executor.Shutdown(ctx))
+	_, err = fixture.executor.Submit(ctx, fixture.request(t, identity, "true"))
+	assert.Equal(t, runtime.RetryableInfrastructureFailure, runtime.ConditionOf(err))
+
+	// None of the rejected requests launched or staged anything.
+	found, err := fixture.executor.engine.Find(ctx, identity)
+	require.NoError(t, err)
+	assert.Nil(t, found)
+	assert.NoDirExists(t, fixture.executor.attemptDirectory(identity))
+
+	foreign := runtime.ExecutionReference{Executor: "kubernetes", Version: 1, Identity: identity}
+	_, err = fixture.executor.Wait(ctx, foreign)
+	require.ErrorContains(t, err, "was not issued by docker")
+}
+
+func TestNewExecutor_ValidatesOptions(t *testing.T) {
+	_, err := NewExecutor(Options{StagingRoot: "relative"})
+	require.ErrorContains(t, err, "is not an absolute path")
+	zero := 0
+	_, err = NewExecutor(Options{StagingRoot: t.TempDir(), MaxActiveTasks: &zero})
+	require.ErrorContains(t, err, "positive value")
+
+	limit := 4
+	executor, err := NewExecutor(Options{StagingRoot: t.TempDir(), MaxActiveTasks: &limit})
+	require.NoError(t, err)
+	assert.Equal(t, 4, *executor.Capacity().MaxActiveTasks)
+	require.NoError(t, executor.Capabilities().Validate())
+	assert.True(t, executor.Capabilities().RecoverLostTasks)
+	assert.False(t, executor.Capabilities().SupportsMultiUser)
+}
