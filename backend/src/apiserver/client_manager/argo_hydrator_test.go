@@ -17,6 +17,7 @@ package clientmanager
 import (
 	"context"
 	"testing"
+	"time"
 
 	argoconfig "github.com/argoproj/argo-workflows/v4/config"
 	workflowapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -323,4 +324,37 @@ postgresql:
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not ready")
 	assert.Equal(t, "offload-hash", offloaded.Status.OffloadNodeStatusVersion)
+}
+
+func TestInitWorkflowHydrator_EagerInitTimeoutStillInstallsLazy(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	viper.Set(common.PodNamespace, "kubeflow-pipelines")
+	viper.Set(common.ArgoWorkflowControllerConfigMap, "workflow-controller-configmap")
+	viper.AutomaticEnv()
+
+	previous := util.CurrentWorkflowHydrator()
+	util.SetWorkflowHydrator(hydratorfake.Noop)
+	t.Cleanup(func() {
+		util.SetWorkflowHydrator(previous)
+	})
+
+	originalTimeout := argoHydratorEagerInitTimeout
+	argoHydratorEagerInitTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { argoHydratorEagerInitTimeout = originalTimeout })
+
+	cm := &ClientManager{
+		k8sCoreClient: stubKubernetesCore{client: k8sfake.NewClientset()},
+		argoPersistLoader: func(ctx context.Context) (*argoconfig.PersistConfig, string, string, error) {
+			<-ctx.Done()
+			return nil, "", "", ctx.Err()
+		},
+	}
+	start := time.Now()
+	cm.initWorkflowHydrator(context.Background())
+	elapsed := time.Since(start)
+
+	require.Less(t, elapsed, time.Second, "eager init must not block ClientManager.init on hung ConfigMap GET")
+	h := util.CurrentWorkflowHydrator()
+	require.NotSame(t, hydratorfake.Noop, h, "lazy hydrator must remain installed after eager-init timeout")
 }

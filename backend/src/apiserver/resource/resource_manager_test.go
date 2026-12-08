@@ -1244,6 +1244,51 @@ func (c *applyThenErrorOnUpdateWorkflowClient) Update(ctx context.Context, execS
 	return updated, errors.New("applied update returned error")
 }
 
+// terminalReportBeforeRetryPersistStore simulates a same-generation terminal
+// report for the pre-retry Workflow winning the persist CAS.
+type terminalReportBeforeRetryPersistStore struct {
+	storage.RunStoreInterface
+	oldManifest model.LargeText
+}
+
+func (s *terminalReportBeforeRetryPersistStore) UpdateRunIfClaimStillPending(run *model.Run) (bool, error) {
+	existing, err := s.RunStoreInterface.GetRun(run.UUID, false)
+	if err != nil {
+		return false, err
+	}
+	existing.State = model.RuntimeStateSucceeded
+	existing.Conditions = string(model.RuntimeStateSucceeded.ToExecutionPhase())
+	existing.FinishedAtInSec = 777
+	existing.WorkflowRuntimeManifest = s.oldManifest
+	if err := s.RunStoreInterface.UpdateRun(existing); err != nil {
+		return false, err
+	}
+	return s.RunStoreInterface.UpdateRunIfClaimStillPending(run)
+}
+
+// forbiddenCreateWorkflowClient returns NotFound on Get and Forbidden on Create
+// so RetryRun takes the definitive-unapplied rollback path.
+type forbiddenCreateWorkflowClient struct {
+	*client.FakeWorkflowClient
+	onCreate func()
+}
+
+func (c *forbiddenCreateWorkflowClient) Get(ctx context.Context, name string, opts v1.GetOptions) (util.ExecutionSpec, error) {
+	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}, name)
+}
+
+func (c *forbiddenCreateWorkflowClient) Create(ctx context.Context, execSpec util.ExecutionSpec, opts v1.CreateOptions) (util.ExecutionSpec, error) {
+	if c.onCreate != nil {
+		c.onCreate()
+		c.onCreate = nil
+	}
+	return nil, apierrors.NewForbidden(
+		schema.GroupResource{Group: "argoproj.io", Resource: "workflows"},
+		execSpec.ExecutionName(),
+		errors.New("denied"),
+	)
+}
+
 type deleteFailureWorkflowClient struct {
 	*client.FakeWorkflowClient
 }
@@ -5003,6 +5048,41 @@ func TestReportWorkflowResource_RecurringOffloadedTerminalHydratesBeforePersist(
 
 	require.NoError(t, manager.RetryRun(ctx, runID),
 		"retry must use the hydrated recurring-run manifest after Workflow and offload GC")
+}
+
+func TestReportWorkflowResource_RecurringTerminalHydrateFailDoesNotInsert(t *testing.T) {
+	store, manager, job := initWithJob(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	util.SetWorkflowHydratorForTest(t, nil)
+
+	const runID = "recurring-hydrate-fail-run-id"
+	recurringWorkflow := testWorkflow.DeepCopy()
+	recurringWorkflow.Name = "recurring-hydrate-fail-workflow"
+	recurringWorkflow.Namespace = job.Namespace
+	recurringWorkflow.UID = "recurring-hydrate-fail-uid"
+	recurringWorkflow.Labels = map[string]string{util.LabelKeyWorkflowRunId: runID}
+	recurringWorkflow.OwnerReferences = []v1.OwnerReference{{
+		APIVersion: "kubeflow.org/v1beta1",
+		Kind:       "ScheduledWorkflow",
+		Name:       job.K8SName,
+		UID:        types.UID(job.UUID),
+	}}
+	recurringWorkflow.Status = v1alpha1.WorkflowStatus{
+		Phase:                    v1alpha1.WorkflowFailed,
+		OffloadNodeStatusVersion: "offload-hash",
+	}
+	workflow := util.NewWorkflow(recurringWorkflow)
+	workflow.SetServiceAccount(job.ServiceAccount)
+	syncWorkflowReportWithFakeCluster(t, store, workflow)
+
+	_, err := manager.ReportWorkflowResource(ctx, workflow)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "OffloadNodeStatusVersion")
+
+	_, getErr := manager.GetRun(runID)
+	require.Error(t, getErr, "hydrate failure must not insert a terminal offload-only recurring run")
 }
 
 type concurrentHydrateHookHydrator struct {
@@ -10033,6 +10113,129 @@ func TestRetryRun_AdoptsAppliedWorkflowInsteadOfRollingBack(t *testing.T) {
 	assert.NotEqual(t, model.RuntimeStatePending, adopted.State, "adopted applied workflow must leave PENDING")
 	assert.Contains(t, string(adopted.WorkflowRuntimeManifest), util.AnnotationKeyRetryGeneration)
 	assert.Contains(t, string(adopted.WorkflowRuntimeManifest), util.AnnotationKeyRetryClaimNonce)
+}
+
+func TestRetryRun_CASMissWithoutReplacementTrackingReturnsError(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	before, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	oldUID := storedWorkflowUID(t, before)
+	// Force a replacement Workflow UID so a same-gen terminal report for the
+	// pre-retry object is distinguishable from the applied retry.
+	require.NoError(t, store.ExecClient().Execution(before.Namespace).Delete(ctx, before.K8SName, v1.DeleteOptions{}))
+	manager.runStore = &terminalReportBeforeRetryPersistStore{
+		RunStoreInterface: manager.runStore,
+		oldManifest:       before.WorkflowRuntimeManifest,
+	}
+
+	err = manager.RetryRun(ctx, runDetail.UUID)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable),
+		"successful retry must not look like success when the row still tracks the old Workflow: %v", err)
+
+	after, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, oldUID, storedWorkflowUID(t, after),
+		"stale same-gen terminal report must keep the old Workflow UID")
+	assert.Equal(t, model.RuntimeStateSucceeded, after.State)
+	assert.Equal(t, int64(777), after.FinishedAtInSec)
+}
+
+func TestPreserveLiveTerminationPatch_CopiesZeroDeadline(t *testing.T) {
+	zero := int64(0)
+	live := util.NewWorkflow(&v1alpha1.Workflow{
+		Spec: v1alpha1.WorkflowSpec{ActiveDeadlineSeconds: &zero},
+	})
+	dst := util.NewWorkflow(&v1alpha1.Workflow{
+		Spec: v1alpha1.WorkflowSpec{},
+	})
+	preserveLiveTerminationPatch(dst, live)
+	require.NotNil(t, dst.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(0), *dst.Spec.ActiveDeadlineSeconds)
+
+	nonZero := int64(30)
+	liveNonZero := util.NewWorkflow(&v1alpha1.Workflow{
+		Spec: v1alpha1.WorkflowSpec{ActiveDeadlineSeconds: &nonZero},
+	})
+	dst2 := util.NewWorkflow(&v1alpha1.Workflow{Spec: v1alpha1.WorkflowSpec{}})
+	preserveLiveTerminationPatch(dst2, liveNonZero)
+	assert.Nil(t, dst2.Spec.ActiveDeadlineSeconds)
+}
+
+func TestRetryRun_PreservesTerminatePatchOnPlaceholderActivation(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	run, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	require.NoError(t, store.ExecClient().Execution(run.Namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+
+	_, _, _, claimGeneration, claimNonce, claimErr := store.RunStore().ClaimRunForRetry(runDetail.UUID, false)
+	require.NoError(t, claimErr)
+	_, err = store.DB().Exec(`UPDATE run_details SET RetryClaimedAtInSec = 0 WHERE UUID = ?`, runDetail.UUID)
+	require.NoError(t, err)
+
+	execSpec, err := util.NewExecutionSpecJSON(util.ArgoWorkflow, []byte(run.WorkflowRuntimeManifest))
+	require.NoError(t, err)
+	require.NoError(t, execSpec.Decompress())
+	retryExecSpec, _, err := execSpec.GenerateRetryExecution()
+	require.NoError(t, err)
+	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryGeneration, strconv.FormatInt(claimGeneration, 10))
+	retryExecSpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, claimNonce)
+	placeholder := retryExecSpec.NewRetryPlaceholder()
+	zero := int64(0)
+	placeholder.(*util.Workflow).Spec.ActiveDeadlineSeconds = &zero
+
+	workflowClient := client.NewWorkflowClientFake()
+	_, err = workflowClient.Create(ctx, placeholder, v1.CreateOptions{})
+	require.NoError(t, err)
+	manager.execClient = &retryWorkflowExecClient{workflowClient: workflowClient}
+	manager.storedWorkflowIdentities.loadOrStore(runDetail.UUID, storedWorkflowIdentity{
+		name: run.K8SName,
+		uid:  storedWorkflowUID(t, run),
+	})
+
+	require.NoError(t, manager.RetryRun(ctx, runDetail.UUID))
+	live, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, live.(*util.Workflow).Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, int64(0), *live.(*util.Workflow).Spec.ActiveDeadlineSeconds,
+		"TerminateRun's activeDeadlineSeconds=0 on the current claim placeholder must survive activation")
+}
+
+func TestRetryRun_CompletesCancelingWhenCreateForbidden(t *testing.T) {
+	store, manager, runDetail := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	run, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	require.NoError(t, store.ExecClient().Execution(run.Namespace).Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+
+	manager.execClient = &retryWorkflowExecClient{
+		workflowClient: &forbiddenCreateWorkflowClient{
+			FakeWorkflowClient: client.NewWorkflowClientFake(),
+			onCreate: func() {
+				// DB-only termination: the Workflow is absent, so manager.TerminateRun
+				// would fail patching Kubernetes before flipping the claim to CANCELING.
+				require.NoError(t, store.RunStore().TerminateRun(runDetail.UUID))
+			},
+		},
+	}
+
+	err = manager.RetryRun(ctx, runDetail.UUID)
+	require.Error(t, err)
+
+	finalized, err := manager.GetRun(runDetail.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCanceled, finalized.State,
+		"CANCELING after a definitively unapplied retry must complete so later retries are not blocked")
+	assert.Greater(t, finalized.FinishedAtInSec, int64(0))
+	assert.Equal(t, "", finalized.RetryClaimNonce)
 }
 
 // Regression: an expired retry claim is not necessarily abandoned. When the

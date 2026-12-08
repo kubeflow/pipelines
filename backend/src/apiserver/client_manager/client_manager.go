@@ -132,6 +132,9 @@ type ClientManager struct {
 	controllerClient          ctrlclient.Client
 	controllerClientNoCache   ctrlclient.Client
 	gcIndexChecker            func() bool
+	// argoPersistLoader, when set, overrides ConfigMap-backed persistence
+	// loading (tests only). Production leaves this nil.
+	argoPersistLoader util.PersistConfigLoader
 }
 
 // Options to pass to Client Manager initialization

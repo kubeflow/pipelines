@@ -31,7 +31,8 @@ import (
 // argoHydratorEagerInitTimeout bounds the optional startup ConfigMap/Secret probe so a
 // hung Kubernetes endpoint cannot block ClientManager.init indefinitely. The lazy
 // hydrator remains installed and retries on demand after this deadline.
-const argoHydratorEagerInitTimeout = 5 * time.Second
+// Overridable in tests.
+var argoHydratorEagerInitTimeout = 5 * time.Second
 
 func (c *ClientManager) initWorkflowHydrator(ctx context.Context) {
 	kube := c.k8sCoreClient.GetClientSet()
@@ -39,9 +40,13 @@ func (c *ClientManager) initWorkflowHydrator(ctx context.Context) {
 		glog.Warning("Skipping Argo offload hydrator: Kubernetes client is unavailable")
 		return
 	}
-	lazy := util.NewLazyOffloadHydrator(kube, func(ctx context.Context) (*argoconfig.PersistConfig, string, string, error) {
-		return loadArgoPersistConfig(ctx, kube)
-	})
+	loadPersist := c.argoPersistLoader
+	if loadPersist == nil {
+		loadPersist = func(ctx context.Context) (*argoconfig.PersistConfig, string, string, error) {
+			return loadArgoPersistConfig(ctx, kube)
+		}
+	}
+	lazy := util.NewLazyOffloadHydrator(kube, loadPersist)
 	util.SetWorkflowHydrator(lazy)
 	initCtx, cancel := context.WithTimeout(ctx, argoHydratorEagerInitTimeout)
 	defer cancel()
