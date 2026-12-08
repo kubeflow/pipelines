@@ -536,10 +536,20 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		return nil, err
 	}
 
-	// Upload artifacts from local disk to remote store.
-	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
-	if err != nil {
+	if err = l.publishOutputs(ctx, executorOutput); err != nil {
 		return nil, err
+	}
+
+	return executorOutput, nil
+}
+
+// publishOutputs uploads the declared output artifacts, records them and the
+// output parameters on the task, and propagates both up the DAG.
+func (l *LauncherV2) publishOutputs(ctx context.Context, executorOutput *pipelinespec.ExecutorOutput) error {
+	// Upload artifacts from local disk to remote store.
+	err := l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
+	if err != nil {
+		return err
 	}
 
 	// Update task outputs for parameters before propagation
@@ -570,13 +580,13 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	// This ensures that when propagateOutputsUpDAG refreshes the task,
 	// the artifacts will exist in the API and can be propagated up the DAG
 	if err = l.batchUpdater.Flush(ctx, l.clientManager.KFPAPIClient()); err != nil {
-		return nil, fmt.Errorf("failed to flush artifacts before propagation: %w", err)
+		return fmt.Errorf("failed to flush artifacts before propagation: %w", err)
 	}
 
 	// Propagate outputs up the DAG hierarchy for parents that declare these outputs
 	err = l.propagateOutputsUpDAG(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// Flush propagation updates (artifact-tasks and parent task parameter updates)
@@ -587,10 +597,31 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		l.clientManager.KFPAPIClient(),
 		l.batchUpdater,
 	); err != nil {
-		return nil, err
+		return err
 	}
 
-	return executorOutput, nil
+	return nil
+}
+
+// RecordExecution records the outcome of this task's component when it ran
+// outside this process, as it does under an executor plugin of the KFP
+// runtime (KEP-15214). executorOutput carries the produced parameter values
+// and artifacts; executionErr is the component's failure, if any.
+//
+// It performs what Execute does once the component has exited, so a task is
+// recorded identically whichever engine ran it. Use WithObjectStore when the
+// caller has already published the artifacts.
+func (l *LauncherV2) RecordExecution(ctx context.Context, executorOutput *pipelinespec.ExecutorOutput, executionErr error) error {
+	if executionErr == nil {
+		if executorOutput == nil {
+			executorOutput = &pipelinespec.ExecutorOutput{}
+		}
+		executionErr = l.publishOutputs(ctx, executorOutput)
+	}
+	if executionErr == nil {
+		l.options.Task.State = apiV2.PipelineTask_SUCCEEDED
+	}
+	return l.finalizeExecution(ctx, executionErr)
 }
 
 // collectOutputParameters collect output parameters from local disk and add them
@@ -2090,6 +2121,10 @@ func LocalPathForURI(uri string) (string, error) {
 	}
 	if strings.HasPrefix(uri, "oci://") {
 		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
+	}
+	// A local artifact root is stored and mounted at the path its URI names.
+	if localPath, isFile := strings.CutPrefix(uri, "file://"); isFile && strings.HasPrefix(localPath, "/") {
+		return rootPath + localPath, nil
 	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
 }
