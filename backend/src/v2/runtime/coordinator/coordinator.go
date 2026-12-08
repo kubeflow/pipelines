@@ -18,35 +18,45 @@
 //
 // Tasks are resolved by the same driver code and recorded by the same
 // launcher code that an Argo Workflows deployment runs in pods, so a task
-// looks the same to the API and UI whichever engine ran it.
+// looks the same to the API and UI whichever engine ran it. What this
+// package adds is what Argo Workflows otherwise provides: the order in which
+// tasks run, how many run at once, which run at all, and when to retry.
 package coordinator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/golang/glog"
-	"github.com/google/uuid"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
-	"github.com/kubeflow/pipelines/backend/src/v2/component"
+	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	drivercommon "github.com/kubeflow/pipelines/backend/src/v2/driver/common"
-	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
-	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/client-go/kubernetes"
 )
 
 // executorLogsKey is the output artifact the driver declares for a task's
 // log. The coordinator fills it; the component never sees it.
 const executorLogsKey = "executor-logs"
+
+// terminatedMessage is recorded on the tasks of a run that the user stopped.
+// The UI shows a failed task with exactly this message as canceled.
+const terminatedMessage = "terminated"
+
+// defaultCancelPollInterval is how often a running run checks whether the
+// user asked to stop it.
+const defaultCancelPollInterval = time.Second
 
 // RunStore is the durable state the coordinator keeps outside the task and
 // artifact APIs.
@@ -56,6 +66,8 @@ type RunStore interface {
 	// SetRunState records a state transition of the run. A final state also
 	// records the finish time. message explains a failure to the user.
 	SetRunState(ctx context.Context, runID string, state apiv2.RuntimeState, message string) error
+	// CancelRequested reports whether the user asked to stop the run.
+	CancelRequested(ctx context.Context, runID string) (bool, error)
 	// ClaimRun records the run's executor once and returns the recorded one.
 	ClaimRun(runID, executorType string) (string, error)
 	// StartAttempt records an attempt before its workload is launched.
@@ -76,12 +88,20 @@ type Options struct {
 	DefaultPipelineRoot string
 	// CacheDisabled turns task caching off for the deployment.
 	CacheDisabled bool
+	// CancelPollInterval overrides how often a run checks for a stop request.
+	CancelPollInterval time.Duration
+	// RetryBackoffScale scales the wait before a retry; tests shorten it.
+	// Zero means the pipeline's own durations.
+	RetryBackoffScale float64
 }
 
-// Coordinator executes runs one task at a time.
+// Coordinator executes runs.
 type Coordinator struct {
 	options Options
 	clients clients
+	// slots bounds the attempts in flight across all runs to the executor's
+	// capacity; nil means unlimited.
+	slots chan struct{}
 }
 
 // New returns a Coordinator.
@@ -95,7 +115,18 @@ func New(options Options) (*Coordinator, error) {
 	if err := options.Executor.Capabilities().Validate(); err != nil {
 		return nil, fmt.Errorf("executor %q declares inconsistent capabilities: %w", options.Executor.Type(), err)
 	}
-	return &Coordinator{options: options, clients: clients{api: options.API}}, nil
+	capacity := options.Executor.Capacity()
+	if err := capacity.Validate(); err != nil {
+		return nil, fmt.Errorf("executor %q declares an unusable capacity: %w", options.Executor.Type(), err)
+	}
+	if options.CancelPollInterval <= 0 {
+		options.CancelPollInterval = defaultCancelPollInterval
+	}
+	coordinator := &Coordinator{options: options, clients: clients{api: options.API}}
+	if capacity.MaxActiveTasks != nil {
+		coordinator.slots = make(chan struct{}, *capacity.MaxActiveTasks)
+	}
+	return coordinator, nil
 }
 
 // clients gives the driver and launcher their API client. There is no cluster:
@@ -117,6 +148,53 @@ func (publishedElsewhere) DownloadArtifact(context.Context, string, string, stri
 }
 func (publishedElsewhere) RefreshSession() error { return nil }
 
+// outcome is how a task or DAG ended, as far as scheduling is concerned.
+type outcome int
+
+const (
+	// succeeded covers a cache hit too: dependents may run.
+	succeeded outcome = iota
+	// skipped means the task's condition was false or its loop had no items.
+	skipped
+	// omitted means the task never started because a dependency did not
+	// succeed. It has no task record.
+	omitted
+	// failed fails the enclosing DAG.
+	failed
+)
+
+// run is the execution of one pipeline run.
+type run struct {
+	coordinator *Coordinator
+	// ctx outlives a stop request, so that outcomes can still be recorded.
+	ctx context.Context
+	// active is canceled when the user stops the run. Waiting on workloads
+	// and starting new work observe it.
+	active   context.Context
+	id       string
+	plan     *plan
+	base     drivercommon.Options
+	canceled atomic.Bool
+
+	mutex sync.Mutex
+	// failure is the first failure, reported as the run's.
+	failure string
+	// unrecorded is set when an outcome could not be recorded. The run is
+	// then left unfinished rather than given a state that may be wrong.
+	unrecorded error
+}
+
+// dag is one execution of a DAG component: the root, a nested pipeline or
+// group, or one iteration of a loop.
+type dag struct {
+	component *pipelinespec.ComponentSpec
+	// taskID is the DAG's own task, the parent of the tasks it contains.
+	taskID string
+	scope  string
+	// iteration is the index within the innermost enclosing loop, or -1.
+	iteration int
+}
+
 // Execute runs the pipeline of runID to completion and records the outcome on
 // the run. A pipeline failure is recorded, not returned: the returned error
 // means the run's outcome could not be recorded and it is still unfinished.
@@ -126,7 +204,7 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return err
 	}
 	if executor != c.options.Executor.Type() {
-		return c.fail(ctx, runID, fmt.Sprintf("executor-mismatch: the run was started with executor %q but this worker is configured with %q; nothing was resubmitted. Restore the original executor to continue the run",
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, fmt.Sprintf("executor-mismatch: the run was started with executor %q but this worker is configured with %q; nothing was resubmitted. Restore the original executor to continue the run",
 			executor, c.options.Executor.Type()))
 	}
 	job, err := c.options.Runs.PipelineJob(ctx, runID)
@@ -136,308 +214,403 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	// The platform spec was checked at submission; the stored job has none.
 	planned, err := newPlan(job, nil)
 	if err != nil {
-		return c.fail(ctx, runID, err.Error())
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
 	}
 	if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_RUNNING, ""); err != nil {
 		return err
 	}
 
+	active, stop := context.WithCancel(ctx)
+	defer stop()
+	execution := &run{coordinator: c, ctx: ctx, active: active, id: runID, plan: planned}
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		execution.watchForCancel(stop)
+	}()
+	rootOutcome := execution.executeRoot(job)
+	stop()
+	<-watched
+
+	if ctx.Err() != nil {
+		// The worker is stopping. The run stays as it is for the next start.
+		return ctx.Err()
+	}
+	if execution.unrecorded != nil {
+		return execution.unrecorded
+	}
+	switch {
+	case execution.canceled.Load():
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
+	case rootOutcome == failed:
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, execution.failure)
+	default:
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
+	}
+}
+
+// watchForCancel stops the run's active work once the user asks for it.
+func (r *run) watchForCancel(stop context.CancelFunc) {
+	ticker := time.NewTicker(r.coordinator.options.CancelPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.active.Done():
+			return
+		case <-ticker.C:
+		}
+		requested, err := r.coordinator.options.Runs.CancelRequested(r.ctx, r.id)
+		if err != nil {
+			glog.Warningf("Could not check whether run %s was stopped: %v", r.id, err)
+			continue
+		}
+		if requested {
+			r.canceled.Store(true)
+			stop()
+			return
+		}
+	}
+}
+
+// fail records a failure of the run and returns the failed outcome.
+func (r *run) fail(format string, arguments ...any) outcome {
+	message := fmt.Sprintf(format, arguments...)
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if r.failure == "" {
+		r.failure = message
+	}
+	glog.Infof("Run %s: %s", r.id, message)
+	return failed
+}
+
+// lost records that an outcome could not be written to the API. The run is
+// then reported as unfinished, not as whatever state it reached.
+func (r *run) lost(err error) outcome {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if r.unrecorded == nil {
+		r.unrecorded = err
+	}
+	return failed
+}
+
+// stopping reports whether no new work should start.
+func (r *run) stopping() bool {
+	return r.active.Err() != nil
+}
+
+// freshRun returns the run with its current tasks. The driver resolves a
+// task's inputs from the tasks listed on the run, so every driver call needs
+// the run as it is at that moment.
+func (r *run) freshRun() (*apiv2.Run, error) {
 	fullView := apiv2.GetRunRequest_FULL
-	run, err := c.options.API.GetRun(ctx, &apiv2.GetRunRequest{RunId: runID, View: &fullView})
+	fetched, err := r.coordinator.options.API.GetRun(r.ctx, &apiv2.GetRunRequest{RunId: r.id, View: &fullView})
 	if err != nil {
-		return fmt.Errorf("read run %s: %w", runID, err)
+		return nil, fmt.Errorf("read run %s: %w", r.id, err)
 	}
-	if run.GetNamespace() == "" {
-		return c.fail(ctx, runID, "the run has no namespace; set POD_NAMESPACE on the API server")
-	}
-	scope, err := util.ScopePathFromDotNotationParsed(planned.spec, planned.specStruct, rootScope)
+	return fetched, nil
+}
+
+func (r *run) task(taskID string) (*apiv2.PipelineTask, error) {
+	fetched, err := r.coordinator.options.API.GetTask(r.ctx, &apiv2.GetTaskRequest{TaskId: taskID, RunId: r.id})
 	if err != nil {
-		return c.fail(ctx, runID, fmt.Sprintf("the pipeline has no root DAG: %v", err))
+		return nil, fmt.Errorf("read task %s of run %s: %w", taskID, r.id, err)
 	}
-	base := drivercommon.Options{
-		PipelineName:   planned.spec.GetPipelineInfo().GetName(),
-		Run:            run,
-		RunName:        runID,
-		RunDisplayName: run.GetDisplayName(),
-		Namespace:      run.GetNamespace(),
+	return fetched, nil
+}
+
+// scopePath returns the scope of a task within the DAG at scope.
+func (r *run) scopePath(scope, taskName string) (util.ScopePath, error) {
+	return util.ScopePathFromStringPathWithNewTaskParsed(r.plan.spec, r.plan.specStruct, scope, taskName)
+}
+
+// executeRoot starts the pipeline's root DAG and runs it.
+func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
+	c := r.coordinator
+	current, err := r.freshRun()
+	if err != nil {
+		return r.lost(err)
+	}
+	if current.GetNamespace() == "" {
+		return r.fail("the run has no namespace; set POD_NAMESPACE on the API server")
+	}
+	scope, err := util.ScopePathFromDotNotationParsed(r.plan.spec, r.plan.specStruct, rootScope)
+	if err != nil {
+		return r.fail("the pipeline has no root DAG: %v", err)
+	}
+	r.base = drivercommon.Options{
+		PipelineName:   r.plan.spec.GetPipelineInfo().GetName(),
+		Run:            current,
+		RunName:        r.id,
+		RunDisplayName: current.GetDisplayName(),
+		Namespace:      current.GetNamespace(),
 		IterationIndex: -1,
 		CacheDisabled:  c.options.CacheDisabled,
 		PodName:        "kfp-runtime",
-		PodUID:         runID,
+		PodUID:         r.id,
 		// The runtime retains each task's log itself, in the artifact the
 		// driver declares when log publication is on.
 		PublishLogs:      "true",
 		PluginDispatcher: plugins.NoOpDispatcher{},
-		LauncherConfig: func(context.Context, string) (*config.Config, error) {
-			return config.NewLocalConfig(c.options.DefaultPipelineRoot), nil
-		},
+		LauncherConfig:   r.launcherConfig,
 	}
 
-	rootOptions := base
-	rootOptions.Component = planned.spec.GetRoot()
-	rootOptions.ScopePath = scope
-	rootOptions.RuntimeConfig = job.GetRuntimeConfig()
-	if rootOptions.RuntimeConfig == nil {
-		rootOptions.RuntimeConfig = &pipelinespec.PipelineJob_RuntimeConfig{}
-	}
-	root, err := driver.RootDAG(ctx, rootOptions, c.clients)
-	if err != nil {
-		return c.fail(ctx, runID, fmt.Sprintf("failed to start the pipeline: %v", err))
-	}
-	rootTask, err := c.options.API.GetTask(ctx, &apiv2.GetTaskRequest{TaskId: root.TaskID, RunId: runID})
-	if err != nil {
-		return fmt.Errorf("read the root task of run %s: %w", runID, err)
-	}
-
-	for _, task := range planned.tasks {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		taskOptions := base
-		if err := c.runTask(ctx, planned, taskOptions, rootTask, task); err != nil {
-			var failure *taskFailure
-			if errors.As(err, &failure) {
-				// The remaining tasks never start: nothing may consume the
-				// outputs of a failed task.
-				return c.fail(ctx, runID, failure.Error())
-			}
-			return err
-		}
-	}
-	return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
-}
-
-func (c *Coordinator) fail(ctx context.Context, runID, message string) error {
-	glog.Infof("Run %s failed: %s", runID, message)
-	return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, message)
-}
-
-// taskFailure is a task outcome that fails the run, as opposed to an error
-// that leaves the run's outcome unrecorded.
-type taskFailure struct {
-	task    string
-	message string
-}
-
-func (f *taskFailure) Error() string {
-	return fmt.Sprintf("task %q failed: %s", f.task, f.message)
-}
-
-// runTask resolves, executes and records one task.
-func (c *Coordinator) runTask(ctx context.Context, planned *plan, options drivercommon.Options, rootTask *apiv2.PipelineTask, task plannedTask) error {
-	runID := options.Run.GetRunId()
-	scope, err := util.ScopePathFromStringPathWithNewTaskParsed(planned.spec, planned.specStruct, rootScope, task.name)
-	if err != nil {
-		return &taskFailure{task: task.name, message: err.Error()}
-	}
-	// The driver resolves a task's inputs from the tasks listed on the run,
-	// so each task needs the run as it is now, with its predecessors' outputs.
-	fullView := apiv2.GetRunRequest_FULL
-	options.Run, err = c.options.API.GetRun(ctx, &apiv2.GetRunRequest{RunId: runID, View: &fullView})
-	if err != nil {
-		return fmt.Errorf("read run %s: %w", runID, err)
-	}
-	attemptID := uuid.NewString()
-	options.Component = task.component
-	options.Task = task.spec
-	options.TaskName = task.name
-	options.Container = task.container
-	options.ParentTask = rootTask
+	options := r.base
+	options.Component = r.plan.spec.GetRoot()
 	options.ScopePath = scope
-	// Keeps an attempt's outputs apart from those of any other attempt.
-	options.OutputPathPrefix = attemptID
-
-	// The driver resolves inputs, checks the cache and creates the task. On an
-	// error it has already recorded the task as failed.
-	execution, err := driver.Container(ctx, options, c.clients)
+	// As the Argo compiler does: tasks resolve pipeline inputs from the job,
+	// so inputs the run left unset need their defaults there.
+	compiler.FillRootParameterDefaults(job, r.plan.spec)
+	options.RuntimeConfig = job.GetRuntimeConfig()
+	root, err := driver.RootDAG(r.ctx, options, c.clients)
 	if err != nil {
-		return &taskFailure{task: task.name, message: err.Error()}
+		return r.fail("failed to start the pipeline: %v", err)
 	}
-	if !execution.WillTrigger() || (execution.Cached != nil && *execution.Cached) {
-		return nil
-	}
-	recorded, err := c.options.API.GetTask(ctx, &apiv2.GetTaskRequest{TaskId: execution.TaskID, RunId: runID})
-	if err != nil {
-		return fmt.Errorf("read task %s of run %s: %w", execution.TaskID, runID, err)
-	}
+	result := r.executeDAG(dag{component: r.plan.spec.GetRoot(), taskID: root.TaskID, scope: rootScope, iteration: -1})
+	r.finishDAGTask(root.TaskID, result)
+	return result
+}
 
-	identity := runtime.TaskAttemptIdentity{RunID: runID, TaskID: execution.TaskID, AttemptID: attemptID}
-	// Durable before submission: a crash after launch must leave a trace of
-	// the workload.
-	if err := c.options.Runs.StartAttempt(runID, identity.TaskID, attemptID); err != nil {
-		return err
-	}
-	outcome := c.attempt(ctx, identity, task, execution.ExecutorInput)
+func (r *run) launcherConfig(context.Context, string) (*config.Config, error) {
+	return config.NewLocalConfig(r.coordinator.options.DefaultPipelineRoot), nil
+}
 
-	executorInput, err := protojson.Marshal(execution.ExecutorInput)
-	if err != nil {
-		return err
+// executeDAG runs the tasks of a DAG, each as soon as its dependencies allow,
+// and returns once none is running and none can start.
+//
+// As on Argo Workflows, a task starts when all its dependencies succeeded; a
+// task whose dependency failed, was skipped or was itself omitted never
+// starts. After the first failure no further task starts. A task that is to
+// run after its dependencies complete, such as an exit handler, starts once
+// they have all finished, whatever their outcomes.
+func (r *run) executeDAG(d dag) outcome {
+	tasks := d.component.GetDag().GetTasks()
+	type finished struct {
+		name   string
+		result outcome
 	}
-	launcher, err := component.NewLauncherV2(string(executorInput), append(append([]string{}, task.container.GetCommand()...), task.container.GetArgs()...),
-		&component.LauncherV2Options{
-			Namespace:     options.Namespace,
-			PodName:       "kfp-" + attemptID,
-			PodUID:        attemptID,
-			PipelineName:  options.PipelineName,
-			PublishLogs:   options.PublishLogs,
-			ComponentSpec: task.component,
-			TaskSpec:      task.spec,
-			ScopePath:     scope,
-			Run:           options.Run,
-			ParentTask:    rootTask,
-			Task:          recorded,
-			PipelineSpec:  planned.specStruct,
-		}, c.clients)
-	if err != nil {
-		return err
-	}
-	launcher.WithObjectStore(publishedElsewhere{})
+	results := make(chan finished, len(tasks))
+	done := map[string]outcome{}
+	started := map[string]bool{}
+	running := 0
+	anyFailed := false
 
-	var failure error
-	if outcome.failure != "" {
-		failure = errors.New(outcome.failure)
-	}
-	recordErr := launcher.RecordExecution(ctx, outcome.output, failure)
-	if !outcome.resolved {
-		// The workload may still exist. Its attempt row and backend resources
-		// are kept so that it can be found and stopped.
-		return &taskFailure{task: task.name, message: outcome.failure}
-	}
-	if outcome.reference != nil {
-		if err := c.options.Executor.Cleanup(ctx, *outcome.reference); err != nil {
-			glog.Warningf("Attempt %s of task %s could not be cleaned up and is kept for a later retry: %v", attemptID, task.name, err)
-			if failure == nil && recordErr == nil {
-				return nil
+	for {
+		for name, task := range tasks {
+			if started[name] {
+				continue
 			}
-			return &taskFailure{task: task.name, message: firstMessage(failure, recordErr)}
+			if _, isDone := done[name]; isDone {
+				continue
+			}
+			ready, allSucceeded := true, true
+			for _, dependency := range dependencies(task) {
+				result, finished := done[dependency]
+				ready = ready && finished
+				allSucceeded = allSucceeded && finished && result == succeeded
+			}
+			afterCompletion := runsAfterCompletion(task)
+			switch {
+			case r.stopping():
+				// A stopped run starts nothing more, exit handlers included.
+				done[name] = omitted
+			case afterCompletion && ready:
+			case afterCompletion:
+				continue
+			case anyFailed:
+				done[name] = omitted
+			case !ready:
+				continue
+			case !allSucceeded:
+				done[name] = omitted
+			}
+			if _, isDone := done[name]; isDone {
+				continue
+			}
+			started[name] = true
+			running++
+			go func() {
+				results <- finished{name: name, result: r.executeTask(d, name, task)}
+			}()
+		}
+		if running == 0 {
+			// Omitting a task can make its dependents omittable in turn.
+			if len(done) == len(tasks) || !r.settlesMore(tasks, done, started) {
+				break
+			}
+			continue
+		}
+		completed := <-results
+		running--
+		done[completed.name] = completed.result
+		anyFailed = anyFailed || completed.result == failed
+	}
+	if anyFailed {
+		return failed
+	}
+	return succeeded
+}
+
+// settlesMore reports whether another scheduling pass can decide a task that
+// is neither done nor started. It guards against spinning on a DAG that
+// validation should have rejected.
+func (r *run) settlesMore(tasks map[string]*pipelinespec.PipelineTaskSpec, done map[string]outcome, started map[string]bool) bool {
+	for name, task := range tasks {
+		if _, isDone := done[name]; isDone || started[name] {
+			continue
+		}
+		ready := true
+		for _, dependency := range dependencies(task) {
+			_, finished := done[dependency]
+			ready = ready && finished
+		}
+		if ready || r.stopping() {
+			return true
 		}
 	}
-	if err := c.options.Runs.FinishAttempt(identity.TaskID, attemptID); err != nil {
-		return err
-	}
-	if failure != nil || recordErr != nil {
-		return &taskFailure{task: task.name, message: firstMessage(failure, recordErr)}
-	}
-	return nil
+	return false
 }
 
-func firstMessage(errs ...error) string {
-	for _, err := range errs {
-		if err != nil {
-			return err.Error()
+// executeTask runs one task of a DAG according to what its component is.
+func (r *run) executeTask(d dag, name string, task *pipelinespec.PipelineTaskSpec) outcome {
+	component := r.plan.spec.GetComponents()[task.GetComponentRef().GetName()]
+	scope, err := r.scopePath(d.scope, name)
+	if err != nil {
+		return r.fail("task %q: %v", name, err)
+	}
+	if component.GetDag() != nil {
+		return r.executeDAGTask(d, name, task, component, scope)
+	}
+	executor := r.plan.executorOf(component)
+	if executor.GetImporter() != nil {
+		return r.executeImporter(d, name, task, component, executor.GetImporter(), scope)
+	}
+	return r.executeContainer(d, name, task, component, executor.GetContainer(), scope)
+}
+
+// driverOptions returns the driver options common to every task of a DAG.
+func (r *run) driverOptions(d dag, name string, task *pipelinespec.PipelineTaskSpec, component *pipelinespec.ComponentSpec, scope util.ScopePath) (drivercommon.Options, error) {
+	options := r.base
+	current, err := r.freshRun()
+	if err != nil {
+		return options, err
+	}
+	parent, err := r.task(d.taskID)
+	if err != nil {
+		return options, err
+	}
+	options.Run = current
+	options.ParentTask = parent
+	options.Component = component
+	options.Task = task
+	options.TaskName = name
+	options.ScopePath = scope
+	options.IterationIndex = d.iteration
+	return options, nil
+}
+
+// executeDAGTask runs a task whose component is itself a DAG: a nested
+// pipeline, a condition branch, an exit handler group or a loop.
+func (r *run) executeDAGTask(d dag, name string, task *pipelinespec.PipelineTaskSpec, component *pipelinespec.ComponentSpec, scope util.ScopePath) outcome {
+	options, err := r.driverOptions(d, name, task, component, scope)
+	if err != nil {
+		return r.lost(err)
+	}
+	// The driver resolves the DAG's inputs, evaluates its condition and
+	// creates its task. A false condition or an empty loop is recorded as
+	// skipped by the driver itself.
+	execution, err := driver.DAG(r.ctx, options, r.coordinator.clients)
+	if err != nil {
+		return r.fail("task %q failed: %v", name, err)
+	}
+	if !execution.WillTrigger() {
+		return skipped
+	}
+	nested := dag{component: component, taskID: execution.TaskID, scope: scope.DotNotation(), iteration: d.iteration}
+	if task.GetParameterIterator() == nil {
+		result := r.executeDAG(nested)
+		r.finishDAGTask(execution.TaskID, result)
+		return result
+	}
+
+	if execution.IterationCount == nil || *execution.IterationCount == 0 {
+		return skipped
+	}
+	result := r.executeIterations(nested, *execution.IterationCount, int(task.GetIteratorPolicy().GetParallelismLimit()))
+	r.finishDAGTask(execution.TaskID, result)
+	return result
+}
+
+// executeIterations runs a loop body once per item, at most limit at a time
+// when limit is positive. After a failed iteration no further one starts.
+func (r *run) executeIterations(body dag, count, limit int) outcome {
+	if limit <= 0 || limit > count {
+		limit = count
+	}
+	var (
+		group     sync.WaitGroup
+		anyFailed atomic.Bool
+		admission = make(chan struct{}, limit)
+	)
+	for index := 0; index < count; index++ {
+		admission <- struct{}{}
+		if anyFailed.Load() || r.stopping() {
+			<-admission
+			break
+		}
+		iteration := body
+		iteration.iteration = index
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer func() { <-admission }()
+			if r.executeDAG(iteration) == failed {
+				anyFailed.Store(true)
+			}
+		}()
+	}
+	group.Wait()
+	if anyFailed.Load() {
+		return failed
+	}
+	return succeeded
+}
+
+// finishDAGTask gives a DAG's task its final state when the tasks inside it
+// did not.
+//
+// Each finished task rolls its state up to its parent, but only once every
+// task of the parent has a record. A task that was omitted has none, so a DAG
+// that contains one would stay running forever.
+func (r *run) finishDAGTask(taskID string, result outcome) {
+	api := r.coordinator.options.API
+	current, err := r.task(taskID)
+	if err != nil {
+		r.lost(err)
+		return
+	}
+	if current.GetState() != apiv2.PipelineTask_RUNNING {
+		return
+	}
+	current.State = apiv2.PipelineTask_SUCCEEDED
+	if result == failed || r.canceled.Load() {
+		current.State = apiv2.PipelineTask_FAILED
+		if r.canceled.Load() {
+			current.StatusMetadata = &apiv2.PipelineTask_StatusMetadata{Message: terminatedMessage}
 		}
 	}
-	return ""
-}
-
-// attemptOutcome is what one attempt produced.
-type attemptOutcome struct {
-	// output is set when the component succeeded.
-	output *pipelinespec.ExecutorOutput
-	// failure explains an unsuccessful attempt.
-	failure string
-	// resolved is false when the workload's fate is unknown.
-	resolved bool
-	// reference is set once the executor has launched a workload.
-	reference *runtime.ExecutionReference
-}
-
-// attempt submits the task to the executor, waits for its result and retains
-// its log.
-func (c *Coordinator) attempt(ctx context.Context, identity runtime.TaskAttemptIdentity, task plannedTask, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
-	request := runtime.TaskExecutionRequest{
-		Identity:             identity,
-		Container:            task.container,
-		ExecutorInput:        withoutLogs(executorInput),
-		OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{},
+	current.EndTime = timestamppb.Now()
+	if _, err := api.UpdateTask(r.ctx, &apiv2.UpdateTaskRequest{TaskId: taskID, RunId: r.id, Task: current}); err != nil {
+		r.lost(fmt.Errorf("record the state of task %s: %w", taskID, err))
+		return
 	}
-	for name, parameter := range task.component.GetOutputDefinitions().GetParameters() {
-		request.OutputParameterTypes[name] = parameter.GetParameterType()
-	}
-
-	reference, err := c.options.Executor.Submit(ctx, request)
+	refreshed, err := r.freshRun()
 	if err != nil {
-		// A terminal condition means nothing was launched.
-		return attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), resolved: runtime.ConditionOf(err).Terminal()}
+		r.lost(err)
+		return
 	}
-	outcome := attemptOutcome{reference: &reference}
-	encoded, err := json.Marshal(reference)
-	if err == nil {
-		err = c.options.Runs.SetAttemptReference(identity.TaskID, identity.AttemptID, string(encoded))
+	if err := api.UpdateStatuses(r.ctx, refreshed, r.plan.specStruct, current); err != nil {
+		r.lost(fmt.Errorf("roll up the state of task %s: %w", taskID, err))
 	}
-	if err != nil {
-		outcome.failure = fmt.Sprintf("the task was started but its execution reference could not be recorded: %v", err)
-		return outcome
-	}
-
-	result, err := c.options.Executor.Wait(ctx, reference)
-	if err != nil {
-		outcome.failure = fmt.Sprintf("the task's outcome is unknown; its workload was not resubmitted: %v", err)
-		return outcome
-	}
-	outcome.resolved = true
-	if err := c.retainLogs(ctx, reference, executorInput); err != nil {
-		// A task is not failed for its log, but the gap must be visible.
-		glog.Warningf("The log of attempt %s could not be retained: %v", identity.AttemptID, err)
-	}
-	if result.Failure != nil {
-		outcome.failure = result.Failure.Message
-		return outcome
-	}
-	outcome.output = &pipelinespec.ExecutorOutput{ParameterValues: result.OutputParameters, Artifacts: result.OutputArtifacts}
-	return outcome
-}
-
-// withoutLogs returns the executor input without the log artifact, which is
-// not something the component produces.
-func withoutLogs(executorInput *pipelinespec.ExecutorInput) *pipelinespec.ExecutorInput {
-	if _, declared := executorInput.GetOutputs().GetArtifacts()[executorLogsKey]; !declared {
-		return executorInput
-	}
-	stripped := &pipelinespec.ExecutorInput{Inputs: executorInput.GetInputs(), Outputs: &pipelinespec.ExecutorInput_Outputs{
-		Parameters: executorInput.GetOutputs().GetParameters(),
-		OutputFile: executorInput.GetOutputs().GetOutputFile(),
-		Artifacts:  map[string]*pipelinespec.ArtifactList{},
-	}}
-	for key, artifacts := range executorInput.GetOutputs().GetArtifacts() {
-		if key != executorLogsKey {
-			stripped.Outputs.Artifacts[key] = artifacts
-		}
-	}
-	return stripped
-}
-
-// retainLogs copies the attempt's log to the artifact the driver declared for
-// it, so that the log outlives the executor's resources.
-func (c *Coordinator) retainLogs(ctx context.Context, reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) error {
-	declared := executorInput.GetOutputs().GetArtifacts()[executorLogsKey].GetArtifacts()
-	if len(declared) != 1 {
-		return nil
-	}
-	source, err := c.options.Executor.Logs(ctx, reference)
-	if err != nil {
-		return err
-	}
-	prefix, key, err := objectstore.SplitObjectURI(declared[0].GetUri())
-	if err != nil {
-		return err
-	}
-	bucketConfig, err := objectstore.ParseBucketPathToConfig(prefix)
-	if err != nil {
-		return err
-	}
-	bucket, err := objectstore.OpenBucket(ctx, nil, "", bucketConfig, nil)
-	if err != nil {
-		return err
-	}
-	defer bucket.Close()
-	writer, err := bucket.NewWriter(ctx, key, nil)
-	if err != nil {
-		return err
-	}
-	if err := source.Stream(ctx, false, writer); err != nil {
-		_ = writer.Close()
-		return err
-	}
-	return writer.Close()
 }

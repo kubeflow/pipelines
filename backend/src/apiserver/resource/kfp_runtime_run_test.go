@@ -100,7 +100,9 @@ func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.
 	store, manager, experiment := initWithExperiment(t)
 	defer store.Close()
 	useKFPRuntime(t)
-	looping := strings.Replace(v2SpecHelloWorld, "taskInfo:", "retryPolicy: {maxRetryCount: 2}\n        taskInfo:", 1)
+	// An executor that cannot apply a CPU limit must not run the task as if
+	// it had none.
+	looping := strings.Replace(v2SpecHelloWorld, "image: ", "resources: {cpuLimit: 2}\n        image: ", 1)
 	require.NotEqual(t, v2SpecHelloWorld, looping)
 
 	_, err := manager.CreateRun(context.Background(), &model.Run{
@@ -113,7 +115,7 @@ func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.
 	})
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), err)
-	assert.Contains(t, err.Error(), "uses a retry policy")
+	assert.Contains(t, err.Error(), "uses resource requests or limits")
 
 	_, total, _, err := store.RunStore().ListRuns(&model.FilterContext{}, list.EmptyOptions(), false)
 	require.NoError(t, err)

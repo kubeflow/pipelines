@@ -29,21 +29,18 @@ import (
 // rootScope is the scope path of the pipeline's root DAG.
 const rootScope = "root"
 
-// plannedTask is one task of the root DAG with everything needed to run it.
-type plannedTask struct {
-	name      string
-	spec      *pipelinespec.PipelineTaskSpec
-	component *pipelinespec.ComponentSpec
-	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec
-}
-
-// plan is a run's pipeline with its tasks in an order that satisfies their
-// dependencies.
+// plan is a run's pipeline, checked to be executable by this runtime.
 type plan struct {
 	spec       *pipelinespec.PipelineSpec
 	specStruct *structpb.Struct
 	job        *pipelinespec.PipelineJob
-	tasks      []plannedTask
+	deployment *pipelinespec.PipelineDeploymentConfig
+}
+
+// executorOf returns the deployment's executor for a component, or nil for a
+// DAG component.
+func (p *plan) executorOf(component *pipelinespec.ComponentSpec) *pipelinespec.PipelineDeploymentConfig_ExecutorSpec {
+	return p.deployment.GetExecutors()[component.GetExecutorLabel()]
 }
 
 // unsupported describes a pipeline feature that this runtime cannot execute
@@ -68,8 +65,9 @@ func Validate(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec
 	return err
 }
 
-// newPlan validates that the runtime can execute every task of the job and
-// orders them. All unsupported features are reported together.
+// newPlan validates that the runtime can execute every task of the job,
+// including those of nested DAGs, loop bodies and branches that a given run
+// may never reach. All unsupported features are reported together.
 func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec) (*plan, error) {
 	specStruct := job.GetPipelineSpec()
 	// A spec submitted with a platform spec nests the pipeline spec.
@@ -92,72 +90,104 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec)
 			return nil, fmt.Errorf("the pipeline's deployment spec is unreadable: %w", err)
 		}
 	}
-
-	planned := map[string]plannedTask{}
-	var problems []unsupported
-	reject := func(task, feature string) { problems = append(problems, unsupported{task: task, feature: feature}) }
-	kubernetes := platform.GetPlatforms()["kubernetes"]
-	if kubernetes.GetPipelineConfig() != nil {
-		reject("(pipeline)", "pipeline-level Kubernetes settings, such as a workspace")
+	planned := &plan{spec: spec, specStruct: specStruct, job: job, deployment: deployment}
+	if len(spec.GetRoot().GetDag().GetTasks()) == 0 {
+		return nil, fmt.Errorf("the pipeline has no tasks")
 	}
-	for name, taskSpec := range spec.GetRoot().GetDag().GetTasks() {
-		component := spec.GetComponents()[taskSpec.GetComponentRef().GetName()]
-		if component == nil {
-			return nil, fmt.Errorf("task %q references component %q, which the pipeline spec does not define", name, taskSpec.GetComponentRef().GetName())
+
+	checker := &checker{plan: planned, kubernetes: platform.GetPlatforms()["kubernetes"], visited: map[string]bool{}}
+	if checker.kubernetes.GetPipelineConfig() != nil {
+		checker.reject("(pipeline)", "pipeline-level Kubernetes settings, such as a workspace")
+	}
+	if err := checker.checkDAG(spec.GetRoot()); err != nil {
+		return nil, err
+	}
+	if len(checker.problems) > 0 {
+		descriptions := map[string]bool{}
+		for _, problem := range checker.problems {
+			descriptions[problem.String()] = true
 		}
-		if taskSpec.GetIterator() != nil {
-			reject(name, "a loop")
+		sorted := make([]string, 0, len(descriptions))
+		for description := range descriptions {
+			sorted = append(sorted, description)
 		}
-		if taskSpec.GetTriggerPolicy() != nil {
-			reject(name, "a trigger policy, such as a condition or an exit handler")
+		sort.Strings(sorted)
+		return nil, fmt.Errorf("the KFP runtime does not support this pipeline yet: %s. Run it on an Argo Workflows deployment", strings.Join(sorted, "; "))
+	}
+	return planned, nil
+}
+
+// checker walks every DAG of a pipeline and collects what cannot run.
+type checker struct {
+	plan       *plan
+	kubernetes *pipelinespec.SinglePlatformSpec
+	problems   []unsupported
+	// visited holds the DAG components already checked; a component can be
+	// used by several tasks.
+	visited map[string]bool
+}
+
+func (c *checker) reject(task, feature string) {
+	c.problems = append(c.problems, unsupported{task: task, feature: feature})
+}
+
+// checkDAG checks the tasks of a DAG component and of the DAGs below it. It
+// returns an error only for a spec that is malformed rather than unsupported.
+func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
+	tasks := component.GetDag().GetTasks()
+	if err := checkDependencies(tasks); err != nil {
+		return err
+	}
+	for name, task := range tasks {
+		referenced := task.GetComponentRef().GetName()
+		child := c.plan.spec.GetComponents()[referenced]
+		if child == nil {
+			return fmt.Errorf("task %q references component %q, which the pipeline spec does not define", name, referenced)
 		}
-		if taskSpec.GetRetryPolicy() != nil {
-			reject(name, "a retry policy")
+		if task.GetArtifactIterator() != nil {
+			c.reject(name, "a loop over a list of artifacts")
 		}
-		if component.GetDag() != nil {
-			reject(name, "a nested pipeline, condition, loop or exit handler")
+		if child.GetDag() != nil {
+			if !c.visited[referenced] {
+				c.visited[referenced] = true
+				if err := c.checkDAG(child); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		executor := deployment.GetExecutors()[component.GetExecutorLabel()]
+		if task.GetParameterIterator() != nil {
+			// The SDK always wraps a loop body in a DAG component.
+			c.reject(name, "a loop directly over a single component")
+		}
+		executor := c.plan.executorOf(child)
 		switch {
 		case executor.GetImporter() != nil:
-			reject(name, "an importer")
+			if executor.GetImporter().GetDownloadToWorkspace() {
+				c.reject(name, "an importer that downloads to a workspace")
+			}
+			continue
 		case executor.GetContainer() == nil:
-			reject(name, "a component without a container")
+			c.reject(name, "a component without a container")
+			continue
 		case driver.IsKubernetesPlatformOp(executor.GetContainer().GetImage()):
-			reject(name, "a Kubernetes operation, such as creating or deleting a PVC")
+			c.reject(name, "a Kubernetes operation, such as creating or deleting a PVC")
 		}
 		// These would run without effect on an executor that does not
 		// implement them, which is worse than not running.
 		if executor.GetContainer().GetResources() != nil {
-			reject(name, "resource requests or limits")
+			c.reject(name, "resource requests or limits")
 		}
-		if _, configured := kubernetes.GetDeploymentSpec().GetExecutors()[component.GetExecutorLabel()]; configured {
-			reject(name, "Kubernetes-specific settings, such as a Secret, volume or node selector")
+		if _, configured := c.kubernetes.GetDeploymentSpec().GetExecutors()[child.GetExecutorLabel()]; configured {
+			c.reject(name, "Kubernetes-specific settings, such as a Secret, volume or node selector")
 		}
-		planned[name] = plannedTask{name: name, spec: taskSpec, component: component, container: executor.GetContainer()}
 	}
-	if len(planned) == 0 && len(problems) == 0 {
-		return nil, fmt.Errorf("the pipeline has no tasks")
-	}
-	if len(problems) > 0 {
-		sort.Slice(problems, func(i, j int) bool { return problems[i].String() < problems[j].String() })
-		descriptions := make([]string, len(problems))
-		for index, problem := range problems {
-			descriptions[index] = problem.String()
-		}
-		return nil, fmt.Errorf("the KFP runtime does not support this pipeline yet: %s. Run it on an Argo Workflows deployment", strings.Join(descriptions, "; "))
-	}
-
-	ordered, err := order(planned)
-	if err != nil {
-		return nil, err
-	}
-	return &plan{spec: spec, specStruct: specStruct, job: job, tasks: ordered}, nil
+	return nil
 }
 
-// dependencies returns the tasks that must finish before task starts: those
-// it names explicitly and those whose outputs it consumes.
+// dependencies returns the sibling tasks that must finish before task starts:
+// those it names explicitly and those whose outputs or final status it
+// consumes.
 func dependencies(task *pipelinespec.PipelineTaskSpec) []string {
 	names := map[string]bool{}
 	for _, name := range task.GetDependentTasks() {
@@ -165,6 +195,9 @@ func dependencies(task *pipelinespec.PipelineTaskSpec) []string {
 	}
 	for _, parameter := range task.GetInputs().GetParameters() {
 		if producer := parameter.GetTaskOutputParameter().GetProducerTask(); producer != "" {
+			names[producer] = true
+		}
+		if producer := parameter.GetTaskFinalStatus().GetProducerTask(); producer != "" {
 			names[producer] = true
 		}
 	}
@@ -181,45 +214,48 @@ func dependencies(task *pipelinespec.PipelineTaskSpec) []string {
 	return sorted
 }
 
-// order sorts tasks so that each follows its dependencies. Ties are broken by
-// name, which makes the order the same on every run.
-func order(tasks map[string]plannedTask) ([]plannedTask, error) {
+// runsAfterCompletion reports whether a task runs once its dependencies have
+// finished whatever their outcome, as an exit handler does, rather than only
+// after they succeeded.
+func runsAfterCompletion(task *pipelinespec.PipelineTaskSpec) bool {
+	return task.GetTriggerPolicy().GetStrategy() == pipelinespec.PipelineTaskSpec_TriggerPolicy_ALL_UPSTREAM_TASKS_COMPLETED
+}
+
+// checkDependencies rejects a DAG whose tasks depend on a task that does not
+// exist or on each other in a cycle: neither could ever be scheduled.
+func checkDependencies(tasks map[string]*pipelinespec.PipelineTaskSpec) error {
 	remaining := map[string][]string{}
 	for name, task := range tasks {
-		for _, dependency := range dependencies(task.spec) {
+		needs := dependencies(task)
+		for _, dependency := range needs {
 			if _, ok := tasks[dependency]; !ok {
-				return nil, fmt.Errorf("task %q depends on task %q, which the pipeline does not define", name, dependency)
+				return fmt.Errorf("task %q depends on task %q, which the pipeline does not define", name, dependency)
 			}
 		}
-		remaining[name] = dependencies(task.spec)
+		remaining[name] = needs
 	}
 	done := map[string]bool{}
-	var ordered []plannedTask
 	for len(remaining) > 0 {
-		var ready []string
+		progressed := false
 		for name, needs := range remaining {
 			satisfied := true
 			for _, dependency := range needs {
 				satisfied = satisfied && done[dependency]
 			}
 			if satisfied {
-				ready = append(ready, name)
+				done[name] = true
+				delete(remaining, name)
+				progressed = true
 			}
 		}
-		if len(ready) == 0 {
+		if !progressed {
 			blocked := make([]string, 0, len(remaining))
 			for name := range remaining {
 				blocked = append(blocked, name)
 			}
 			sort.Strings(blocked)
-			return nil, fmt.Errorf("tasks %s depend on each other in a cycle", strings.Join(blocked, ", "))
-		}
-		sort.Strings(ready)
-		for _, name := range ready {
-			ordered = append(ordered, tasks[name])
-			done[name] = true
-			delete(remaining, name)
+			return fmt.Errorf("tasks %s depend on each other in a cycle", strings.Join(blocked, ", "))
 		}
 	}
-	return ordered, nil
+	return nil
 }

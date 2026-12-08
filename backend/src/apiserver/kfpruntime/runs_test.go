@@ -95,7 +95,39 @@ func TestRuns_SetRunStateRecordsTransitions(t *testing.T) {
 	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), task.State)
 	assert.Equal(t, "the worker stopped", task.StatusMetadata["message"])
 
-	require.ErrorContains(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_CANCELED, ""), "does not record run state")
+	require.ErrorContains(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_PAUSED, ""), "does not record run state")
+}
+
+func TestRuns_StopRequestSurvivesUntilTheRunIsCanceled(t *testing.T) {
+	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
+	ctx := context.Background()
+
+	requested, err := runs.CancelRequested(ctx, "run-1")
+	require.NoError(t, err)
+	assert.False(t, requested)
+
+	// The API records a stop request as the canceling state.
+	require.NoError(t, runStore.TerminateRun("run-1"))
+	requested, err = runs.CancelRequested(ctx, "run-1")
+	require.NoError(t, err)
+	assert.True(t, requested)
+
+	// A coordinator that starts the run only now must not erase the request.
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_RUNNING, ""))
+	requested, err = runs.CancelRequested(ctx, "run-1")
+	require.NoError(t, err)
+	assert.True(t, requested)
+
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_CANCELED, "terminated"))
+	run, err := runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCanceled, run.State)
+	assert.NotZero(t, run.FinishedAtInSec)
+	// The UI shows a failed task with this exact message as canceled.
+	task, err := taskStore.GetTask(taskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), task.State)
+	assert.Equal(t, "terminated", task.StatusMetadata["message"])
 }
 
 func TestRuns_SucceededRunKeepsItsTasks(t *testing.T) {

@@ -1,0 +1,397 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package coordinator
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// These tests run pipelines the SDK compiled, from the repository's test
+// data, so that the coordinator is exercised on the shapes the compiler
+// really emits for conditions, loops and exit handlers.
+
+// compiledJob reads a compiled pipeline from the repository's test data.
+func compiledJob(t *testing.T, name string) *pipelinespec.PipelineJob {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(compiledPipelines, name))
+	require.NoError(t, err)
+	return jobFromYAML(t, strings.Split(string(content), "\n---\n")[0])
+}
+
+func returns(value *structpb.Value) behavior {
+	return func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		result := defaultOutputs(request)
+		result.OutputParameters["Output"] = value
+		return result, nil
+	}
+}
+
+func fails(message string) behavior {
+	return func(runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: runtime.UserWorkloadFailure, Message: message}}, nil
+	}
+}
+
+// taskStates returns the state of each task by name. Tasks that share a name,
+// as loop iterations do, are joined in sorted order.
+func (f *fixture) taskStates(t *testing.T) map[string]string {
+	t.Helper()
+	response, err := f.api.ListTasks(context.Background(), &apiv2.ListTasksRequest{RunId: "run-1"})
+	require.NoError(t, err)
+	byName := map[string][]string{}
+	for _, task := range response.GetTasks() {
+		byName[task.GetName()] = append(byName[task.GetName()], task.GetState().String())
+	}
+	joined := map[string]string{}
+	for name, taskStates := range byName {
+		sort.Strings(taskStates)
+		joined[name] = strings.Join(taskStates, ",")
+	}
+	return joined
+}
+
+func (f *fixture) transitions() []string {
+	f.runs.mutex.Lock()
+	defer f.runs.mutex.Unlock()
+	return append([]string{}, f.runs.transitions...)
+}
+
+func TestExecute_ConditionsRunOnlyTheBranchThatHolds(t *testing.T) {
+	const pipeline = "essential/pipeline_with_condition.yaml"
+	// The pipeline runs "condition-1" only if a coin flip gives heads.
+	f := newFixtureForJob(t, compiledJob(t, pipeline), nil)
+	f.executor.behaviors["flip_coin_op"] = returns(structpb.NewStringValue("heads"))
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+	withHeads := f.taskStates(t)
+	assert.Equal(t, "SUCCEEDED", withHeads["ROOT"])
+	assert.Equal(t, "SUCCEEDED", withHeads["condition-1"])
+	assert.Equal(t, "SUCCEEDED", withHeads["flip-coin-op-2"], "a task inside the branch")
+
+	// With tails the condition is false: the branch is recorded as skipped
+	// and nothing inside it runs, yet the run still succeeds.
+	g := newFixtureForJob(t, compiledJob(t, pipeline), nil)
+	g.executor.behaviors["flip_coin_op"] = returns(structpb.NewStringValue("tails"))
+	require.NoError(t, g.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, g.transitions())
+	withTails := g.taskStates(t)
+	assert.Equal(t, "SKIPPED", withTails["condition-1"])
+	assert.Equal(t, "SUCCEEDED", withTails["ROOT"], "a skipped branch does not fail the pipeline")
+	assert.NotContains(t, withTails, "flip-coin-op-2", "a task inside a skipped branch is never created")
+	assert.Less(t, len(g.executor.ran()), len(f.executor.ran()), "the skipped branch's tasks must not run")
+}
+
+func TestExecute_LoopsRunEveryIterationAndFanIn(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "parallel_and_nested/pipeline_with_loops.yaml"), nil)
+	items, err := structpb.NewList([]any{
+		map[string]any{"A_a": "1", "B_b": "2"},
+		map[string]any{"A_a": "10", "B_b": "20"},
+		map[string]any{"A_a": "100", "B_b": "200"},
+	})
+	require.NoError(t, err)
+	// for-loop-2 iterates over this task's output.
+	f.executor.behaviors["args_generator_op"] = returns(structpb.NewListValue(items))
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+
+	taskStates := f.taskStates(t)
+	for _, loop := range []string{"for-loop-1", "for-loop-2", "for-loop-4"} {
+		assert.Equal(t, "SUCCEEDED", taskStates[loop], loop)
+	}
+	// One body task per item of the list the upstream task produced.
+	assert.Equal(t, "SUCCEEDED,SUCCEEDED,SUCCEEDED", taskStates["print-struct"])
+	// Each iteration received its own item.
+	received := map[string]bool{}
+	for _, request := range f.executor.submitted {
+		if componentOf(request) == "print_struct" {
+			for _, value := range request.ExecutorInput.GetInputs().GetParameterValues() {
+				received[value.GetStructValue().GetFields()["A_a"].GetStringValue()] = true
+			}
+		}
+	}
+	for _, item := range []string{"1", "10", "100"} {
+		assert.True(t, received[item], "no iteration received item %s", item)
+	}
+	assert.Empty(t, f.runs.attempts)
+}
+
+// limitedLoop runs one task per item of a six-item list, at most two at a
+// time.
+const limitedLoop = `
+components:
+  comp-for-loop-1:
+    dag:
+      tasks:
+        work:
+          componentRef: {name: comp-work}
+          inputs:
+            parameters:
+              item: {componentInputParameter: pipelinechannel--loop-item-param-1}
+          taskInfo: {name: work}
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1: {parameterType: NUMBER_INTEGER}
+  comp-work:
+    executorLabel: exec-work
+    inputDefinitions:
+      parameters:
+        item: {parameterType: NUMBER_INTEGER}
+deploymentSpec:
+  executors:
+    exec-work:
+      container: {image: work, command: [work]}
+pipelineInfo: {name: limited-loop}
+root:
+  dag:
+    tasks:
+      for-loop-1:
+        componentRef: {name: comp-for-loop-1}
+        iteratorPolicy: {parallelismLimit: 2}
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-1
+          items: {raw: '[1, 2, 3, 4, 5, 6]'}
+        taskInfo: {name: for-loop-1}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6
+`
+
+func TestExecute_LoopParallelismLimitBoundsConcurrentIterations(t *testing.T) {
+	f := newFixtureForJob(t, jobFromYAML(t, limitedLoop), nil)
+	// Long enough for iterations to overlap if nothing held them back.
+	f.executor.behaviors["work"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		time.Sleep(20 * time.Millisecond)
+		return defaultOutputs(request), nil
+	}
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Len(t, f.executor.ran(), 6)
+	assert.Equal(t, 2, f.executor.maxActive, "the loop allows two iterations at a time")
+	items := map[float64]bool{}
+	for _, request := range f.executor.submitted {
+		items[request.ExecutorInput.GetInputs().GetParameterValues()["item"].GetNumberValue()] = true
+	}
+	assert.Len(t, items, 6, "each iteration received its own item")
+	assert.Equal(t, "SUCCEEDED", f.taskStates(t)["for-loop-1"])
+}
+
+func TestExecute_FailedIterationFailsTheLoopAndStopsStartingOthers(t *testing.T) {
+	sequentialLoop := strings.Replace(limitedLoop, "parallelismLimit: 2", "parallelismLimit: 1", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, sequentialLoop), nil)
+	f.executor.behaviors["work"] = fails("the component exited with code 1")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Contains(t, f.transitions()[1], "FAILED")
+	assert.Len(t, f.executor.ran(), 1, "no iteration starts after one failed")
+	assert.Equal(t, "FAILED", f.taskStates(t)["for-loop-1"])
+	assert.Equal(t, "FAILED", f.taskStates(t)["ROOT"])
+}
+
+func TestExecute_ExecutorCapacityBoundsConcurrentWorkloads(t *testing.T) {
+	one := 1
+	sequential := newFixtureForJob(t, compiledJob(t, "parallel_and_nested/pipeline_with_loops.yaml"), func(executor *fakeExecutor, _ *Options) {
+		executor.capacity = &one
+	})
+	require.NoError(t, sequential.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, sequential.transitions())
+	assert.Equal(t, 1, sequential.executor.maxActive, "no more workloads may run than the executor has capacity for")
+
+	// Without a limit, independent tasks and iterations overlap.
+	concurrent := newFixtureForJob(t, compiledJob(t, "parallel_and_nested/pipeline_with_loops.yaml"), func(executor *fakeExecutor, _ *Options) {
+		executor.hold = make(chan struct{})
+	})
+	done := make(chan error, 1)
+	go func() { done <- concurrent.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		concurrent.executor.mutex.Lock()
+		defer concurrent.executor.mutex.Unlock()
+		return concurrent.executor.active > 1
+	}, 5*time.Second, time.Millisecond, "independent tasks must run at the same time")
+	close(concurrent.executor.hold)
+	require.NoError(t, <-done)
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, concurrent.transitions())
+}
+
+func TestExecute_ExitHandlerRunsAfterAFailure(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "failing/pipeline_with_exit_handler.yaml"), nil)
+	f.executor.behaviors["fail_op"] = fails("the component exited with code 1")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	require.Len(t, transitions, 2)
+	assert.Contains(t, transitions[1], "FAILED")
+	assert.Contains(t, transitions[1], `task "fail-op" failed`)
+
+	taskStates := f.taskStates(t)
+	assert.Equal(t, "FAILED", taskStates["fail-op"])
+	assert.Equal(t, "FAILED", taskStates["exit-handler-1"])
+	assert.Equal(t, "FAILED", taskStates["ROOT"])
+	// The exit task is "print-op" at the root; it runs although the group it
+	// guards failed, and after that group finished.
+	ran := f.executor.ran()
+	require.Contains(t, ran, "fail_op")
+	assert.Equal(t, "print_op", ran[len(ran)-1], "the exit task runs last: %v", ran)
+	assert.Equal(t, "SUCCEEDED", taskStates["print-op"])
+}
+
+func TestExecute_RetriesAFailedTaskWithItsOwnLogAndIndex(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), nil)
+	// Like the real component: fail unless told this is a retry.
+	f.executor.behaviors["flaky_add"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		for _, variable := range request.Container.GetEnv() {
+			if variable.GetName() == retryIndexEnv && variable.GetValue() != "0" {
+				return defaultOutputs(request), nil
+			}
+		}
+		return fails("the component exited with code 1")(request)
+	}
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+
+	var attempts []runtime.TaskExecutionRequest
+	for _, request := range f.executor.submitted {
+		if componentOf(request) == "flaky_add" {
+			attempts = append(attempts, request)
+		}
+	}
+	require.Len(t, attempts, 2, "one failure, one successful retry")
+	assert.Equal(t, attempts[0].Identity.TaskID, attempts[1].Identity.TaskID, "a retry is the same task")
+	assert.NotEqual(t, attempts[0].Identity.AttemptID, attempts[1].Identity.AttemptID, "but a new attempt")
+	assert.Equal(t, "SUCCEEDED", f.taskStates(t)["flaky-add"])
+
+	// Both attempts were released, and each kept its own log.
+	assert.Subset(t, f.executor.cleaned, []string{attempts[0].Identity.AttemptID, attempts[1].Identity.AttemptID})
+	assert.Empty(t, f.runs.attempts)
+	var logs []string
+	require.NoError(t, filepath.Walk(f.artifactRoot, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && strings.Contains(path, "flaky-add") {
+			logs = append(logs, filepath.Base(path))
+		}
+		return err
+	}))
+	assert.ElementsMatch(t, []string{"executor-logs", "executor-logs-1"}, logs)
+}
+
+func TestExecute_GivesUpWhenRetriesAreExhausted(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), nil)
+	f.executor.behaviors["flaky_add"] = fails("the component exited with code 1")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	attempts := 0
+	for _, component := range f.executor.ran() {
+		if component == "flaky_add" {
+			attempts++
+		}
+	}
+	// The pipeline allows two retries.
+	assert.Equal(t, 3, attempts)
+	assert.Contains(t, f.transitions()[1], "FAILED")
+	assert.Equal(t, "FAILED", f.taskStates(t)["flaky-add"])
+}
+
+func TestRetryAfter(t *testing.T) {
+	failure := func(condition runtime.FailureCondition) attemptOutcome {
+		return attemptOutcome{failure: "failed", condition: condition, resolved: true}
+	}
+	policy := func(kind pipelinespec.PipelineTaskSpec_RetryPolicy_Policy) *pipelinespec.PipelineTaskSpec_RetryPolicy {
+		return &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 2, Policy: kind}
+	}
+	unspecified := pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED
+
+	for name, test := range map[string]struct {
+		policy  *pipelinespec.PipelineTaskSpec_RetryPolicy
+		used    int
+		outcome attemptOutcome
+		want    bool
+	}{
+		"no policy":                       {nil, 0, failure(runtime.UserWorkloadFailure), false},
+		"user failure, unspecified":       {policy(unspecified), 0, failure(runtime.UserWorkloadFailure), true},
+		"missing output, unspecified":     {policy(unspecified), 0, failure(runtime.InvalidDeclaredOutput), true},
+		"infrastructure, unspecified":     {policy(unspecified), 1, failure(runtime.RetryableInfrastructureFailure), true},
+		"budget spent":                    {policy(unspecified), 2, failure(runtime.UserWorkloadFailure), false},
+		"success":                         {policy(unspecified), 0, attemptOutcome{resolved: true}, false},
+		"fatal, even with always":         {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, failure(runtime.FatalInfrastructureFailure), false},
+		"unknown outcome":                 {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, attemptOutcome{failure: "unknown", condition: runtime.ObservationError}, false},
+		"user failure, on failure":        {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), 0, failure(runtime.UserWorkloadFailure), true},
+		"infrastructure, on failure":      {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), 0, failure(runtime.RetryableInfrastructureFailure), false},
+		"user failure, on error":          {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR), 0, failure(runtime.UserWorkloadFailure), false},
+		"infrastructure, on error":        {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR), 0, failure(runtime.RetryableInfrastructureFailure), true},
+		"infrastructure, transient error": {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_TRANSIENT_ERROR), 0, failure(runtime.RetryableInfrastructureFailure), true},
+	} {
+		_, again := retryAfter(test.policy, test.used, test.outcome)
+		assert.Equal(t, test.want, again, name)
+	}
+
+	// The wait grows by the factor and stops at the maximum.
+	backoff := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 10, BackoffDuration: durationSeconds(10), BackoffFactor: 3, BackoffMaxDuration: durationSeconds(60)}
+	for used, want := range []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 60 * time.Second} {
+		wait, again := retryAfter(backoff, used, failure(runtime.UserWorkloadFailure))
+		require.True(t, again)
+		assert.Equal(t, want, wait, "retry %d", used)
+	}
+}
+
+func TestExecute_StoppingARunCancelsItsWorkloads(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "failing/pipeline_with_exit_handler.yaml"), func(executor *fakeExecutor, _ *Options) {
+		// Every workload runs until it is canceled.
+		executor.hold = make(chan struct{})
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool { return len(f.executor.ran()) > 0 }, 5*time.Second, time.Millisecond)
+
+	f.runs.cancelRequested.Store(true)
+	require.NoError(t, <-done)
+
+	transitions := f.transitions()
+	assert.Equal(t, "CANCELED: terminated", transitions[len(transitions)-1])
+	f.executor.mutex.Lock()
+	canceled, cleaned, submitted := len(f.executor.canceled), len(f.executor.cleaned), len(f.executor.submitted)
+	f.executor.mutex.Unlock()
+	assert.Equal(t, submitted, canceled, "every running workload is stopped")
+	assert.Equal(t, submitted, cleaned)
+	assert.Empty(t, f.runs.attempts)
+	// Nothing new starts once the run is stopped, not even the exit handler,
+	// which is the root task "print-op".
+	taskStates := f.taskStates(t)
+	assert.NotContains(t, taskStates, "print-op")
+	for name, state := range taskStates {
+		assert.NotContains(t, state, "RUNNING", name)
+	}
+}
+
+func durationSeconds(seconds int64) *durationpb.Duration {
+	return &durationpb.Duration{Seconds: seconds}
+}

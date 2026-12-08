@@ -116,16 +116,18 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 
 	t.Run("an unsupported pipeline is rejected at submission", func(t *testing.T) {
 		spec := pipelineSpec(t, "greet.yaml")
-		produce := spec["root"].(map[string]any)["dag"].(map[string]any)["tasks"].(map[string]any)["produce"].(map[string]any)
-		produce["retryPolicy"] = map[string]any{"maxRetryCount": 2}
+		// A CPU limit that the Docker executor does not apply must not be
+		// accepted as if it were applied.
+		executors := spec["deploymentSpec"].(map[string]any)["executors"].(map[string]any)
+		executors["exec-produce"].(map[string]any)["container"].(map[string]any)["resources"] = map[string]any{"cpuLimit": 1}
 
 		status, message := s.call(http.MethodPost, "/runs", map[string]any{
-			"display_name":   "with retries",
+			"display_name":   "with a CPU limit",
 			"pipeline_spec":  spec,
 			"runtime_config": map[string]any{"parameters": map[string]string{"name": "alex"}},
 		}, nil)
 		assert.Equal(t, http.StatusBadRequest, status)
-		assert.Contains(t, message, `task "produce" uses a retry policy`)
+		assert.Contains(t, message, `task "produce" uses resource requests or limits`)
 	})
 
 	t.Run("operations that need Kubernetes are rejected with a reason", func(t *testing.T) {
