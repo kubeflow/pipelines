@@ -178,14 +178,13 @@ func TestResolveTaskOutputArtifact_CollectionBoundary(t *testing.T) {
 }
 
 func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing.T) {
-	resolved, _, err := findArtifactByProducerKeyInList(
+	resolved, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
 			iteratorArtifact("result", 0, "artifact-1"),
 		},
 		true,
-		newRunIndex(nil),
 	)
 
 	require.NoError(t, err)
@@ -196,7 +195,7 @@ func TestFindArtifactByProducerKeyInList_WrapsSingletonIteratorOutput(t *testing
 }
 
 func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
-	resolved, _, err := findArtifactByProducerKeyInList(
+	resolved, err := findArtifactByProducerKeyInList(
 		"result",
 		"producer",
 		[]*apiv2.PipelineTask_InputOutputs_IOArtifact{
@@ -205,7 +204,6 @@ func TestFindArtifactByProducerKeyInList_OrdersIteratorOutputs(t *testing.T) {
 			iteratorArtifact("result", 1, "artifact-1"),
 		},
 		true,
-		newRunIndex(nil),
 	)
 
 	require.NoError(t, err)
@@ -573,5 +571,5 @@ func TestResolveArtifacts_StaticCollectionRejectsCollectedItem(t *testing.T) {
 	opts.Run.Tasks = []*apiv2.PipelineTask{loop}
 
 	_, err := resolveArtifacts(opts)
-	require.ErrorContains(t, err, "got a collection of several loop iterations")
+	require.ErrorContains(t, err, "got a collection of loop iterations")
 }

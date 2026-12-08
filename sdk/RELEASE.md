@@ -141,13 +141,11 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
-* The accompanying backend passes a `List[Metrics]` input built with
-  `dsl.Collected` as one Metrics artifact per task run, including in nested
-  loops, instead of merging all of them into one. An artifact that an importer
-  downloaded into the workspace is read from the workspace when it reaches a
-  task through a nested pipeline input or a list. The cache keys of tasks with
-  these inputs change. A list parameter that contains a workspace path mounts
-  the workspace.
+* On the accompanying backend, an artifact that an importer downloaded into
+  the workspace is read from the workspace when it reaches a task through a
+  nested pipeline input or a list. The cache keys of tasks with these inputs
+  change. A list parameter that contains a workspace path mounts the
+  workspace.
 * Local execution now follows the remote backend in more cases:
   * A parameter expression selector that fails, such as one selecting a
     missing JSON field, fails the task instead of passing on the whole value.

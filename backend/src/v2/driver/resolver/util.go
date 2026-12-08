@@ -65,9 +65,7 @@ func producerInIteration(producer *apiV2.IOProducer, iterationIndex int) *apiV2.
 type runIndex struct {
 	tasks              []*apiV2.PipelineTask
 	subTasks           map[*apiV2.PipelineTask]map[string]*apiV2.PipelineTask
-	children           map[string][]*apiV2.PipelineTask
 	workspaceArtifacts map[string]bool
-	artifactCreators   map[string]string
 }
 
 // newRunIndex returns an empty index over the tasks of run.
@@ -89,19 +87,6 @@ func (r *runIndex) subTasksOf(scope *apiV2.PipelineTask) (map[string]*apiV2.Pipe
 	}
 	r.subTasks[scope] = tasks
 	return tasks, nil
-}
-
-// childrenOf returns the run tasks whose parent is task.
-func (r *runIndex) childrenOf(task *apiV2.PipelineTask) []*apiV2.PipelineTask {
-	if r.children == nil {
-		r.children = make(map[string][]*apiV2.PipelineTask)
-		for _, child := range r.tasks {
-			if parentID := child.GetParentTaskId(); parentID != "" {
-				r.children[parentID] = append(r.children[parentID], child)
-			}
-		}
-	}
-	return r.children[task.GetTaskId()]
 }
 
 // workspaceArtifactIDs returns the IDs of the artifacts that importers in
@@ -127,31 +112,6 @@ func (r *runIndex) workspaceArtifactIDs() map[string]bool {
 	return r.workspaceArtifacts
 }
 
-// artifactCreator returns the ID of the container or importer task whose
-// outputs hold the artifact, or "" when no such task is in the run. That task
-// recorded the artifact; enclosing DAG and loop tasks only relay it. A cache
-// hit holds the artifacts of the task it reused, so an artifact is attributed
-// to the first such task in the run.
-func (r *runIndex) artifactCreator(artifactID string) string {
-	if r.artifactCreators == nil {
-		r.artifactCreators = make(map[string]string)
-		for _, task := range r.tasks {
-			if !isLeafTask(task) {
-				continue
-			}
-			for _, output := range task.GetOutputs().GetArtifacts() {
-				for _, artifact := range output.GetArtifacts() {
-					id := artifact.GetArtifactId()
-					if _, found := r.artifactCreators[id]; id != "" && !found {
-						r.artifactCreators[id] = task.GetTaskId()
-					}
-				}
-			}
-		}
-	}
-	return r.artifactCreators[artifactID]
-}
-
 // markWorkspaceArtifacts flags the artifacts of am that are in the run's
 // workspace. Matching artifacts rather than producers keeps the residency of
 // an imported artifact through component inputs, lists, collections and loop
@@ -170,22 +130,5 @@ func (r *runIndex) markWorkspaceArtifacts(am *ArtifactMetadata) {
 	}
 	if inWorkspace {
 		am.ArtifactDownloadedToWorkSpace = flags
-	}
-}
-
-// isLeafTask reports whether task runs a container or an importer.
-func isLeafTask(task *apiV2.PipelineTask) bool {
-	return task.GetType() == apiV2.PipelineTask_RUNTIME || task.GetType() == apiV2.PipelineTask_IMPORTER
-}
-
-// isGroupTask reports whether task runs the body of a DAG component: a nested
-// pipeline, loop, condition or exit handler.
-func isGroupTask(task *apiV2.PipelineTask) bool {
-	switch task.GetType() {
-	case apiV2.PipelineTask_DAG, apiV2.PipelineTask_LOOP, apiV2.PipelineTask_CONDITION,
-		apiV2.PipelineTask_CONDITION_BRANCH, apiV2.PipelineTask_EXIT_HANDLER:
-		return true
-	default:
-		return false
 	}
 }
