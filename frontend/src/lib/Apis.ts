@@ -62,6 +62,17 @@ export interface BuildInfo {
   frontendCommitHash?: string;
   frontendTagName?: string;
   pipelineStore?: string;
+  /**
+   * Features the API server reports as available or not, keyed by name. Absent on API
+   * servers that predate capability reporting.
+   */
+  capabilities?: { [name: string]: Capability };
+}
+
+export interface Capability {
+  supported: boolean;
+  /** Why the feature is unavailable; shown to the user. */
+  reason?: string;
 }
 
 // Hack types from https://github.com/microsoft/TypeScript/issues/1897#issuecomment-557057387
@@ -302,6 +313,10 @@ export class Apis {
    * @param param.key key (i.e. path) of the artifact in the bucket
    */
   public static buildArtifactLinkText({ source, bucket, key }: StoragePath) {
+    if (source === StorageService.FILE) {
+      // A file URI has no bucket: the key is the absolute path.
+      return `file:///${key}`;
+    }
     // TODO see https://github.com/kubeflow/pipelines/pull/3725
     let platform: string = source;
     if (source === StorageService.GCS) {

@@ -15,7 +15,7 @@
  */
 
 import React from 'react';
-import { Apis, BuildInfo } from '../lib/Apis';
+import { Apis, BuildInfo, Capability } from '../lib/Apis';
 import { logger } from './Utils';
 
 interface BuildInfoProviderState {
@@ -23,6 +23,21 @@ interface BuildInfoProviderState {
 }
 
 export const BuildInfoContext = React.createContext<BuildInfo | undefined>(undefined);
+
+/** Names of the capabilities an API server may report. */
+export const Capabilities = {
+  RECURRING_RUNS: 'recurring_runs',
+  RUN_RETRY: 'run_retry',
+} as const;
+
+/**
+ * Returns whether the deployment supports a feature. A feature is supported unless the API
+ * server says otherwise: an older server, or build info that has not loaded yet, reports
+ * nothing, and must not disable anything.
+ */
+export function getCapability(buildInfo: BuildInfo | undefined, name: string): Capability {
+  return buildInfo?.capabilities?.[name] ?? { supported: true };
+}
 export class BuildInfoProvider extends React.Component<
   React.PropsWithChildren,
   BuildInfoProviderState

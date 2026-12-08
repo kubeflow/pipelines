@@ -166,11 +166,12 @@ type capability struct {
 // disable unsupported actions instead of inferring them from the deployment
 // type. Discovery does not replace enforcement by the API.
 func deploymentCapabilities() map[string]capability {
-	recurringRuns := capability{Supported: true}
+	recurringRuns, runRetry := capability{Supported: true}, capability{Supported: true}
 	if common.UsesKFPRuntime() {
 		recurringRuns = capability{Reason: recurringRunsUnsupported}
+		runRetry = capability{Reason: "The KFP runtime cannot retry a run yet; create a new run instead."}
 	}
-	return map[string]capability{"recurring_runs": recurringRuns}
+	return map[string]capability{"recurring_runs": recurringRuns, "run_retry": runRetry}
 }
 
 const (

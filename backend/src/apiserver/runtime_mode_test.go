@@ -150,9 +150,12 @@ func TestHealthzAdvertisesRecurringRunSupport(t *testing.T) {
 
 	useKFPRuntime(t, "")
 	assert.Equal(t, capability{Supported: true}, read()["recurring_runs"])
+	assert.Equal(t, capability{Supported: true}, read()["run_retry"])
 
 	useKFPRuntime(t, "docker")
 	assert.Equal(t, capability{Supported: false, Reason: "The scheduled-workflow controller is not enabled."}, read()["recurring_runs"])
+	assert.False(t, read()["run_retry"].Supported)
+	assert.NotEmpty(t, read()["run_retry"].Reason)
 }
 
 func TestKFPRuntimeUnsupportedRoute(t *testing.T) {

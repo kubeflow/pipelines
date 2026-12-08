@@ -47,7 +47,8 @@ import SidePanel from 'src/components/SidePanel';
 import { RuntimeNodeDetailsV2 } from 'src/components/tabs/RuntimeNodeDetailsV2';
 import { ToolbarProps } from 'src/components/Toolbar';
 import { commonCss, padding } from 'src/Css';
-import { Apis } from 'src/lib/Apis';
+import { Apis, Capability } from 'src/lib/Apis';
+import { BuildInfoContext, Capabilities, getCapability } from 'src/lib/BuildInfo';
 import Buttons, { ButtonKeys } from 'src/lib/Buttons';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { hasFinishedV2, statusProtoMap } from 'src/lib/StatusUtils';
@@ -521,12 +522,16 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
   // Update buttons for managing runs.
   const [buttons] = useState(new Buttons(props, () => forceUpdate));
   const [runIdFromParams] = useState(props.params[RouteParams.runId]);
+  const buildInfo = useContext(BuildInfoContext);
+  // Memoized: the toolbar effect below must not rerun on every render.
+  const runRetry = useMemo(() => getCapability(buildInfo, Capabilities.RUN_RETRY), [buildInfo]);
   useEffect(() => {
     updateToolBarActions(
       buttons,
       runIdFromParams,
       run,
       runIsTerminal,
+      runRetry,
       updateToolbar,
       () => forceUpdate,
       (_selectedIds, success) => {
@@ -537,7 +542,7 @@ export function RunDetailsV2(props: RunDetailsV2Props) {
         }
       },
     );
-  }, [buttons, runIdFromParams, run, runIsTerminal, updateToolbar, onRetryStarted]);
+  }, [buttons, runIdFromParams, run, runIsTerminal, runRetry, updateToolbar, onRetryStarted]);
 
   return (
     <>
@@ -702,6 +707,7 @@ function updateToolBarActions(
   runIdFromParams: string,
   run: V2Run | undefined,
   runFinished: boolean,
+  runRetry: Capability,
   updateToolbar: (toolbarProps: Partial<ToolbarProps>) => void,
   refresh: () => void,
   retry: (selectedIds: string[], success: boolean) => void,
@@ -726,6 +732,12 @@ function updateToolBarActions(
   actions[ButtonKeys.TERMINATE_RUN].disabled =
     (runMetadata && runMetadata.state === V2RuntimeState.CANCELING) || runFinished;
   actions[ButtonKeys.RETRY].disabled = !runMetadata || runMetadata.state !== V2RuntimeState.FAILED;
+  if (!runRetry.supported) {
+    actions[ButtonKeys.RETRY].disabled = true;
+    actions[ButtonKeys.RETRY].disabledTitle =
+      'Retrying a run is not available on this deployment.' +
+      (runRetry.reason ? ` ${runRetry.reason}` : '');
+  }
 
   updateToolbar({ actions });
 }
