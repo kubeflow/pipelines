@@ -171,6 +171,19 @@ function parseArgs(argv: string[]) {
 
 export type ProcessEnv = NodeJS.ProcessEnv | { [key: string]: string };
 
+function parseLocalRoot(value: string): string | undefined {
+  const root = value.trim();
+  if (!root) {
+    return undefined;
+  }
+  if (!path.isAbsolute(root)) {
+    throw new Error(
+      `ARTIFACTS_LOCAL_ROOT must be an absolute directory, but is ${JSON.stringify(root)}.`,
+    );
+  }
+  return path.resolve(root);
+}
+
 export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
   const { staticDir, port } = parseArgs(argv);
   /** All configurable environment variables can be found here. */
@@ -204,6 +217,16 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * artifact servers, which receive requests the shared UI server already limited per user.
      */
     ARTIFACTS_RATE_LIMIT_DISABLED = 'false',
+    /**
+     * Absolute directory that holds file:// artifacts, as written by a KFP
+     * installation without an object store. Unset, file:// artifacts are not served.
+     */
+    ARTIFACTS_LOCAL_ROOT = '',
+    /**
+     * Address to listen on. Unset, the server listens on every interface. A loopback
+     * address also makes the server refuse requests addressed to any other host.
+     */
+    FRONTEND_SERVER_LISTEN_HOST = '',
     /** http/https fetch with this authorization header key (for example: 'Authorization') */
     HTTP_AUTHORIZATION_KEY = '',
     /** http/https fetch with this authorization header value by default when absent in client request at above key */
@@ -347,6 +370,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         .map((domain) => domain.trim().toLowerCase())
         .filter(Boolean),
       rateLimitDisabled: asBool(ARTIFACTS_RATE_LIMIT_DISABLED),
+      localRoot: parseLocalRoot(ARTIFACTS_LOCAL_ROOT),
     },
     pipeline: {
       host: ML_PIPELINE_SERVICE_HOST,
@@ -354,6 +378,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       schema: ML_PIPELINE_SERVICE_SCHEME,
     },
     server: {
+      listenHost: FRONTEND_SERVER_LISTEN_HOST.trim() || undefined,
       apiVersion2Prefix,
       basePath: BASEPATH,
       deployment:
@@ -453,6 +478,8 @@ export interface ArgoConfigs {
   artifactRepositoryEndpoints?: string[];
 }
 export interface ServerConfigs {
+  /** Address to listen on; every interface when undefined. */
+  listenHost?: string;
   basePath: string;
   port: string | number;
   staticDir: string;
@@ -485,6 +512,8 @@ export interface UIConfigs {
     allowedRedirectOrigins: string[];
     allowedGcsUniverseDomains: string[];
     rateLimitDisabled: boolean;
+    /** Directory that holds file:// artifacts; they are not served when undefined. */
+    localRoot?: string;
   };
   pod: {
     logContainerName: string;

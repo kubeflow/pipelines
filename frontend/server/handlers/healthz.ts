@@ -29,6 +29,11 @@ export interface HealthzStats {
   frontendCommitHash: string;
   frontendTagName: string;
   pipelineStore: string;
+  /**
+   * Features the API server reports as available or not, keyed by name. Absent on
+   * API servers that predate capability reporting.
+   */
+  capabilities?: Record<string, { supported: boolean; reason?: string }>;
 }
 
 /**
@@ -91,6 +96,7 @@ export function getHealthzHandler(options: {
       healthzStats.apiServerMultiUser = serverStatus.multi_user;
       healthzStats.multi_user = serverStatus.multi_user;
       healthzStats.pipelineStore = serverStatus.pipeline_store;
+      healthzStats.capabilities = serverStatus.capabilities;
       healthzStats.apiServerReady = true;
     } catch (e) {
       healthzStats.apiServerReady = false;

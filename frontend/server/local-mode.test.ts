@@ -1,0 +1,183 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import requests from 'supertest';
+
+import { UIServer } from './app.js';
+import { loadConfigs } from './configs.js';
+import { isLoopbackHost } from './helpers/loopback.js';
+import { commonSetup } from './integration-tests/test-helper.js';
+
+// A UI server as "kfp local ui" runs it: no cluster, no object store, artifacts in
+// a directory.
+describe('UI server without Kubernetes', () => {
+  const { argv } = commonSetup();
+  let app: UIServer | undefined;
+  const scratch: string[] = [];
+
+  function temporaryDirectory(): string {
+    const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kfp-local-ui-')));
+    scratch.push(directory);
+    return directory;
+  }
+
+  function start(env: Record<string, string>): UIServer {
+    app = new UIServer(loadConfigs(argv, env));
+    return app;
+  }
+
+  function artifactUrl(file: string, extra = ''): string {
+    // The UI sends an absolute path without its leading slash as the key.
+    return `/artifacts/get?source=file&bucket=local&key=${encodeURIComponent(file.slice(1))}${extra}`;
+  }
+
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+    for (const directory of scratch.splice(0)) {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+    vi.unstubAllGlobals();
+  });
+
+  describe('file:// artifacts', () => {
+    it('serves a file inside the configured root', async () => {
+      const root = temporaryDirectory();
+      const log = path.join(root, 'v2', 'artifacts', 'run', 'task', 'executor-logs');
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.writeFileSync(log, 'step 1\nstep 2\n');
+
+      const server = start({ ARTIFACTS_LOCAL_ROOT: root }).app;
+      const response = await requests(server).get(artifactUrl(log));
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('step 1\nstep 2\n');
+
+      const peeked = await requests(server).get(artifactUrl(log, '&peek=6'));
+      expect(peeked.status).toBe(200);
+      expect(peeked.text).toBe('step 1');
+    });
+
+    it('lists a directory artifact instead of failing', async () => {
+      const root = temporaryDirectory();
+      const model = path.join(root, 'model');
+      fs.mkdirSync(path.join(model, 'weights'), { recursive: true });
+      fs.writeFileSync(path.join(model, 'config.json'), '{}');
+
+      const response = await requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+        artifactUrl(model),
+      );
+      expect(response.status).toBe(200);
+      expect(response.text).toContain('This artifact is a directory');
+      expect(response.text).toContain('config.json\nweights/\n');
+    });
+
+    it('does not read outside the root, by path or through a link', async () => {
+      const root = temporaryDirectory();
+      const outside = temporaryDirectory();
+      const secret = path.join(outside, 'secret');
+      fs.writeFileSync(secret, 'not an artifact');
+      fs.symlinkSync(secret, path.join(root, 'link'));
+      fs.writeFileSync(path.join(root, 'inside'), 'artifact');
+
+      const server = start({ ARTIFACTS_LOCAL_ROOT: root }).app;
+      for (const target of [
+        secret,
+        path.join(root, 'link'),
+        `${root}/../${path.basename(outside)}/secret`,
+        '/etc/hosts',
+        path.join(root, 'missing'),
+      ]) {
+        const response = await requests(server).get(artifactUrl(target));
+        // The same answer whether the file is absent or merely off limits.
+        expect(response.status, target).toBe(404);
+        expect(response.text, target).not.toContain('not an artifact');
+      }
+      expect((await requests(server).get(artifactUrl(path.join(root, 'inside')))).text).toBe(
+        'artifact',
+      );
+    });
+
+    it('is off unless a root is configured', async () => {
+      const root = temporaryDirectory();
+      fs.writeFileSync(path.join(root, 'file'), 'artifact');
+      const response = await requests(start({}).app).get(artifactUrl(path.join(root, 'file')));
+      expect(response.status).toBe(404);
+      expect(response.text).toContain('ARTIFACTS_LOCAL_ROOT');
+    });
+
+    it('rejects a relative root at startup', () => {
+      expect(() => loadConfigs(argv, { ARTIFACTS_LOCAL_ROOT: 'artifacts' })).toThrow(
+        /must be an absolute directory/,
+      );
+    });
+  });
+
+  describe('loopback listen host', () => {
+    it('refuses requests addressed to another host name', async () => {
+      const server = start({ FRONTEND_SERVER_LISTEN_HOST: '127.0.0.1' }).app;
+      for (const host of ['localhost:3000', '127.0.0.1:3000', '[::1]:3000', 'LOCALHOST']) {
+        const response = await requests(server).get('/').set('Host', host);
+        expect(response.status, host).toBe(200);
+      }
+      for (const host of ['attacker.example', 'localhost.attacker.example:3000', '192.168.1.10']) {
+        const response = await requests(server).get('/').set('Host', host);
+        expect(response.status, host).toBe(403);
+      }
+    });
+
+    it('leaves a server that listens everywhere unrestricted', async () => {
+      const response = await requests(start({}).app)
+        .get('/')
+        .set('Host', 'ml-pipeline-ui.kubeflow');
+      expect(response.status).toBe(200);
+    });
+
+    it('recognizes loopback names', () => {
+      for (const host of ['localhost', 'LocalHost.', '127.0.0.1', '127.8.9.10', '::1']) {
+        expect(isLoopbackHost(host), host).toBe(true);
+      }
+      for (const host of [undefined, '', '0.0.0.0', '10.0.0.1', 'localhost.example', '::']) {
+        expect(isLoopbackHost(host), String(host)).toBe(false);
+      }
+    });
+  });
+
+  it('passes the API server capabilities through healthz', async () => {
+    const capabilities = {
+      recurring_runs: {
+        supported: false,
+        reason: 'The scheduled-workflow controller is not enabled.',
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          commit_sha: 'abc',
+          tag_name: '1.0.0',
+          multi_user: false,
+          capabilities,
+        }),
+      })),
+    );
+    const response = await requests(start({}).app).get('/apis/v2/healthz');
+    expect(response.status).toBe(200);
+    expect(response.body.capabilities).toEqual(capabilities);
+    expect(response.body.apiServerReady).toBe(true);
+  });
+});

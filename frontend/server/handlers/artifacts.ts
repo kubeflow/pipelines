@@ -36,6 +36,8 @@ import type {
 } from '../artifact-store.js';
 import { isAWSS3Endpoint, isOfficialAWSS3ServiceEndpoint } from '../aws-helper.js';
 import { parseGoBoolean } from '../helpers/provider-options.js';
+import { promises as fsPromises } from 'fs';
+import * as path from 'path';
 import * as tar from 'tar-stream';
 import * as zlib from 'zlib';
 import type { IncomingMessage } from 'http';
@@ -73,6 +75,7 @@ import {
 import { applyArtifactPathPolicy, ARTIFACT_PATH_POLICIES } from '../helpers/artifact-path.js';
 import {
   ArtifactSource,
+  FILE_ARTIFACT_BUCKET,
   isArtifactSource,
   isLauncherArtifactSource,
   LauncherArtifactSource,
@@ -1002,6 +1005,12 @@ export function getArtifactsHandler({
           },
           peek,
         )(req, res);
+        break;
+      case 'file':
+        await getLocalArtifactsHandler({ root: options.artifacts.localRoot, bucket, key }, peek)(
+          req,
+          res,
+        );
         break;
       default:
         sendArtifactError(res, 500, 'Unknown storage source');
@@ -2049,6 +2058,63 @@ function getVolumeArtifactsHandler(options: { bucket: string; key: string }, pee
     } catch (err) {
       console.log(`Failed to open volume: ${err}`);
       sendArtifactError(res, 500, 'Failed to open volume.');
+    }
+  };
+}
+
+/**
+ * Serves a file:// artifact of an installation that stores artifacts in a local
+ * directory. Only files inside the configured root are readable, whatever the
+ * request names and wherever symbolic links lead.
+ */
+function getLocalArtifactsHandler(
+  options: { root: string | undefined; bucket: string; key: string },
+  peek: number = 0,
+) {
+  const { root, bucket, key } = options;
+  return async (_: Request, res: Response) => {
+    if (!root) {
+      sendArtifactError(
+        res,
+        404,
+        'This server does not serve file:// artifacts. Set ARTIFACTS_LOCAL_ROOT to the directory that holds them.',
+      );
+      return;
+    }
+    if (bucket !== FILE_ARTIFACT_BUCKET) {
+      sendArtifactError(res, 400, 'Invalid bucket for a file:// artifact');
+      return;
+    }
+    // The key is the artifact's absolute path without its leading slash.
+    const filePath = path.resolve('/', key);
+    const [fileHandle, containmentError] = await openFileWithinRoot(filePath, root);
+    if (containmentError || !fileHandle) {
+      console.log(`Failed to open local artifact: ${containmentError?.message || 'unknown error'}`);
+      // The same answer for a missing file and for one outside the root, so
+      // that the response does not reveal what exists elsewhere on the host.
+      sendArtifactError(res, 404, 'Failed to open the artifact file.');
+      return;
+    }
+    try {
+      const stat = await fileHandle.stat();
+      if (stat.isDirectory()) {
+        await fileHandle.close();
+        const entries = await fsPromises.readdir(filePath, { withFileTypes: true });
+        const listing = entries
+          .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
+          .sort()
+          .join('\n');
+        res.type('text/plain').send(`This artifact is a directory:\n${filePath}\n\n${listing}\n`);
+        return;
+      }
+      const stream = fileHandle.createReadStream({ autoClose: true });
+      pipePreviewResponse(stream, res, peek, (error) =>
+        sendArtifactError(res, 500, `Failed to read the artifact file: ${error}`),
+      );
+    } catch (error) {
+      await fileHandle.close().catch(() => undefined);
+      console.log(`Failed to read local artifact: ${error}`);
+      sendArtifactError(res, 500, 'Failed to read the artifact file.');
     }
   };
 }

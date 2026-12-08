@@ -19,6 +19,7 @@ import { createProxyMiddleware } from 'http-proxy-middleware';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import { UIConfigs, legacyApiVersion2Prefix } from './configs.js';
+import { isLoopbackHost, loopbackHostOnly } from './helpers/loopback.js';
 import { getAddress } from './utils.js';
 import { getBuildMetadata, getHealthzEndpoint, getHealthzHandler } from './handlers/healthz.js';
 import {
@@ -147,9 +148,13 @@ export class UIServer {
       throw new Error('UIServer already started.');
     }
     port = port ?? this.options.server.port;
-    this.httpServer = this.app.listen(port, () => {
-      console.log('Server listening at http://localhost:' + port);
-    });
+    const host = this.options.server.listenHost;
+    const onListening = () => {
+      console.log(`Server listening at http://${host ?? 'localhost'}:${port}`);
+    };
+    this.httpServer = host
+      ? this.app.listen(Number(port), host, onListening)
+      : this.app.listen(port, onListening);
     return this.httpServer;
   }
 
@@ -202,6 +207,12 @@ function createUIServer(options: UIConfigs) {
     console.info(req.method + ' ' + req.originalUrl);
     next();
   });
+
+  // A server confined to this machine also refuses requests that reach it under
+  // another name.
+  if (isLoopbackHost(options.server.listenHost)) {
+    app.use(loopbackHostOnly);
+  }
 
   // Normalize legacy API paths before health, deny-list, and proxy handlers.
   // Rewriting only req.url preserves the method, stream, headers, query, and
