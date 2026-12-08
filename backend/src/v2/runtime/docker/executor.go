@@ -280,11 +280,28 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 	if err != nil {
 		return err
 	}
+	// Read before the container is removed: its image is the one image known
+	// to be present for the fallback below.
+	state, err := e.engine.Inspect(ctx, containerID)
+	if err != nil {
+		return failed(runtime.ExecutionCleanupError, err)
+	}
 	if err := e.engine.Remove(ctx, containerID); err != nil {
 		return failed(runtime.ExecutionCleanupError, err)
 	}
-	if err := os.RemoveAll(e.attemptDirectory(reference.Identity)); err != nil {
-		return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files; check their ownership: %w", err))
+	directory := e.attemptDirectory(reference.Identity)
+	err = os.RemoveAll(directory)
+	if err != nil && state != nil {
+		// The component ran as another user, usually root, and left
+		// directories this process may not modify. Delete their contents as
+		// that user, then the rest from here.
+		if emptyErr := e.engine.EmptyDirectory(ctx, state.Image, directory); emptyErr != nil {
+			return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files in %q (%v) and to remove them from a %s container; delete the directory manually: %w", directory, err, state.Image, emptyErr))
+		}
+		err = os.RemoveAll(directory)
+	}
+	if err != nil {
+		return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files in %q; delete the directory manually: %w", directory, err))
 	}
 	return nil
 }

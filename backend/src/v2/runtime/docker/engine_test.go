@@ -149,6 +149,34 @@ func TestEngine_CancelingWaitLeavesTheContainerRunning(t *testing.T) {
 	require.NoError(t, engine.Stop(context.Background(), created.ID, time.Second), "stopping twice succeeds")
 }
 
+func TestEngine_EmptyDirectoryRemovesWhatAContainerLeft(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	staging := t.TempDir()
+	created, err := engine.Create(ctx, ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		// As a component would: nested directories, a hidden file and a
+		// directory nobody else may enter.
+		Command: []string{"sh", "-c", "mkdir -p /out/model/weights /out/.cache /out/private && echo w > /out/model/weights/part-0 && echo c > /out/.cache/entry && echo p > /out/private/data && chmod 700 /out/private"},
+		Mounts:  []Mount{{HostPath: staging, ContainerPath: "/out"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, testImage, created.Image)
+	require.NoError(t, engine.Start(ctx, created.ID))
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	require.Zero(t, finished.ExitCode)
+
+	require.NoError(t, engine.EmptyDirectory(ctx, created.Image, staging))
+
+	remaining, err := os.ReadDir(staging)
+	require.NoError(t, err)
+	assert.Empty(t, remaining)
+	_, err = os.Stat(staging)
+	require.NoError(t, err, "the directory itself is left for its owner to remove")
+}
+
 func TestEngine_MissingContainer(t *testing.T) {
 	ctx := context.Background()
 	engine, identity := newTestEngine(t)
