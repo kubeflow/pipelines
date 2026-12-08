@@ -198,9 +198,18 @@ func (l *lazyOffloadHydrator) ensureInnerFromConfig(ctx context.Context) (hydrat
 
 	persist, secretsNamespace, revision, err := l.loadConfig(ctx)
 	if err != nil {
+		// Recheck under the lock: another goroutine may have installed a
+		// healthy hydrator while this ConfigMap GET was in flight.
+		l.mu.Lock()
+		cur := l.inner
+		l.mu.Unlock()
+		if cur != nil {
+			return cur, nil
+		}
 		if cached != nil {
-			// Keep serving the cached hydrator if the ConfigMap is temporarily
-			// unreadable; session-recovery paths still clear on hard DB errors.
+			// Keep serving the snapshotted hydrator if the ConfigMap is
+			// temporarily unreadable; session-recovery paths still clear on
+			// hard DB errors.
 			return cached, nil
 		}
 		return nil, err

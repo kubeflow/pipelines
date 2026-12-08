@@ -10315,6 +10315,39 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 	assert.Nil(t, dst2.Spec.ActiveDeadlineSeconds)
 }
 
+type getRunErrorStore struct {
+	storage.RunStoreInterface
+	err error
+}
+
+func (s *getRunErrorStore) GetRun(string, bool) (*model.Run, error) {
+	return nil, s.err
+}
+
+func TestRetryClaimWasCanceled_GetRunErrorFailsClosed(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+
+	manager.runStore = &getRunErrorStore{
+		RunStoreInterface: manager.runStore,
+		err:               errors.New("db temporarily unavailable"),
+	}
+	canceled, err := retryClaimWasCanceled(manager, run.UUID, &model.Run{
+		UUID:  run.UUID,
+		State: model.RuntimeStatePending,
+	})
+	require.Error(t, err)
+	assert.False(t, canceled)
+	assert.Contains(t, err.Error(), "canceled during retry activation")
+
+	canceled, err = retryClaimWasCanceled(manager, run.UUID, &model.Run{
+		UUID:  run.UUID,
+		State: model.RuntimeStateCancelling,
+	})
+	require.NoError(t, err)
+	assert.True(t, canceled, "in-memory CANCELING must short-circuit without a store read")
+}
+
 func TestRetryRun_PreservesTerminatePatchOnPlaceholderActivation(t *testing.T) {
 	store, manager, runDetail := initWithOneTimeFailedRun(t)
 	defer store.Close()

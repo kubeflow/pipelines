@@ -1763,7 +1763,12 @@ func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, names
 				}
 				newExecSpec.SetVersion(latestWorkflow.Version())
 				adoptExecutionIdentity(newExecSpec, latestWorkflow)
-				preserveLiveTerminationPatch(newExecSpec, latestWorkflow, retryClaimWasCanceled(r, runID, run))
+				claimCanceled, cancelLookupErr := retryClaimWasCanceled(r, runID, run)
+				if cancelLookupErr != nil {
+					lastWorkflowError = cancelLookupErr
+					return cancelLookupErr
+				}
+				preserveLiveTerminationPatch(newExecSpec, latestWorkflow, claimCanceled)
 				lastWorkflowAction = "dehydrating workflow node status"
 				if err := newExecSpec.Dehydrate(ctx); err != nil {
 					lastWorkflowError = err
@@ -1902,19 +1907,25 @@ func preserveLiveTerminationPatch(dst, live util.ExecutionSpec, claimCanceled bo
 }
 
 // retryClaimWasCanceled reports whether TerminateRun moved this claim to
-// CANCELING while RetryRun is still activating the Workflow.
-func retryClaimWasCanceled(r *ResourceManager, runID string, run *model.Run) bool {
+// CANCELING while RetryRun is still activating the Workflow. A transient
+// lookup failure must not be treated as "uncanceled" — callers should stop
+// activation so a committed CANCELING cannot lose its ADS=0 patch.
+func retryClaimWasCanceled(r *ResourceManager, runID string, run *model.Run) (bool, error) {
 	if run != nil && run.State == model.RuntimeStateCancelling {
-		return true
+		return true, nil
 	}
 	if r == nil || r.runStore == nil || runID == "" {
-		return false
+		return false, nil
 	}
 	latest, err := r.runStore.GetRun(runID, false)
-	if err != nil || latest == nil {
-		return false
+	if err != nil {
+		return false, util.Wrapf(err,
+			"Failed to verify whether run %s was canceled during retry activation", runID)
 	}
-	return latest.State == model.RuntimeStateCancelling
+	if latest == nil {
+		return false, nil
+	}
+	return latest.State == model.RuntimeStateCancelling, nil
 }
 
 // rejectForeignRetryWorkflowBeforeTaskReset fails closed when a foreign
@@ -3982,7 +3993,11 @@ func (r *ResourceManager) resumeRetryPlaceholderActivation(
 	retrySpec.SetVersion(placeholder.Version())
 	adoptExecutionIdentity(retrySpec, placeholder)
 	// Keep a TerminateRun patch issued against this claim's placeholder.
-	preserveLiveTerminationPatch(retrySpec, placeholder, retryClaimWasCanceled(r, run.UUID, run))
+	claimCanceled, cancelLookupErr := retryClaimWasCanceled(r, run.UUID, run)
+	if cancelLookupErr != nil {
+		return nil, cancelLookupErr
+	}
+	preserveLiveTerminationPatch(retrySpec, placeholder, claimCanceled)
 	if err := retrySpec.Dehydrate(ctx); err != nil {
 		return nil, err
 	}

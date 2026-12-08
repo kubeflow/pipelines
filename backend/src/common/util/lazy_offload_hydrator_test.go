@@ -274,6 +274,40 @@ postgresql:
 	assert.Equal(t, int32(2), loadCalls.Load())
 }
 
+// A ConfigMap GET that fails after another goroutine installed a healthy
+// hydrator must return that install instead of propagating the load error.
+func TestLazyOffloadHydrator_ConfigLoadErrorPrefersConcurrentInstall(t *testing.T) {
+	loadStarted := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var loads atomic.Int32
+
+	lazy := NewLazyOffloadHydrator(k8sfake.NewClientset(), func(ctx context.Context) (*argoconfig.PersistConfig, string, string, error) {
+		if loads.Add(1) == 1 {
+			close(loadStarted)
+			<-releaseLoad
+			return nil, "", "", errors.New("configmap temporarily unavailable")
+		}
+		return nil, "", "rv-1", nil
+	}).(*lazyOffloadHydrator)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := lazy.ensureInnerFromConfig(context.Background())
+		errCh <- err
+	}()
+
+	<-loadStarted
+	lazy.mu.Lock()
+	lazy.inner = hydratorfake.Noop
+	lazy.configRevision = "rv-concurrent"
+	lazy.cacheGeneration++
+	lazy.mu.Unlock()
+	close(releaseLoad)
+
+	require.NoError(t, <-errCh)
+	assert.Equal(t, int32(1), loads.Load())
+}
+
 func TestLazyOffloadHydrator_DisabledOffloadReloadable(t *testing.T) {
 	repo := NewMemoryOffloadNodeStatusRepo()
 	repo.Put("wf-uid", "offload-hash", workflowapi.Nodes{
