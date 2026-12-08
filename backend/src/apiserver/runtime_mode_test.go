@@ -162,3 +162,20 @@ func TestKFPRuntimeUnsupportedRoute(t *testing.T) {
 	assert.Equal(t, http.StatusNotImplemented, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "Reading pod logs is not available")
 }
+
+func TestLoopbackEndpoint(t *testing.T) {
+	for listen, want := range map[string]string{
+		":8887":          "localhost:8887",
+		"0.0.0.0:8887":   "localhost:8887",
+		"[::]:8887":      "localhost:8887",
+		"127.0.0.1:8887": "127.0.0.1:8887",
+		"[::1]:8887":     "[::1]:8887",
+		"localhost:8887": "localhost:8887",
+	} {
+		endpoint, err := loopbackEndpoint(listen)
+		require.NoError(t, err, listen)
+		assert.Equal(t, want, endpoint, listen)
+	}
+	_, err := loopbackEndpoint("8887")
+	require.ErrorContains(t, err, "use [host]:port")
+}
