@@ -537,6 +537,292 @@ func TestResolveArtifacts_ForwardedNonStaticCollectionFallsBack(t *testing.T) {
 	})
 }
 
+func TestResolveArtifacts_UpstreamFailureOmitsOptionalInputs(t *testing.T) {
+	outputItem := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	listOf := func(items ...*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+				ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+			},
+		}
+	}
+	scalar := &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+			TaskOutputArtifact: outputItem("produce").GetTaskOutputArtifact(),
+		},
+	}
+	list := listOf(outputItem("produce"))
+	produced := func(name string) *apiv2.PipelineTask_InputOutputs {
+		return &apiv2.PipelineTask_InputOutputs{Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+			ArtifactKey: "model",
+			Type:        apiv2.IOType_OUTPUT,
+			Artifacts:   []*apiv2.Artifact{{ArtifactId: "produced"}},
+			Producer:    &apiv2.IOProducer{TaskName: name},
+		}}}
+	}
+	producer := func(state apiv2.PipelineTask_TaskState) []*apiv2.PipelineTask {
+		return []*apiv2.PipelineTask{upstreamProducer("produce", state, nil)}
+	}
+	optional := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsOptional: true}
+	optionalList := &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsArtifactList: true, IsOptional: true}
+	const notFound = "artifact with producer key model not found"
+
+	tests := []struct {
+		name                  string
+		input                 *pipelinespec.TaskInputsSpec_InputArtifactSpec
+		destination           *pipelinespec.ComponentInputsSpec_ArtifactSpec
+		producers             []*apiv2.PipelineTask
+		allUpstreamsCompleted bool
+		wantResolved          bool
+		wantErr               string
+	}{
+		{name: "optional scalar from failed producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true},
+		{name: "optional scalar from skipped producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_SKIPPED), allUpstreamsCompleted: true},
+		{name: "required scalar", input: scalar, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{}, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "failed producer with output", input: scalar, destination: optional, producers: []*apiv2.PipelineTask{upstreamProducer("produce", apiv2.PipelineTask_FAILED, produced("produce"))}, allUpstreamsCompleted: true, wantResolved: true},
+		{name: "optional scalar from absent producer", input: scalar, destination: optional, allUpstreamsCompleted: true},
+		{name: "optional scalar from running producer", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true},
+		{name: "optional scalar from running DAG with a failed child", input: scalar, destination: optional, producers: runningDAGWithFailedChild("produce"), allUpstreamsCompleted: true},
+		{name: "required scalar from running producer", input: scalar, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{}, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "succeeded producer without output", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_SUCCEEDED), allUpstreamsCompleted: true, wantErr: notFound},
+		{name: "scalar for a task that requires upstream success", input: scalar, destination: optional, producers: producer(apiv2.PipelineTask_FAILED), wantErr: notFound},
+		{name: "optional list", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true},
+		{name: "required list", input: list, destination: &pipelinespec.ComponentInputsSpec_ArtifactSpec{IsArtifactList: true}, producers: producer(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErr: `upstream task "produce" did not produce output "model"`},
+		{name: "optional list with a running producer", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true},
+		{name: "list for a task that requires upstream success", input: list, destination: optionalList, producers: producer(apiv2.PipelineTask_FAILED), wantErr: notFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root, run := upstreamRun(test.producers...)
+			task := &pipelinespec.PipelineTaskSpec{
+				Inputs: &pipelinespec.TaskInputsSpec{
+					Artifacts: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": test.input},
+				},
+			}
+			if test.allUpstreamsCompleted {
+				ignoringUpstreamFailures(task)
+			}
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            run,
+				ParentTask:     root,
+				IterationIndex: -1,
+				Task:           task,
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{
+						Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{"x": test.destination},
+					},
+				},
+			})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if !test.wantResolved {
+				assert.Empty(t, artifacts)
+				return
+			}
+			require.Len(t, artifacts, 1)
+			assert.Equal(t, "produced", artifacts[0].ArtifactIO.GetArtifacts()[0].GetArtifactId())
+		})
+	}
+}
+
+func TestResolveArtifacts_UpstreamFailureOmissionNeedsFinalUpstreamTasks(t *testing.T) {
+	output := func(producer, key string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: key,
+				},
+			},
+		}
+	}
+	listOf := func(producers ...string) *pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(producers))
+		for _, producer := range producers {
+			items = append(items, &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+				Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+					TaskOutputArtifact: output(producer, "model").GetTaskOutputArtifact(),
+				},
+			})
+		}
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+				ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+			},
+		}
+	}
+	succeeded := func(name string) *apiv2.PipelineTask {
+		return upstreamProducer(name, apiv2.PipelineTask_SUCCEEDED, &apiv2.PipelineTask_InputOutputs{
+			Artifacts: []*apiv2.PipelineTask_InputOutputs_IOArtifact{{
+				ArtifactKey: "model", Type: apiv2.IOType_OUTPUT, Artifacts: []*apiv2.Artifact{{ArtifactId: name + "-model"}},
+				Producer: &apiv2.IOProducer{TaskName: name},
+			}},
+		})
+	}
+	produce := func(state apiv2.PipelineTask_TaskState) *apiv2.PipelineTask {
+		return upstreamProducer("produce", state, nil)
+	}
+	failed := produce(apiv2.PipelineTask_FAILED)
+	// x is the input under test; y reads from a second upstream task.
+	withOther := func(x *pipelinespec.TaskInputsSpec_InputArtifactSpec) map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec {
+		return map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": x, "y": output("other", "model")}
+	}
+	retry := func(policy pipelinespec.PipelineTaskSpec_RetryPolicy_Policy) *pipelinespec.PipelineTaskSpec_RetryPolicy {
+		return &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 1, Policy: policy}
+	}
+	const notFound = "artifact with producer key model not found"
+
+	tests := []struct {
+		name           string
+		inputs         map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec
+		listInput      bool
+		dependentTasks []string
+		producers      []*apiv2.PipelineTask
+		retry          *pipelinespec.PipelineTaskSpec_RetryPolicy
+		// wantErr is empty when x is omitted.
+		wantErr string
+	}{
+		{name: "producer is also the only dependent task", inputs: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model")}, dependentTasks: []string{"produce"}, producers: []*apiv2.PipelineTask{failed}},
+		{name: "second input from a succeeded upstream task", inputs: withOther(output("produce", "model")), producers: []*apiv2.PipelineTask{failed, succeeded("other")}},
+		{name: "second dependent task succeeded", inputs: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model")}, dependentTasks: []string{"produce", "other"}, producers: []*apiv2.PipelineTask{failed, succeeded("other")}},
+		{name: "list item from a succeeded upstream task", inputs: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": listOf("other", "produce")}, listInput: true, producers: []*apiv2.PipelineTask{succeeded("other"), failed}},
+		{name: "second upstream task running", inputs: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": output("produce", "model")}, dependentTasks: []string{"produce", "other"}, producers: []*apiv2.PipelineTask{failed, upstreamProducer("other", apiv2.PipelineTask_RUNNING, nil)}, wantErr: notFound},
+		{name: "running list item producer", inputs: map[string]*pipelinespec.TaskInputsSpec_InputArtifactSpec{"x": listOf("other", "produce")}, listInput: true, producers: []*apiv2.PipelineTask{succeeded("other"), produce(apiv2.PipelineTask_RUNNING)}, wantErr: notFound},
+		{name: "failed producer with retries left", inputs: withOther(output("produce", "model")), producers: []*apiv2.PipelineTask{withExecutorAttempts(produce(apiv2.PipelineTask_FAILED), 1), succeeded("other")}, retry: retry(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), wantErr: notFound},
+		{name: "failed producer running its last retry", inputs: withOther(output("produce", "model")), producers: []*apiv2.PipelineTask{withExecutorAttempts(produce(apiv2.PipelineTask_FAILED), 2), succeeded("other")}, retry: retry(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), wantErr: notFound},
+		{name: "failed producer retrying only errors", inputs: withOther(output("produce", "model")), producers: []*apiv2.PipelineTask{produce(apiv2.PipelineTask_FAILED), succeeded("other")}, retry: retry(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR)},
+		{name: "failed DAG with a running child", inputs: withOther(output("sub", "model")), producers: append(failedDAGWithRunningChild("sub"), succeeded("other")), wantErr: notFound},
+		{name: "failed DAG whose children finished", inputs: withOther(output("sub", "model")), producers: append(failedDAG("sub", apiv2.PipelineTask_SKIPPED), succeeded("other"))},
+		{name: "failed loop with a running iteration", inputs: withOther(output("loop", "pipelinechannel--score-model")), listInput: true, producers: append(failedLoopWithRunningIteration("loop"), succeeded("other")), wantErr: "pipelinechannel--score-model not found"},
+		{name: "failed loop whose iterations finished", inputs: withOther(output("loop", "pipelinechannel--score-model")), listInput: true, producers: append(failedLoop("loop", apiv2.PipelineTask_FAILED, apiv2.PipelineTask_FAILED), succeeded("other"))},
+		{name: "succeeded producer without output", inputs: withOther(output("produce", "model")), producers: []*apiv2.PipelineTask{produce(apiv2.PipelineTask_SUCCEEDED), succeeded("other")}, wantErr: notFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root, run := upstreamRun(test.producers...)
+			root.ScopePath = "root"
+			destinations := map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+				"x": {IsOptional: true, IsArtifactList: test.listInput},
+				"y": {IsOptional: true},
+			}
+			task := ignoringUpstreamFailures(&pipelinespec.PipelineTaskSpec{
+				DependentTasks: test.dependentTasks,
+				Inputs:         &pipelinespec.TaskInputsSpec{Artifacts: test.inputs},
+			})
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            run,
+				ParentTask:     root,
+				ScopePath:      upstreamScopePath(t, task, upstreamSiblings{produceRetry: test.retry}),
+				IterationIndex: -1,
+				Task:           task,
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{Artifacts: destinations},
+				},
+			})
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			_, err = findArtifactByIOKey("x", artifacts)
+			assert.Error(t, err, "x is omitted")
+		})
+	}
+}
+
+func TestResolveArtifacts_ForwardedListFromDAGIgnoringUpstreamFailures(t *testing.T) {
+	taskOutput := func(producer string) *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec {
+		return &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec{
+			Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec_TaskOutputArtifact{
+				TaskOutputArtifact: &pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifactSpec{
+					ProducerTask: producer, OutputArtifactKey: "model",
+				},
+			},
+		}
+	}
+	stateOf := func(state apiv2.PipelineTask_TaskState) *apiv2.PipelineTask_TaskState { return &state }
+	onlyTrain3 := []string{"train-3", "train-3"}
+
+	tests := []struct {
+		name string
+		// items are the producers of the outer DAG task's static list.
+		items []string
+		// train3 is the state of the train-3 producer; nil means it never ran.
+		train3 *apiv2.PipelineTask_TaskState
+		// train is the state of the train producer, which produced its model.
+		train                 apiv2.PipelineTask_TaskState
+		allUpstreamsCompleted bool
+		optional              bool
+		wantErrIs             error
+		wantErr               string
+	}{
+		{name: "optional input after a failed producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, optional: true},
+		{name: "optional input after a skipped producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_SKIPPED), allUpstreamsCompleted: true, optional: true},
+		{name: "required input after a failed producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), allUpstreamsCompleted: true, wantErrIs: ErrResolvedArtifactNull},
+		{name: "DAG with another upstream task running", items: []string{"train", "train-3"}, train3: stateOf(apiv2.PipelineTask_FAILED), train: apiv2.PipelineTask_RUNNING, allUpstreamsCompleted: true, optional: true, wantErr: "artifact with producer key model not found"},
+		{name: "DAG whose upstream tasks finished", items: []string{"train", "train-3"}, train3: stateOf(apiv2.PipelineTask_FAILED), train: apiv2.PipelineTask_SUCCEEDED, allUpstreamsCompleted: true, optional: true},
+		{name: "DAG that requires upstream success", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_FAILED), optional: true, wantErr: "artifact with producer key model not found"},
+		{name: "optional input after a running producer", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_RUNNING), allUpstreamsCompleted: true, optional: true},
+		{name: "optional input after an absent producer", items: onlyTrain3, allUpstreamsCompleted: true, optional: true},
+		{name: "succeeded producer without output", items: onlyTrain3, train3: stateOf(apiv2.PipelineTask_SUCCEEDED), allUpstreamsCompleted: true, optional: true, wantErr: "artifact with producer key model not found"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items := make([]*pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListItemSpec, 0, len(test.items))
+			for _, producer := range test.items {
+				items = append(items, taskOutput(producer))
+			}
+			fixture := newForwardedListFixture(t, &pipelinespec.TaskInputsSpec_InputArtifactSpec{
+				Kind: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList{
+					ArtifactList: &pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactListSpec{Items: items},
+				},
+			})
+			if test.train3 != nil {
+				fixture.run.Tasks = append(fixture.run.Tasks, upstreamProducer("train-3", *test.train3, nil))
+			}
+			findRunTask(fixture.run.Tasks, "train-id").State = test.train
+			// Without train-3's model the outer DAG task stored no models input.
+			fixture.inner.Inputs.Artifacts = nil
+			if test.allUpstreamsCompleted {
+				ignoringUpstreamFailures(fixture.scopePath.GetPipelineSpec().GetRoot().GetDag().GetTasks()["outer"])
+			}
+			artifacts, err := resolveArtifacts(common.Options{
+				Run:            fixture.run,
+				ParentTask:     fixture.inner,
+				ScopePath:      fixture.scopePath,
+				IterationIndex: -1,
+				Task:           fixture.consume,
+				Component: &pipelinespec.ComponentSpec{
+					InputDefinitions: &pipelinespec.ComponentInputsSpec{
+						Artifacts: map[string]*pipelinespec.ComponentInputsSpec_ArtifactSpec{
+							"xs": {IsArtifactList: true, IsOptional: test.optional},
+						},
+					},
+				},
+			})
+			switch {
+			case test.wantErrIs != nil:
+				require.ErrorIs(t, err, test.wantErrIs)
+			case test.wantErr != "":
+				require.ErrorContains(t, err, test.wantErr)
+			default:
+				require.NoError(t, err)
+				assert.Empty(t, artifacts)
+			}
+		})
+	}
+}
+
 func TestResolveArtifacts_StaticCollectionRejectsCollectedItem(t *testing.T) {
 	metric := func(id string) *apiv2.Artifact {
 		return &apiv2.Artifact{ArtifactId: id, Type: apiv2.Artifact_Metric}
