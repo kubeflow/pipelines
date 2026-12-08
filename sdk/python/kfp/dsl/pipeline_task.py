@@ -203,8 +203,8 @@ def classify_list_argument(
 def _upstream_output_task_name(
     channel: pipeline_channel.PipelineChannel,
 ) -> Optional[str]:
-    """Returns the upstream task whose output the channel is, or None for a
-    pipeline input or a loop item.
+    """Returns the upstream task whose output the static list member is, or
+    None for a pipeline input or a loop item.
 
     A loop item carries the name of the task that produced the items it
     iterates over, but it is an input of each iteration, which has its
@@ -1178,7 +1178,7 @@ class PipelineTask:
             if (
                 (isinstance(argument_value, pipeline_channel.PipelineChannel))
                 and (not input_spec.optional)
-                and (_upstream_output_task_name(argument_value) is not None)
+                and (argument_value.task_name is not None)
             ):
                 raise ValueError(
                     f'Tasks can only use .ignore_upstream_failure() if all input parameters that accept arguments created by an upstream task have a default value, in case the upstream task fails to produce its output. Input parameter task {self.name!r}`s {input_spec_name!r} argument is an output of an upstream task {argument_value.task_name!r}, but {input_spec_name!r} has no default value.'

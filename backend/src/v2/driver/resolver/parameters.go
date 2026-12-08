@@ -49,9 +49,6 @@ func resolveParameters(opts common.Options) ([]ParameterMetadata, error) {
 			continue
 		}
 		pm, err := resolveParameterInput(opts, key, paramSpec, destination, expr, index)
-		if missing, ok := asMissingUpstreamOutput(opts, err, index); ok {
-			pm, err = parameterForMissingOutput(opts, key, paramSpec, destination, missing)
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -213,28 +210,6 @@ func componentDefaultParameter(
 		pm.ParameterIO.Producer.Iteration = util.Int64Pointer(int64(opts.IterationIndex))
 	}
 	return pm
-}
-
-// parameterForMissingOutput resolves a parameter whose bound upstream output
-// is missing in a task that ignores upstream failures: the destination's
-// default if it declares one, nothing if it is optional, and otherwise an
-// error.
-func parameterForMissingOutput(
-	opts common.Options,
-	key string,
-	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
-	destination *pipelinespec.ComponentInputsSpec_ParameterSpec,
-	missing *missingUpstreamOutputError,
-) (*ParameterMetadata, error) {
-	switch {
-	case destination.GetDefaultValue() != nil:
-		pm := componentDefaultParameter(opts, key, paramSpec, destination.GetDefaultValue())
-		return &pm, nil
-	case destination.GetIsOptional():
-		return nil, nil
-	default:
-		return nil, missing.inputError(key)
-	}
 }
 
 func resolveParameterList(
@@ -573,8 +548,7 @@ func resolveTaskOutputParameter(
 	// producerTaskUniqueName may look something like "task_name_a_dag_id_1_idx_0"
 	producerTask := tasks[producerTaskUniqueName]
 	if producerTask == nil {
-		return nil, missingOutputError(producerTaskAmbiguousName, outputKey, nil, false,
-			fmt.Errorf("producerTask task %s not found", producerTaskUniqueName))
+		return nil, fmt.Errorf("producerTask task %s not found", producerTaskUniqueName)
 	}
 	outputs := producerTask.GetOutputs().GetParameters()
 	if len(outputs) == 0 && isZeroIterationLoopTask(producerTask) {
@@ -582,7 +556,7 @@ func resolveTaskOutputParameter(
 	}
 	outputIO, err := findParameterByProducerKeyInList(outputKey, producerTask.GetName(), outputs, canExportIterationCollection(producerTask))
 	if err != nil {
-		return nil, missingOutputError(producerTaskAmbiguousName, outputKey, producerTask, hasParameterOutput(outputs, outputKey), err)
+		return nil, err
 	}
 	if outputIO == nil {
 		if isZeroIterationLoopTask(producerTask) {
@@ -591,16 +565,6 @@ func resolveTaskOutputParameter(
 		return nil, fmt.Errorf("output parameter %s not found", outputKey)
 	}
 	return outputIO, nil
-}
-
-// hasParameterOutput reports whether outputs contain an entry under key.
-func hasParameterOutput(outputs []*apiv2.PipelineTask_InputOutputs_IOParameter, key string) bool {
-	for _, output := range outputs {
-		if output.GetParameterKey() == key {
-			return true
-		}
-	}
-	return false
 }
 
 func resolveParameterComponentInputParameter(

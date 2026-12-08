@@ -141,18 +141,6 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
-* A task using `.ignore_upstream_failure()` now gets the default of an input
-  whose upstream task didn't succeed and didn't produce the output, and an
-  optional input without a default is left out. This applies locally and on
-  the accompanying backend, which previously failed the task. The backend runs
-  such a task as an exit hook of each upstream task, so with several upstream
-  tasks it uses the defaults only once all of them have finished, and
-  otherwise still fails. A failed task whose retry policy retries failures
-  doesn't count as finished, because the backend can't tell whether another
-  attempt is running. Required list inputs that contain outputs of upstream
-  tasks are rejected at compile time, as required inputs bound directly to
-  upstream outputs already were. A loop item isn't an upstream output, so it
-  can be passed to a required input, directly or in a list, without a default.
 * The accompanying backend passes a `List[Metrics]` input built with
   `dsl.Collected` as one Metrics artifact per task run, including in nested
   loops, instead of merging all of them into one. An artifact that an importer

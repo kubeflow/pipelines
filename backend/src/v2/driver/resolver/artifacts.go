@@ -34,14 +34,6 @@ func resolveArtifacts(opts common.Options) ([]ArtifactMetadata, error) {
 	for key, artifactSpec := range opts.Task.GetInputs().GetArtifacts() {
 		destination := opts.Component.GetInputDefinitions().GetArtifacts()[key]
 		am, resolved, err := resolveArtifactInput(opts, key, artifactSpec, destination, index)
-		if missing, ok := asMissingUpstreamOutput(opts, err, index); ok {
-			// A task that ignores upstream failures omits an optional input
-			// whose producer did not produce it.
-			if destination.GetIsOptional() {
-				continue
-			}
-			return nil, missing.inputError(key)
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -206,8 +198,7 @@ func validateScalarArtifactMember(binding artifactBinding) error {
 // Stored links keep neither list order, repeated members nor per-iteration
 // grouping, so it follows the binding up through the pipeline spec and
 // resolves the source again in that scope. It reports false when the binding
-// comes from elsewhere, or when the DAG task omitted the list because an item
-// was a missing upstream output it could tolerate (see asMissingUpstreamOutput).
+// comes from elsewhere.
 func resolveForwardedArtifactList(
 	opts common.Options,
 	inputName string,
@@ -251,9 +242,6 @@ func resolveForwardedArtifactList(
 					"resolving forwarded artifact list %q: parent of task %q not found", inputName, scopeTask.GetTaskId())
 			}
 			members, err := resolveArtifactListMembers(outerOpts, inputName, listSpec, outerTask.GetInputs().GetArtifacts(), index)
-			if _, missing := asMissingUpstreamOutput(outerOpts, err, index); missing {
-				return ArtifactMetadata{}, false, nil
-			}
 			if err != nil {
 				return ArtifactMetadata{}, false, fmt.Errorf("resolving forwarded artifact list %q: %w", inputName, err)
 			}
@@ -437,8 +425,7 @@ func resolveTaskOutputArtifact(
 	// producerTaskUniqueName may look something like "task_name_a_dag_id_1_idx_0"
 	producerTask := tasks[producerTaskUniqueName]
 	if producerTask == nil {
-		return artifactBinding{}, missingOutputError(producerTaskAmbiguousName, outputKey, nil, false,
-			fmt.Errorf("producerTask task %s not found", producerTaskUniqueName))
+		return artifactBinding{}, fmt.Errorf("producerTask task %s not found", producerTaskUniqueName)
 	}
 	outputs := producerTask.GetOutputs().GetArtifacts()
 	if len(outputs) == 0 && isZeroIterationLoopTask(producerTask) {
@@ -446,7 +433,7 @@ func resolveTaskOutputArtifact(
 	}
 	outputIO, memberIndexes, err := findArtifactByProducerKeyInList(outputKey, producerTask.GetName(), outputs, canExportIterationCollection(producerTask), index)
 	if err != nil {
-		return artifactBinding{}, missingOutputError(producerTaskAmbiguousName, outputKey, producerTask, hasArtifactOutput(outputs, outputKey), err)
+		return artifactBinding{}, err
 	}
 	if outputIO == nil {
 		if isZeroIterationLoopTask(producerTask) {
@@ -460,16 +447,6 @@ func resolveTaskOutputArtifact(
 		outputIO, memberIndexes = index.withEveryOccurrence(opts.ScopePath, producerTask, outputIO, memberIndexes)
 	}
 	return artifactBinding{io: outputIO, ioType: ioType, memberIndexes: memberIndexes}, nil
-}
-
-// hasArtifactOutput reports whether outputs contain an entry under key.
-func hasArtifactOutput(outputs []*apiv2.PipelineTask_InputOutputs_IOArtifact, key string) bool {
-	for _, output := range outputs {
-		if output.GetArtifactKey() == key {
-			return true
-		}
-	}
-	return false
 }
 
 func emptyCollectedArtifactOutput(key, producerTaskName string) *apiv2.PipelineTask_InputOutputs_IOArtifact {
