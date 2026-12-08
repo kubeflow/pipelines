@@ -15,7 +15,7 @@
 
 import datetime
 import os
-from typing import Any, Dict, List, Mapping, Union
+from typing import Any, Dict, List, Union
 
 from google.protobuf import json_format, struct_pb2
 
@@ -61,11 +61,16 @@ def construct_executor_input(
         )
 
     inputs = pipeline_spec_pb2.ExecutorInput.Inputs(
-        parameter_values=_input_parameter_values(
-            input_parameter_keys,
-            arguments,
-            component_spec.input_definitions.parameters,
-        ),
+        parameter_values={
+            param_name: pipeline_spec_builder.to_protobuf_value(
+                arguments[param_name]
+            )
+            if param_name in arguments
+            else component_spec.input_definitions.parameters[
+                param_name
+            ].default_value
+            for param_name in input_parameter_keys
+        },
         # input artifact constants are not supported yet,
         # except when passed from an upstream output or parent component input
         artifacts={
@@ -101,32 +106,6 @@ def construct_executor_input(
         inputs=inputs,
         outputs=outputs,
     )
-
-
-def _input_parameter_values(
-    parameter_names: List[str],
-    arguments: Dict[str, Any],
-    definitions: Mapping[
-        str, pipeline_spec_pb2.ComponentInputsSpec.ParameterSpec
-    ],
-) -> Dict[str, struct_pb2.Value]:
-    """Returns the executor input values of the named parameters.
-
-    Like the backend, a parameter without a value takes its default and
-    is left out without one, so the component uses its own default.
-    """
-    parameter_values = {}
-    for name in parameter_names:
-        value = arguments.get(name)
-        if value is not None:
-            parameter_values[name] = pipeline_spec_builder.to_protobuf_value(
-                value
-            )
-        elif name in definitions and definitions[name].HasField(
-            'default_value'
-        ):
-            parameter_values[name] = definitions[name].default_value
-    return parameter_values
 
 
 def get_local_pipeline_resource_name(pipeline_name: str) -> str:
@@ -228,8 +207,8 @@ def executor_input_to_dict(
 
     Since protobuf value represents ints and floats the same way, we
     cast ints to their correct type, including whole numbers nested in
-    LIST, STRUCT and PipelineTaskFinalStatus parameters. This should be
-    called before replacing placeholders with values.
+    LIST and STRUCT parameters. This should be called before replacing
+    placeholders with values.
 
     This is consistent with the remote backend behavior.
     """

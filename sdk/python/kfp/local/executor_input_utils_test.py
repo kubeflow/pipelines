@@ -332,50 +332,6 @@ class TestConstructExecutorInput(unittest.TestCase):
         )
         self.assertEqual(actual, expected)
 
-    def test_unset_inputs_are_left_out(self):
-        component_spec = pipeline_spec_pb2.ComponentSpec()
-        json_format.ParseDict(
-            {
-                'inputDefinitions': {
-                    'parameters': {
-                        'unset': {
-                            'parameterType': 'NUMBER_INTEGER',
-                            'isOptional': True,
-                        },
-                        'null': {
-                            'parameterType': 'NUMBER_INTEGER',
-                            'isOptional': True,
-                        },
-                        'null_with_default': {
-                            'parameterType': 'NUMBER_INTEGER',
-                            'isOptional': True,
-                            'defaultValue': 5,
-                        },
-                        'value': {'parameterType': 'NUMBER_INTEGER'},
-                    }
-                },
-                'executorLabel': 'exec-comp',
-            },
-            component_spec,
-        )
-
-        executor_input = executor_input_utils.construct_executor_input(
-            component_spec=component_spec,
-            arguments={'null': None, 'null_with_default': None, 'value': 3},
-            task_root='/foo/bar/my-pipeline-2023-10-10-13-32-59-420710/comp',
-            block_input_artifact=True,
-        )
-
-        # Like the backend, an input without a value takes its default and
-        # is left out without one, so the component uses its own default.
-        self.assertEqual(
-            executor_input_utils.executor_input_to_dict(
-                executor_input=executor_input,
-                component_spec=component_spec,
-            )['inputs'],
-            {'parameterValues': {'null_with_default': 5, 'value': 3}},
-        )
-
     def test_fstring_case(self):
         component_spec = pipeline_spec_pb2.ComponentSpec()
         json_format.ParseDict(

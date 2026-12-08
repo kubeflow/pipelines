@@ -91,26 +91,6 @@ class IOStoreTest(unittest.TestCase):
             artifact,
         )
 
-    def test_task_lookups_stay_in_the_scope_that_knows_the_task(self):
-        outer = io.IOStore()
-        for task_name in ['failed', 'partial', 'outer-only']:
-            outer.put_task_output(task_name, 'Output', 'outer')
-            outer.put_task_status(task_name, 'SUCCEEDED')
-        inner = io.IOStore(parent=outer)
-        inner.put_task_status('failed', 'FAILED')
-        inner.put_task_output('partial', 'other', 'inner')
-
-        with self.assertRaisesRegex(ValueError, "has no output named 'Output'"):
-            inner.get_task_output('failed', 'Output')
-        with self.assertRaisesRegex(ValueError, "has no output named 'Output'"):
-            inner.get_task_output('partial', 'Output')
-        self.assertEqual(inner.get_task_status('failed'), 'FAILED')
-        with self.assertRaisesRegex(ValueError, "Status for task 'partial'"):
-            inner.get_task_status('partial')
-        # A task this scope doesn't know resolves in an enclosing scope.
-        self.assertEqual(inner.get_task_output('outer-only', 'Output'), 'outer')
-        self.assertEqual(inner.get_task_status('outer-only'), 'SUCCEEDED')
-
 
 if __name__ == '__main__':
     unittest.main()

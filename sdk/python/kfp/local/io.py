@@ -25,8 +25,7 @@ class IOStore:
     the local scope walk up the chain. This lets a nested ParallelFor or
     Condition body resolve a pipeline-channel reference surfaced from an
     outer scope (e.g. an outer task's output) even when the compiler already
-    bound it as a DAG input at the nested boundary. Task lookups only walk
-    up for a task that the local scope doesn't know.
+    bound it as a DAG input at the nested boundary.
 
     Writes always stay local to the current scope — a nested DAG never
     mutates its parent's state.
@@ -75,14 +74,6 @@ class IOStore:
         """Persist the value of an upstream task output."""
         self._task_output_data[task_name][key] = value
 
-    def _knows_task(self, task_name: str) -> bool:
-        """Returns whether this scope recorded an output or a status for the
-        task."""
-        return (
-            task_name in self._task_output_data
-            or task_name in self._task_status_data
-        )
-
     def get_task_output(
         self,
         task_name: str,
@@ -90,27 +81,35 @@ class IOStore:
     ) -> Any:
         """Get the value of an upstream task output.
 
-        Like the backend, which resolves an output among the tasks of
-        the consumer's DAG, a lookup stays in the first scope that knows
-        the task. Only a task that this scope doesn't know is looked up
-        in the enclosing scopes, which some loop items resolution paths
-        rely on.
+        Walks up the enclosing DAG chain on miss. Compiled IR normally
+        surfaces cross-scope task outputs as DAG inputs, but some items
+        resolution paths (e.g. ParallelFor over an outer task's output)
+        walk directly from a task name — the chain keeps that path
+        working.
         """
         common_exception_string = (
             f"Tried to get output '{key}' from task '{task_name}'"
         )
 
-        if self._knows_task(task_name):
-            outputs = self._task_output_data.get(task_name, {})
+        if task_name in self._task_output_data:
+            outputs = self._task_output_data[task_name]
             if key in outputs:
                 return outputs[key]
+            if self._parent is not None:
+                try:
+                    return self._parent.get_task_output(task_name, key)
+                except ValueError:
+                    pass
             raise ValueError(
                 f"{common_exception_string}, but task '{task_name}' has no "
                 f"output named '{key}'."
             )
 
         if self._parent is not None:
-            return self._parent.get_task_output(task_name, key)
+            try:
+                return self._parent.get_task_output(task_name, key)
+            except ValueError:
+                pass
         raise ValueError(
             f"{common_exception_string}, but task '{task_name}' not found."
         )
@@ -129,11 +128,11 @@ class IOStore:
     ) -> str:
         """Get the final status of a task.
 
-        Like ``get_task_output``, the lookup stays in the first scope that
-        knows the task.
+        Walks up the enclosing chain on miss so exit handlers in nested
+        scopes can see outer statuses.
         """
         if task_name in self._task_status_data:
             return self._task_status_data[task_name]
-        if not self._knows_task(task_name) and self._parent is not None:
+        if self._parent is not None:
             return self._parent.get_task_status(task_name)
         raise ValueError(f"Status for task '{task_name}' not found.")

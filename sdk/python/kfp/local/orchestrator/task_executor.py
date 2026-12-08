@@ -19,43 +19,12 @@ import warnings
 from typing import Any, Dict, List, Tuple
 
 from kfp.local import cache as cache_module
-from kfp.local import (
-    config,
-    importer_handler,
-    io,
-    logging_utils,
-    status,
-    task_dispatcher,
-)
+from kfp.local import config, importer_handler, io, status, task_dispatcher
 from kfp.pipeline_spec import pipeline_spec_pb2
 
-from .orchestrator_utils import (
-    OrchestratorUtils,
-    tolerates_missing_upstream_outputs,
-)
+from .orchestrator_utils import OrchestratorUtils
 
 Outputs = Dict[str, Any]
-
-# Errors from resolving a task's inputs. Like the backend, these fail the task.
-INPUT_RESOLUTION_ERRORS = (ValueError, KeyError, IndexError, TypeError)
-
-
-def fail_input_resolution(
-    task_name: str,
-    error: Exception,
-) -> Tuple[Outputs, status.Status]:
-    """Logs that a task's inputs could not be resolved and returns the failed
-    task's result."""
-    with logging_utils.local_logger_context():
-        task_name_for_logs = logging_utils.format_task_name(task_name)
-        logging.error(
-            f'Task {task_name_for_logs} could not resolve its inputs: {error}'
-        )
-        logging.error(
-            f'Task {task_name_for_logs} finished with status '
-            f'{logging_utils.format_status(status.Status.FAILURE)}'
-        )
-    return {}, status.Status.FAILURE
 
 
 def _warn_local_only_noops(
@@ -124,17 +93,10 @@ def execute_single_task(
         )
 
     executor_spec = executors[component_spec.executor_label]
-    try:
-        task_arguments = OrchestratorUtils.make_task_arguments(
-            task_inputs_spec=task_spec.inputs,
-            io_store=io_store,
-            input_definitions=component_spec.input_definitions,
-            tolerate_missing_outputs=tolerates_missing_upstream_outputs(
-                task_spec
-            ),
-        )
-    except INPUT_RESOLUTION_ERRORS as e:
-        return fail_input_resolution(task_name, e)
+    task_arguments = OrchestratorUtils.make_task_arguments(
+        task_inputs_spec=task_spec.inputs,
+        io_store=io_store,
+    )
 
     if executor_spec.WhichOneof('spec') == 'container':
         _warn_local_only_noops(task_name, task_spec, executor_spec.container)
