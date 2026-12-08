@@ -124,7 +124,36 @@ def resolve_self_references_in_executor_input(
                     pipeline_task_id=pipeline_task_id,
                 )
             )
+        elif isinstance(v, (list, dict)):
+            # Like the backend driver, only the workspace path is substituted
+            # inside list and struct values.
+            executor_input_dict['inputs']['parameterValues'][k] = (
+                substitute_workspace_path_in_value(v)
+            )
     return executor_input_dict
+
+
+def substitute_workspace_path_in_value(value: Any) -> Any:
+    """Recursively substitutes the workspace path in the string values of a
+    list or dict parameter.
+
+    Like the backend driver, only the workspace path placeholder is
+    substituted; literal mount paths and dict keys are left unchanged.
+    """
+    if isinstance(value, str):
+        if dsl.WORKSPACE_PATH_PLACEHOLDER not in value:
+            return value
+        return value.replace(
+            dsl.WORKSPACE_PATH_PLACEHOLDER, _local_workspace_path()
+        )
+    elif isinstance(value, list):
+        return [substitute_workspace_path_in_value(item) for item in value]
+    elif isinstance(value, dict):
+        return {
+            key: substitute_workspace_path_in_value(item)
+            for key, item in value.items()
+        }
+    return value
 
 
 def recursively_resolve_json_dict_placeholders(
@@ -338,6 +367,39 @@ def _raise_workspace_not_configured() -> None:
     )
 
 
+def _local_workspace_path() -> str:
+    """Returns the workspace path a locally run component should see."""
+    # Ensure local config and workspace are available
+    if not (
+        config.LocalExecutionConfig.instance
+        and config.LocalExecutionConfig.instance.workspace_root
+    ):
+        _raise_workspace_not_configured()
+
+    runner = config.LocalExecutionConfig.instance.runner
+    # For DockerRunner, use the standardized in-container mount path.
+    # For SubprocessRunner (or others), use the host workspace path.
+    if isinstance(runner, config.DockerRunner):
+        return dsl_constants.WORKSPACE_MOUNT_PATH
+    return config.LocalExecutionConfig.instance.workspace_root
+
+
+def substitute_workspace_path(element: str) -> str:
+    """Replaces the workspace path placeholder and mount path in a string with
+    the local workspace path."""
+    if (
+        dsl.WORKSPACE_PATH_PLACEHOLDER not in element
+        and dsl_constants.WORKSPACE_MOUNT_PATH not in element
+    ):
+        return element
+
+    workspace_value = _local_workspace_path()
+    element = element.replace(
+        dsl_constants.WORKSPACE_MOUNT_PATH, workspace_value
+    )
+    return element.replace(dsl.WORKSPACE_PATH_PLACEHOLDER, workspace_value)
+
+
 def resolve_individual_placeholder(
     element: str,
     executor_input_dict: Dict[str, Any],
@@ -349,33 +411,7 @@ def resolve_individual_placeholder(
 ) -> str:
     """Replaces placeholders for a single element."""
 
-    if (
-        dsl.WORKSPACE_PATH_PLACEHOLDER in element
-        or dsl_constants.WORKSPACE_MOUNT_PATH in element
-    ):
-        # Ensure local config and workspace are available
-        if not (
-            config.LocalExecutionConfig.instance
-            and config.LocalExecutionConfig.instance.workspace_root
-        ):
-            _raise_workspace_not_configured()
-
-        runner = config.LocalExecutionConfig.instance.runner
-        # For DockerRunner, use the standardized in-container mount path.
-        # For SubprocessRunner (or others), use the host workspace path.
-        if isinstance(runner, config.DockerRunner):
-            workspace_value = dsl_constants.WORKSPACE_MOUNT_PATH
-        else:
-            workspace_value = (
-                config.LocalExecutionConfig.instance.workspace_root
-            )
-
-        element = element.replace(
-            dsl_constants.WORKSPACE_MOUNT_PATH, workspace_value
-        )
-        element = element.replace(
-            dsl.WORKSPACE_PATH_PLACEHOLDER, workspace_value
-        )
+    element = substitute_workspace_path(element)
 
     # match on literal for constant placeholders
     PLACEHOLDERS = {
