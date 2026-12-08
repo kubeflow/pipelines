@@ -181,11 +181,11 @@ func (p *fakePlugin) Recover(_ context.Context, identity runtime.TaskAttemptIden
 }
 
 // startWorker runs a worker until the test ends.
-func startWorker(t *testing.T, queue *fakeQueue, plugin *fakePlugin, executor *fakeRunExecutor) {
+func startWorker(t *testing.T, queue *fakeQueue, plugin *fakePlugin, executor *fakeRunExecutor, maxRuns int) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- NewWorker(queue, plugin, executor, 5*time.Millisecond).Run(ctx) }()
+	go func() { done <- NewWorker(queue, plugin, executor, 5*time.Millisecond, maxRuns).Run(ctx) }()
 	t.Cleanup(func() {
 		stop()
 		require.NoError(t, <-done)
@@ -201,7 +201,7 @@ func TestWorker_ExecutesEachPendingRunOnce(t *testing.T) {
 	queue := newFakeQueue()
 	queue.add("run-1", model.RuntimeStatePending)
 	executor := newFakeRunExecutor(queue)
-	startWorker(t, queue, &fakePlugin{}, executor)
+	startWorker(t, queue, &fakePlugin{}, executor, 0)
 
 	// Several polls pass while the run is in flight.
 	require.Eventually(t, func() bool { return len(executor.startedRuns()) == 1 }, time.Second, time.Millisecond)
@@ -217,14 +217,13 @@ func TestWorker_ExecutesEachPendingRunOnce(t *testing.T) {
 	assert.Equal(t, model.RuntimeStateSucceeded, queue.state("run-1"))
 }
 
-func TestWorker_RespectsExecutorCapacity(t *testing.T) {
+func TestWorker_LimitsRunsInFlight(t *testing.T) {
 	queue := newFakeQueue()
 	for _, runID := range []string{"run-1", "run-2", "run-3"} {
 		queue.add(runID, model.RuntimeStatePending)
 	}
 	executor := newFakeRunExecutor(queue)
-	limit := 1
-	startWorker(t, queue, &fakePlugin{limit: &limit}, executor)
+	startWorker(t, queue, &fakePlugin{}, executor, 1)
 
 	for range 3 {
 		require.Eventually(t, func() bool { active, _ := executor.activeRuns(); return active == 1 }, time.Second, time.Millisecond)
@@ -233,7 +232,7 @@ func TestWorker_RespectsExecutorCapacity(t *testing.T) {
 		<-executor.finished
 	}
 	_, maxSeen := executor.activeRuns()
-	assert.Equal(t, 1, maxSeen, "runs must not exceed the executor's capacity")
+	assert.Equal(t, 1, maxSeen, "runs in flight must not exceed the limit")
 	assert.Equal(t, []string{"run-1", "run-2", "run-3"}, executor.startedRuns(), "oldest first")
 }
 
@@ -242,7 +241,7 @@ func TestWorker_DoesNotStartWithoutItsExecutor(t *testing.T) {
 	queue.add("run-1", model.RuntimeStatePending)
 	executor := newFakeRunExecutor(queue)
 
-	err := NewWorker(queue, &fakePlugin{startErr: errors.New("the Docker daemon is not reachable")}, executor, time.Millisecond).Run(context.Background())
+	err := NewWorker(queue, &fakePlugin{startErr: errors.New("the Docker daemon is not reachable")}, executor, time.Millisecond, 0).Run(context.Background())
 	require.ErrorContains(t, err, "the fake executor cannot start")
 	require.ErrorContains(t, err, "Docker daemon is not reachable")
 	assert.Empty(t, executor.startedRuns())
@@ -264,7 +263,7 @@ func TestWorker_FailsInterruptedRunsAndStopsTheirWorkloads(t *testing.T) {
 		live: runtime.RecoveryRunning, gone: runtime.RecoveryStopped, unknown: runtime.RecoveryUnknown,
 	}}
 	executor := newFakeRunExecutor(queue)
-	startWorker(t, queue, plugin, executor)
+	startWorker(t, queue, plugin, executor, 0)
 
 	require.Eventually(t, func() bool { return queue.state("interrupted") == model.RuntimeStateFailed }, time.Second, time.Millisecond)
 	assert.Contains(t, queue.messages["interrupted"], "was not resumed")
@@ -276,4 +275,15 @@ func TestWorker_FailsInterruptedRunsAndStopsTheirWorkloads(t *testing.T) {
 
 	time.Sleep(20 * time.Millisecond)
 	assert.Empty(t, executor.startedRuns(), "an interrupted run is never replayed")
+}
+
+func TestWorker_FinishesARunStoppedBeforeItStarted(t *testing.T) {
+	queue := newFakeQueue()
+	// Stopped while still pending: nothing is executing it.
+	queue.add("stopped-early", model.RuntimeStateCancelling)
+	executor := newFakeRunExecutor(queue)
+	startWorker(t, queue, &fakePlugin{}, executor, 0)
+
+	require.Eventually(t, func() bool { return queue.state("stopped-early") == model.RuntimeStateCanceled }, time.Second, time.Millisecond)
+	assert.Empty(t, executor.startedRuns())
 }

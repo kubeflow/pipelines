@@ -22,7 +22,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -32,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"sigs.k8s.io/yaml"
 )
@@ -83,26 +87,148 @@ func jobFromYAML(t *testing.T, pipeline string) *pipelinespec.PipelineJob {
 	return &pipelinespec.PipelineJob{DisplayName: "run", PipelineSpec: spec, RuntimeConfig: &pipelinespec.PipelineJob_RuntimeConfig{}}
 }
 
-// namespacedAPI adds the run's namespace, which the mock API drops.
-type namespacedAPI struct {
-	*kfpapi.MockAPI
+// serialAPI makes the mock API usable by tasks that run concurrently, and
+// adds the run's namespace, which the mock drops. The mock stores and returns
+// the caller's objects; a real API client exchanges copies, so this does too.
+type serialAPI struct {
+	mutex sync.Mutex
+	mock  *kfpapi.MockAPI
 }
 
-func (a namespacedAPI) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*apiv2.Run, error) {
-	run, err := a.MockAPI.GetRun(ctx, request)
+func (a *serialAPI) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*apiv2.Run, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	run, err := isolated(a.mock.GetRun(ctx, request))
 	if run != nil {
 		run.Namespace = "local"
 	}
 	return run, err
 }
 
+func (a *serialAPI) ListRuns(ctx context.Context, request *apiv2.ListRunsRequest) (*apiv2.ListRunsResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.ListRuns(ctx, isolate(request)))
+}
+
+func (a *serialAPI) CreateTask(ctx context.Context, request *apiv2.CreateTaskRequest) (*apiv2.PipelineTask, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.CreateTask(ctx, isolate(request)))
+}
+
+func (a *serialAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.UpdateTask(ctx, isolate(request)))
+}
+
+func (a *serialAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.UpdateTasksBulk(ctx, isolate(request)))
+}
+
+func (a *serialAPI) GetTask(ctx context.Context, request *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.GetTask(ctx, isolate(request)))
+}
+
+func (a *serialAPI) ListTasks(ctx context.Context, request *apiv2.ListTasksRequest) (*apiv2.ListTasksResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.ListTasks(ctx, isolate(request)))
+}
+
+func (a *serialAPI) FindCachedTask(ctx context.Context, request *apiv2.FindCachedTaskRequest) (*apiv2.FindCachedTaskResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.FindCachedTask(ctx, isolate(request)))
+}
+
+func (a *serialAPI) CreateArtifact(ctx context.Context, request *apiv2.CreateArtifactRequest) (*apiv2.Artifact, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.CreateArtifact(ctx, isolate(request)))
+}
+
+func (a *serialAPI) CreateArtifactsBulk(ctx context.Context, request *apiv2.CreateArtifactsBulkRequest) (*apiv2.CreateArtifactsBulkResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.CreateArtifactsBulk(ctx, isolate(request)))
+}
+
+func (a *serialAPI) ListArtifactsByURI(ctx context.Context, uri, namespace string) ([]*apiv2.Artifact, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	artifacts, err := a.mock.ListArtifactsByURI(ctx, uri, namespace)
+	copies := make([]*apiv2.Artifact, len(artifacts))
+	for index, artifact := range artifacts {
+		copies[index] = isolate(artifact)
+	}
+	return copies, err
+}
+
+func (a *serialAPI) ListArtifactTasks(ctx context.Context, request *apiv2.ListArtifactTasksRequest) (*apiv2.ListArtifactTasksResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.ListArtifactTasks(ctx, isolate(request)))
+}
+
+func (a *serialAPI) CreateArtifactTask(ctx context.Context, request *apiv2.CreateArtifactTaskRequest) (*apiv2.ArtifactTask, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.CreateArtifactTask(ctx, isolate(request)))
+}
+
+func (a *serialAPI) CreateArtifactTasks(ctx context.Context, request *apiv2.CreateArtifactTasksBulkRequest) (*apiv2.CreateArtifactTasksBulkResponse, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.CreateArtifactTasks(ctx, isolate(request)))
+}
+
+func (a *serialAPI) GetPipelineVersion(ctx context.Context, request *apiv2.GetPipelineVersionRequest) (*apiv2.PipelineVersion, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.GetPipelineVersion(ctx, isolate(request)))
+}
+
+func (a *serialAPI) FetchPipelineSpecFromRun(ctx context.Context, run *apiv2.Run) (*structpb.Struct, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return isolated(a.mock.FetchPipelineSpecFromRun(ctx, isolate(run)))
+}
+
+func (a *serialAPI) UpdateStatuses(ctx context.Context, run *apiv2.Run, pipelineSpec *structpb.Struct, currentTask *apiv2.PipelineTask) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	return a.mock.UpdateStatuses(ctx, isolate(run), pipelineSpec, isolate(currentTask))
+}
+
+// isolate returns a copy of a message, so that the caller and the mock never
+// share one.
+func isolate[M proto.Message](message M) M {
+	if any(message) == nil || !message.ProtoReflect().IsValid() {
+		return message
+	}
+	return proto.Clone(message).(M)
+}
+
+// isolated copies a call's response.
+func isolated[M proto.Message](message M, err error) (M, error) {
+	return isolate(message), err
+}
+
 // fakeRuns is an in-memory RunStore.
 type fakeRuns struct {
-	job         *pipelinespec.PipelineJob
-	claimedBy   string
-	transitions []string
-	attempts    map[string]string
-	references  map[string]string
+	cancelRequested atomic.Bool
+	mutex           sync.Mutex
+	job             *pipelinespec.PipelineJob
+	claimedBy       string
+	transitions     []string
+	attempts        map[string]string
+	references      map[string]string
 }
 
 func (r *fakeRuns) PipelineJob(context.Context, string) (*pipelinespec.PipelineJob, error) {
@@ -110,6 +236,8 @@ func (r *fakeRuns) PipelineJob(context.Context, string) (*pipelinespec.PipelineJ
 }
 
 func (r *fakeRuns) SetRunState(_ context.Context, _ string, state apiv2.RuntimeState, message string) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	transition := state.String()
 	if message != "" {
 		transition += ": " + message
@@ -118,7 +246,13 @@ func (r *fakeRuns) SetRunState(_ context.Context, _ string, state apiv2.RuntimeS
 	return nil
 }
 
+func (r *fakeRuns) CancelRequested(context.Context, string) (bool, error) {
+	return r.cancelRequested.Load(), nil
+}
+
 func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	if r.claimedBy == "" {
 		r.claimedBy = executorType
 	}
@@ -126,11 +260,15 @@ func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
 }
 
 func (r *fakeRuns) StartAttempt(_, taskID, attemptID string) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	r.attempts[taskID] = attemptID
 	return nil
 }
 
 func (r *fakeRuns) SetAttemptReference(taskID, attemptID, reference string) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	if r.attempts[taskID] != attemptID {
 		return errors.New("stale attempt")
 	}
@@ -139,45 +277,125 @@ func (r *fakeRuns) SetAttemptReference(taskID, attemptID, reference string) erro
 }
 
 func (r *fakeRuns) FinishAttempt(taskID, attemptID string) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	if r.attempts[taskID] == attemptID {
 		delete(r.attempts, taskID)
 	}
 	return nil
 }
 
+// behavior decides how an attempt ends.
+type behavior func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error)
+
 // fakeExecutor completes each attempt with the behavior registered for its
-// container image.
+// component: the Python function a lightweight component runs, or else its
+// container image. Without one, the attempt succeeds with a value of the
+// declared type for every output parameter.
 type fakeExecutor struct {
-	behaviors map[string]func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error)
+	mutex     sync.Mutex
+	behaviors map[string]behavior
 	submitted []runtime.TaskExecutionRequest
 	requests  map[string]runtime.TaskExecutionRequest
 	cleaned   []string
+	canceled  []string
+	capacity  *int
+	active    int
+	maxActive int
+	// hold, when set, keeps every attempt running until it is closed or the
+	// wait is canceled.
+	hold chan struct{}
 }
 
 func (e *fakeExecutor) Type() string { return "fake" }
 func (e *fakeExecutor) Capabilities() runtime.ExecutorCapabilities {
 	return runtime.ExecutorCapabilities{SupportsContainers: true}
 }
-func (e *fakeExecutor) Capacity() runtime.ExecutorCapacity      { return runtime.ExecutorCapacity{} }
+func (e *fakeExecutor) Capacity() runtime.ExecutorCapacity {
+	return runtime.ExecutorCapacity{MaxActiveTasks: e.capacity}
+}
 func (e *fakeExecutor) CheckRequirements(context.Context) error { return nil }
 func (e *fakeExecutor) Start(context.Context) error             { return nil }
 func (e *fakeExecutor) Shutdown(context.Context) error          { return nil }
+
+// componentOf names what a request runs.
+func componentOf(request runtime.TaskExecutionRequest) string {
+	arguments := append(append([]string{}, request.Container.GetCommand()...), request.Container.GetArgs()...)
+	for index, argument := range arguments {
+		if argument == "--function_to_execute" && index+1 < len(arguments) {
+			return arguments[index+1]
+		}
+	}
+	return request.Container.GetImage()
+}
 
 func (e *fakeExecutor) Submit(_ context.Context, request runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
 	if err := request.Validate(); err != nil {
 		return runtime.ExecutionReference{}, err
 	}
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
 	e.submitted = append(e.submitted, request)
 	e.requests[request.Identity.AttemptID] = request
+	e.active++
+	if e.active > e.maxActive {
+		e.maxActive = e.active
+	}
 	return runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: request.Identity}, nil
 }
 
-func (e *fakeExecutor) Wait(_ context.Context, reference runtime.ExecutionReference) (runtime.TaskExecutionResult, error) {
-	request := e.requests[reference.Identity.AttemptID]
-	return e.behaviors[request.Container.GetImage()](request)
+// defaultOutputs returns a value of the declared type for each output
+// parameter, and the declared output artifacts as they are.
+func defaultOutputs(request runtime.TaskExecutionRequest) runtime.TaskExecutionResult {
+	result := runtime.TaskExecutionResult{OutputParameters: map[string]*structpb.Value{}, OutputArtifacts: map[string]*pipelinespec.ArtifactList{}}
+	for name, parameterType := range request.OutputParameterTypes {
+		switch parameterType {
+		case pipelinespec.ParameterType_NUMBER_INTEGER, pipelinespec.ParameterType_NUMBER_DOUBLE:
+			result.OutputParameters[name] = structpb.NewNumberValue(1)
+		case pipelinespec.ParameterType_BOOLEAN:
+			result.OutputParameters[name] = structpb.NewBoolValue(true)
+		case pipelinespec.ParameterType_LIST:
+			result.OutputParameters[name] = structpb.NewListValue(&structpb.ListValue{})
+		case pipelinespec.ParameterType_STRUCT:
+			result.OutputParameters[name] = structpb.NewStructValue(&structpb.Struct{})
+		default:
+			result.OutputParameters[name] = structpb.NewStringValue("value")
+		}
+	}
+	for name, artifacts := range request.ExecutorInput.GetOutputs().GetArtifacts() {
+		result.OutputArtifacts[name] = artifacts
+	}
+	return result
 }
 
-func (e *fakeExecutor) Cancel(context.Context, runtime.ExecutionReference) (runtime.CancellationResult, error) {
+func (e *fakeExecutor) Wait(ctx context.Context, reference runtime.ExecutionReference) (runtime.TaskExecutionResult, error) {
+	e.mutex.Lock()
+	request := e.requests[reference.Identity.AttemptID]
+	decide := e.behaviors[componentOf(request)]
+	hold := e.hold
+	e.mutex.Unlock()
+	defer func() {
+		e.mutex.Lock()
+		e.active--
+		e.mutex.Unlock()
+	}()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: ctx.Err()}
+		}
+	}
+	if decide == nil {
+		return defaultOutputs(request), nil
+	}
+	return decide(request)
+}
+
+func (e *fakeExecutor) Cancel(_ context.Context, reference runtime.ExecutionReference) (runtime.CancellationResult, error) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	e.canceled = append(e.canceled, reference.Identity.AttemptID)
 	return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
 }
 
@@ -194,11 +412,24 @@ func (e *fakeExecutor) Logs(_ context.Context, reference runtime.ExecutionRefere
 }
 
 func (e *fakeExecutor) Cleanup(_ context.Context, reference runtime.ExecutionReference) error {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
 	e.cleaned = append(e.cleaned, reference.Identity.AttemptID)
 	return nil
 }
 
-func succeedWith(parameters map[string]*structpb.Value) func(runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+// ran returns the components submitted so far, in submission order.
+func (e *fakeExecutor) ran() []string {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	names := make([]string, 0, len(e.submitted))
+	for _, request := range e.submitted {
+		names = append(names, componentOf(request))
+	}
+	return names
+}
+
+func succeedWith(parameters map[string]*structpb.Value) behavior {
 	return func(runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
 		return runtime.TaskExecutionResult{OutputParameters: parameters}, nil
 	}
@@ -208,7 +439,7 @@ func succeedWith(parameters map[string]*structpb.Value) func(runtime.TaskExecuti
 // artifact root.
 type fixture struct {
 	coordinator  *Coordinator
-	api          *kfpapi.MockAPI
+	api          *serialAPI
 	runs         *fakeRuns
 	executor     *fakeExecutor
 	artifactRoot string
@@ -216,35 +447,45 @@ type fixture struct {
 
 func newFixture(t *testing.T, pipeline string) *fixture {
 	t.Helper()
+	f := newFixtureForJob(t, jobFromYAML(t, pipeline), nil)
+	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	return f
+}
+
+// newFixtureForJob wires a Coordinator for the job. configure may adjust the
+// executor before the coordinator reads its capacity, and the options.
+func newFixtureForJob(t *testing.T, job *pipelinespec.PipelineJob, configure func(*fakeExecutor, *Options)) *fixture {
+	t.Helper()
 	artifactRoot, err := objectstore.SetLocalRoot(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, err := objectstore.SetLocalRoot("")
 		require.NoError(t, err)
 	})
-	job := jobFromYAML(t, pipeline)
 	api := kfpapi.NewMockAPI()
 	api.AddRun(&apiv2.Run{RunId: "run-1", DisplayName: "run", PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: job.GetPipelineSpec()}})
 
 	f := &fixture{
-		api:          api,
+		api:          &serialAPI{mock: api},
 		runs:         &fakeRuns{job: job, attempts: map[string]string{}, references: map[string]string{}},
 		artifactRoot: artifactRoot,
-		executor: &fakeExecutor{
-			requests: map[string]runtime.TaskExecutionRequest{},
-			behaviors: map[string]func(runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error){
-				"produce": succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)}),
-				"consume": succeedWith(nil),
-			},
-		},
+		executor:     &fakeExecutor{requests: map[string]runtime.TaskExecutionRequest{}, behaviors: map[string]behavior{}},
 	}
-	f.coordinator, err = New(Options{
-		API:                 namespacedAPI{MockAPI: api},
+	options := Options{
+		API:                 f.api,
 		Runs:                f.runs,
 		Executor:            f.executor,
 		DefaultPipelineRoot: "file://" + filepath.ToSlash(artifactRoot),
 		CacheDisabled:       true,
-	})
+		CancelPollInterval:  5 * time.Millisecond,
+		// Retries wait a thousandth of what the pipeline asks for.
+		RetryBackoffScale: 0.001,
+	}
+	if configure != nil {
+		configure(f.executor, &options)
+	}
+	f.coordinator, err = New(options)
 	require.NoError(t, err)
 	return f
 }
@@ -314,9 +555,12 @@ func TestExecute_RetainsEachTaskLogWithoutShowingItToTheComponent(t *testing.T) 
 		assert.Equal(t, executorLogsKey, filepath.Base(path))
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
-		// The attempt ID keeps a retry's log apart from the first attempt's.
-		attemptID := filepath.Base(filepath.Dir(path))
-		assert.Equal(t, "log of attempt "+attemptID+"\n", string(content))
+		// Each log is the one its own attempt produced.
+		attemptIDs := []string{}
+		for _, request := range f.executor.submitted {
+			attemptIDs = append(attemptIDs, "log of attempt "+request.Identity.AttemptID+"\n")
+		}
+		assert.Contains(t, attemptIDs, string(content))
 		artifacts, err := f.api.ListArtifactsByURI(context.Background(), "file://"+filepath.ToSlash(path), "local")
 		require.NoError(t, err)
 		assert.Len(t, artifacts, 1, "the retained log is linked to its task")
@@ -363,15 +607,16 @@ func TestExecute_UnknownOutcomeKeepsTheAttemptForRecovery(t *testing.T) {
 
 func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) {
 	unsupportedPipeline := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
-		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 2}\n        parameterIterator: {itemInput: item, items: {raw: '[1, 2]'}}", 1)
+		"        taskInfo: {name: produce}\n        artifactIterator: {itemInput: item, items: {inputArtifact: items}}", 1)
+	unsupportedPipeline = strings.Replace(unsupportedPipeline, "container: {image: consume,", "container: {resources: {cpuLimit: 2}, image: consume,", 1)
 	f := newFixture(t, unsupportedPipeline)
 
 	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
 
 	require.Len(t, f.runs.transitions, 1, "the run never starts")
 	assert.Contains(t, f.runs.transitions[0], "FAILED: the KFP runtime does not support this pipeline yet")
-	assert.Contains(t, f.runs.transitions[0], `task "produce" uses a loop`)
-	assert.Contains(t, f.runs.transitions[0], `task "produce" uses a retry policy`)
+	assert.Contains(t, f.runs.transitions[0], `task "produce" uses a loop over a list of artifacts`)
+	assert.Contains(t, f.runs.transitions[0], `task "consume" uses resource requests or limits`)
 	assert.Empty(t, f.executor.submitted)
 	assert.Empty(t, f.tasks(t))
 }

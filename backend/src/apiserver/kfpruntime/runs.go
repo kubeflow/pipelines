@@ -59,6 +59,17 @@ var runStates = map[apiv2.RuntimeState]model.RuntimeState{
 	apiv2.RuntimeState_RUNNING:   model.RuntimeStateRunning,
 	apiv2.RuntimeState_SUCCEEDED: model.RuntimeStateSucceeded,
 	apiv2.RuntimeState_FAILED:    model.RuntimeStateFailed,
+	apiv2.RuntimeState_CANCELED:  model.RuntimeStateCanceled,
+}
+
+// CancelRequested reports whether the user asked to stop the run, which the
+// API records as the canceling state.
+func (r *Runs) CancelRequested(_ context.Context, runID string) (bool, error) {
+	run, err := r.runs.GetRun(runID, false)
+	if err != nil {
+		return false, err
+	}
+	return run.State == model.RuntimeStateCancelling, nil
 }
 
 // SetRunState records a state transition. A final state records the finish
@@ -72,12 +83,17 @@ func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeS
 	if err != nil {
 		return err
 	}
+	if stored == model.RuntimeStateRunning && run.State == model.RuntimeStateCancelling {
+		// A stop request that arrived before the run started must survive
+		// until the coordinator sees it.
+		return nil
+	}
 	run.State = stored
 	run.Conditions = string(stored.ToExecutionPhase())
 	if stored != model.RuntimeStateRunning {
 		run.FinishedAtInSec = r.time.Now().Unix()
 	}
-	if stored == model.RuntimeStateFailed {
+	if stored == model.RuntimeStateFailed || stored == model.RuntimeStateCanceled {
 		// A task the coordinator finished is already recorded. Whatever is
 		// still running has nothing left to finish it.
 		if err := r.FailRunningTasks(runID, run.FinishedAtInSec, message); err != nil {

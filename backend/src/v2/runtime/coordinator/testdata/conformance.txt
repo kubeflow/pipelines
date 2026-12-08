@@ -1,13 +1,13 @@
-# 68 of 157 compiled test pipelines accepted by the KFP runtime.
+# 134 of 157 compiled test pipelines accepted by the KFP runtime.
 # Regenerate: go test ./backend/src/v2/runtime/coordinator -run TestConformance -update-conformance
 arguments_parameters.yaml: accepted
-artifacts_complex.yaml: rejected: task "add-two-lists-of-datasets" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-artifacts_simple.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-collected_artifacts.yaml: rejected: task "collecting-artifacts" uses a nested pipeline, condition, loop or exit handler
+artifacts_complex.yaml: accepted
+artifacts_simple.yaml: accepted
+collected_artifacts.yaml: accepted
 component_with_metadata_fields.yaml: accepted
 component_with_task_final_status_GH-12033.yaml: accepted
-components_with_optional_artifacts.yaml: rejected: task "importer" uses an importer; task "inner-pipeline" uses a nested pipeline, condition, loop or exit handler; task "inner-pipeline-2" uses a nested pipeline, condition, loop or exit handler
-conditional_producer_and_consumers.yaml: rejected: task "condition-4" uses a nested pipeline, condition, loop or exit handler; task "condition-4" uses a trigger policy, such as a condition or an exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+components_with_optional_artifacts.yaml: accepted
+conditional_producer_and_consumers.yaml: accepted
 container_io.yaml: accepted
 container_with_artifact_output.yaml: accepted
 container_with_concat_placeholder.yaml: accepted
@@ -17,31 +17,31 @@ container_with_placeholder_in_fstring.yaml: accepted
 containerized_python_component.yaml: accepted
 create_pod_metadata_complex.yaml: rejected: task "validate-pod-metadata" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-2" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 critical/add_numbers.yaml: accepted
-critical/artifact_cache.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/artifact_crust.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/collected_parameters.yaml: rejected: task "collecting-parameters" uses a nested pipeline, condition, loop or exit handler
+critical/artifact_cache.yaml: accepted
+critical/artifact_crust.yaml: accepted
+critical/collected_parameters.yaml: accepted
 critical/component_with_optional_inputs.yaml: accepted
 critical/container_component_with_no_inputs.yaml: accepted
-critical/flip_coin.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler; task "condition-4" uses a nested pipeline, condition, loop or exit handler; task "condition-4" uses a trigger policy, such as a condition or an exit handler
-critical/if_else_with_oneof_artifacts.yaml: rejected: task "flip-coin-pipeline" uses a nested pipeline, condition, loop or exit handler
+critical/flip_coin.yaml: accepted
+critical/if_else_with_oneof_artifacts.yaml: accepted
 critical/missing_kubernetes_optional_inputs.yaml: rejected: task "log-message" uses Kubernetes-specific settings, such as a Secret, volume or node selector
-critical/mixed_parameters.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/modelcar.yaml: rejected: task "importer" uses an importer
-critical/multiple_artifacts_namedtuple.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/multiple_parameters_namedtuple.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
+critical/mixed_parameters.yaml: accepted
+critical/modelcar.yaml: accepted
+critical/multiple_artifacts_namedtuple.yaml: accepted
+critical/multiple_parameters_namedtuple.yaml: accepted
 critical/notebook_component_simple.yaml: accepted
-critical/parallel_for_after_dependency.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-critical/parameter_cache.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/parameter_oneof.yaml: rejected: task "mantle" uses a nested pipeline, condition, loop or exit handler
-critical/parameters_simple.yaml: rejected: task "add-container" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+critical/parallel_for_after_dependency.yaml: accepted
+critical/parameter_cache.yaml: accepted
+critical/parameter_oneof.yaml: accepted
+critical/parameters_simple.yaml: rejected: task "add-container" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 critical/pipeline_with_artifact_custom_path.yaml: accepted
 critical/pipeline_with_artifact_upload_download.yaml: accepted
 critical/pipeline_with_env.yaml: accepted
-critical/pipeline_with_importer_workspace.yaml: rejected: task "(pipeline)" uses pipeline-level Kubernetes settings, such as a workspace; task "import-stage" uses a nested pipeline, condition, loop or exit handler
-critical/pipeline_with_input_status_state.yaml: rejected: task "echo-state" uses a trigger policy, such as a condition or an exit handler; task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler
+critical/pipeline_with_importer_workspace.yaml: rejected: task "(pipeline)" uses pipeline-level Kubernetes settings, such as a workspace; task "importer" uses an importer that downloads to a workspace; task "importer-2" uses an importer that downloads to a workspace
+critical/pipeline_with_input_status_state.yaml: accepted
 critical/pipeline_with_placeholders.yaml: accepted
 critical/pipeline_with_pod_metadata.yaml: rejected: task "validate-no-pod-metadata" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-a" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-b" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-c" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-d" uses Kubernetes-specific settings, such as a Secret, volume or node selector
-critical/pipeline_with_retry.yaml: rejected: task "add" uses a retry policy
+critical/pipeline_with_retry.yaml: accepted
 critical/pipeline_with_secret_as_env.yaml: rejected: task "comp" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 critical/pipeline_with_submit_request.yaml: accepted
 critical/pipeline_with_volume_long_name.yaml: rejected: task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC
@@ -49,11 +49,11 @@ critical/pipeline_with_workspace.yaml: rejected: task "(pipeline)" uses pipeline
 critical/producer_consumer_param_pipeline.yaml: accepted
 critical/pythonic_artifacts_test_pipeline.yaml: accepted
 critical/two_step_pipeline_containerized.yaml: accepted
-cross_loop_after_topology.yaml: rejected: task "for-loop-10" uses a loop; task "for-loop-10" uses a nested pipeline, condition, loop or exit handler; task "for-loop-12" uses a loop; task "for-loop-12" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler; task "for-loop-4" uses a loop; task "for-loop-4" uses a nested pipeline, condition, loop or exit handler; task "for-loop-6" uses a loop; task "for-loop-6" uses a nested pipeline, condition, loop or exit handler
+cross_loop_after_topology.yaml: accepted
 dra/dra_json_input_check.yaml: rejected: task "verify-dra-json" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 dra/dra_passthrough_check.yaml: rejected: task "verify-dra-passthrough" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 dra/dra_static_claim_check.yaml: rejected: task "verify-dra-static" uses Kubernetes-specific settings, such as a Secret, volume or node selector
-driver_plugin/pipeline_with_flaky_retry.yaml: rejected: task "flaky-add" uses a retry policy
+driver_plugin/pipeline_with_flaky_retry.yaml: accepted
 env-var.yaml: accepted
 essential/component_with_env_variable.yaml: accepted
 essential/component_with_pip_index_urls.yaml: accepted
@@ -67,86 +67,86 @@ essential/iris_pipeline_compiled.yaml: accepted
 essential/lightweight_python_functions_pipeline.yaml: accepted
 essential/lightweight_python_functions_with_outputs.yaml: accepted
 essential/pipeline_with_after.yaml: accepted
-essential/pipeline_with_condition.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler
-essential/pipeline_with_metrics_outputs.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-essential/pipeline_with_nested_conditions.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler
-essential/pipeline_with_nested_conditions_yaml.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler; task "condition-4" uses a nested pipeline, condition, loop or exit handler; task "condition-4" uses a trigger policy, such as a condition or an exit handler
-essential/pipeline_with_outputs.yaml: rejected: task "inner-pipeline" uses a nested pipeline, condition, loop or exit handler
-essential/pipeline_with_params_containing_format.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+essential/pipeline_with_condition.yaml: accepted
+essential/pipeline_with_metrics_outputs.yaml: accepted
+essential/pipeline_with_nested_conditions.yaml: accepted
+essential/pipeline_with_nested_conditions_yaml.yaml: accepted
+essential/pipeline_with_outputs.yaml: accepted
+essential/pipeline_with_params_containing_format.yaml: accepted
 essential/pipeline_with_reused_component.yaml: accepted
 essential/placeholder_with_if_placeholder_none_input_value.yaml: accepted
 failing/fail_v2.yaml: accepted
-failing/pipeline_with_exit_handler.yaml: rejected: task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler; task "print-op" uses a trigger policy, such as a condition or an exit handler
-failing/pipeline_with_multiple_exit_handlers.yaml: rejected: task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler; task "exit-handler-2" uses a nested pipeline, condition, loop or exit handler; task "exit-handler-3" uses a nested pipeline, condition, loop or exit handler; task "print-op" uses a trigger policy, such as a condition or an exit handler; task "print-op-3" uses a trigger policy, such as a condition or an exit handler; task "print-op-5" uses a trigger policy, such as a condition or an exit handler
+failing/pipeline_with_exit_handler.yaml: accepted
+failing/pipeline_with_multiple_exit_handlers.yaml: accepted
 gpu-scheduling/nvidia_gpu_scheduling_check.yaml: rejected: task "verify-gpu-scheduled" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "verify-gpu-scheduled" uses resource requests or limits
 hello_world.yaml: accepted
 identity.yaml: accepted
-if_elif_else_complex.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler
-if_elif_else_with_oneof_parameters.yaml: rejected: task "roll-die-pipeline" uses a nested pipeline, condition, loop or exit handler
-if_else_with_oneof_artifacts.yaml: rejected: task "flip-coin-pipeline" uses a nested pipeline, condition, loop or exit handler
-if_else_with_oneof_parameters.yaml: rejected: task "condition-branches-1" uses a nested pipeline, condition, loop or exit handler
+if_elif_else_complex.yaml: accepted
+if_elif_else_with_oneof_parameters.yaml: accepted
+if_else_with_oneof_artifacts.yaml: accepted
+if_else_with_oneof_parameters.yaml: accepted
 input_artifact.yaml: accepted
 integration/ray_integration_compiled.yaml: accepted
-local_execution/local_execution_pipeline_with_exit_handler.yaml: rejected: task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler; task "record-exit" uses a trigger policy, such as a condition or an exit handler
-local_execution/local_execution_pipeline_with_ignore_upstream_failure.yaml: rejected: task "write-marker" uses a trigger policy, such as a condition or an exit handler
+local_execution/local_execution_pipeline_with_exit_handler.yaml: accepted
+local_execution/local_execution_pipeline_with_ignore_upstream_failure.yaml: accepted
 local_execution/local_execution_pipeline_with_k8s_only_methods.yaml: rejected: task "echo" uses resource requests or limits
-local_execution/local_execution_pipeline_with_oneof.yaml: rejected: task "condition-branches-1" uses a nested pipeline, condition, loop or exit handler
-local_execution/local_execution_pipeline_with_retry.yaml: rejected: task "flaky" uses a retry policy
+local_execution/local_execution_pipeline_with_oneof.yaml: accepted
+local_execution/local_execution_pipeline_with_retry.yaml: accepted
 local_execution/pipeline_with_caching.yaml: accepted
-local_execution/pipeline_with_collected_artifacts.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+local_execution/pipeline_with_collected_artifacts.yaml: accepted
 log_streaming_compiled.yaml: accepted
 long-running.yaml: accepted
 metrics_visualization_v2.yaml: accepted
 mounted_cabundle_configmap.yaml: accepted
 mounted_cabundle_secret.yaml: accepted
 nested_return.yaml: accepted
-nested_with_parameters.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+nested_with_parameters.yaml: accepted
 notebook_component_mixed.yaml: accepted
 output_metrics.yaml: accepted
-parallel_and_nested/loop_consume_upstream.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/nested_parallel_for_secret.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/nested_pipeline_opt_input_child_level_compiled.yaml: rejected: task "nested-pipeline" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/nested_pipeline_opt_inputs_nil_compiled.yaml: rejected: task "nested-pipeline" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/nested_pipeline_opt_inputs_parent_level_compiled.yaml: rejected: task "nested-pipeline-nil-defaults" uses a nested pipeline, condition, loop or exit handler; task "nested-pipeline-non-nil-defaults" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/parallel_for_mount_pvc.yaml: rejected: task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/parallel_for_secret.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/pipeline_in_pipeline.yaml: rejected: task "inner-pipeline" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/pipeline_in_pipeline_complex.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/pipeline_in_pipeline_loaded_from_yaml.yaml: rejected: task "pipeline-in-pipeline" uses a nested pipeline, condition, loop or exit handler
-parallel_and_nested/pipeline_with_loops.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler; task "for-loop-4" uses a loop; task "for-loop-4" uses a nested pipeline, condition, loop or exit handler
-parameters_complex.yaml: rejected: task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler; task "for-loop-6" uses a loop; task "for-loop-6" uses a nested pipeline, condition, loop or exit handler
-pipeline_as_exit_task.yaml: rejected: task "conditional-notification" uses a nested pipeline, condition, loop or exit handler; task "conditional-notification" uses a trigger policy, such as a condition or an exit handler; task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler
-pipeline_producer_consumer.yaml: rejected: task "add-pipeline" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler
+parallel_and_nested/loop_consume_upstream.yaml: accepted
+parallel_and_nested/nested_parallel_for_secret.yaml: rejected: task "worker-component" uses Kubernetes-specific settings, such as a Secret, volume or node selector
+parallel_and_nested/nested_pipeline_opt_input_child_level_compiled.yaml: accepted
+parallel_and_nested/nested_pipeline_opt_inputs_nil_compiled.yaml: accepted
+parallel_and_nested/nested_pipeline_opt_inputs_parent_level_compiled.yaml: accepted
+parallel_and_nested/parallel_for_mount_pvc.yaml: rejected: task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "example-component" uses Kubernetes-specific settings, such as a Secret, volume or node selector
+parallel_and_nested/parallel_for_secret.yaml: rejected: task "example-component" uses Kubernetes-specific settings, such as a Secret, volume or node selector
+parallel_and_nested/pipeline_in_pipeline.yaml: accepted
+parallel_and_nested/pipeline_in_pipeline_complex.yaml: accepted
+parallel_and_nested/pipeline_in_pipeline_loaded_from_yaml.yaml: accepted
+parallel_and_nested/pipeline_with_loops.yaml: accepted
+parameters_complex.yaml: accepted
+pipeline_as_exit_task.yaml: accepted
+pipeline_producer_consumer.yaml: accepted
 pipeline_with_concat_placeholder.yaml: accepted
-pipeline_with_condition_dynamic_task_output_custom_training_job.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler
-pipeline_with_dynamic_importer_metadata.yaml: rejected: task "importer" uses an importer; task "importer-2" uses an importer
+pipeline_with_condition_dynamic_task_output_custom_training_job.yaml: accepted
+pipeline_with_dynamic_importer_metadata.yaml: accepted
 pipeline_with_dynamic_task_output_custom_training_job.yaml: accepted
-pipeline_with_google_artifact_type.yaml: rejected: task "importer" uses an importer
-pipeline_with_importer.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler; task "importer" uses an importer
-pipeline_with_importer_and_gcpc_types.yaml: rejected: task "importer" uses an importer
-pipeline_with_loops_and_conditions.yaml: rejected: task "condition-1" uses a nested pipeline, condition, loop or exit handler; task "condition-1" uses a trigger policy, such as a condition or an exit handler; task "for-loop-14" uses a loop; task "for-loop-14" uses a nested pipeline, condition, loop or exit handler
+pipeline_with_google_artifact_type.yaml: accepted
+pipeline_with_importer.yaml: accepted
+pipeline_with_importer_and_gcpc_types.yaml: accepted
+pipeline_with_loops_and_conditions.yaml: accepted
 pipeline_with_metadata_fields.yaml: accepted
-pipeline_with_nested_loops.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler; task "for-loop-4" uses a loop; task "for-loop-4" uses a nested pipeline, condition, loop or exit handler
+pipeline_with_nested_loops.yaml: accepted
 pipeline_with_only_display_name.yaml: accepted
-pipeline_with_parallelfor_list_artifacts_GH-12033.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler; task "make-artifacts" uses a nested pipeline, condition, loop or exit handler; task "make-datasets" uses a nested pipeline, condition, loop or exit handler
-pipeline_with_parallelfor_parallelism.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler; task "for-loop-10" uses a loop; task "for-loop-10" uses a nested pipeline, condition, loop or exit handler; task "for-loop-11" uses a loop; task "for-loop-11" uses a nested pipeline, condition, loop or exit handler; task "for-loop-12" uses a loop; task "for-loop-12" uses a nested pipeline, condition, loop or exit handler; task "for-loop-13" uses a loop; task "for-loop-13" uses a nested pipeline, condition, loop or exit handler; task "for-loop-4" uses a loop; task "for-loop-4" uses a nested pipeline, condition, loop or exit handler; task "for-loop-8" uses a loop; task "for-loop-8" uses a nested pipeline, condition, loop or exit handler; task "for-loop-9" uses a loop; task "for-loop-9" uses a nested pipeline, condition, loop or exit handler
-pipeline_with_parallelfor_pipeline_param.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler; task "for-loop-2" uses a loop; task "for-loop-2" uses a nested pipeline, condition, loop or exit handler; task "for-loop-4" uses a loop; task "for-loop-4" uses a nested pipeline, condition, loop or exit handler
-pipeline_with_retry_policy.yaml: rejected: task "add" uses a retry policy
+pipeline_with_parallelfor_list_artifacts_GH-12033.yaml: rejected: task "for-loop-1" uses a loop over a list of artifacts; task "for-loop-2" uses a loop over a list of artifacts
+pipeline_with_parallelfor_parallelism.yaml: accepted
+pipeline_with_parallelfor_pipeline_param.yaml: accepted
+pipeline_with_retry_policy.yaml: accepted
 pipeline_with_secret_as_volume.yaml: rejected: task "comp" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 pipeline_with_string_machine_fields_pipeline_input.yaml: rejected: task "sum-numbers" uses resource requests or limits
 pipeline_with_string_machine_fields_task_output.yaml: rejected: task "sum-numbers" uses resource requests or limits
-pipeline_with_task_final_status.yaml: rejected: task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler; task "exit-op" uses a trigger policy, such as a condition or an exit handler
-pipeline_with_task_final_status_yaml.yaml: rejected: task "exit-handler-1" uses a nested pipeline, condition, loop or exit handler; task "exit-op" uses a trigger policy, such as a condition or an exit handler
-pipeline_with_task_using_ignore_upstream_failure.yaml: rejected: task "print-op" uses a trigger policy, such as a condition or an exit handler
+pipeline_with_task_final_status.yaml: accepted
+pipeline_with_task_final_status_yaml.yaml: accepted
+pipeline_with_task_using_ignore_upstream_failure.yaml: accepted
 pipeline_with_utils.yaml: accepted
 pipeline_with_various_io_types.yaml: accepted
 pipeline_with_volume.yaml: rejected: task "consumer" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "deletepvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "producer" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 pipeline_with_volume_no_cache.yaml: rejected: task "consumer" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "deletepvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "producer" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 preprocess.yaml: accepted
 pvc_mount.yaml: rejected: task "consumer" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "producer" uses Kubernetes-specific settings, such as a Secret, volume or node selector
-pythonic_artifact_with_single_return.yaml: rejected: task "importer" uses an importer
-pythonic_artifacts_with_list_of_artifacts.yaml: rejected: task "for-loop-1" uses a loop; task "for-loop-1" uses a nested pipeline, condition, loop or exit handler
-pythonic_artifacts_with_multiple_returns.yaml: rejected: task "splitter-pipeline" uses a nested pipeline, condition, loop or exit handler
+pythonic_artifact_with_single_return.yaml: accepted
+pythonic_artifacts_with_list_of_artifacts.yaml: accepted
+pythonic_artifacts_with_multiple_returns.yaml: accepted
 run_as_user_cache_disabled.yaml: accepted
 run_as_user_cache_enabled.yaml: accepted
 scale/dag_120.yaml: accepted

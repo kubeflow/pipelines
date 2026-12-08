@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -175,7 +176,9 @@ func deploymentCapabilities() map[string]capability {
 const (
 	runtimeStagingRoot         = "Runtime.StagingRoot"
 	runtimeDefaultPipelineRoot = "Runtime.DefaultPipelineRoot"
-	objectStoreLocalRoot       = "ObjectStoreConfig.LocalRoot"
+	// runtimeMaxActiveTasks limits the workloads running at once.
+	runtimeMaxActiveTasks = "Runtime.MaxActiveTasks"
+	objectStoreLocalRoot  = "ObjectStoreConfig.LocalRoot"
 	// runtimePollInterval is how often the worker looks for pending runs.
 	runtimePollInterval = 2 * time.Second
 )
@@ -203,7 +206,9 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 	var executor kfpruntimeplugin.WorkloadExecutorPlugin
 	switch name := common.GetRuntimeExecutor(); name {
 	case docker.ExecutorType:
-		dockerExecutor, err := docker.NewExecutor(docker.Options{StagingRoot: stagingRoot})
+		// Local hardware is the limit: by default, one workload per CPU.
+		maxActiveTasks := common.GetIntConfigWithDefault(runtimeMaxActiveTasks, goruntime.NumCPU())
+		dockerExecutor, err := docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
 		if err != nil {
 			return nil, err
 		}
@@ -231,5 +236,5 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 	if err != nil {
 		return nil, err
 	}
-	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval), nil
+	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns), nil
 }

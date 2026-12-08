@@ -1,0 +1,464 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package coordinator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/golang/glog"
+	"github.com/google/uuid"
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/component"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// Retry defaults of the pipeline spec.
+const (
+	defaultBackoffFactor      = 2.0
+	defaultBackoffMaxDuration = time.Hour
+)
+
+// iterationIndex returns the launcher's form of a DAG's iteration index.
+func iterationIndex(d dag) *int64 {
+	if d.iteration < 0 {
+		return nil
+	}
+	index := int64(d.iteration)
+	return &index
+}
+
+// launcherOptions returns the options under which a task's result is
+// recorded, the same ones its launcher would run with in a pod.
+func (r *run) launcherOptions(d dag, options driverOptionsView, attemptID string) *component.LauncherV2Options {
+	return &component.LauncherV2Options{
+		Namespace:      r.base.Namespace,
+		PodName:        "kfp-" + attemptID,
+		PodUID:         attemptID,
+		PipelineName:   r.base.PipelineName,
+		PublishLogs:    r.base.PublishLogs,
+		ComponentSpec:  options.component,
+		TaskSpec:       options.task,
+		ScopePath:      options.scope,
+		Run:            options.run,
+		ParentTask:     options.parent,
+		IterationIndex: iterationIndex(d),
+		PipelineSpec:   r.plan.specStruct,
+		LauncherConfig: r.launcherConfig,
+	}
+}
+
+// driverOptionsView is what recording a task needs from its driver options.
+type driverOptionsView struct {
+	component *pipelinespec.ComponentSpec
+	task      *pipelinespec.PipelineTaskSpec
+	scope     util.ScopePath
+	run       *apiv2.Run
+	parent    *apiv2.PipelineTask
+}
+
+// executeImporter records an imported artifact. An importer runs no workload:
+// the launcher's importer does all of it against the API.
+func (r *run) executeImporter(d dag, name string, task *pipelinespec.PipelineTaskSpec, importerComponent *pipelinespec.ComponentSpec, importer *pipelinespec.PipelineDeploymentConfig_ImporterSpec, scope util.ScopePath) outcome {
+	options, err := r.driverOptions(d, name, task, importerComponent, scope)
+	if err != nil {
+		return r.lost(err)
+	}
+	launcherOptions := r.launcherOptions(d, driverOptionsView{
+		component: importerComponent, task: task, scope: scope, run: options.Run, parent: options.ParentTask,
+	}, uuid.NewString())
+	launcherOptions.ImporterSpec = importer
+	launcher, err := component.NewImporterLauncher(launcherOptions, r.coordinator.clients)
+	if err != nil {
+		return r.fail("task %q failed: %v", name, err)
+	}
+	if err := launcher.Execute(r.ctx); err != nil {
+		return r.fail("task %q failed: %v", name, err)
+	}
+	return succeeded
+}
+
+// executeContainer resolves a container task, runs it on the executor, with
+// retries if its policy asks for them, and records the result.
+func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTaskSpec, containerComponent *pipelinespec.ComponentSpec, container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec, scope util.ScopePath) outcome {
+	c := r.coordinator
+	options, err := r.driverOptions(d, name, task, containerComponent, scope)
+	if err != nil {
+		return r.lost(err)
+	}
+	options.Container = container
+	// Keeps the outputs of this execution apart from those of any other
+	// execution of the task, such as another loop iteration's.
+	options.OutputPathPrefix = uuid.NewString()
+
+	// The driver resolves inputs, evaluates the condition, checks the cache
+	// and creates the task. On an error it has already recorded the task as
+	// failed.
+	execution, err := driver.Container(r.ctx, options, c.clients)
+	if err != nil {
+		return r.fail("task %q failed: %v", name, err)
+	}
+	if !execution.WillTrigger() {
+		return skipped
+	}
+	if execution.Cached != nil && *execution.Cached {
+		return succeeded
+	}
+	recorded, err := r.task(execution.TaskID)
+	if err != nil {
+		return r.lost(err)
+	}
+
+	request := runtime.TaskExecutionRequest{
+		Container:            container,
+		OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{},
+	}
+	for parameter, definition := range containerComponent.GetOutputDefinitions().GetParameters() {
+		request.OutputParameterTypes[parameter] = definition.GetParameterType()
+	}
+
+	var result attemptOutcome
+	var executorInput *pipelinespec.ExecutorInput
+	var attemptID string
+	for retry := 0; ; retry++ {
+		attemptID = uuid.NewString()
+		executorInput = forAttempt(execution.ExecutorInput, retry)
+		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: execution.TaskID, AttemptID: attemptID}
+		request.Container = withRetryIndex(container, retry)
+		request.ExecutorInput = withoutLogs(executorInput)
+		// Durable before submission: a crash after launch must leave a trace
+		// of the workload.
+		if err := c.options.Runs.StartAttempt(r.id, execution.TaskID, attemptID); err != nil {
+			return r.lost(err)
+		}
+		result = r.attempt(request, executorInput)
+		wait, again := retryAfter(task.GetRetryPolicy(), retry, result)
+		if !again || r.stopping() {
+			break
+		}
+		if scale := c.options.RetryBackoffScale; scale > 0 {
+			wait = time.Duration(float64(wait) * scale)
+		}
+		// The attempt is over and will be replaced: release it now. Its log
+		// was retained under its own name.
+		if !r.release(request.Identity, result) {
+			break
+		}
+		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, name, result.failure, retry+1, task.GetRetryPolicy().GetMaxRetryCount(), wait)
+		if !r.sleep(wait) {
+			result = attemptOutcome{resolved: true, failure: terminatedMessage}
+			break
+		}
+	}
+
+	encoded, err := protojson.Marshal(executorInput)
+	if err != nil {
+		return r.lost(err)
+	}
+	launcherOptions := r.launcherOptions(d, driverOptionsView{
+		component: containerComponent, task: task, scope: scope, run: options.Run, parent: options.ParentTask,
+	}, attemptID)
+	launcherOptions.Task = recorded
+	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, container.GetCommand()...), container.GetArgs()...), launcherOptions, c.clients)
+	if err != nil {
+		return r.lost(err)
+	}
+	launcher.WithObjectStore(publishedElsewhere{})
+
+	var failure error
+	if result.failure != "" {
+		failure = errors.New(result.failure)
+	}
+	recordErr := launcher.RecordExecution(r.ctx, result.output, failure)
+	// An attempt whose workload may still exist keeps its row and resources,
+	// so that it can be found and stopped.
+	if result.resolved {
+		r.release(request.Identity, result)
+	}
+	switch {
+	case failure != nil:
+		return r.fail("task %q failed: %s", name, result.failure)
+	case recordErr != nil:
+		return r.fail("task %q succeeded but its result could not be recorded: %v", name, recordErr)
+	default:
+		return succeeded
+	}
+}
+
+// release cleans up a settled attempt's backend resources and removes its
+// row. It reports whether both happened; if not, the row is kept so that the
+// cleanup can be retried.
+func (r *run) release(identity runtime.TaskAttemptIdentity, result attemptOutcome) bool {
+	c := r.coordinator
+	if result.reference != nil {
+		if err := c.options.Executor.Cleanup(r.ctx, *result.reference); err != nil {
+			glog.Warningf("Attempt %s could not be cleaned up and is kept for a later retry: %v", identity.AttemptID, err)
+			return false
+		}
+	}
+	if err := c.options.Runs.FinishAttempt(identity.TaskID, identity.AttemptID); err != nil {
+		glog.Warningf("The record of attempt %s could not be removed: %v", identity.AttemptID, err)
+		return false
+	}
+	return true
+}
+
+// sleep waits for a retry's backoff. It reports false if the run was stopped
+// meanwhile. Waiting occupies no executor capacity.
+func (r *run) sleep(wait time.Duration) bool {
+	if wait <= 0 {
+		return !r.stopping()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-r.active.Done():
+		return false
+	}
+}
+
+// retryAfter decides whether a failed attempt is retried and after how long.
+//
+// A task without a policy, or with a zero count, is never retried. A failure
+// the executor marked fatal, or an outcome that is unknown, is never retried
+// automatically under any policy: repeating it could repeat work that
+// already happened.
+func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed int, result attemptOutcome) (time.Duration, bool) {
+	if result.failure == "" || !result.resolved || retriesUsed >= int(policy.GetMaxRetryCount()) {
+		return 0, false
+	}
+	userFailure := result.condition == runtime.UserWorkloadFailure || result.condition == runtime.InvalidDeclaredOutput
+	infrastructureFailure := result.condition == runtime.RetryableInfrastructureFailure
+	switch policy.GetPolicy() {
+	case pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE:
+		if !userFailure {
+			return 0, false
+		}
+	case pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_TRANSIENT_ERROR:
+		if !infrastructureFailure {
+			return 0, false
+		}
+	default:
+		// Unspecified and ALWAYS. set_retry() in the SDK leaves the policy
+		// unspecified and means "retry when my component fails".
+		if !userFailure && !infrastructureFailure {
+			return 0, false
+		}
+	}
+	factor := policy.GetBackoffFactor()
+	if factor <= 0 {
+		factor = defaultBackoffFactor
+	}
+	limit := defaultBackoffMaxDuration
+	if policy.GetBackoffMaxDuration() != nil {
+		limit = policy.GetBackoffMaxDuration().AsDuration()
+	}
+	wait := time.Duration(float64(policy.GetBackoffDuration().AsDuration()) * math.Pow(factor, float64(retriesUsed)))
+	if wait > limit || wait < 0 {
+		wait = limit
+	}
+	return wait, true
+}
+
+// attemptOutcome is what one attempt produced.
+type attemptOutcome struct {
+	// output is set when the component succeeded.
+	output *pipelinespec.ExecutorOutput
+	// failure explains an unsuccessful attempt.
+	failure string
+	// condition classifies the failure.
+	condition runtime.FailureCondition
+	// resolved is false when the workload's fate is unknown.
+	resolved bool
+	// reference is set once the executor has launched a workload.
+	reference *runtime.ExecutionReference
+}
+
+// acquire takes one unit of executor capacity. It reports false if the run
+// was stopped while waiting.
+func (r *run) acquire() bool {
+	slots := r.coordinator.slots
+	if slots == nil {
+		return !r.stopping()
+	}
+	select {
+	case slots <- struct{}{}:
+		return true
+	case <-r.active.Done():
+		return false
+	}
+}
+
+func (r *run) releaseSlot() {
+	if slots := r.coordinator.slots; slots != nil {
+		<-slots
+	}
+}
+
+// attempt submits the task to the executor, waits for its result and retains
+// its log. It holds executor capacity from submission until the workload is
+// known to have stopped.
+func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+	c := r.coordinator
+	identity := request.Identity
+	if !r.acquire() {
+		return attemptOutcome{failure: terminatedMessage, resolved: true}
+	}
+	defer r.releaseSlot()
+
+	reference, err := c.options.Executor.Submit(r.ctx, request)
+	if err != nil {
+		condition := runtime.ConditionOf(err)
+		// A terminal condition means nothing was launched.
+		return attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
+	}
+	result := attemptOutcome{reference: &reference}
+	encoded, err := json.Marshal(reference)
+	if err == nil {
+		err = c.options.Runs.SetAttemptReference(identity.TaskID, identity.AttemptID, string(encoded))
+	}
+	if err != nil {
+		result.failure = fmt.Sprintf("the task was started but its execution reference could not be recorded: %v", err)
+		return result
+	}
+
+	executed, err := c.options.Executor.Wait(r.active, reference)
+	if err != nil && r.stopping() && r.ctx.Err() == nil {
+		// The user stopped the run. The workload is stopped too, and its log
+		// kept: it shows how far the task got.
+		cancellation, cancelErr := c.options.Executor.Cancel(r.ctx, reference)
+		if cancelErr != nil || cancellation.State != runtime.TerminationConfirmed {
+			result.failure = fmt.Sprintf("the run was stopped but the task's workload could not be confirmed stopped (%s): %v", cancellation.State, cancelErr)
+			return result
+		}
+		result.resolved = true
+		result.failure = terminatedMessage
+		r.retainLogs(reference, executorInput)
+		return result
+	}
+	if err != nil {
+		result.failure = fmt.Sprintf("the task's outcome is unknown; its workload was not resubmitted: %v", err)
+		result.condition = runtime.ConditionOf(err)
+		return result
+	}
+	result.resolved = true
+	r.retainLogs(reference, executorInput)
+	if executed.Failure != nil {
+		result.failure = executed.Failure.Message
+		result.condition = executed.Failure.Condition
+		return result
+	}
+	result.output = &pipelinespec.ExecutorOutput{ParameterValues: executed.OutputParameters, Artifacts: executed.OutputArtifacts}
+	return result
+}
+
+// retryIndexEnv tells a component which attempt it is: 0 for the first, then
+// the retry number. Components use it as they do under Argo Workflows.
+const retryIndexEnv = "KFP_RETRY_INDEX"
+
+// withRetryIndex returns the container with the attempt's retry index in its
+// environment.
+func withRetryIndex(container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec, retry int) *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec {
+	indexed := proto.Clone(container).(*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec)
+	indexed.Env = append(indexed.Env, &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{Name: retryIndexEnv, Value: fmt.Sprint(retry)})
+	return indexed
+}
+
+// forAttempt returns the executor input for the given retry of a task. A
+// retry keeps the task's output locations but gets its own log, so that the
+// log of an earlier attempt is not overwritten.
+func forAttempt(executorInput *pipelinespec.ExecutorInput, retry int) *pipelinespec.ExecutorInput {
+	logs := executorInput.GetOutputs().GetArtifacts()[executorLogsKey].GetArtifacts()
+	if retry == 0 || len(logs) != 1 {
+		return executorInput
+	}
+	retried := proto.Clone(executorInput).(*pipelinespec.ExecutorInput)
+	// The UI shows the log with the highest numeric suffix.
+	retried.GetOutputs().GetArtifacts()[executorLogsKey].GetArtifacts()[0].Uri = fmt.Sprintf("%s-%d", logs[0].GetUri(), retry)
+	return retried
+}
+
+// withoutLogs returns the executor input without the log artifact, which is
+// not something the component produces.
+func withoutLogs(executorInput *pipelinespec.ExecutorInput) *pipelinespec.ExecutorInput {
+	if _, declared := executorInput.GetOutputs().GetArtifacts()[executorLogsKey]; !declared {
+		return executorInput
+	}
+	stripped := &pipelinespec.ExecutorInput{Inputs: executorInput.GetInputs(), Outputs: &pipelinespec.ExecutorInput_Outputs{
+		Parameters: executorInput.GetOutputs().GetParameters(),
+		OutputFile: executorInput.GetOutputs().GetOutputFile(),
+		Artifacts:  map[string]*pipelinespec.ArtifactList{},
+	}}
+	for key, artifacts := range executorInput.GetOutputs().GetArtifacts() {
+		if key != executorLogsKey {
+			stripped.Outputs.Artifacts[key] = artifacts
+		}
+	}
+	return stripped
+}
+
+// retainLogs copies the attempt's log to the artifact the driver declared for
+// it, so that the log outlives the executor's resources. A task is not failed
+// for its log, but the gap is reported.
+func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) {
+	if err := r.copyLogs(reference, executorInput); err != nil {
+		glog.Warningf("The log of attempt %s could not be retained: %v", reference.Identity.AttemptID, err)
+	}
+}
+
+func (r *run) copyLogs(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) error {
+	declared := executorInput.GetOutputs().GetArtifacts()[executorLogsKey].GetArtifacts()
+	if len(declared) != 1 {
+		return nil
+	}
+	source, err := r.coordinator.options.Executor.Logs(r.ctx, reference)
+	if err != nil {
+		return err
+	}
+	prefix, key, err := objectstore.SplitObjectURI(declared[0].GetUri())
+	if err != nil {
+		return err
+	}
+	bucketConfig, err := objectstore.ParseBucketPathToConfig(prefix)
+	if err != nil {
+		return err
+	}
+	bucket, err := objectstore.OpenBucket(r.ctx, nil, "", bucketConfig, nil)
+	if err != nil {
+		return err
+	}
+	defer bucket.Close()
+	writer, err := bucket.NewWriter(r.ctx, key, nil)
+	if err != nil {
+		return err
+	}
+	if err := source.Stream(context.WithoutCancel(r.ctx), false, writer); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	return writer.Close()
+}
