@@ -617,6 +617,9 @@ func (l *LauncherV2) RecordExecution(ctx context.Context, executorOutput *pipeli
 			executorOutput = &pipelinespec.ExecutorOutput{}
 		}
 		executionErr = l.publishOutputs(ctx, executorOutput)
+	} else if uploadErr := l.uploadExecutorLogsArtifact(ctx); uploadErr != nil {
+		// As in Execute, a failed component still gets its log recorded.
+		executionErr = fmt.Errorf("%w (executor log upload failed: %v)", executionErr, uploadErr)
 	}
 	if executionErr == nil {
 		l.options.Task.State = apiV2.PipelineTask_SUCCEEDED
