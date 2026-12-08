@@ -268,6 +268,8 @@ func resolveParameterList(
 		// A selector can extract a list or struct from a STRING source, so
 		// scalar-ness is only known after resolution.
 		switch value.GetKind().(type) {
+		case nil, *structpb.Value_NullValue:
+			return nil, fmt.Errorf("resolving parameter %q list item %d: static list items must not be null", inputName, itemIndex)
 		case *structpb.Value_ListValue, *structpb.Value_StructValue:
 			return nil, fmt.Errorf("resolving parameter %q list item %d: static list items must resolve to scalar values, got %T", inputName, itemIndex, value.GetKind())
 		}

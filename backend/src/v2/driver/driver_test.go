@@ -1213,10 +1213,14 @@ func TestMentionsWorkspacePath(t *testing.T) {
 		"/data/kfp-workspace/x":                false,
 		"s3://bucket/x /kfp-workspace/y":       true,
 		"/kfp-workspaces then /kfp-workspace/": true,
+		`ls "/kfp-workspace"`:                  true,
+		"/kfp-workspace and more":              true,
+		"/kfp-workspaces":                      false,
 	} {
 		assert.Equal(t, expected, mentionsWorkspacePath(text), text)
 	}
 	assert.False(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace-backup/x"})))
+	assert.True(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"a", `cat "/kfp-workspace"`})))
 }
 
 func listParameterInput(t *testing.T, items []interface{}) *pipelinespec.ExecutorInput {

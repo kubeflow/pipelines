@@ -983,3 +983,11 @@ func TestResolveParameters_StaticListRejectsNullConstant(t *testing.T) {
 	_, err := resolveParameters(opts)
 	require.ErrorContains(t, err, "list item 1: static list items must not be null")
 }
+
+func TestResolveParameters_StaticListRejectsNullTaskOutput(t *testing.T) {
+	opts := flatFanInOptions(2)
+	opts.Task.Inputs.Artifacts = nil
+	opts.Run.GetTasks()[2].GetOutputs().GetParameters()[0].Value = structpb.NewNullValue()
+	_, err := resolveParameters(opts)
+	require.ErrorContains(t, err, "list item 1: static list items must not be null")
+}

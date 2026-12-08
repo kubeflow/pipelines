@@ -558,7 +558,8 @@ func refersToWorkspace(value *structpb.Value) bool {
 // mentionsWorkspacePath reports whether text holds the workspace mount path as
 // a path of its own, such as /kfp-workspace/data or --out=/kfp-workspace/data:
 // at the start of text or after a character that cannot be part of a path, and
-// followed by "/" or the end of text. A URI or a longer name that only contains
+// followed by "/", the end of text or another character that cannot be part of
+// a path, such as a closing quote. A URI or a longer name that only contains
 // it, such as s3://bucket/kfp-workspace-backup/x, does not count, since
 // mounting the workspace for it fails when the run has no workspace.
 func mentionsWorkspacePath(text string) bool {
@@ -569,7 +570,7 @@ func mentionsWorkspacePath(text string) bool {
 		}
 		start := offset + found
 		end := start + len(component.WorkspaceMountPath)
-		if (start == 0 || !isPathCharacter(text[start-1])) && (end == len(text) || text[end] == '/') {
+		if (start == 0 || !isPathCharacter(text[start-1])) && (end == len(text) || text[end] == '/' || !isPathCharacter(text[end])) {
 			return true
 		}
 		offset = start + 1

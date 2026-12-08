@@ -40,11 +40,15 @@ def _refers_to_workspace(value: Any) -> bool:
 
     Returns:
         True if a string in value contains the workspace path placeholder
-        or starts with the workspace mount path, False otherwise.
+        or is a path under the workspace mount path, False otherwise.
     """
     if isinstance(value, str):
-        return dsl.WORKSPACE_PATH_PLACEHOLDER in value or value.startswith(
-            dsl.constants.WORKSPACE_MOUNT_PATH
+        mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
+        # A longer name such as /kfp-workspace-backup is not the workspace.
+        return (
+            dsl.WORKSPACE_PATH_PLACEHOLDER in value
+            or value == mount_path
+            or value.startswith(mount_path + '/')
         )
     if isinstance(value, (list, tuple)):
         return any(_refers_to_workspace(item) for item in value)

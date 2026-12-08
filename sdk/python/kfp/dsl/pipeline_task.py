@@ -74,6 +74,20 @@ def _list_item_input_spec(
     )
 
 
+def _is_untyped_loop_item(
+    member: pipeline_channel.PipelineParameterChannel,
+) -> bool:
+    """Returns whether member is an item of an untyped list.
+
+    Such an item is typed ``String`` whatever it holds, so it may hold a
+    list or a struct, which a static list can't contain.
+    """
+    return (
+        isinstance(member, for_loop.LoopParameterArgument)
+        and member.channel_type == 'String'
+    )
+
+
 def _has_unknown_loop_item_type(
     member: pipeline_channel.PipelineParameterChannel,
 ) -> bool:
@@ -84,10 +98,9 @@ def _has_unknown_loop_item_type(
     """
     if isinstance(member, for_loop.LoopArgumentVariable):
         return True
-    return (
-        isinstance(member, for_loop.LoopParameterArgument)
-        and member.channel_type == 'String'
-    )
+    return isinstance(
+        member, for_loop.LoopArgumentVariable
+    ) or _is_untyped_loop_item(member)
 
 
 def _is_static_parameter_member(
@@ -99,9 +112,10 @@ def _is_static_parameter_member(
     A static item is either a scalar parameter channel compatible with
     the list element type or an ordinary value containing no channels.
     ``None`` is not a static item, since the backend rejects null items.
-    A loop item of unknown type is a static item only for an untyped
-    list, because its compatibility with the element type cannot be
-    checked.
+    An item of an untyped list is never a static item, because it may
+    hold a list or a struct. A field of a loop item, whose type is
+    guessed, is a static item only for an untyped list, because its
+    compatibility with the element type cannot be checked.
     """
     if not isinstance(member, pipeline_channel.PipelineChannel):
         return (
@@ -114,6 +128,8 @@ def _is_static_parameter_member(
         type_utils.LIST,
         type_utils.STRUCT,
     ):
+        return False
+    if _is_untyped_loop_item(member):
         return False
     if item_spec is None:
         return True

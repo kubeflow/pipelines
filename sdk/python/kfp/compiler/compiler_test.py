@@ -5476,14 +5476,21 @@ class TestFanInTaskOutputs(unittest.TestCase):
             consumer_input(typed_items).WhichOneof('kind'), 'parameter_list'
         )
 
-        @dsl.pipeline
+        # An item of an untyped list may hold a list, which a static list
+        # can't contain, so it keeps placeholder lowering for an untyped
+        # destination too.
         def untyped_destination():
             with dsl.ParallelFor(produce_untyped().output) as item:
                 consume_untyped(values=[item])
 
+        with self.assertWarnsRegex(
+            UserWarning, 'compiled as a constant with pipeline channel'
+        ):
+            pipeline = dsl.pipeline(name='untyped-destination')(
+                untyped_destination
+            )
         self.assertEqual(
-            consumer_input(untyped_destination).WhichOneof('kind'),
-            'parameter_list',
+            consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
         )
 
     def test_constant_list_compilation_is_unchanged(self):
@@ -6672,7 +6679,20 @@ class TestPlatformConfig(unittest.TestCase):
                 config={'out': [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model']}
             )
 
-        for pipeline_func in [static_list, constant_list, nested_dict]:
+        def mount_path_member(name: str):
+            uses_paths(paths=[name, '/kfp-workspace/data'])
+
+        # A longer name that starts with the mount path isn't the workspace.
+        @dsl.pipeline
+        def similar_name(name: str):
+            uses_paths(paths=[name, '/kfp-workspace-backup/x'])
+
+        for pipeline_func in [
+            static_list,
+            constant_list,
+            nested_dict,
+            mount_path_member,
+        ]:
             with self.subTest(pipeline=pipeline_func.__name__):
                 with self.assertRaisesRegex(
                     ValueError,
