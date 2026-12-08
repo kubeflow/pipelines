@@ -137,8 +137,8 @@ func (s *server) start() {
 	s.process = exec.Command(binary,
 		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
 		"--sampleconfig=",
-		fmt.Sprintf("--rpcPortFlag=:%d", rpcPort),
-		fmt.Sprintf("--httpPortFlag=:%d", httpPort),
+		fmt.Sprintf("--rpcPortFlag=127.0.0.1:%d", rpcPort),
+		fmt.Sprintf("--httpPortFlag=127.0.0.1:%d", httpPort),
 		"-logtostderr=true",
 	)
 	// Nothing of the developer's or runner's Kubernetes access is inherited.

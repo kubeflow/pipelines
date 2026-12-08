@@ -232,13 +232,19 @@ func main() {
 	defer backgroundCancel()
 	// Migration can outlast the normal API startup probe. Keep liveness separate
 	// from API readiness while the database is being converted.
-	liveServer := newLivenessServer()
-	go func() {
-		if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			glog.Fatalf("Failed to start liveness server: %v", err)
-		}
-	}()
-	defer liveServer.Shutdown(context.Background())
+	// It listens on every interface, on a fixed port, for a kubelet's probe.
+	// On the KFP runtime there is no kubelet, the server is reachable from
+	// this host only, and a second installation on the machine would find
+	// the port taken.
+	if !common.UsesKFPRuntime() {
+		liveServer := newLivenessServer()
+		go func() {
+			if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				glog.Fatalf("Failed to start liveness server: %v", err)
+			}
+		}()
+		defer liveServer.Shutdown(context.Background())
+	}
 
 	wg := sync.WaitGroup{}
 
@@ -374,6 +380,11 @@ func main() {
 	}
 
 	if common.UsesKFPRuntime() {
+		for flagName, address := range map[string]string{"rpcPortFlag": *rpcPortFlag, "httpPortFlag": *httpPortFlag} {
+			if err := requireLoopbackListener(flagName, address); err != nil {
+				glog.Fatalf("%v", err)
+			}
+		}
 		worker, err := newKFPRuntimeWorker(clientManager, tlsCfg)
 		if err != nil {
 			glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
@@ -584,9 +595,13 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 
 	topMux := buildHTTPRouter(handlerDeps, runtimeMux, pipelineStore)
 
+	var handler http.Handler = topMux
+	if common.UsesKFPRuntime() {
+		handler = loopbackRequestsOnly(handler)
+	}
 	httpServer := &http.Server{
 		Addr:    *httpPortFlag,
-		Handler: topMux,
+		Handler: handler,
 	}
 	if tlsCfg != nil {
 		glog.Info("Starting Https Proxy")
