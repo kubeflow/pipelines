@@ -129,9 +129,9 @@ Changing the schedule does not remove holds already present on open PRs.
 Non-pip ecosystems retain a ten-PR limit per entry. Grouping preserves
 golang.org/x modules, paired Argo controller/executor images, MUI peers and shared
 package updates. Argo remains
-outside generic Go minor/patch batches. The protobuf >=7 and docformatter 1.7.8
-ignores retain explicit release compatibility constraints; they are not security
-waivers.
+outside generic Go minor/patch batches. The release skips protobuf >=7 for ML Metadata compatibility. Both its SDK pip
+job and its pre-commit job skip docformatter 1.7.8 due to tokenization regressions.
+Its SDK pip job skips isort >=7 while the release supports Python 3.9.
 
 Apply a PR-specific hold when an update needs coordinated compatibility work:
 

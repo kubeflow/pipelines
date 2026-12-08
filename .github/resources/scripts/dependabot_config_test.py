@@ -394,6 +394,13 @@ class DependabotConfigTest(unittest.TestCase):
                 {'dependency-name': 'protobuf', 'versions': ['>=7']},
                 job['ignore'],
             )
+        for job in self.release_pip_updates():
+            sdk_job = '/sdk/python' in job['directories']
+            for rule in (
+                {'dependency-name': 'docformatter', 'versions': ['1.7.8']},
+                {'dependency-name': 'isort', 'versions': ['>=7']},
+            ):
+                self.assertEqual(rule in job['ignore'], sdk_job)
         self.assertIn(
             {
                 'dependency-name': 'https://github.com/pycqa/docformatter',
