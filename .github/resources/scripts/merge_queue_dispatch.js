@@ -13,7 +13,7 @@
 'use strict';
 
 const path = require('node:path');
-const {enabledBranches, queueEnabled} = require('./merge_queue_policy');
+const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
 const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
@@ -153,13 +153,14 @@ function candidateBranch(refs, baseRef, head, prefix) {
   return matches[0]?.ref.slice(11);
 }
 
-async function dispatchCandidates({github, context, root = process.env.GITHUB_WORKSPACE, core,
+async function dispatchCandidates({github, context, discovery, root = process.env.GITHUB_WORKSPACE, core,
   loadInventory = loadBaseInventory, now = () => Date.now()}) {
   const failures = [];
-  for (const baseRef of await enabledBranches({github, context, root})) {
+  discovery ??= discoveryPolicy({github, context, root});
+  for (const baseRef of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
-      if (!await queueEnabled({github, context, branch: baseRef, root})) continue;
+      await discovery.verifyRule(baseRef);
       const entries = await readQueue(github, context, baseRef);
       const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
       if (!heads.size) continue; // GitHub may not have built an enqueued entry yet.
@@ -172,7 +173,11 @@ async function dispatchCandidates({github, context, root = process.env.GITHUB_WO
         if (!branch) continue; // Ref creation/deletion can race discovery.
         const group = {head, branch, baseRef};
         try {
-          await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          // Start fallback workflows only for the front candidate on each branch.
+          // Still publish native or previously dispatched evidence at every position.
+          if (head === entries[0].headCommit?.oid) {
+            await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          }
           // Recovery does not depend on workflow_run delivery. This trusted
           // scheduled controller can independently publish evidence.
           await reconcile({github, context, group, root, core, loadInventory});
@@ -327,11 +332,13 @@ async function reconcileQueue(options) {
   }
 
   const errors = [];
-  try { await cancelObsoleteCandidates(options); } catch (error) { errors.push(error.message); }
-  try { await sweep(options); } catch (error) { errors.push(error.message); }
+  const discovery = discoveryPolicy({...options, root: options.root ?? process.env.GITHUB_WORKSPACE});
+  const branches = await discovery.branches();
+  try { await cancelObsoleteCandidates({...options, branches}); } catch (error) { errors.push(error.message); }
+  try { await sweep({...options, discovery}); } catch (error) { errors.push(error.message); }
   // A failed admission API call for one PR must not strand other candidates.
   // Candidate inspection independently fails closed on any unresolved holds.
-  try { await dispatchCandidates(options); } catch (error) { errors.push(error.message); }
+  try { await dispatchCandidates({...options, discovery}); } catch (error) { errors.push(error.message); }
   if (errors.length) throw new Error(errors.join('; '));
 }
 

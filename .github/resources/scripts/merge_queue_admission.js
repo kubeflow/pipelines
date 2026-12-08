@@ -14,7 +14,7 @@
 const {workflowAttempts, publishedAttempts} = require('./ci_workflow_attempts');
 const {recoverPRGate} = require('./merge_queue_pr_gate_recovery');
 const {invalidRunMetadata} = require('./ci_expected_workflows');
-const {QUEUE_BRANCHES, loadPolicy, enabledBranches, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
+const {QUEUE_BRANCHES, loadPolicy, discoveryPolicy, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
 const {checkDependencyConflict} = require('./queue_dependency_conflicts');
 const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker} = require('./merge_queue_admission_status');
 const SHA = /^[0-9a-f]{40}$/;
@@ -212,8 +212,11 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     headCommit: entry.headCommit, baseCommit: entry.baseCommit,
     pullRequest: {number: entry.pullRequest.number, headRefOid: entry.pullRequest.headRefOid,
       baseRefName: entry.pullRequest.baseRefName}}));
-  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid,
-    policy: queueFingerprint(entries, policies, context, group)};
+  const policy = queueFingerprint(entries, policies, context, group);
+  // Recheck the front at every dispatch boundary, including immediate enqueue
+  // and after reservations. Multiple PRs may share that first candidate SHA.
+  if (entries[0].headCommit?.oid !== group.head) return null;
+  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid, policy};
 }
 
 const RETRY_COOLDOWN_MS = 15 * 60 * 1000;
@@ -374,11 +377,13 @@ async function dequeue(github, pr) {
 }
 
 async function reconcilePR({github, context, number, branch, root, core, now = () => Date.now(), onFailure,
-  expectedHead, expectedRepo, expectedRef, conflictCheck = checkDependencyConflict, cache = new Map()}) {
-  if (!await queueEnabled({github, context, branch, root})) return;
+  discovery, expectedHead, expectedRepo, expectedRef, conflictCheck = checkDependencyConflict, cache = new Map()}) {
+  if (!await queueEnabled({github, context, branch, root, discovery})) return;
   const initialQueue = await readQueueSnapshot(github, context, branch);
   let entries = initialQueue.entries;
   const entry = entries.find(entry => entry.pullRequest.number === number);
+  // Existing members can be invalidated or dequeued even on a failed PR read.
+  if (entry && discovery && !await queueEnabled({github, context, branch, root})) return;
   let pr;
   let enqueueAttempted = false;
   let recordAcknowledgedAdmission;
@@ -642,7 +647,7 @@ async function eventTargets(github, context) {
     expectedRepo:run.head_repository.full_name, expectedRef:run.head_branch}];
 }
 
-async function sweep({github, context, root, core, queueOnly = false, now, onFailure, conflictCheck}) {
+async function sweep({github, context, root, core, discovery, queueOnly = false, now, onFailure, conflictCheck}) {
   const cache = new Map();
   if (context.eventName !== 'schedule') {
     if (!loadPolicy(root).enabled_branches.length) return [];
@@ -653,12 +658,12 @@ async function sweep({github, context, root, core, queueOnly = false, now, onFai
     }
     return candidates;
   }
-  const branches = await enabledBranches({github, context, root});
+  discovery ??= discoveryPolicy({github, context, root});
   const failures = [];
-  for (const branch of branches) {
+  for (const branch of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
-      if (!await queueEnabled({github, context, branch, root})) continue;
+      await discovery.verifyRule(branch);
       const entries = await readQueue(github, context, branch);
       const listed = await github.paginate(github.rest.pulls.list, {
         ...context.repo, base: branch, state: 'open', per_page: 100,
@@ -693,7 +698,7 @@ async function sweep({github, context, root, core, queueOnly = false, now, onFai
           continue;
         }
         try {
-          await reconcilePR({github, context, number, branch, root, core, now, onFailure, conflictCheck, cache});
+          await reconcilePR({github, context, number, branch, discovery, root, core, now, onFailure, conflictCheck, cache});
         } catch (error) {
           failures.push(`#${number}: ${error.message}`);
         }

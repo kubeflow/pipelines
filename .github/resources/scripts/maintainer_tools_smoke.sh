@@ -67,6 +67,15 @@ Path(sys.argv[2]).write_bytes(entry + (root / 'CHANGELOG.md').read_bytes())
 PY
 }
 
+check_yq_version() {
+  local expected actual=${2##* }
+  expected=$(go mod edit -json "$1" | jq -er '.Require[] | select(.Path == "github.com/mikefarah/yq/v4") | .Version')
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Expected yq $expected, found $actual" >&2
+    return 1
+  fi
+}
+
 validate_native_images() {
   local architecture=$1 machine
   case "$architecture" in
@@ -145,7 +154,8 @@ mkdir -p /tmp/kfp-npm-smoke
 printf '%s\n' '{"name":"kfp-tooling-smoke","version":"1.0.0"}' > /tmp/kfp-npm-smoke/package.json
 npm pack /tmp/kfp-npm-smoke --pack-destination /tmp
 test -s /tmp/kfp-tooling-smoke-1.0.0.tgz
-yq --version | grep -F 'v4.54.1'
+source .github/resources/scripts/maintainer_tools_smoke.sh
+check_yq_version backend/api/tools/go.mod "$(yq --version)"
 python3 manifests/kustomize/hack/yq_release_test.py
 manifests/kustomize/hack/release.sh 3.0.0-smoke
 test "$(yq eval '.data.appVersion' manifests/kustomize/base/installs/generic/pipeline-install-config.yaml)" = 3.0.0-smoke
