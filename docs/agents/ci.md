@@ -122,7 +122,7 @@ loss can trigger one full producer rebuild. Once the new attempt has the
 required artifacts, each affected consumer restarts with fresh readiness.
 On release-2.18 each affected run owns its images and restarts from its own
 build jobs. The controller checks the current PR head before writing and
-records reservations on that head. A low Actions quota defers new runs.
+records reservations on that head. Recovery defers new runs when the GitHub REST core quota is low.
 
 A product test failure, incomplete evidence, or a failed rebuild requires
 maintainer investigation. If the shared source document expired before

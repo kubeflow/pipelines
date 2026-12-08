@@ -171,7 +171,7 @@ function fixture(release = false) {
       if (route.endsWith('/actions/runs')) return list(runs, 'workflow_runs');
       if (route.includes('/workflows/{workflow_id}'))
         return list(
-          runs.filter((r) => r.workflow_id === p.workflow_id),
+          runs.filter((r) => r.workflow_id === p.workflow_id).map((r) => f.peer?.(r) ?? r),
           'workflow_runs',
         );
       if (route.endsWith('/attempts/{attempt_number}'))
@@ -239,6 +239,32 @@ test('two failed consumers share one producer rebuild and each reruns once after
     ],
   );
 });
+test('a reserved rebuild does not prevent replaying a sibling with replacements', async () => {
+  const f = fixture();
+  await f.go();
+  f.rebuilt();
+  const annotation = f.annotations.get(20000)[0];
+  const signal = JSON.parse(annotation.message);
+  signal.producer.run_attempt = 2;
+  signal.artifact_name = 'driver-attempt-2';
+  annotation.message = JSON.stringify(signal);
+  f.mutations = [];
+  await f.go();
+  assert.deepEqual(f.mutations, [['reserve', 'ci-image-recovery/consumer/21'], ['post', 21]]);
+});
+
+test('a newer attempt in the workflow peer list invalidates recovery', async () => {
+  for (const afterReservation of [false, true]) {
+    const f = fixture();
+    f.peer = (run) =>
+      run.id === 10 && (!afterReservation || f.mutations.length)
+        ? { ...run, run_attempt: run.run_attempt + 1 }
+        : run;
+    await f.go();
+    assert.deepEqual(f.mutations, afterReservation ? [['reserve', 'ci-image-recovery/producer/10']] : []);
+  }
+});
+
 test('head movement after a reservation prevents the mutation', async () => {
   const f = fixture();
   f.afterReceipt = () => {
@@ -266,7 +292,7 @@ test('low quota defers without reserving on small and installation pools', async
     Object.assign(f.quota, { limit, remaining });
     await f.go();
     assert.deepEqual(f.mutations, []);
-    assert.match(f.warnings[0], /REST reset/);
+    assert.match(f.warnings[0], /REST core quota resets/);
     f.quota.remaining = limit;
     await f.go();
     assert.deepEqual(f.mutations.at(-1), ['post', 10]);
@@ -298,7 +324,11 @@ test('unrelated assertions, fake source and present artifacts cannot trigger a f
     f.runs.pop();
     const job = f.jobs.get(20)[0];
     if (kind === 'assertion') job.steps[0].name = 'Run test cases';
-    if (kind === 'checkout') f.runs[1].referenced_workflows[0].sha = 'd'.repeat(40);
+    if (kind === 'checkout') {
+      const ref = f.runs[1].referenced_workflows[0];
+      ref.sha = 'd'.repeat(40);
+      ref.path = ref.path.replace('@' + merge, '@' + ref.sha);
+    }
     if (kind === 'present') f.artifacts.set(10, [f.artifact(123, 'ci-images-amd64-attempt-1', 10)]);
     if (kind === 'mixed')
       f.jobs.get(20).push({ ...job, id: 99, steps: [{ name: 'Run assertions', conclusion: 'failure' }] });

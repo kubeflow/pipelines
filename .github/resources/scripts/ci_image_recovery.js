@@ -524,11 +524,12 @@ async function recover({
       { ...listParams, workflow_id: run.workflow_id },
       'workflow_runs',
     );
+    const peer = latest(peers, pr).get(run.path);
+    if (peer?.id !== run.id || peer.run_attempt !== run.run_attempt) return false;
     const cutoff = await freshAfter(github, context, pr);
     if (cutoff && !(Date.parse(run.created_at) > Date.parse(cutoff))) return false;
     const { data: live } = await getPR();
     return (
-      latest(peers, pr).get(run.path)?.id === run.id &&
       active(live, context, number, head) &&
       live.base.ref === pr.base.ref &&
       live.head.repo.id === pr.head.repo.id
@@ -551,10 +552,10 @@ async function recover({
     const { data: quota } = await github.request('GET /rate_limit');
     if (lowQuota(quota.resources.core.limit, quota.resources.core.remaining)) {
       core.warning(
-        'Deferring artifact recovery until the Actions REST reset at ' +
+        'Deferring artifact recovery until the GitHub REST core quota resets at ' +
           new Date(quota.resources.core.reset * 1000).toISOString(),
       );
-      return;
+      return 'quota-deferred';
     }
     const eligible = async () =>
       (!producerReady || (await producerReady())) && (await current(run, expectedConclusion));
@@ -569,7 +570,7 @@ async function recover({
       target_url: `https://github.com/${repoName(context)}/actions/runs/${context.runId}/attempts/${controllerAttempt}`,
     });
     try {
-      if (!(await eligible())) return;
+      if (!(await eligible())) return 'reserved';
       // Full reruns rebuild every immutable producer artifact and rerun the
       // consumer readiness job, rather than inheriting its previous outputs.
       await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
@@ -578,9 +579,10 @@ async function recover({
       if (after === null) throw error;
       core.notice(JSON.stringify({ ...key, after }), { title: 'KFP recovery mutation deferred' });
       core.warning('Quota refused the rerun; recovery may resume after ' + new Date(after).toISOString());
-      return;
+      return 'reserved';
     }
     core.info(`Requested full ${role} rerun ${run.id} after attempt ${run.run_attempt}.`);
+    return 'reserved';
   };
   const trigger = context.eventName === 'workflow_run' ? context.payload.workflow_run : null;
   for (const consumer of runs.values()) {
@@ -605,8 +607,9 @@ async function recover({
     const old = signals[0].producer.run_attempt;
     if (!signals.every((s) => s.producer.run_attempt === old)) continue;
     if (producer.run_attempt === old) {
-      await rerun(producer, 'producer', 'success', () => current(consumer, 'failure'));
-      return; // All consumers share this one rebuild.
+      const outcome = await rerun(producer, 'producer', 'success', () => current(consumer, 'failure'));
+      if (outcome) return; // One shared reservation is enough; low quota defers the scan.
+      continue; // An ineligible rebuild does not rule out replaying a sibling.
     }
     // A successful new producer still needs an available replacement for the
     // exact architecture and every unavailable artifact referenced by this run.
