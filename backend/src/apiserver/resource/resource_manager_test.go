@@ -10197,8 +10197,8 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 		ObjectMeta: v1.ObjectMeta{
 			Labels: map[string]string{util.LabelKeyWorkflowRunId: "run-1"},
 			Annotations: map[string]string{
-				util.AnnotationKeyRetryGeneration:  "1",
-				util.AnnotationKeyRetryClaimNonce:  "nonce-1",
+				util.AnnotationKeyRetryGeneration: "1",
+				util.AnnotationKeyRetryClaimNonce: "nonce-1",
 			},
 		},
 		Spec: v1alpha1.WorkflowSpec{},
@@ -10217,8 +10217,8 @@ func TestPreserveLiveTerminationPatch_CopiesZeroDeadlineOnlyForCurrentClaim(t *t
 			},
 		},
 		Spec: v1alpha1.WorkflowSpec{
-			Suspend:                &suspend,
-			ActiveDeadlineSeconds:  &zero,
+			Suspend:               &suspend,
+			ActiveDeadlineSeconds: &zero,
 		},
 	})
 	dstPlaceholder := util.NewWorkflow(&v1alpha1.Workflow{
