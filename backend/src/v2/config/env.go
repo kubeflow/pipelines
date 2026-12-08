@@ -98,6 +98,9 @@ func (c *Config) GetStoreSessionInfo(path string) (objectstore.SessionInfo, erro
 	var sessProvider SessionInfoProvider
 
 	switch provider {
+	case "file":
+		// Local roots have no credentials or provider overrides.
+		return objectstore.SessionInfo{Provider: provider}, nil
 	case "minio":
 		if bucketProviders == nil || bucketProviders.Minio == nil {
 			sessProvider = &MinioProviderConfig{}
@@ -144,6 +147,8 @@ func (c *Config) HasExplicitBucketOverride(path string) (bool, error) {
 	}
 
 	switch provider {
+	case "file":
+		return false, nil
 	case "minio":
 		if bucketProviders.Minio == nil {
 			return false, nil

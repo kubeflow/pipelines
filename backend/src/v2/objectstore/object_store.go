@@ -34,6 +34,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"gocloud.dev/blob"
+	"gocloud.dev/blob/fileblob"
 	"gocloud.dev/blob/gcsblob"
 	"gocloud.dev/gcp"
 	"golang.org/x/oauth2"
@@ -54,6 +55,13 @@ func OpenBucket(
 			err = fmt.Errorf("Failed to open bucket %q: %w", config.BucketName, err)
 		}
 	}()
+	if config.Scheme == fileScheme {
+		directory, err1 := config.localDirectory()
+		if err1 != nil {
+			return nil, err1
+		}
+		return OpenLocalBucket(directory)
+	}
 	if sessionInfo != nil {
 		switch sessionInfo.Provider {
 		case "minio", "s3":
@@ -107,6 +115,19 @@ func OpenBucket(
 	}
 
 	return openBucketURL(ctx, bucketURL)
+}
+
+// OpenLocalBucket opens, creating it if needed, a bucket stored in directory.
+func OpenLocalBucket(directory string) (*blob.Bucket, error) {
+	return fileblob.OpenBucket(directory, &fileblob.Options{
+		CreateDir: true,
+		// Temporary files must share the destination's filesystem: the final
+		// rename fails across mount points, and os.TempDir is often one.
+		NoTempDir: true,
+		// Sidecar attribute files would appear beside artifacts to anything
+		// reading the directory directly, such as a bind-mounted container.
+		Metadata: fileblob.MetadataDontWrite,
+	})
 }
 
 // invocationTransport clones rather than changes the process-wide HTTP transport.
