@@ -152,3 +152,32 @@ jobs:
         KFP_MLMD_MARIADB_SMALL_PAGES_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
           go test ./backend/src/apiserver/migration/mlmd \
           -run '^TestMariaDBMigrationPreflightWithSmallPagesAndSharedSpace$' -count=1 -v
+
+  kfp-runtime-tests:
+    name: KFP runtime without Kubernetes
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    # Runs pipelines on the KFP runtime (KEP-15214): the API server on SQLite
+    # and a local artifact root, with the Docker executor and no cluster.
+    - name: Run the KFP runtime against Docker
+      env:
+        # A missing Docker daemon must fail these tests, not skip them.
+        KFP_REQUIRE_DOCKER: 'true'
+        KFP_RUNTIME_E2E: '1'
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        go test -v -count=1 \
+          ./backend/src/v2/runtime/... \
+          ./backend/src/apiserver/kfpruntime/... \
+          ./backend/test/kfp_runtime/...
