@@ -81,6 +81,16 @@
 
 ## Bug fixes and other changes
 
+* `Model.path` for an `oci://` (Modelcar) artifact is now
+  `/oci-v2/<image reference>/.kfp-modelcar/models`, with the reference used as
+  is. Images whose references differ only by `/` and `_`, such as `team/a_b`
+  and `team/a/b`, no longer share a path, so one task can use both; before,
+  Kubernetes rejected the pod because two mounts had the same path. On
+  backends that mount only the previous path, which replaces each `/` in the
+  reference with `_` under `/oci/`, the SDK uses that path. KFP backend 3.0.0
+  and later also mount each model at the previous path when no other image in
+  the pod maps to it, so components that run an older SDK keep working.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
