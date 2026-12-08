@@ -348,7 +348,7 @@ func TestArtifactServer_CreateArtifact_PreservesLegacyRetryGenerationBehavior(t 
 	require.NoError(t, clientManager.RunStore().UpdateRun(run))
 
 	// Use the real retry-claim path. This advances RetryGeneration to 1.
-	_, _, _, newGeneration, err :=
+	_, _, _, newGeneration, _, err :=
 		clientManager.RunStore().ClaimRunForRetry(runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), newGeneration)
@@ -432,7 +432,7 @@ func TestArtifactServer_CreateArtifact_ReplayBeforeRetryCleanupReturnsOriginal(t
 	require.NoError(t, clientManager.RunStore().UpdateRun(run))
 
 	// Use the real retry-claim path. This advances RetryGeneration to 1.
-	_, _, _, newGeneration, err :=
+	_, _, _, newGeneration, _, err :=
 		clientManager.RunStore().ClaimRunForRetry(runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), newGeneration)
