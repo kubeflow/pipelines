@@ -40,6 +40,9 @@ type lazyOffloadHydrator struct {
 	initFn         func(context.Context) (hydrator.Interface, string, error)
 	inner          hydrator.Interface
 	configRevision string
+	// cacheGeneration increments on every cache mutation so a build that
+	// started against an older generation cannot overwrite a newer install.
+	cacheGeneration uint64
 	// activeOps counts in-flight Hydrate/Dehydrate calls per inner instance so
 	// a ConfigMap reload can retire an instance without Close() racing an
 	// operation that may still reopen Argo's SessionProxy pool.
@@ -89,6 +92,7 @@ func TryInitLazyOffloadHydrator(h hydrator.Interface, ctx context.Context) (bool
 		// Cache the ConfigMap revision without creating a SessionProxy so the
 		// first request-scoped ensure can rebuild under its own context.
 		lazy.configRevision = revision
+		lazy.cacheGeneration++
 		return true, nil
 	}
 	inner, err := lazy.ensureInner(ctx)
@@ -127,6 +131,7 @@ func (l *lazyOffloadHydrator) replaceInnerLocked(next hydrator.Interface, revisi
 	}
 	l.inner = nil
 	l.configRevision = revision
+	l.cacheGeneration++
 	if next == hydratorfake.Noop {
 		return next
 	}
@@ -155,17 +160,24 @@ func (l *lazyOffloadHydrator) releaseInner(inner hydrator.Interface) func() {
 func (l *lazyOffloadHydrator) acquireInner(ctx context.Context) (hydrator.Interface, func(), error) {
 	// Config load and hydrator construction happen outside l.mu so release()
 	// never waits on Kubernetes or database I/O held by another acquire.
-	inner, err := l.ensureInner(ctx)
-	if err != nil {
-		return nil, nil, err
+	// Re-validate under the lock so a concurrent replacement cannot hand out
+	// an already-retired (closed) instance.
+	for {
+		inner, err := l.ensureInner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		l.mu.Lock()
+		if inner == hydratorfake.Noop || l.inner == inner {
+			if l.activeOps == nil {
+				l.activeOps = make(map[hydrator.Interface]int)
+			}
+			l.activeOps[inner]++
+			l.mu.Unlock()
+			return inner, l.releaseInner(inner), nil
+		}
+		l.mu.Unlock()
 	}
-	l.mu.Lock()
-	if l.activeOps == nil {
-		l.activeOps = make(map[hydrator.Interface]int)
-	}
-	l.activeOps[inner]++
-	l.mu.Unlock()
-	return inner, l.releaseInner(inner), nil
 }
 
 func (l *lazyOffloadHydrator) ensureInner(ctx context.Context) (hydrator.Interface, error) {
@@ -215,28 +227,49 @@ func (l *lazyOffloadHydrator) installFromPersist(
 	secretsNamespace string,
 	revision string,
 ) (hydrator.Interface, error) {
+	l.mu.Lock()
+	gen := l.cacheGeneration
 	if persist == nil || !persist.NodeStatusOffload {
-		l.mu.Lock()
-		defer l.mu.Unlock()
 		if l.inner != nil && revision != "" && revision == l.configRevision {
-			return l.inner, nil
+			cur := l.inner
+			l.mu.Unlock()
+			return cur, nil
 		}
-		return l.replaceInnerLocked(hydratorfake.Noop, revision), nil
+		out := l.replaceInnerLocked(hydratorfake.Noop, revision)
+		l.mu.Unlock()
+		return out, nil
 	}
+	l.mu.Unlock()
+
 	// Build outside the lock so concurrent release() calls stay responsive.
 	built, err := CreateWorkflowHydrator(ctx, l.kube, persist, secretsNamespace)
 	if err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	if l.cacheGeneration != gen {
+		// A newer install won while this build ran; discard the stale result.
+		// Prefer the current cache when present so concurrent recovery does not
+		// discard a healthy replacement and rebuild again.
+		closeHydratorIfPossible(built)
+		cur := l.inner
+		l.mu.Unlock()
+		if cur != nil {
+			return cur, nil
+		}
+		return l.ensureInnerFromConfig(ctx)
+	}
 	if l.inner != nil && revision != "" && revision == l.configRevision {
 		if built != l.inner {
 			closeHydratorIfPossible(built)
 		}
-		return l.inner, nil
+		cur := l.inner
+		l.mu.Unlock()
+		return cur, nil
 	}
-	return l.replaceInnerLocked(built, revision), nil
+	out := l.replaceInnerLocked(built, revision)
+	l.mu.Unlock()
+	return out, nil
 }
 
 func (l *lazyOffloadHydrator) ensureInnerFromInitFn(ctx context.Context) (hydrator.Interface, error) {
@@ -251,6 +284,7 @@ func (l *lazyOffloadHydrator) ensureInnerFromInitFn(ctx context.Context) (hydrat
 		l.mu.Unlock()
 		return inner, nil
 	}
+	gen := l.cacheGeneration
 	l.mu.Unlock()
 
 	inner, revision, err := l.initFn(ctx)
@@ -263,20 +297,31 @@ func (l *lazyOffloadHydrator) ensureInnerFromInitFn(ctx context.Context) (hydrat
 		return nil, err
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	if l.cacheGeneration != gen {
+		if inner != hydratorfake.Noop {
+			closeHydratorIfPossible(inner)
+		}
+		cur := l.inner
+		l.mu.Unlock()
+		if cur != nil {
+			return cur, nil
+		}
+		return l.ensureInnerFromInitFn(ctx)
+	}
 	if l.inner != nil && revision != "" && revision == l.configRevision {
 		if inner != l.inner {
 			closeHydratorIfPossible(inner)
 		}
-		return l.inner, nil
+		cur := l.inner
+		l.mu.Unlock()
+		return cur, nil
 	}
 	// Offload may be toggled; do not cache the no-op hydrator so later reads
 	// can pick up an enabled persistence config without restart. Still record
 	// the revision so an enabled→disabled flip clears a real cached hydrator.
-	if inner == hydratorfake.Noop {
-		return l.replaceInnerLocked(inner, revision), nil
-	}
-	return l.replaceInnerLocked(inner, revision), nil
+	out := l.replaceInnerLocked(inner, revision)
+	l.mu.Unlock()
+	return out, nil
 }
 
 // clearInnerIfSame drops the cached hydrator only when it is still the instance
@@ -289,6 +334,7 @@ func (l *lazyOffloadHydrator) clearInnerIfSame(failed hydrator.Interface) {
 		l.retireInnerLocked(l.inner)
 		l.inner = nil
 		l.configRevision = ""
+		l.cacheGeneration++
 	}
 }
 

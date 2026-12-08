@@ -2922,6 +2922,33 @@ func (r *ResourceManager) reportWorkflowResource(
 			if run.State == model.RuntimeStateCanceled && run.FinishedAtInSec > 0 {
 				glog.Infof("Skipping stale terminal report for run %s: unapplied retry already completed as CANCELED (reported generation %d < claimed generation %d)",
 					runId, reportedGeneration, run.RetryGeneration)
+				// Keep the CANCELED row unchanged, but still allow
+				// UID/resourceVersion-checked GC when WorkflowSaver delegates
+				// cleanup after the retention interval.
+				if execSpec.PersistedFinalState() {
+					toDelete := verifiedLiveWorkflow
+					if toDelete == nil {
+						toDelete = execSpec
+					}
+					if delErr := r.deleteLiveWorkflow(ctx, toDelete); delErr != nil {
+						if apierrors.IsConflict(delErr) {
+							return nil, terminalWorkflowReportDeferredError(
+								runId,
+								execSpec,
+								"workflow changed before persisted-final-state cleanup of canceled run",
+							)
+						}
+						if util.IsNotFound(delErr) {
+							return nil, util.NewNotFoundError(delErr,
+								"Failed to delete the completed workflow for canceled run %s", runId)
+						}
+						return nil, util.NewInternalServerError(delErr,
+							"Failed to delete the completed workflow for canceled run %s", runId)
+					}
+					if r.options.CollectMetrics {
+						workflowGCCounter.Inc()
+					}
+				}
 				return execSpec, nil
 			}
 			claimAge := r.time.Now().Unix() - run.RetryClaimedAtInSec
