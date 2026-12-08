@@ -19,7 +19,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +59,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -538,6 +541,7 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	// Allowed driverName values:
 	// 1) To use MySQL, use `mysql`
 	// 2) To use PostgreSQL, use `pgx`
+	// 3) To use a SQLite file on a single host, use `sqlite`
 	driverName := common.GetStringConfig("DBDriverName")
 
 	settings := dbSettings()
@@ -551,9 +555,17 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	glog.Info(settings.Describe(driverName))
 
 	var dialector gorm.Dialector
-	if settings.Enabled {
+	switch {
+	case driverName == sqliteDriverName:
+		if settings.Enabled {
+			glog.Fatalf("The database credential provider is not supported with the %q driver; disable it or use \"mysql\" or \"pgx\"", sqliteDriverName)
+		}
+		dataSourceName, err := sqliteDataSourceName(common.GetStringConfigWithDefault(sqlitePath, ""))
+		util.TerminateIfError(err)
+		dialector = sqlite.Open(dataSourceName)
+	case settings.Enabled:
 		dialector = initDBDriverWithProvider(driverName, settings, initConnectionTimeout)
-	} else {
+	default:
 		arg := initDBDriver(driverName, initConnectionTimeout)
 		switch driverName {
 		case "mysql":
@@ -576,8 +588,21 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	dbDialect := sqldrv.NewDBDialect(driverName)
 	sqlDB, err := db.DB()
 	util.TerminateIfError(err)
-	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
-	util.TerminateIfError(err)
+	bootstrapped := false
+	if driverName == sqliteDriverName {
+		// SQLite is new with the KFP runtime (KEP-15214). No SQLite database
+		// has an earlier schema to convert, and the steps below that
+		// initialize or convert one are written for MySQL and PostgreSQL:
+		// they take a server's advisory lock and read its
+		// information_schema. The current schema is created and kept up to
+		// date directly; SQLite's own lock on the file keeps two processes
+		// from doing that at once.
+		util.TerminateIfError(autoMigrate(db))
+		bootstrapped = true
+	} else {
+		bootstrapped, err = bootstrapNativeSchema(ctx, db, driverName)
+		util.TerminateIfError(err)
+	}
 	if !bootstrapped {
 		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover))
 		legacy, err := isLegacySchema(db)
@@ -615,6 +640,35 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 		glog.Fatalf("Failed to retrieve *sql.DB from gorm.DB. Error: %v", err)
 	}
 	return newdb, db, dbDialect, gcIndexChecker
+}
+
+const (
+	sqliteDriverName = "sqlite"
+	sqlitePath       = "DBConfig.SQLiteConfig.Path"
+	// sqliteBusyTimeout bounds how long a connection waits for another
+	// connection's write lock before failing.
+	sqliteBusyTimeout = 10 * time.Second
+)
+
+// sqliteDataSourceName returns the connection string for the database file at
+// path, creating its directory if needed.
+func sqliteDataSourceName(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s %q is not an absolute path; specify the absolute path of the database file", sqlitePath, path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("failed to create the directory of %s %q; check its permissions: %w", sqlitePath, path, err)
+	}
+	parameters := url.Values{}
+	// WAL lets readers proceed while one connection writes.
+	parameters.Set("_journal_mode", "WAL")
+	parameters.Set("_busy_timeout", strconv.FormatInt(sqliteBusyTimeout.Milliseconds(), 10))
+	parameters.Set("_foreign_keys", "on")
+	// A transaction that starts as a reader and then writes fails immediately
+	// if another writer is active, ignoring the busy timeout. Taking the write
+	// lock at BEGIN makes it wait instead.
+	parameters.Set("_txlock", "immediate")
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: parameters.Encode()}).String(), nil
 }
 
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
@@ -1359,8 +1413,8 @@ var expressionIndexes = []expressionIndexSpec{
 }
 
 // createExpressionIndexes ensures the LOWER(Name) expression indexes (plain
-// and unique) exist. Only runs on PostgreSQL (pgx); other dialects are
-// no-ops.
+// and unique) exist. Only runs on PostgreSQL (pgx) and SQLite; MySQL's default
+// collation already compares names case-insensitively.
 //
 // Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are built
 // separately in the background because run_details can be a very large,
@@ -1372,11 +1426,20 @@ var expressionIndexes = []expressionIndexSpec{
 // case-sensitive-only uniqueness gap in place rather than blocking apiserver
 // startup; see ensureExpressionIndex.
 func createExpressionIndexes(db *gorm.DB, dialect sqldrv.DBDialect) {
-	if dialect.Name() != "pgx" {
-		return
-	}
-	for _, spec := range expressionIndexes {
-		ensureExpressionIndex(db, dialect, spec)
+	switch dialect.Name() {
+	case "pgx":
+		for _, spec := range expressionIndexes {
+			ensureExpressionIndex(db, dialect, spec)
+		}
+	case sqliteDriverName:
+		// SQLite compares names case-sensitively too. Its databases never
+		// predate these indexes, so a failed build is not a legacy duplicate
+		// to tolerate.
+		for _, spec := range expressionIndexes {
+			if err := db.Exec(expressionIndexCreateStmt(dialect, spec)).Error; err != nil {
+				glog.Fatalf("Failed to build expression index %s: %v", spec.name, err)
+			}
+		}
 	}
 }
 
@@ -1457,9 +1520,14 @@ func expressionIndexCreateStmt(dialect sqldrv.DBDialect, spec expressionIndexSpe
 	if spec.unique {
 		uniqueKeyword = "UNIQUE "
 	}
+	concurrentlyKeyword := "CONCURRENTLY "
+	if dialect.Name() == sqliteDriverName {
+		// SQLite has no concurrent builds; its tables are local and small.
+		concurrentlyKeyword = ""
+	}
 	return fmt.Sprintf(
-		"CREATE %sINDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s)",
-		uniqueKeyword, q(spec.name), q(spec.table), cols,
+		"CREATE %sINDEX %sIF NOT EXISTS %s ON %s (%s)",
+		uniqueKeyword, concurrentlyKeyword, q(spec.name), q(spec.table), cols,
 	)
 }
 
