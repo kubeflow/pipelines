@@ -133,7 +133,8 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	planned, err := newPlan(job)
+	// The platform spec was checked at submission; the stored job has none.
+	planned, err := newPlan(job, nil)
 	if err != nil {
 		return c.fail(ctx, runID, err.Error())
 	}
