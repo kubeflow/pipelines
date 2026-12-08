@@ -1,0 +1,110 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package storage
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// RuntimeStore persists the coordination state of the KFP-owned runtime
+// (KEP-15214): which executor runs a run, and the attempts in flight.
+type RuntimeStore struct {
+	db *gorm.DB
+}
+
+// NewRuntimeStore returns a RuntimeStore over db.
+func NewRuntimeStore(db *gorm.DB) *RuntimeStore {
+	return &RuntimeStore{db: db}
+}
+
+// ClaimRun records executorType as the executor of the run, unless one is
+// already recorded, and returns the recorded executor. A caller configured
+// with a different executor must not continue the run.
+func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
+	claim := &model.RuntimeRun{RunUUID: runID, ExecutorType: executorType}
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(claim).Error; err != nil {
+		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
+	}
+	var stored model.RuntimeRun
+	if err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error; err != nil {
+		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
+	}
+	return stored.ExecutorType, nil
+}
+
+// StartAttempt makes attemptID the task's current attempt, in the submitting
+// state, before its workload is launched. It replaces the row of an earlier
+// attempt of the same task.
+func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string) error {
+	attempt := &model.RuntimeTask{TaskUUID: taskID, RunUUID: runID, AttemptUUID: &attemptID, State: model.RuntimeTaskSubmitting}
+	err := s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "TaskUUID"}},
+		DoUpdates: clause.AssignmentColumns([]string{"RunUUID", "AttemptUUID", "State", "ExecutionReference"}),
+	}).Create(attempt).Error
+	if err != nil {
+		return fmt.Errorf("record attempt %s of task %s: %w", attemptID, taskID, err)
+	}
+	return nil
+}
+
+// errStaleAttempt reports a write for an attempt that is no longer current.
+var errStaleAttempt = errors.New("the attempt is no longer the task's current attempt")
+
+// IsStaleAttempt reports whether err rejected a write from a superseded
+// attempt.
+func IsStaleAttempt(err error) bool {
+	return errors.Is(err, errStaleAttempt)
+}
+
+// SetAttemptReference records the executor's reference to the launched
+// workload and marks the attempt running. A stale attempt is rejected.
+func (s *RuntimeStore) SetAttemptReference(taskID, attemptID, reference string) error {
+	stored := model.LargeText(reference)
+	result := s.db.Model(&model.RuntimeTask{}).
+		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
+		Updates(map[string]any{"ExecutionReference": &stored, "State": model.RuntimeTaskRunning})
+	if result.Error != nil {
+		return fmt.Errorf("record the execution reference of attempt %s: %w", attemptID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("attempt %s of task %s: %w", attemptID, taskID, errStaleAttempt)
+	}
+	return nil
+}
+
+// FinishAttempt deletes the task's runtime row once the attempt's result is
+// recorded and its backend resources are released. Finishing an attempt that
+// is already gone succeeds; a different current attempt is left untouched.
+func (s *RuntimeStore) FinishAttempt(taskID, attemptID string) error {
+	err := s.db.Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).Delete(&model.RuntimeTask{}).Error
+	if err != nil {
+		return fmt.Errorf("delete the runtime row of attempt %s: %w", attemptID, err)
+	}
+	return nil
+}
+
+// ListAttempts returns the attempts of the run that have not been finished.
+func (s *RuntimeStore) ListAttempts(runID string) ([]*model.RuntimeTask, error) {
+	var attempts []*model.RuntimeTask
+	if err := s.db.Where(map[string]any{"RunUUID": runID}).Order(clause.OrderByColumn{Column: clause.Column{Name: "TaskUUID"}}).Find(&attempts).Error; err != nil {
+		return nil, fmt.Errorf("list the unfinished attempts of run %s: %w", runID, err)
+	}
+	return attempts, nil
+}
