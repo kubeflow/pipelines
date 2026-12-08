@@ -170,6 +170,47 @@
   `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
   substituted in constants and component input defaults, but not in lists or
   dicts passed as pipeline arguments.
+* Local execution now follows the remote backend in more cases:
+  * A parameter expression selector that fails, such as one selecting a
+    missing JSON field, fails the task instead of passing on the whole value.
+    Selectors on task output bindings, which were ignored, are applied.
+  * A non-string value passed to a string input is converted to the text the
+    backend produces, for example `5`, `true` or `[1,"x"]`, and other inputs
+    are type checked.
+  * JSON integers that a float64 can't hold exactly are rounded, unpaired
+    UTF-16 surrogates in selected JSON become U+FFFD, and loop items parsed
+    from a string reject unpaired surrogates and duplicate keys.
+  * A `PipelineTaskFinalStatus` input reports `FAILED` for a failed condition
+    or loop and `SKIPPED` for a false condition or a loop without iterations,
+    instead of `SUCCEEDED`. A failed task's error code is 2, the gRPC
+    `UNKNOWN` code, as an integer.
+  * A loop without iterations passes empty lists to `dsl.Collected`
+    consumers.
+  * A task whose inputs can't be resolved fails, and the rest of the DAG and
+    its exit tasks run as for any other failed task, instead of the error
+    escaping the runner.
+  * A component input without a value or a default is left out of the
+    executor input, so the component uses its own default. Before, an unset
+    `Optional[int]` input failed with a `TypeError`.
+  * An optional pipeline input that isn't given and has no default is unset,
+    instead of causing an error. An optional component input bound to it
+    takes its default or is left out, and any other input fails its task.
+    Condition, loop and exit handler inputs aren't optional, so a group whose
+    body uses it fails, even when its condition is false or its loop has no
+    items, as on the backend
+    ([#16254](https://github.com/kubeflow/pipelines/issues/16254)). An
+    f-string that uses it fails too.
+  * A nested pipeline input that isn't passed takes its default or is unset,
+    instead of taking the enclosing pipeline's input of the same name.
+  * A static artifact list with an unset member fails the task.
+  * A condition that fails to evaluate fails its condition task instead of
+    being false, so no branch runs. Conditions follow CEL: `int()` fails
+    outside the signed 64-bit range and for text that isn't a base-10
+    integer, a bool never equals a number, values of different types can't be
+    ordered, and `&&` or `||` ignores an operand's error only when another
+    operand decides the result. A condition that compares a number or bool
+    output with a string, which the backend can't parse
+    ([#15342](https://github.com/kubeflow/pipelines/issues/15342)), fails too.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

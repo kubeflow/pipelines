@@ -57,18 +57,11 @@ def run_dag(
     from . import task_executor
     from .orchestrator_utils import OrchestratorUtils
 
-    dag_arguments_with_defaults = (
-        OrchestratorUtils.join_user_inputs_and_defaults(
-            dag_arguments=dag_arguments,
-            dag_inputs_spec=dag_component_spec.input_definitions,
-        )
+    io_store = OrchestratorUtils.make_dag_io_store(
+        dag_arguments=dag_arguments,
+        dag_inputs_spec=dag_component_spec.input_definitions,
+        parent_io_store=parent_io_store,
     )
-
-    # prepare IOStore for DAG, chained to the enclosing scope (if any) so
-    # nested references can walk up on miss
-    io_store = io.IOStore(parent=parent_io_store)
-    for k, v in dag_arguments_with_defaults.items():
-        io_store.put_parent_input(k, v)
 
     # execute tasks in order
     dag_spec = dag_component_spec.dag
@@ -89,6 +82,7 @@ def run_dag(
                 dag_arguments=OrchestratorUtils.make_task_arguments(
                     task_spec.inputs,
                     io_store,
+                    input_definitions=component_spec.input_definitions,
                 ),
                 pipeline_root=pipeline_root,
                 runner=runner,
