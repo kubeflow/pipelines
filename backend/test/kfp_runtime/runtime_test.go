@@ -150,6 +150,39 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.NotEmpty(t, health.Capabilities["recurring_runs"].Reason)
 	})
 
+	t.Run("a run can be stopped and then deleted", func(t *testing.T) {
+		slow := s.createRun("greet slow, stopped", pipelineID, versionID, "slow")
+		require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond,
+			"the slow task's container must be running before the run is stopped")
+
+		// A run that is still executing cannot be deleted.
+		status, message := s.call(http.MethodDelete, "/runs/"+slow.RunID, nil, nil)
+		assert.Equal(t, http.StatusBadRequest, status, message)
+		assert.Contains(t, message, "has not finished")
+
+		status, message = s.call(http.MethodPost, "/runs/"+slow.RunID+":terminate", nil, nil)
+		require.Equal(t, http.StatusOK, status, message)
+		stopped := s.waitFor(slow.RunID, "CANCELED", "FAILED", "SUCCEEDED")
+		require.Equal(t, "CANCELED", stopped.State)
+
+		tasks := s.tasks(slow.RunID)
+		// The UI shows a failed task with this message as canceled.
+		assert.Equal(t, "FAILED", tasks["produce"].State)
+		assert.Equal(t, "terminated", tasks["produce"].StatusMetadata.Message)
+		assert.NotContains(t, tasks, "consume")
+		// The log shows how far the stopped task got.
+		log, err := os.ReadFile(tasks["produce"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Contains(t, string(log), "producing for slow")
+		assert.Empty(t, attemptContainers(t), "the workload is stopped and released")
+		assert.Empty(t, stagingEntries(t, s))
+
+		status, message = s.call(http.MethodDelete, "/runs/"+slow.RunID, nil, nil)
+		require.Equal(t, http.StatusOK, status, message)
+		status, _ = s.call(http.MethodGet, "/runs/"+slow.RunID, nil, nil)
+		assert.Equal(t, http.StatusNotFound, status)
+	})
+
 	t.Run("a restart keeps finished runs and fails an interrupted one", func(t *testing.T) {
 		slow := s.createRun("greet slow", pipelineID, versionID, "slow")
 		require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond,

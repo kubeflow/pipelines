@@ -72,3 +72,34 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	}
 	return newRun, nil
 }
+
+// deleteKFPRuntimeRun deletes a run of the KFP runtime, once nothing of it is
+// still executing or awaiting cleanup. Deleting earlier would lose the only
+// record of a workload that may still be running.
+func (r *ResourceManager) deleteKFPRuntimeRun(run *model.Run) error {
+	switch run.State {
+	case model.RuntimeStateSucceeded, model.RuntimeStateFailed, model.RuntimeStateCanceled, model.RuntimeStateSkipped:
+	default:
+		return util.NewFailedPreconditionError(
+			fmt.Errorf("run %s is %s", run.UUID, run.State),
+			"Failed to delete run %s: it has not finished. Terminate it and wait for it to stop, then delete it", run.UUID)
+	}
+	if r.runtimeStore != nil {
+		attempts, err := r.runtimeStore.ListAttempts(run.UUID)
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to delete run %s", run.UUID)
+		}
+		if len(attempts) > 0 {
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("run %s has %d attempts awaiting cleanup", run.UUID, len(attempts)),
+				"Failed to delete run %s: %d of its tasks still have a workload to stop or clean up. Check that the executor's backend is reachable, restart the server to retry the cleanup, then delete the run", run.UUID, len(attempts))
+		}
+		if err := r.runtimeStore.DeleteRun(run.UUID); err != nil {
+			return util.NewInternalServerError(err, "Failed to delete run %s", run.UUID)
+		}
+	}
+	if err := r.runStore.DeleteRun(run.UUID); err != nil {
+		return util.Wrapf(err, "Failed to delete a run %v", run.UUID)
+	}
+	return nil
+}

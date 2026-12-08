@@ -86,11 +86,13 @@ var kfpRuntimeMethods = map[string]bool{
 	"RunService/ArchiveRun":                 true,
 	"RunService/CreateRun":                  true,
 	"RunService/CreateTask":                 true,
+	"RunService/DeleteRun":                  true,
 	"RunService/FindCachedTask":             true,
 	"RunService/GetRun":                     true,
 	"RunService/GetTask":                    true,
 	"RunService/ListRuns":                   true,
 	"RunService/ListTasks":                  true,
+	"RunService/TerminateRun":               true,
 	"RunService/UnarchiveRun":               true,
 	"RunService/UpdateTask":                 true,
 	"RunService/UpdateTasksBulk":            true,
@@ -105,9 +107,7 @@ var kfpRuntimeUnsupportedMethods = map[string]string{
 	"RecurringRunService/EnableRecurringRun":  recurringRunsUnsupported,
 	"ReportService/ReportScheduledWorkflow":   argoOnly,
 	"ReportService/ReportWorkflow":            argoOnly,
-	"RunService/DeleteRun":                    notPortedYet,
 	"RunService/RetryRun":                     notPortedYet,
-	"RunService/TerminateRun":                 notPortedYet,
 }
 
 // serviceMethod reduces "/package.Service/Method" to "Service/Method", so the
