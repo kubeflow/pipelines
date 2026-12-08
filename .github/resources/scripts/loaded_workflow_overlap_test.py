@@ -94,6 +94,9 @@ class ImageArtifactReadinessTest(unittest.TestCase):
                         self.assertEqual(
                             step['with']['image_artifacts_ready'],
                             '${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}')
+                        self.assertEqual(
+                            step['with']['image_artifact_receipt'],
+                            '${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}')
                         self.assertEqual(step['with']['image_path'],
                                          'images_${{ github.run_id }}')
                         self.assertEqual(step['with']['image_tag'], 'latest')
@@ -119,12 +122,28 @@ class ImageArtifactReadinessTest(unittest.TestCase):
         call = workflow[True]['workflow_call']
         self.assertEqual(call['outputs']['IMAGE_ARTIFACTS_READY']['value'],
                          '${{ jobs.image-artifacts-ready.outputs.ready }}')
+        self.assertEqual(call['outputs']['IMAGE_ARTIFACT_RECEIPT']['value'],
+                         '${{ jobs.image-artifacts-ready.outputs.receipt }}')
+        self.assertEqual(job['outputs']['receipt'],
+                         '${{ steps.ready.outputs.receipt }}')
         waits = [
             step for step in job['steps']
             if 'wait-for-image-artifacts.sh' in step.get('run', '')
         ]
         self.assertEqual(len(waits), 1)
         self.assertEqual(waits[0]['env']['WAIT_ATTEMPTS'], '1')
+
+    def test_full_run_retry_replaces_surviving_archives(self):
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/image-builds.yml').read_text())
+        for name in ('image-build', 'runtime-base-images'):
+            upload = next(step for step in workflow['jobs'][name]['steps']
+                          if step['name'] == 'Upload artifact')
+            with self.subTest(producer=name):
+                self.assertEqual(upload['with']['retention-days'], 1)
+                self.assertEqual(upload['with']['if-no-files-found'], 'error')
+                self.assertEqual(upload['with']['overwrite'],
+                                 '${{ github.run_attempt > 1 }}')
 
     def test_readiness_timeout_covers_api_recovery_and_setup(self):
         workflow = yaml.safe_load(

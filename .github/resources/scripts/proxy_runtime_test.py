@@ -85,6 +85,18 @@ class ProxyRuntimeTest(unittest.TestCase):
             {"go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/trace"
             } <= set(modules))
 
+    def test_agent_websocket_lock_includes_mask_key_fix(self):
+        # GO-2026-6278: v1.5.3 is the newest tag and predates the fix commit.
+        fixed = "v1.5.4-0.20240701034025-d67f41855da4"
+        module = "github.com/gorilla/websocket"
+        required = re.findall(rf"^\s*{re.escape(module)} (\S+)$",
+                              (ROOT / "proxy/agent.go.mod").read_text(),
+                              re.MULTILINE)
+        self.assertEqual(required, [fixed])
+        checksums = (ROOT / "proxy/agent.go.sum").read_text()
+        self.assertIn(f"{module} {fixed} h1:", checksums)
+        self.assertIn(f"{module} {fixed}/go.mod h1:", checksums)
+
     def test_reporting_tests_run_outside_production_image(self):
         dockerfile = (ROOT / "proxy/Dockerfile").read_text()
         workflow = (ROOT / ".github/workflows/ci-scripts-tests.yml").read_text()

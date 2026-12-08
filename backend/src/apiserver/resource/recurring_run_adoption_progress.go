@@ -6,6 +6,7 @@
 package resource
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -45,8 +46,15 @@ func adoptLegacyRecurringRunProgress(job *model.Job, swf *scheduledworkflow.Sche
 type legacyRecurringRunEvidence struct {
 	UUID, K8SName, PipelineVersionID string
 	ScheduledAtInSec, CreatedAtInSec int64
-	terminal, recoverDue             bool
+	// Nonzero when a retry recreated the Workflow: the creation time recorded in
+	// the persisted manifest, which a retained Workflow must still carry.
+	recreatedAtInSec     int64
+	terminal, recoverDue bool
 }
+
+// Kubernetes stamps Workflow creation and the API server stamps run state
+// transitions. Comparisons across those two clocks allow this much skew.
+const legacyRecurringRunClockSkewInSec = int64(300)
 
 type legacyRecurringRunProgress struct {
 	job         *model.Job
@@ -103,7 +111,7 @@ func (p *legacyRecurringRunProgress) addRun(run *model.Run) error {
 	if run == nil || run.RecurringRunId != p.job.UUID || run.ImportedFrom != nil {
 		return nil
 	}
-	runIndex, recovered, err := legacyRecurringRunPersistedIndex(p.swf, run)
+	runIndex, recovered, recreatedAt, err := legacyRecurringRunPersistedIndex(p.swf, run, p.now)
 	if err != nil && legacyRecurringRunIsTerminal(run) && run.ScheduledAtInSec > 0 && run.ScheduledAtInSec < p.state.LastScheduledAtInSec {
 		// Retained historical records are not required to reconstruct the
 		// accepted baseline. They cannot introduce an unacknowledged tick.
@@ -144,7 +152,8 @@ func (p *legacyRecurringRunProgress) addRun(run *model.Run) error {
 	p.byID[run.UUID] = &legacyRecurringRunEvidence{
 		UUID: run.UUID, K8SName: run.K8SName, ScheduledAtInSec: run.ScheduledAtInSec,
 		CreatedAtInSec: run.CreatedAtInSec, PipelineVersionID: run.PipelineVersionId,
-		terminal: legacyRecurringRunIsTerminal(run), recoverDue: recoverDue,
+		recreatedAtInSec: recreatedAt,
+		terminal:         legacyRecurringRunIsTerminal(run), recoverDue: recoverDue,
 	}
 	p.byIndex[runIndex] = p.byID[run.UUID]
 	return nil
@@ -191,6 +200,11 @@ func (p *legacyRecurringRunProgress) addWorkflow(workflow util.ExecutionSpec) er
 	}
 	if run.K8SName != workflow.ExecutionName() || p.byIndex[workflowIndex] != run || run.ScheduledAtInSec != epoch {
 		return p.fail("workflow %s conflicts with its persisted run", workflow.ExecutionName())
+	}
+	// The retry history only shows that some Workflow was created in that
+	// interval. A retained Workflow must be the one the run persisted.
+	if run.recreatedAtInSec != 0 && meta.CreationTimestamp.Unix() != run.recreatedAtInSec {
+		return p.fail("workflow %s was not created when its persisted run recorded the retry", workflow.ExecutionName())
 	}
 	if !workflow.ExecutionStatus().IsInFinalState() && run.terminal {
 		return p.fail("active workflow %s has a terminal persisted run and would escape concurrency accounting", workflow.ExecutionName())
@@ -290,42 +304,90 @@ func legacyRecurringRunIndex(swf *scheduledworkflow.ScheduledWorkflow, requestKe
 }
 
 // The boolean reports whether the index came from a validated reporter-recovered
-// execution, whose CreatedAt uses Kubernetes time rather than the API epoch.
-func legacyRecurringRunPersistedIndex(swf *scheduledworkflow.ScheduledWorkflow, run *model.Run) (int64, bool, error) {
+// execution, whose CreatedAt uses Kubernetes time rather than the API epoch. The
+// second integer is the persisted Workflow creation time when it differs from
+// CreatedAt because a verified retry recreated the Workflow, and zero otherwise.
+func legacyRecurringRunPersistedIndex(swf *scheduledworkflow.ScheduledWorkflow, run *model.Run, now int64) (int64, bool, int64, error) {
 	requestIndex, requestErr := legacyRecurringRunIndex(swf, run.DisplayName)
 	manifest := run.WorkflowRuntimeManifest
 	if manifest == "" {
 		manifest = run.WorkflowSpecManifest
 	}
 	if requestErr == nil && (run.DisplayName != run.K8SName || manifest == "") {
-		return requestIndex, false, nil
+		return requestIndex, false, 0, nil
 	}
 	// Reporter recovery can retain a Workflow name that is itself a valid
 	// controller request key. Validate its persisted execution before deciding
 	// that CreatedAt is API time: recovery uses Kubernetes creation time instead.
 	execution, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(manifest))
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	meta := execution.ExecutionObjectMeta()
 	owner := metav1.GetControllerOf(meta)
 	if execution.ExecutionName() != run.K8SName || execution.ExecutionNamespace() != run.Namespace ||
 		owner == nil || owner.UID != swf.UID || owner.Name != swf.Name || owner.Kind != "ScheduledWorkflow" ||
 		meta.Labels[util.LabelKeyWorkflowRunId] != run.UUID || meta.Labels[util.LabelKeyWorkflowScheduledWorkflowName] != swf.Name {
-		return 0, false, fmt.Errorf("persisted execution identity differs")
+		return 0, false, 0, fmt.Errorf("persisted execution identity differs")
 	}
 	epoch, err := util.RetrieveInt64FromLabel(meta.Labels[util.LabelKeyWorkflowEpoch])
 	if err != nil || epoch != run.ScheduledAtInSec {
-		return 0, false, fmt.Errorf("persisted execution time differs")
+		return 0, false, 0, fmt.Errorf("persisted execution time differs")
 	}
 	index, err := util.RetrieveInt64FromLabel(meta.Labels[util.LabelKeyWorkflowIndex])
 	if err != nil || index <= 0 || index == math.MaxInt64 {
-		return 0, false, fmt.Errorf("persisted execution index is invalid")
+		return 0, false, 0, fmt.Errorf("persisted execution index is invalid")
 	}
-	if requestErr == nil && (index != requestIndex || meta.CreationTimestamp.Unix() != run.CreatedAtInSec) {
-		return 0, false, fmt.Errorf("persisted recovery index or creation time differs")
+	workflowCreatedAt := meta.CreationTimestamp.Unix()
+	if requestErr != nil || (index == requestIndex && workflowCreatedAt == run.CreatedAtInSec) {
+		return index, true, 0, nil
 	}
-	return index, true, nil
+	if index != requestIndex || !legacyRecurringRunRetryExplainsCreationTime(run, workflowCreatedAt, now) {
+		return 0, false, 0, fmt.Errorf("persisted recovery index or creation time differs")
+	}
+	return index, true, workflowCreatedAt, nil
+}
+
+func legacyRecurringRunRetryExplainsCreationTime(run *model.Run, workflowCreatedAt, now int64) bool {
+	// Both creation times come from Kubernetes. The adoption time does not.
+	skew := legacyRecurringRunClockSkewInSec
+	if workflowCreatedAt <= run.CreatedAtInSec || workflowCreatedAt > now+skew {
+		return false
+	}
+	history := run.StateHistory
+	if len(history) == 0 && run.StateHistoryString != "" {
+		if err := json.Unmarshal([]byte(run.StateHistoryString), &history); err != nil {
+			return false
+		}
+	}
+	// Retry recreates the Workflow before recording RUNNING, while retaining the
+	// original run creation time. Require history spanning that recreation.
+	// History is ordered against itself only: its first entry need not follow
+	// the Kubernetes creation time of the original Workflow.
+	previousTime := int64(0)
+	failedAt := int64(0)
+	verified := false
+	for _, transition := range history {
+		if transition == nil || transition.UpdateTimeInSec < previousTime || transition.UpdateTimeInSec > now {
+			return false
+		}
+		previousTime = transition.UpdateTimeInSec
+		switch transition.State.ToV2() {
+		case model.RuntimeStateFailed, model.RuntimeStateCanceled:
+			// Both leave a failed Workflow, which is what a retry requires.
+			failedAt = transition.UpdateTimeInSec
+		case model.RuntimeStatePending:
+			// A retry claim can be recorded before Kubernetes creates the Workflow.
+		case model.RuntimeStateRunning:
+			if failedAt > 0 && failedAt-skew <= workflowCreatedAt && workflowCreatedAt <= transition.UpdateTimeInSec+skew {
+				verified = true
+			}
+			failedAt = 0
+		default:
+			failedAt = 0
+		}
+	}
+	return verified
 }
 
 func legacyRecurringRunIsTerminal(run *model.Run) bool {

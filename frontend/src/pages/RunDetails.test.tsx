@@ -1439,16 +1439,26 @@ describe('RunDetails', () => {
 
   describe('auto refresh', () => {
     let intervalCallback: (() => void) | null = null;
+    let refreshTimers: ReturnType<typeof setInterval>[];
     let setIntervalSpy: SpyInstance;
     let clearIntervalSpy: SpyInstance;
     let loadSpy: SpyInstance;
     beforeEach(() => {
       intervalCallback = null;
-      setIntervalSpy = vi.spyOn(global, 'setInterval').mockImplementation((callback: any) => {
-        intervalCallback = callback;
-        return 0 as any;
-      });
-      clearIntervalSpy = vi.spyOn(global, 'clearInterval').mockImplementation(() => {});
+      refreshTimers = [];
+      const scheduleInterval = global.setInterval;
+      setIntervalSpy = vi
+        .spyOn(global, 'setInterval')
+        .mockImplementation((callback, delay, ...args) => {
+          const timer = scheduleInterval(callback, delay, ...args);
+          // jsdom also uses intervals for animation frames. Track only the page refresh.
+          if (delay === 5000) {
+            intervalCallback = callback;
+            refreshTimers.push(timer);
+          }
+          return timer;
+        });
+      clearIntervalSpy = vi.spyOn(global, 'clearInterval');
       loadSpy = vi.spyOn(RunDetails.prototype, 'load').mockImplementation(async function (
         this: RunDetails,
       ) {
@@ -1476,7 +1486,7 @@ describe('RunDetails', () => {
       });
       await TestUtils.flushPromises();
 
-      expect(setInterval).toHaveBeenCalledTimes(1);
+      expect(refreshTimers).toHaveLength(1);
       expect(setInterval).toHaveBeenCalledWith(expect.any(Function), 5000);
     });
 
@@ -1525,13 +1535,13 @@ describe('RunDetails', () => {
       });
       await TestUtils.flushPromises();
 
-      expect(setInterval).toHaveBeenCalledTimes(1);
-      expect(clearInterval).toHaveBeenCalledTimes(0);
+      expect(refreshTimers).toHaveLength(1);
+      expect(clearIntervalSpy).not.toHaveBeenCalledWith(refreshTimers[0]);
 
       runDetailsRef?.current?.onBlurHandler();
       await TestUtils.flushPromises();
 
-      expect(clearInterval).toHaveBeenCalledTimes(1);
+      expect(clearIntervalSpy).toHaveBeenCalledWith(refreshTimers[0]);
     });
 
     it('resumes auto refreshing if window loses focus and then regains it', async () => {
@@ -1544,18 +1554,18 @@ describe('RunDetails', () => {
       await TestUtils.flushPromises();
 
       expect(getRunDetailsState()?.runFinished).toBe(false);
-      expect(setInterval).toHaveBeenCalledTimes(1);
-      expect(clearInterval).toHaveBeenCalledTimes(0);
+      expect(refreshTimers).toHaveLength(1);
+      expect(clearIntervalSpy).not.toHaveBeenCalledWith(refreshTimers[0]);
 
       runDetailsRef?.current?.onBlurHandler();
       await TestUtils.flushPromises();
 
-      expect(clearInterval).toHaveBeenCalledTimes(1);
+      expect(clearIntervalSpy).toHaveBeenCalledWith(refreshTimers[0]);
 
       await runDetailsRef?.current?.onFocusHandler();
       await TestUtils.flushPromises();
 
-      expect(setInterval).toHaveBeenCalledTimes(2);
+      expect(refreshTimers).toHaveLength(2);
     });
 
     it('does not resume auto refreshing if window loses focus and then regains it but run is finished', async () => {
@@ -1568,19 +1578,17 @@ describe('RunDetails', () => {
       await TestUtils.flushPromises();
 
       expect(getRunDetailsState()?.runFinished).toBe(true);
-      expect(setInterval).toHaveBeenCalledTimes(0);
-      expect(clearInterval).toHaveBeenCalledTimes(0);
+      expect(refreshTimers).toHaveLength(0);
 
       runDetailsRef?.current?.onBlurHandler();
       await TestUtils.flushPromises();
 
-      // We expect 0 calls because the interval was never set, so it doesn't need to be cleared
-      expect(clearInterval).toHaveBeenCalledTimes(0);
+      expect(clearIntervalSpy).not.toHaveBeenCalledWith(undefined);
 
       await runDetailsRef?.current?.onFocusHandler();
       await TestUtils.flushPromises();
 
-      expect(setInterval).toHaveBeenCalledTimes(0);
+      expect(refreshTimers).toHaveLength(0);
     });
   });
 

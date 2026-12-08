@@ -158,21 +158,19 @@ export function MetadataTransferForm({
             <TextField
               label='Completed from (UTC)'
               type='datetime-local'
-              inputProps={{ step: 1 }}
+              slotProps={{ htmlInput: { step: 1 }, inputLabel: { shrink: true } }}
               sx={{ minWidth: 280 }}
               value={after}
               disabled={locked}
-              InputLabelProps={{ shrink: true }}
               onChange={(event) => setAfter(event.target.value)}
             />
             <TextField
               label='Completed before (UTC)'
               type='datetime-local'
-              inputProps={{ step: 1 }}
+              slotProps={{ htmlInput: { step: 1 }, inputLabel: { shrink: true } }}
               sx={{ minWidth: 280 }}
               value={before}
               disabled={locked}
-              InputLabelProps={{ shrink: true }}
               onChange={(event) => setBefore(event.target.value)}
             />
           </Stack>

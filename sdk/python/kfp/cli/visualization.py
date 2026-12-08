@@ -13,11 +13,11 @@
 # limitations under the License.
 """Portable, read-only views of compiled KFP pipeline specifications."""
 
-from importlib import resources
 import functools
 from graphlib import CycleError
 from graphlib import TopologicalSorter
 import html
+from importlib import resources
 import json
 from pathlib import Path
 import re

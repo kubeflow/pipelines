@@ -54,6 +54,10 @@ inputs:
     description: "Successful readiness output from the same workflow's image build."
     required: false
     default: 'false'
+  image_artifact_receipt:
+    description: "Run-local evidence from the same workflow's image readiness check."
+    required: false
+    default: ''
   load_tensorboard_image:
     description: "Wait for and load the default TensorBoard image for viewer tests."
     required: false
@@ -79,11 +83,34 @@ runs:
         LOAD_TENSORBOARD_IMAGE: ${{ inputs.load_tensorboard_image }}
       run: ./.github/resources/scripts/wait-for-image-artifacts.sh
 
+    - name: Check run-local image artifacts on retry
+      if: ${{ github.run_attempt > 1 && inputs.image_artifacts_ready == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        IMAGE_ARTIFACT_RECEIPT: ${{ inputs.image_artifact_receipt }}
+        LOAD_TENSORBOARD_IMAGE: ${{ inputs.load_tensorboard_image }}
+      run: |
+        source .github/resources/scripts/ci-image-artifacts.sh
+        python3 .github/resources/scripts/run_local_image_artifacts.py preflight "${REQUIRED_CI_IMAGE_ARTIFACTS[@]}"
+
     - name: Download Docker Images
+      id: download-images
       uses: ./.github/actions/download-artifact-with-retry
       with:
         path: "images_${{ github.run_id }}"
         pattern: "!*.dockerbuild"
+
+    - name: Verify downloaded run-local image archives
+      if: ${{ !cancelled() && (steps.download-images.outcome == 'success' || steps.download-images.outcome == 'failure') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        IMAGE_DIRECTORY: ${{ inputs.image_path }}
+        LOAD_TENSORBOARD_IMAGE: ${{ inputs.load_tensorboard_image }}
+      run: |
+        source .github/resources/scripts/ci-image-artifacts.sh
+        python3 .github/resources/scripts/run_local_image_artifacts.py download "${REQUIRED_CI_IMAGE_ARTIFACTS[@]}"
 
     - name: Load Control Plane Images Into Kind
       shell: bash

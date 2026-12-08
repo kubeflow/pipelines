@@ -229,6 +229,48 @@ describe('NewRunSwitcher', () => {
       );
     });
 
+    it('loads the pipeline version when a link selects one on the already open page', async () => {
+      vi.spyOn(features, 'isFeatureEnabled').mockImplementation(
+        (featureKey) => featureKey === features.FeatureKey.V2_ALPHA,
+      );
+      const getPipelineVersion = vi
+        .spyOn(Apis.pipelineServiceApiV2, 'getPipelineVersion')
+        .mockResolvedValue(ORIGINAL_TEST_PIPELINE_VERSION);
+      vi.spyOn(Apis.pipelineServiceApiV2, 'getPipeline').mockResolvedValue(ORIGINAL_TEST_PIPELINE);
+      vi.spyOn(Apis.experimentServiceApiV2, 'getExperiment').mockResolvedValue(NEW_EXPERIMENT);
+
+      // Creating an experiment lands here with only the experiment selected.
+      const experimentSearch = generatePropsNoPipelineDef(NEW_EXPERIMENT.experiment_id!).location
+        .search;
+      const history = createMemoryHistory({
+        initialEntries: [RoutePage.NEW_RUN + experimentSearch],
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <HistoryRouter history={history}>
+            <NavigationErrorBoundary>
+              <Router configs={[{ path: RoutePage.NEW_RUN, Component: NewRunSwitcher }]} />
+            </NavigationErrorBoundary>
+          </HistoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText('A pipeline must be selected')).toBeVisible();
+
+      // A link or address bar edit then selects a pipeline version on the same page.
+      history.push(
+        RoutePage.NEW_RUN + generatePropsNewRun().location.search + '&' + experimentSearch.slice(1),
+      );
+
+      await waitFor(() =>
+        expect(getPipelineVersion).toHaveBeenCalledWith(
+          ORIGINAL_TEST_PIPELINE_ID,
+          ORIGINAL_TEST_PIPELINE_VERSION_ID,
+        ),
+      );
+      expect(await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME)).toBeVisible();
+      expect(screen.queryByText('A pipeline must be selected')).not.toBeInTheDocument();
+    });
+
     it('directs to new run v2 if no pipeline is selected (enter from run list)', () => {
       render(
         <CommonTestWrapper>

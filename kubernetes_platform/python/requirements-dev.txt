@@ -1,5 +1,5 @@
-docformatter==1.4
-isort==5.10.1
+docformatter==1.7.7
+isort==6.1.0
 mypy==0.941
 pre-commit==2.19.0
 # Allow LibCST wheels on Python 3.13 without a Rust source build.
