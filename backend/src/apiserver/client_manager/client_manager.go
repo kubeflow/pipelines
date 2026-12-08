@@ -254,6 +254,10 @@ func (c *ClientManager) init(options *Options) error {
 
 	var pipelineStoreForRef storage.PipelineStoreInterface
 
+	if err := validateKFPRuntimeOptions(options); err != nil {
+		return err
+	}
+
 	if options.UsePipelineKubernetesStorage || options.GlobalKubernetesWebhookMode {
 		glog.Info("Initializing controller client...")
 		restConfig, err := util.GetKubernetesConfig()
@@ -357,11 +361,16 @@ func (c *ClientManager) init(options *Options) error {
 		Burst: common.GetIntConfigWithDefault(clientBurst, 20),
 	}
 
-	c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
+	// The KFP runtime needs no cluster. Its Argo Workflows, ScheduledWorkflow
+	// and Kubernetes clients stay nil; the API server rejects every operation
+	// that would use them before it reaches the resource manager.
+	if !common.UsesKFPRuntime() {
+		c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
 
-	c.swfClient = client.NewScheduledWorkflowClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+		c.swfClient = client.NewScheduledWorkflowClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
 
-	c.k8sCoreClient = client.CreateKubernetesCoreOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+		c.k8sCoreClient = client.CreateKubernetesCoreOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+	}
 
 	glog.Info("Initializing Object store client...")
 	objectStore, err := initBlobObjectStore(options.Context, common.GetDurationConfig(initConnectionTimeout))
@@ -386,6 +395,21 @@ func (c *ClientManager) init(options *Options) error {
 	}
 	glog.Infof("Client manager initialized successfully")
 
+	return nil
+}
+
+// validateKFPRuntimeOptions rejects settings that need a cluster before any
+// database migration runs.
+func validateKFPRuntimeOptions(options *Options) error {
+	if !common.UsesKFPRuntime() {
+		return nil
+	}
+	if common.IsMultiUserMode() {
+		return fmt.Errorf("%s=%q does not support multi-user mode; disable multi-user mode or unset %s", common.RuntimeExecutor, common.GetRuntimeExecutor(), common.RuntimeExecutor)
+	}
+	if options.UsePipelineKubernetesStorage || options.GlobalKubernetesWebhookMode {
+		return fmt.Errorf("%s=%q cannot store pipelines in Kubernetes or serve Kubernetes webhooks; use the database pipeline store", common.RuntimeExecutor, common.GetRuntimeExecutor())
+	}
 	return nil
 }
 

@@ -343,13 +343,22 @@ func main() {
 		}
 	}
 
-	wg.Add(1)
-	go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	gcConfigured := common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0
+	if common.UsesKFPRuntime() {
+		// There are no ScheduledWorkflow objects to reconcile, and the run GC
+		// elects its leader through a Kubernetes Lease.
+		if gcConfigured {
+			glog.Warning("Run GC is not available with the KFP runtime; the configured retention is ignored.")
+		}
+	} else {
+		wg.Add(1)
+		go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	}
 
 	// Prepare indexes in the elected background worker, independently of API
 	// readiness. Prepare-only allows staging indexes before enabling retention.
 	prepareOnly, _ := common.GetRunsGCIndexPrepareOnly() // validated above
-	if prepareOnly || common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
+	if (prepareOnly || gcConfigured) && !common.UsesKFPRuntime() {
 		runGC := gc.NewRunGarbageCollector(
 			clientManager.RunStore(),
 			clientManager.KubernetesCoreClient().GetClientSet(),
@@ -464,6 +473,17 @@ func isPipelineUpdatePath(path string) bool {
 	return strings.HasPrefix(path, canonicalAPIPath+"/pipelines/")
 }
 
+// unaryInterceptors returns the gRPC interceptor chain, outermost first.
+func unaryInterceptors() []grpc.UnaryServerInterceptor {
+	interceptors := []grpc.UnaryServerInterceptor{grpc_prometheus.UnaryServerInterceptor}
+	if common.UsesKFPRuntime() {
+		// Ahead of apiServerInterceptor, which would report the rejection as
+		// an internal error.
+		interceptors = append(interceptors, kfpRuntimeInterceptor)
+	}
+	return append(interceptors, apiServerInterceptor)
+}
+
 func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Config) {
 	var s *grpc.Server
 
@@ -473,23 +493,18 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 		}),
 	)
 
+	interceptors := unaryInterceptors()
 	if tlsCfg != nil {
 		glog.Info("Starting RPC server (TLS enabled)")
 		tlsCredentials := credentials.NewTLS(tlsCfg)
 		s = grpc.NewServer(
 			grpc.Creds(tlsCredentials),
-			grpc.ChainUnaryInterceptor(
-				grpc_prometheus.UnaryServerInterceptor,
-				apiServerInterceptor,
-			),
+			grpc.ChainUnaryInterceptor(interceptors...),
 			grpc.MaxRecvMsgSize(math.MaxInt32),
 		)
 	} else {
 		glog.Info("Starting RPC server")
-		s = grpc.NewServer(grpc.ChainUnaryInterceptor(
-			grpc_prometheus.UnaryServerInterceptor,
-			apiServerInterceptor,
-		), grpc.MaxRecvMsgSize(math.MaxInt32))
+		s = grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...), grpc.MaxRecvMsgSize(math.MaxInt32))
 	}
 
 	listener, err := net.Listen("tcp", *rpcPortFlag)
@@ -546,6 +561,13 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 		ReadArtifact:          runArtifactServer.ReadArtifact,
 	}
 
+	if common.UsesKFPRuntime() {
+		handlerDeps.ReadRunLog = kfpRuntimeUnsupportedRoute("Reading pod logs", notPortedYet)
+		// Transfers stage recurring runs as ScheduledWorkflow objects.
+		handlerDeps.ExportTransfer = kfpRuntimeUnsupportedRoute("Exporting pipeline data", notPortedYet)
+		handlerDeps.ImportTransfer = kfpRuntimeUnsupportedRoute("Importing pipeline data", notPortedYet)
+	}
+
 	topMux := buildHTTPRouter(handlerDeps, runtimeMux, pipelineStore)
 
 	httpServer := &http.Server{
@@ -595,6 +617,9 @@ type healthzResponse struct {
 	TagName       string `json:"tag_name"`
 	MultiUser     bool   `json:"multi_user"`
 	PipelineStore string `json:"pipeline_store,omitempty"`
+	// Capabilities is absent on older servers, which means support is not
+	// advertised, not that features are disabled.
+	Capabilities map[string]capability `json:"capabilities"`
 }
 
 func writeJSONResponse(w http.ResponseWriter, payload any) {
@@ -615,6 +640,7 @@ func newHealthzResponse(pipelineStore string) healthzResponse {
 		TagName:       common.GetStringConfigWithDefault("TAG_NAME", "unknown"),
 		MultiUser:     common.IsMultiUserMode(),
 		PipelineStore: pipelineStore,
+		Capabilities:  deploymentCapabilities(),
 	}
 }
 

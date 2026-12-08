@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,4 +66,17 @@ func TestInitBlobObjectStore_RejectsRelativeLocalRoot(t *testing.T) {
 
 	_, err := initBlobObjectStore(context.Background(), time.Second)
 	require.ErrorContains(t, err, "ObjectStoreConfig.LocalRoot is invalid")
+}
+
+func TestValidateKFPRuntimeOptions(t *testing.T) {
+	require.NoError(t, validateKFPRuntimeOptions(&Options{UsePipelineKubernetesStorage: true}),
+		"Argo deployments are not restricted")
+
+	setConfig(t, map[string]interface{}{common.RuntimeExecutor: "docker", common.MultiUserMode: false})
+	require.NoError(t, validateKFPRuntimeOptions(&Options{}))
+	require.ErrorContains(t, validateKFPRuntimeOptions(&Options{UsePipelineKubernetesStorage: true}), "cannot store pipelines in Kubernetes")
+	require.ErrorContains(t, validateKFPRuntimeOptions(&Options{GlobalKubernetesWebhookMode: true}), "cannot store pipelines in Kubernetes")
+
+	setConfig(t, map[string]interface{}{common.MultiUserMode: true})
+	require.ErrorContains(t, validateKFPRuntimeOptions(&Options{}), "does not support multi-user mode")
 }
