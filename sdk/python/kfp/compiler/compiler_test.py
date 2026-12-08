@@ -5112,6 +5112,10 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
             pass
 
         @dsl.component
+        def clean_up_untyped_list(xs: list):
+            pass
+
+        @dsl.component
         def describe_list(models: Input[List[Model]]):
             pass
 
@@ -5131,7 +5135,7 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
 
         def loop_item_field_list():
             with dsl.ParallelFor(records().output) as record:
-                clean_up_list(xs=[record.label]).after(
+                clean_up_untyped_list(xs=[record.label]).after(
                     fail_op()
                 ).ignore_upstream_failure()
 
@@ -5143,7 +5147,7 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
 
         for body, task_name in [
             (loop_item_list, 'clean-up-list'),
-            (loop_item_field_list, 'clean-up-list'),
+            (loop_item_field_list, 'clean-up-untyped-list'),
             (loop_artifact_list, 'describe-list'),
         ]:
             with self.subTest(body.__name__):
@@ -5380,7 +5384,7 @@ class TestFanInTaskOutputs(unittest.TestCase):
     def test_loop_item_subvariables_compile_with_selectors(self):
 
         @dsl.component
-        def consume(values: List[str]):
+        def consume(values: list):
             print(values)
 
         @dsl.pipeline
@@ -5404,6 +5408,82 @@ class TestFanInTaskOutputs(unittest.TestCase):
                 'parseJson(string_value)["first"]',
                 'parseJson(string_value)["second"]',
             ],
+        )
+
+    def test_loop_items_of_unknown_type_keep_placeholder_lowering(self):
+
+        @dsl.component
+        def produce_untyped() -> list:
+            return [1]
+
+        @dsl.component
+        def consume(values: List[int]):
+            print(values)
+
+        @dsl.component
+        def consume_untyped(values: list):
+            print(values)
+
+        def untyped_items():
+            with dsl.ParallelFor(produce_untyped().output) as item:
+                consume(values=[item])
+
+        def constant_record_fields():
+            with dsl.ParallelFor([{'a': 1, 'b': 'x'}]) as record:
+                consume(values=[record.b])
+
+        def none_item():
+            with dsl.ParallelFor([1, 2]) as item:
+                consume_untyped(values=[item, None])
+
+        def consumer_input(pipeline) -> pipeline_spec_pb2.TaskInputsSpec:
+            loop_component = next(
+                component
+                for name, component in pipeline.pipeline_spec.components.items()
+                if name.startswith('comp-for-loop-')
+            )
+            task = next(
+                task
+                for name, task in loop_component.dag.tasks.items()
+                if name.startswith('consume')
+            )
+            return task.inputs.parameters['values']
+
+        for body in [
+            untyped_items,
+            constant_record_fields,
+            none_item,
+        ]:
+            with (
+                self.subTest(body.__name__),
+                self.assertWarnsRegex(
+                    UserWarning, 'compiled as a constant with pipeline channel'
+                ),
+            ):
+                pipeline = dsl.pipeline(name=body.__name__.replace('_', '-'))(
+                    body
+                )
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
+                )
+
+        @dsl.pipeline
+        def typed_items():
+            with dsl.ParallelFor([1, 2]) as item:
+                consume(values=[item, 3])
+
+        self.assertEqual(
+            consumer_input(typed_items).WhichOneof('kind'), 'parameter_list'
+        )
+
+        @dsl.pipeline
+        def untyped_destination():
+            with dsl.ParallelFor(produce_untyped().output) as item:
+                consume_untyped(values=[item])
+
+        self.assertEqual(
+            consumer_input(untyped_destination).WhichOneof('kind'),
+            'parameter_list',
         )
 
     def test_constant_list_compilation_is_unchanged(self):

@@ -55,8 +55,6 @@ class ListBinding(enum.Enum):
 
 def _list_item_type(input_spec: structures.InputSpec) -> Optional[str]:
     """Returns the element annotation of a ``List[T]`` input, if any."""
-    from kfp.dsl import for_loop
-
     return for_loop._get_loop_item_type(input_spec.type)
 
 
@@ -76,6 +74,22 @@ def _list_item_input_spec(
     )
 
 
+def _has_unknown_loop_item_type(
+    member: pipeline_channel.PipelineParameterChannel,
+) -> bool:
+    """Returns whether member is a loop item whose type the SDK cannot know.
+
+    Items of an untyped list are typed ``String`` whatever they hold, and
+    the type of a field of a loop item is guessed from one of its values.
+    """
+    if isinstance(member, for_loop.LoopArgumentVariable):
+        return True
+    return (
+        isinstance(member, for_loop.LoopParameterArgument)
+        and member.channel_type == 'String'
+    )
+
+
 def _is_static_parameter_member(
     member: Any,
     item_spec: Optional[structures.InputSpec],
@@ -84,9 +98,16 @@ def _is_static_parameter_member(
 
     A static item is either a scalar parameter channel compatible with
     the list element type or an ordinary value containing no channels.
+    ``None`` is not a static item, since the backend rejects null items.
+    A loop item of unknown type is a static item only for an untyped
+    list, because its compatibility with the element type cannot be
+    checked.
     """
     if not isinstance(member, pipeline_channel.PipelineChannel):
-        return not pipeline_channel.extract_pipeline_channels_from_any(member)
+        return (
+            member is not None
+            and not pipeline_channel.extract_pipeline_channels_from_any(member)
+        )
     if not isinstance(member, pipeline_channel.PipelineParameterChannel):
         return False
     if type_utils.get_parameter_type(member.channel_type) in (
@@ -96,6 +117,8 @@ def _is_static_parameter_member(
         return False
     if item_spec is None:
         return True
+    if _has_unknown_loop_item_type(member):
+        return False
     try:
         type_utils.verify_type_compatibility(
             given_value=member,
@@ -369,8 +392,9 @@ class PipelineTask:
                     f'{component_spec.name!r} is compiled as a constant with '
                     'pipeline channel placeholders, so its items are passed as '
                     'untyped strings. To bind typed values, pass a list whose '
-                    'items are scalar task outputs or pipeline inputs '
-                    'compatible with the list element type, or ordinary values.',
+                    'items are scalar task outputs, pipeline inputs or loop '
+                    'items of a known type compatible with the list element '
+                    'type, or ordinary values other than None.',
                     stacklevel=2,
                 )
             if list_binding != ListBinding.STATIC:
