@@ -62,7 +62,8 @@ measure logical client requests. Shared-image `gh_api_invocations` are a separat
 process boundary and retain their explicit opaque-transport limitation. Quota
 header deltas reflect the shared installation pool, not usage attributable to
 one step. These summaries add no API calls and do not change polling, retries,
-Dependabot scheduling, or rebase policy.
+Dependabot scheduling, or rebase policy. The Argo manifest verify emits its own
+`verify` summary for its single producer-run read.
 
 Use the per-candidate `queue_candidate_dispatch` summary to correlate the SHA
 with validation attempts, reservation writes attempted and workflow dispatches
@@ -145,7 +146,13 @@ Direct callers may still select an individual set. No metadata snapshot is
 cached across consumer jobs or reused after hashing. Authenticated conditional
 requests reuse unchanged metadata pages without charging GitHub's primary API
 quota; pagination and rate-limit retry headers are preserved. Archive verification
-uses fresh unconditional metadata after hashing. These controls keep the handoff
+uses fresh unconditional metadata after hashing. It stores the producer run
+response and its ETag in a job-local sidecar of the resolver state
+(`<state>.revalidation.json`). The Argo manifest verify that follows in the same
+job rechecks the run with that ETag: GitHub still answers, an unchanged run is a
+304, and either response gets the same attempt validation. A missing or damaged
+sidecar is an unconditional read. ETags are bound to the job's token, so the
+sidecar is never passed between jobs. These controls keep the handoff
 short while retaining source/attempt checks under the full consumer fanout.
 Benchmark elapsed image-ready time before runner-work savings: run baseline and
 shared scenarios separately so they do not compete for the same runner slots.
@@ -731,6 +738,7 @@ image tags as part of the Git branch rename.
 - CI status publication deduplicates state/description transitions and reconciles the informational `ci-passed` label only when its fresh PR snapshot differs. Successful label writes update the local snapshot for rollback; ambiguous write errors invalidate it, and unknown state still permits conservative removal. Preserve green invalidation, live-base checks and post-publication rollback; do not add polling delays to reduce API load.
 
 - CI gate workflow inventories are fetched by immutable base SHA and reused only within the trusted publisher job. Runner-local entries include run/attempt and verifier/parser revisions and are validated before reuse; never restore them from shared Actions caches or PR artifacts. PR files, timeline, PR snapshots, and workflow runs remain fresh at every existing publication boundary. PR-number file responses are mutable and must not be cached under a prior head snapshot.
+- Scheduled discovery, both publisher steps and queue reconciliation revalidate repeated REST reads through `github_conditional_requests.js`. Every read still reaches GitHub at its existing boundary; the second and later reads of one exact request send the ETag of the previous response, and GitHub answers an unchanged resource with a 304 that is not charged to the hourly request limit. The caller then receives a copy of the earlier response, including its pagination headers. Changed resources, writes, GraphQL, errors and requests that carry their own validator are untouched. Validators are kept in memory and in a run-attempt-bound runner temp directory so the finalize step can revalidate what the prepare step read; they are never restored from Actions caches or artifacts and are useless outside the job, because ETags depend on its token. This lowers charged requests, not HTTP request count, so it does not reduce secondary-limit pressure. Accounting records these reads with status `304`. Run `github_conditional_requests_test.py` with the gate suite.
 - Scheduled recovery keeps the paginated REST PR listing and batches exact upstream-repository commit-status reads in sequential GraphQL groups of at most 50 unique heads. Missing or malformed commit evidence fails discovery; absent status contexts remain recovery candidates. Three times per hour discovery uses batched check-run counts to defer idle failed PRs to the hourly full sweep (see [external-check recovery](ci-passed.md#external-check-recovery)). The ordinary recovery path also checks always-required, unfiltered PR lanes before starting a full assessment for a head whose aggregate status is already failure. A confirmed missing, failed, or old-base required lane can retain that existing failure. Pending statuses always receive full recovery, preserving missing-workflow deadlines and newly failed checks. Active attempts receive ordinary recovery. If a successful rerun has just finished and the check counts still include a superseded failure, a narrow sweep can defer the PR until the hourly sweep. This read-only check shares trusted base metadata only within one sweep; it never publishes success, caches mutable run evidence across sweeps, or changes the recovery interval. Run `ci_recovery_preflight_test.py` with the CI gate regressions when changing this selection.
 - Image-artifact readiness revalidates every REST page using ETags in a temporary per-wait cache. Only complete successful responses are returned; a 304 requires an exact-URL prior response. This reduces primary quota consumption, not HTTP request count or secondary-limit pressure. Preserve the configured polling cadence, producer/grace handling, and parallel image-build/cluster preparation.
 

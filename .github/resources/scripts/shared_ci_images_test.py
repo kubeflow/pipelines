@@ -298,6 +298,118 @@ class SharedImageTests(unittest.TestCase):
         self.assertIn('If-None-Match: "two"', request.call_args_list[3].args[0])
         self.assertEqual(request.call_count, 5)
 
+    def test_run_revalidation_is_shared_by_steps_of_one_job(self):
+        path = self.directory / 'state.json.revalidation.json'
+        suffix = 'actions/runs/10'
+        run = run_for(self.producer)
+        with mock.patch.object(
+            shared.subprocess,
+            'run',
+            side_effect=[
+                self.response(document=run, headers={'ETag': 'W/"one"'}),
+                self.response(304),
+                self.response(
+                    document=dict(run, run_attempt=2),
+                    headers={'ETag': 'W/"two"'},
+                ),
+                self.response(304),
+            ],
+        ) as request:
+            # Each step is a separate process with its own client.
+            first = shared.GitHub('upstream/pipelines', path).run(10)
+            second = shared.GitHub('upstream/pipelines', path).run(10)
+            changed = shared.GitHub('upstream/pipelines', path).run(10)
+            settled = shared.GitHub('upstream/pipelines', path).run(10)
+        self.assertEqual(first, run)
+        self.assertEqual(second, run)
+        self.assertEqual(changed['run_attempt'], 2)
+        self.assertEqual(settled, changed)
+        commands = [call.args[0] for call in request.call_args_list]
+        self.assertFalse(any('If-None-Match' in arg for arg in commands[0]))
+        self.assertIn('If-None-Match: W/"one"', commands[1])
+        self.assertIn('If-None-Match: W/"one"', commands[2])
+        self.assertIn('If-None-Match: W/"two"', commands[3])
+        self.assertTrue(
+            all(f'repos/upstream/pipelines/{suffix}' in c for c in commands)
+        )
+        self.assertEqual(
+            json.loads(path.read_text()), {suffix: ['W/"two"', changed]}
+        )
+
+    def test_run_revalidation_misses_never_fail_or_reuse_a_response(self):
+        path = self.directory / 'state.json.revalidation.json'
+        suffix = 'actions/runs/10'
+        run = run_for(self.producer)
+        other = self.directory / 'other.json'
+        other.write_text(json.dumps({suffix: ['W/"link"', run]}))
+        entries = [
+            None,
+            '{',
+            '[]',
+            json.dumps({'actions/runs/11': ['W/"other"', run]}),
+            json.dumps({suffix: ['', run]}),
+            json.dumps({suffix: ['W/"one"', [run]]}),
+            json.dumps({suffix: ['W/"one"']}),
+            other,
+        ]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                path.unlink(missing_ok=True)
+                if isinstance(entry, Path):
+                    path.symlink_to(entry)
+                elif entry is not None:
+                    path.write_text(entry)
+                with mock.patch.object(
+                    shared.subprocess,
+                    'run',
+                    return_value=self.response(document=run),
+                ) as request:
+                    api = shared.GitHub('upstream/pipelines', path)
+                    self.assertEqual(api.run(10), run)
+                self.assertFalse(
+                    any(
+                        'If-None-Match' in arg
+                        for arg in request.call_args.args[0]
+                    )
+                )
+        # A response without a validator leaves nothing to revalidate.
+        self.assertEqual(
+            json.loads(other.read_text()), {suffix: ['W/"link"', run]}
+        )
+        path.unlink()
+        with mock.patch.object(
+            shared.subprocess, 'run', return_value=self.response(document=run)
+        ):
+            shared.GitHub('upstream/pipelines', path).run(10)
+        self.assertFalse(path.exists())
+
+    def test_run_reads_stay_unconditional_without_revalidation(self):
+        run = run_for(self.producer)
+        with mock.patch.object(
+            shared.subprocess,
+            'run',
+            return_value=self.response(document=run, headers={'ETag': '"one"'}),
+        ) as request:
+            api = shared.GitHub('upstream/pipelines')
+            self.assertEqual(api.run(10), run)
+            self.assertEqual(api.run(10), run)
+        self.assertEqual(request.call_count, 2)
+        for call in request.call_args_list:
+            self.assertFalse(
+                any('If-None-Match' in arg for arg in call.args[0])
+            )
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_verify_cli_records_the_run_validator_beside_its_state(self):
+        self.assertEqual(
+            shared.revalidation_path(Path('/tmp/kfp-shared-images.json')),
+            Path('/tmp/kfp-shared-images.json.revalidation.json'),
+        )
+        source = Path(shared.__file__).read_text()
+        self.assertIn(
+            'api.revalidation = revalidation_path(args.state)', source
+        )
+
     def test_uncached_304_and_unsafe_pagination_fail_closed(self):
         api = shared.GitHub('upstream/pipelines')
         for response in [

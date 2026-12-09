@@ -324,6 +324,121 @@ class ArgoArtifactTest(unittest.TestCase):
         with self.assertRaises(argo.shared.InvalidEvidence):
             self.verify()
 
+    def gh(self, status: int, document: dict | None = None) -> mock.Mock:
+        payload = f'HTTP/2.0 {status} Result\r\nETag: W/"{status}"\r\n\r\n'
+        if document is not None:
+            payload += json.dumps(document)
+        return mock.Mock(
+            returncode=0 if status == 200 else 1,
+            stdout=payload.encode(),
+            stderr=b'',
+        )
+
+    def verify_live(self, revalidation: Path, reply: mock.Mock) -> list[str]:
+        with mock.patch.object(
+            argo.shared.subprocess, 'run', return_value=reply
+        ) as request:
+            argo.verify(
+                self.output,
+                self.state,
+                root=self.root,
+                api=argo.shared.GitHub(
+                    self.consumer['repository'], revalidation
+                ),
+                consumer=self.consumer,
+            )
+        return request.call_args.args[0]
+
+    def completed_run(self) -> dict:
+        run = dict(
+            self.api.current_run, status='completed', conclusion='success'
+        )
+        argo.shared.validate_run(run, self.producer)
+        return run
+
+    def test_verify_revalidates_the_run_read_by_the_image_verify(self) -> None:
+        # The image verify of the same job read this run moments earlier.
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        run = self.completed_run()
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        argo.shared.write_json(revalidation, {suffix: ['W/"image"', run]})
+        command = self.verify_live(revalidation, self.gh(304))
+        self.assertIn('If-None-Match: W/"image"', command)
+        self.assertIn(f'repos/{self.consumer["repository"]}/{suffix}', command)
+
+    def test_revalidated_run_is_still_checked_against_the_state(self) -> None:
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        # A changed producer is a new response, never the stored one.
+        argo.shared.write_json(
+            revalidation, {suffix: ['W/"image"', self.completed_run()]}
+        )
+        with self.assertRaises(argo.shared.InvalidEvidence):
+            self.verify_live(
+                revalidation,
+                self.gh(200, dict(self.completed_run(), run_attempt=2)),
+            )
+        # A stored response for another attempt cannot pass as this one.
+        argo.shared.write_json(
+            revalidation,
+            {suffix: ['W/"image"', dict(self.completed_run(), run_attempt=2)]},
+        )
+        with self.assertRaises(argo.shared.InvalidEvidence):
+            self.verify_live(revalidation, self.gh(304))
+
+    def test_verify_without_an_earlier_read_is_unconditional(self) -> None:
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        command = self.verify_live(
+            revalidation, self.gh(200, self.completed_run())
+        )
+        self.assertFalse(any('If-None-Match' in arg for arg in command))
+
+    def test_verify_cli_revalidates_and_accounts_for_its_run_read(self) -> None:
+        state = self.output / 'state.json'
+        argo.shared.write_json(state, self.state)
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        argo.shared.write_json(
+            argo.shared.revalidation_path(state),
+            {suffix: ['W/"image"', self.completed_run()]},
+        )
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                'argv',
+                [
+                    'argo_manifest_artifacts.py',
+                    'verify',
+                    '--directory',
+                    str(self.output),
+                    '--state',
+                    str(state),
+                ],
+            ),
+            mock.patch.object(
+                argo.shared, 'environment_identity', return_value=self.consumer
+            ),
+            mock.patch.object(
+                argo.shared.subprocess, 'run', return_value=self.gh(304)
+            ) as request,
+            mock.patch.object(argo.shared.sys, 'stderr', stderr),
+        ):
+            argo.main()
+        self.assertIn('If-None-Match: W/"image"', request.call_args.args[0])
+        summary = json.loads(stderr.getvalue())
+        self.assertEqual(summary['event'], 'github_request_accounting')
+        self.assertEqual(
+            summary['counts'],
+            [
+                {
+                    'method': 'GET',
+                    'category': 'workflow_runs',
+                    'status': '304',
+                    'count': 1,
+                }
+            ],
+        )
+
     def test_archive_checksum_mismatch_is_rejected(self) -> None:
         with (self.output / argo.ARCHIVE).open('ab') as archive:
             archive.write(b'corruption')

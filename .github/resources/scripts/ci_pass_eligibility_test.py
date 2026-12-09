@@ -27,6 +27,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = ROOT / '.github/resources/scripts/ci_passed.js'
+CONDITIONAL_FIXTURE = Path(__file__).with_name(
+    'conditional_requests_fixture.js'
+)
 
 
 def run_with_disabled_policy(argv):
@@ -44,7 +47,7 @@ def run_with_disabled_policy(argv):
         )
 
 
-def exercise(options=None, *, policy_root=None):
+def exercise(options=None, *, policy_root=None, env=None):
     script = r"""
 const gate = require(process.argv[1]);
 const options = JSON.parse(process.argv[2]);
@@ -286,6 +289,8 @@ github.paginate.iterator = async function* () {
   if (options.statusReadFailure || statusReads === options.statusReadFailureAt || (options.rollbackReadFailure && statusReads >= 5 && (options.rollbackReadFailure === 'always' || statusReads === 5))) throw Error('Status read unavailable');
   yield {data: {statuses: status ? [{id: statusId, context: 'ci-passed', state: status, description, target_url: statusTarget}] : []}};
 };
+// Optionally answer like api.github.com, including uncharged 304 revalidation.
+const transport = options.conditionalTransport ? require(process.argv[4]).install(github) : null;
 (async () => {
   let error, finalized;
   const recoveryBefore = options.verifyRecovery ? await gate.recoveryCandidates({github, context, root}) : null;
@@ -318,7 +323,7 @@ github.paginate.iterator = async function* () {
   } catch (e) {error = e.message;}
   }
   const recoveryAfter = options.verifyRecovery ? await gate.recoveryCandidates({github, context, root}) : null;
-  console.log(JSON.stringify({calls, outputs, error, finalized: finalized ?? null, status, descriptions, targetUrls, recoveryBefore, recoveryAfter, labels: pr.labels, requestCounts}));
+  console.log(JSON.stringify({calls, outputs, error, finalized: finalized ?? null, status, descriptions, targetUrls, recoveryBefore, recoveryAfter, labels: pr.labels, requestCounts, transport}));
 })().catch(e => {console.error(e); process.exit(1);});
 """
     # Publisher fixtures default to strict preactivation freshness. Queue-mode
@@ -345,10 +350,12 @@ github.paginate.iterator = async function* () {
                 str(MODULE),
                 json.dumps(options or {}),
                 str(policy_root or root),
+                str(CONDITIONAL_FIXTURE),
             ],
             check=True,
             capture_output=True,
             text=True,
+            env=env,
         )
 
     return json.loads(result.stdout)
