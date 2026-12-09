@@ -29,42 +29,144 @@ other exactly; `tests/packaging_test.py` fails when the numbers drift apart.
 The package is a member of the repository's uv workspace, which is how the
 extra resolves in a checkout before anything is published.
 
-## Build from source
+## Local development
 
-The wheel contains a compiled API server and the built UI, so it is specific
-to an operating system and CPU architecture. Building needs Go, a C compiler
-and Node.js at the versions the repository pins.
+Everything below runs from a checkout. The Makefile in this directory builds
+what is missing and keeps all of it inside `local/`, ignored by git:
+
+| Directory | Contents |
+| --- | --- |
+| `local/.venv/` | A virtual environment with this package and the SDK, both installed editable |
+| `local/.payload/` | The compiled API server and the built UI |
+| `local/.data/` | The installation's database, artifacts and logs |
+
+### What you need
+
+| Tool | Version | For |
+| --- | --- | --- |
+| [uv](https://docs.astral.sh/uv/) | any recent | Creating the virtual environment |
+| Go | the `toolchain` line in `go.mod` | Compiling the API server |
+| A C compiler | any | The API server's SQLite driver uses cgo |
+| Node.js | exactly the version in `frontend/.nvmrc` | Building the UI. If another version is on `PATH`, the Makefile takes this one from [mise](https://mise.jdx.dev) when mise is installed |
+| Docker | running | The default executor, and the backend and end-to-end tests. Not needed with `EXECUTOR=subprocess` |
+
+### Start it
 
 ```shell
-python local/build.py            # writes local/dist/kfp_standalone-*.whl
-pip install local/dist/kfp_standalone-*.whl ./sdk/python
+make -C local ui
 ```
 
-A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
-build for another version. A Linux wheel needs the glibc of the machine that
-built it, or a newer one.
+The first run creates the virtual environment and builds the API server and
+the UI, which takes a few minutes; later runs start in seconds. It prints the
+addresses and opens the UI in a browser. Press Ctrl+C to stop.
 
-## Develop
-
-The Makefile runs an installation from the working tree. It keeps a virtual
-environment, the built server and UI, and the installation's data in this
-directory, all ignored by git.
+In another terminal, submit a pipeline and wait for it:
 
 ```shell
-make -C local ui          # builds what is missing, then starts the server and the UI
-make -C local run         # from another terminal: submits a sample pipeline and waits for it
-make -C local apiserver   # after a backend change; then restart
-make -C local client      # after a frontend change; then restart and reload the tab
-make -C local             # lists every task and variable
+make -C local run                                   # a sample pipeline
+make -C local run PIPELINE=path/to/pipeline.yaml ARGUMENTS='{"name": "world"}'
 ```
 
-Useful variables: `EXECUTOR=subprocess`, `ARGS="--no-browser"`,
-`PIPELINE=path/to/pipeline.yaml`. Building the UI needs the Node.js version in
-`frontend/.nvmrc`; the Makefile takes it from [mise](https://mise.jdx.dev) when
-another version is on `PATH`.
+Or use the SDK or the `kfp` command line against it:
 
-Without the Makefile, build only the payload and point an editable install at
-it:
+```shell
+eval "$(make -s -C local env)"                      # sets KF_PIPELINES_ENDPOINT
+local/.venv/bin/python my_script.py                 # anything that uses kfp.client.Client()
+```
+
+`make -C local` lists every task. The variables that matter most:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EXECUTOR` | `docker` | `subprocess` runs lightweight Python components without Docker |
+| `ARGS` | empty | Extra arguments for `kfp local ui` and `kfp local server`, such as `ARGS="--no-browser --ui-port 8080"` |
+| `DATA_DIR` | `local/.data` | Use another one to keep a second installation apart |
+| `PIPELINE`, `ARGUMENTS` | a sample pipeline, `{}` | What `make run` submits |
+
+`make -C local server` starts the API server without the UI and needs no
+Node.js at run time.
+
+### Change something and see it
+
+What to rebuild depends on what you changed. Restart `make -C local ui`
+afterwards in every case; the UI server also reads the page once at start, so
+reload the browser tab too.
+
+| You changed | Run | Takes |
+| --- | --- | --- |
+| The backend (`backend/`) | `make -C local apiserver` | Under a minute |
+| The browser application (`frontend/src`) | `make -C local client` | About a minute |
+| The UI server (`frontend/server`) | `make -C local payload` | A few minutes; rebuilds everything |
+| The launcher (`local/src/kfp_standalone`) | nothing | It is installed editable |
+| The SDK (`sdk/python`) | nothing | It is installed editable |
+| `local/pyproject.toml` or the SDK's | `make -C local venv` | Seconds |
+
+Runs that were executing when you stopped the server continue when it starts
+again, so a backend change can be tried on a run that is under way.
+
+### Look at what happened
+
+| What | Where |
+| --- | --- |
+| API server log, including the worker | `local/.data/logs/apiserver.log` |
+| UI server log | `local/.data/logs/ui.log` |
+| A task's log and artifacts | `local/.data/artifacts/`, and in the UI |
+| Files of tasks that are running | `local/.data/runtime/staging/` |
+| The database | `local/.data/metadata.sqlite`; open it with `sqlite3` |
+| Containers of running tasks | `docker ps --filter name=kfp-` |
+
+`make -C local gc` releases what finished runs still hold. `make -C local
+clean-data` deletes the runs, artifacts and logs; `make -C local clean`
+removes the virtual environment, the payload and built wheels and keeps the
+data.
+
+### Test
+
+```shell
+make -C local test           # the launcher and the SDK's "kfp local" command; seconds, needs no Docker
+make -C local test-backend   # the runtime and the API server; needs Docker and python3
+make -C local test-e2e       # pipelines on a real server, on both executors; ten to twenty minutes
+```
+
+The launcher's tests start stand-in servers in place of the API server and
+the UI, so they need neither a payload nor Docker. One test alone:
+
+```shell
+local/.venv/bin/python -m pytest local/tests/cli_test.py -k closing_the_terminal
+```
+
+The end-to-end suite is `backend/test/kfp_runtime`. It builds the API server
+itself, starts it on SQLite with no kubeconfig, and drives it over REST. One
+scenario alone:
+
+```shell
+KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1 -run TestTasksShareAWorkspace
+```
+
+Without `KFP_RUNTIME_E2E` the suite is skipped. `KFP_REQUIRE_DOCKER=1` and
+`KFP_REQUIRE_PYTHON=1` turn a missing Docker daemon or Python into a failure
+instead of a skip, which is what CI sets.
+
+Before pushing, run the repository's hooks on what you changed:
+
+```shell
+uv run --frozen --extra dev pre-commit run --from-ref upstream/main --to-ref HEAD
+```
+
+### When it does not work
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Building the UI needs Node.js ...` | `node` on `PATH` is not the version in `frontend/.nvmrc`. Install that version, or install mise |
+| The UI shows the old code, or a blank page, after `make client` | The UI server was not restarted. Stop `make -C local ui`, start it again and reload the tab |
+| `the Docker daemon is not reachable` | Start Docker, or use `EXECUTOR=subprocess` |
+| `A local installation is already running over ...` | Another `kfp local` uses `local/.data`. Stop it, or pass another `DATA_DIR` |
+| A run stays pending after you pulled new commits | The data directory is from an older build: runs are registered with the runtime when they are created, and runs created before that was introduced are not picked up. Submit the run again, or `make -C local clean-data` |
+| A backend change has no effect | `make -C local apiserver` was not run, or the server was not restarted |
+
+### Without the Makefile
+
+Build only the payload and point an editable install at it:
 
 ```shell
 python local/build.py --payload-only /tmp/kfp-standalone-payload
@@ -72,16 +174,17 @@ pip install -e local -e sdk/python
 KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-standalone-payload kfp local ui
 ```
 
-A data directory made by an earlier commit of this work can hold pending or
-running runs that the worker no longer picks up: runs are now registered with
-the runtime when they are created, and those were not. Submit them again, or
-start from a new directory (`make clean-data`).
+## Build the wheel
 
-## Test
-
-The tests run the launcher against stand-in servers, so they need neither a
-payload nor Docker:
+The wheel contains a compiled API server and the built UI, so it is specific
+to an operating system and CPU architecture. Building needs the same tools as
+above.
 
 ```shell
-make -C local test
+make -C local wheel              # or: python local/build.py
+pip install local/dist/kfp_standalone-*.whl ./sdk/python
 ```
+
+A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
+build for another version. A Linux wheel needs the glibc of the machine that
+built it, or a newer one.
