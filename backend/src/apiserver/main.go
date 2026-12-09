@@ -92,6 +92,7 @@ var (
 	usePipelinesKubernetesStorage = flag.Bool("pipelinesStoreKubernetes", false, "Store and run pipeline versions in Kubernetes")
 	disableWebhook                = flag.Bool("disableWebhook", false, "Set this if pipelinesStoreKubernetes is on but using a global webhook in a separate pod")
 	globalKubernetesWebhookMode   = flag.Bool("globalKubernetesWebhookMode", false, "Set this to run exclusively in Kubernetes Webhook mode")
+	runtimeWorkerOnly             = flag.Bool("runtimeWorkerOnly", false, "Run only the KFP runtime worker, for an API server started with Runtime.Worker=external. Needs Runtime.APIServerAddress")
 )
 
 // kfpRuntimeGarbageCollector is the embedded KFP runtime worker, or nil.
@@ -359,6 +360,15 @@ func main() {
 		}
 	}
 
+	if *runtimeWorkerOnly {
+		if err := runIndependentWorker(backgroundCtx, clientManager, tlsCfg); err != nil {
+			glog.Fatalf("The KFP runtime worker stopped: %v", err)
+		}
+		glog.Info("The KFP runtime worker stopped on a termination signal.")
+		glog.Flush()
+		return
+	}
+
 	gcConfigured := common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0
 	if common.UsesKFPRuntime() {
 		// There are no ScheduledWorkflow objects to reconcile, and the run GC
@@ -395,20 +405,33 @@ func main() {
 				glog.Fatalf("%v", err)
 			}
 		}
-		worker, err := newKFPRuntimeWorker(clientManager, tlsCfg)
+		layout, err := kfpRuntimeWorkerLayout()
 		if err != nil {
-			glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+			glog.Fatalf("%v", err)
 		}
-		kfpRuntimeGarbageCollector = worker
 		workerStopped := make(chan struct{})
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer close(workerStopped)
-			if err := worker.Run(backgroundCtx); err != nil {
-				glog.Fatalf("The KFP runtime worker stopped: %v", err)
+		if layout == embeddedWorker {
+			endpoint, err := loopbackEndpoint(*rpcPortFlag)
+			if err != nil {
+				glog.Fatalf("%v", err)
 			}
-		}()
+			worker, err := newKFPRuntimeWorker(clientManager, tlsCfg, endpoint)
+			if err != nil {
+				glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+			}
+			kfpRuntimeGarbageCollector = worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer close(workerStopped)
+				if err := worker.Run(backgroundCtx); err != nil {
+					glog.Fatalf("The KFP runtime worker stopped: %v", err)
+				}
+			}()
+		} else {
+			glog.Infof("%s=%s: runs are executed by an independent worker, not by this server", runtimeWorker, layout)
+			close(workerStopped)
+		}
 		go exitAfterTermination(backgroundCtx, workerStopped, func() {
 			glog.Info("Stopped on a termination signal.")
 			glog.Flush()
