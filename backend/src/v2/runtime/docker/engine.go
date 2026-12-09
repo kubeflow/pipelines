@@ -159,17 +159,44 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		"--label", labelAttemptID + "=" + spec.Identity.AttemptID,
 		"--entrypoint", spec.Command[0],
 	}
-	// Values travel in the CLI's environment rather than its arguments, which
-	// other users on the host can read.
+	// Values travel in a file that only this user can read, not in the CLI's
+	// arguments, which other users on the host can read, and not in the
+	// CLI's own environment either: a component that sets DOCKER_HOST, HOME
+	// or PATH would then change which daemon, configuration and helper
+	// programs this one call uses, and no other.
 	names := make([]string, 0, len(spec.Env))
 	for name := range spec.Env {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	env := make([]string, 0, len(names))
+	var envFile strings.Builder
 	for _, name := range names {
-		args = append(args, "--env", name)
-		env = append(env, name+"="+spec.Env[name])
+		value := spec.Env[name]
+		if name == "" || strings.ContainsAny(name, "=\r\n") {
+			return ContainerState{}, fmt.Errorf("%q is not the name of an environment variable", name)
+		}
+		if strings.ContainsAny(value, "\r\n") || strings.ContainsAny(name, " \t#") {
+			// The file has one variable to a line and no way to quote. What
+			// it cannot carry is passed as an argument.
+			args = append(args, "--env", name+"="+value)
+			continue
+		}
+		envFile.WriteString(name + "=" + value + "\n")
+	}
+	if envFile.Len() > 0 {
+		file, err := os.CreateTemp("", "kfp-env-*")
+		if err != nil {
+			return ContainerState{}, fmt.Errorf("failed to write the container's environment: %w", err)
+		}
+		defer os.Remove(file.Name())
+		_, err = file.WriteString(envFile.String())
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return ContainerState{}, fmt.Errorf("failed to write the container's environment: %w", err)
+		}
+		args = append(args, "--env-file", file.Name())
 	}
 	for _, mount := range spec.Mounts {
 		fields := []string{"type=bind", "source=" + mount.HostPath, "target=" + mount.ContainerPath}
@@ -191,7 +218,7 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 	args = append(args, spec.Image)
 	args = append(args, spec.Command[1:]...)
 
-	if _, err := e.output(ctx, env, args...); err != nil {
+	if _, err := e.output(ctx, nil, args...); err != nil {
 		// A concurrent or earlier create for the same attempt owns the name.
 		if existing, findErr := e.Find(ctx, spec.Identity); findErr == nil && existing != nil {
 			return *existing, nil

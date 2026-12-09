@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/staging"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
@@ -223,7 +224,10 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 	if existing == nil {
 		spec, err := e.stage(ctx, request)
 		if err != nil {
-			// Nothing was launched, so the failure is a known outcome.
+			// Nothing was launched, so the failure is a known outcome, and
+			// what was staged so far has no attempt to belong to: a retry
+			// is a new attempt, and nothing would lead back to these files.
+			e.discardStaging(request.Identity)
 			return runtime.ExecutionReference{}, err
 		}
 		if request.Workspace != nil {
@@ -243,6 +247,8 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 			if found, findErr := e.engine.Find(ctx, request.Identity); findErr != nil || found != nil {
 				return runtime.ExecutionReference{}, failed(runtime.UncertainSubmission, err)
 			}
+			// No container exists: nothing can still use the staged files.
+			e.discardStaging(request.Identity)
 			return runtime.ExecutionReference{}, failed(runtime.RetryableInfrastructureFailure, err)
 		}
 		existing = &created
@@ -375,6 +381,16 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 		return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files in %q; delete the directory manually: %w", directory, err))
 	}
 	return nil
+}
+
+// discardStaging removes what was staged for an attempt that is known not to
+// have been launched. Nothing ran as another user in it, so this process can
+// remove it; a failure is only logged, since the submission's own failure is
+// what the caller needs.
+func (e *Executor) discardStaging(identity runtime.TaskAttemptIdentity) {
+	if err := os.RemoveAll(e.staging.AttemptDirectory(identity)); err != nil {
+		glog.Warningf("The files staged for attempt %s, which was not launched, could not be removed: %v", identity.AttemptID, err)
+	}
 }
 
 // Recover locates the attempt by its container labels, so it works even when
