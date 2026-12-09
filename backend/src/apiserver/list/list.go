@@ -264,6 +264,8 @@ func (o *Options) ValidateOrdering(listable Listable) error {
 func (o *Options) requiresOrderingVersion(listable Listable) bool {
 	var fields []string
 	switch listable := listable.(type) {
+	case *model.Experiment:
+		fields = []string{"StorageState"}
 	case *model.Pipeline:
 		fields = []string{"Namespace"}
 	case *model.PipelineVersion:

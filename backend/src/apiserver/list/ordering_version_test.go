@@ -31,6 +31,7 @@ func TestOrderingVersionAffectedLegacySorts(t *testing.T) {
 		model  Listable
 		fields []string
 	}{
+		{&model.Experiment{UUID: "e"}, []string{"storage_state"}},
 		{&model.Pipeline{UUID: "p"}, []string{"namespace"}},
 		{&model.PipelineVersion{UUID: "v"}, []string{"description"}},
 		{&model.Job{UUID: "j"}, []string{"updated_at"}},

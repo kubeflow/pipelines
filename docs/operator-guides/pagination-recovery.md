@@ -12,6 +12,10 @@ as an empty string or zero. Both sort directions therefore require protection.
 New tokens carry an ordering version. The server rejects unversioned tokens for
 sorts whose fields can contain NULL in either direction, even when the particular cursor
 contains a non-NULL value: other rows in the same listing may still be NULL.
+Legacy tokens also require a restart when a sort uses a stored value that the API
+normalizes, such as experiment storage state. For example, the API returns
+`AVAILABLE` for experiments stored as `STORAGESTATE_AVAILABLE`. New cursors
+preserve the stored value so those rows appear exactly once.
 Compatible legacy tokens remain accepted. An unsupported ordering version also
 requires a new listing. Existing identifier, filter and authorization checks remain
 in force; the version is not an authorization credential.
