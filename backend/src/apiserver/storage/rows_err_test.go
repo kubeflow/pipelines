@@ -309,7 +309,7 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 		[]driver.Value{"exp-1", "name", "desc", int64(1), int64(1), "ns", "AVAILABLE"},
 		func(rows *sql.Rows) (int, error) {
 			store := &ExperimentStore{dbDialect: sqliteDialect}
-			items, err := store.scanRows(rows)
+			items, _, err := store.scanRows(rows)
 			return len(items), err
 		},
 	)
