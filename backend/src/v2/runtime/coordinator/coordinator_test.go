@@ -563,6 +563,7 @@ func newFixtureForJob(t *testing.T, job *pipelinespec.PipelineJob, configure fun
 		CancelPollInterval:  5 * time.Millisecond,
 		// Retries wait a thousandth of what the pipeline asks for.
 		RetryBackoffScale: 0.001,
+		ReconcileInterval: time.Millisecond,
 	}
 	if configure != nil {
 		configure(f.executor, &options)
@@ -670,21 +671,47 @@ func TestExecute_FailedTaskFailsTheRunAndStopsLaterTasks(t *testing.T) {
 	assert.Len(t, f.executor.cleaned, 1)
 }
 
-func TestExecute_UnknownOutcomeKeepsTheAttemptForRecovery(t *testing.T) {
+// When the executor's backend cannot be asked, nothing is known about the
+// workload. The task is neither failed nor submitted again: the backend is
+// asked until it answers.
+func TestExecute_AnUnknownOutcomeIsCheckedAgainNotFailed(t *testing.T) {
 	f := newFixture(t, twoStepPipeline)
-	f.executor.behaviors["produce"] = func(runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
-		return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: errors.New("daemon unreachable")}
+	var asked atomic.Int32
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if asked.Add(1) <= 2 {
+			return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: errors.New("daemon unreachable")}
+		}
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	assert.Equal(t, int32(3), asked.Load())
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "an unknown outcome never authorizes a resubmission")
+	assert.Len(t, f.executor.recovered, 2, "the workload is located again each time before waiting for it")
+	assert.Empty(t, f.runs.attempts)
+}
+
+// The backend answers again and the workload is gone: it left no result, and
+// that is a failure of the infrastructure, not of the component.
+func TestExecute_AWorkloadThatDisappearedFailsItsTask(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// Removed behind the runtime's back, as "docker rm -f" would.
+		f.executor.mutex.Lock()
+		delete(f.executor.requests, request.Identity.AttemptID)
+		f.executor.mutex.Unlock()
+		return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: errors.New("no such container")}
 	}
 
 	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
 
 	require.Len(t, f.runs.transitions, 2)
 	assert.Contains(t, f.runs.transitions[1], "FAILED")
-	assert.Contains(t, f.runs.transitions[1], "outcome is unknown")
-	// The workload may still be running: its attempt row and resources stay.
-	assert.Len(t, f.runs.attempts, 1)
-	assert.Empty(t, f.executor.cleaned)
-	require.Len(t, f.executor.submitted, 1, "an unknown outcome never authorizes a resubmission")
+	assert.Contains(t, f.runs.transitions[1], "is gone and left no result")
+	assert.Equal(t, []string{"produce"}, f.executor.ran())
+	assert.Empty(t, f.runs.attempts, "nothing is left to find")
 }
 
 func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) {

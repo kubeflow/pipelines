@@ -417,20 +417,35 @@ func (r *run) releaseSlot() {
 // its log. It holds executor capacity from submission until the workload is
 // known to have stopped.
 func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
-	c := r.coordinator
 	identity := request.Identity
 	if !r.acquire() {
 		return attemptOutcome{failure: terminatedMessage, resolved: true}
 	}
-	defer r.releaseSlot()
+	result := r.submitAndObserve(request, executorInput)
+	r.releaseSlotOf(identity, result)
+	return result
+}
 
-	reference, err := c.options.Executor.Submit(r.ctx, request)
+func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+	reference, err := r.coordinator.options.Executor.Submit(r.ctx, request)
 	if err != nil {
 		condition := runtime.ConditionOf(err)
 		// A terminal condition means nothing was launched.
 		return attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
 	}
-	return r.observe(identity, reference, executorInput)
+	return r.observe(request.Identity, reference, executorInput)
+}
+
+// releaseSlotOf returns an attempt's unit of executor capacity, unless its
+// workload may still exist: capacity is only free again once the workload is
+// known to have ended. The unit of a workload whose fate stays unknown is
+// held until the worker restarts and counts what is running afresh.
+func (r *run) releaseSlotOf(identity runtime.TaskAttemptIdentity, result attemptOutcome) {
+	if result.resolved || r.ctx.Err() != nil {
+		r.releaseSlot()
+		return
+	}
+	glog.Warningf("Run %s: attempt %s keeps its executor capacity, because its workload may still be running", r.id, identity.AttemptID)
 }
 
 // observe records the workload's reference, waits for its result and retains
@@ -447,24 +462,61 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 		return result
 	}
 
-	executed, err := c.options.Executor.Wait(r.active, reference)
-	if err != nil && r.stopping() && r.ctx.Err() == nil {
-		// The user stopped the run. The workload is stopped too, and its log
-		// kept: it shows how far the task got.
-		cancellation, cancelErr := c.options.Executor.Cancel(r.ctx, reference)
-		if cancelErr != nil || cancellation.State != runtime.TerminationConfirmed {
-			result.failure = fmt.Sprintf("the run was stopped but the task's workload could not be confirmed stopped (%s): %v", cancellation.State, cancelErr)
+	var executed runtime.TaskExecutionResult
+	pause := c.options.ReconcileInterval
+	for {
+		executed, err = c.options.Executor.Wait(r.active, reference)
+		if err == nil {
+			break
+		}
+		if r.ctx.Err() != nil {
+			// The worker is stopping. The workload goes on, and the next
+			// worker finds it through this attempt.
+			result.failure = fmt.Sprintf("the worker stopped while the task was running: %v", err)
 			return result
 		}
-		result.resolved = true
-		result.failure = terminatedMessage
-		r.retainLogs(reference, executorInput)
-		return result
-	}
-	if err != nil {
-		result.failure = fmt.Sprintf("the task's outcome is unknown; its workload was not resubmitted: %v", err)
-		result.condition = runtime.ConditionOf(err)
-		return result
+		if r.stopping() {
+			// The user stopped the run. The workload is stopped too, and its
+			// log kept: it shows how far the task got.
+			cancellation, cancelErr := c.options.Executor.Cancel(r.ctx, reference)
+			if cancelErr != nil || cancellation.State != runtime.TerminationConfirmed {
+				result.failure = fmt.Sprintf("the run was stopped but the task's workload could not be confirmed stopped (%s): %v", cancellation.State, cancelErr)
+				return result
+			}
+			result.resolved = true
+			result.failure = terminatedMessage
+			r.retainLogs(reference, executorInput)
+			return result
+		}
+		recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)
+		if runtime.ConditionOf(err) != runtime.ObservationError || !recovers {
+			result.failure = fmt.Sprintf("the task's outcome is unknown; its workload was not resubmitted: %v", err)
+			result.condition = runtime.ConditionOf(err)
+			return result
+		}
+		// The executor's backend could not be asked, which says nothing
+		// about the workload. The task stays as it is while the backend is
+		// asked again; it is neither failed nor submitted a second time.
+		glog.Warningf("Run %s: the outcome of attempt %s is unknown and is checked again in %s: %v", r.id, identity.AttemptID, pause, err)
+		if !r.sleep(pause) {
+			continue
+		}
+		if pause *= 2; pause > maxReconcileInterval {
+			pause = maxReconcileInterval
+		}
+		recovered, recoverErr := recoverer.Recover(r.ctx, identity, &reference)
+		switch {
+		case recoverErr != nil || recovered.State == runtime.RecoveryUnknown:
+			// Still unreachable: ask again.
+		case recovered.State == runtime.RecoveryStopped:
+			result.resolved = true
+			result.condition = runtime.RetryableInfrastructureFailure
+			result.failure = "the task's workload is gone and left no result; it was removed outside the runtime"
+			return result
+		case recovered.Reference != nil:
+			reference = *recovered.Reference
+			result.reference = &reference
+		}
 	}
 	result.resolved = true
 	r.retainLogs(reference, executorInput)

@@ -270,10 +270,13 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 	// A workload that already runs occupies capacity like any other. When
 	// the run is being stopped there is none to wait for: observing then
 	// ends at once and the workload is stopped.
-	if r.acquire() {
-		defer r.releaseSlot()
-	}
+	holdsSlot := r.acquire()
 	result := r.observe(request.Identity, *reference, executorInput)
+	defer func() {
+		if holdsSlot {
+			r.releaseSlotOf(request.Identity, result)
+		}
+	}()
 	if result.resolved || recovers || r.stopping() {
 		return result
 	}
