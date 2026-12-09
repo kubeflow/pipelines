@@ -319,6 +319,13 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return execution.unrecorded
 	}
 	execution.settleLeftAttempts()
+	// Every task has its outcome, and the run is about to get one. What was
+	// held for a result that could not be recorded has no use any more, and
+	// is released before the run is recorded as over, like its workspace
+	// below: a finished run holds nothing, and can be deleted at once.
+	for _, held := range execution.unreleased {
+		execution.release(held.identity, held.result)
+	}
 	// None of the run's tasks is left to use the workspace. It is deleted
 	// before the run is recorded as over, so that a finished run is one that
 	// can be deleted, and whoever sees it finished does not find its
@@ -335,15 +342,7 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	default:
 		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
 	}
-	if err != nil {
-		return err
-	}
-	// The run has its outcome, and with it every task has: what was held for
-	// a result that could not be recorded has no use any more.
-	for _, held := range execution.unreleased {
-		execution.release(held.identity, held.result)
-	}
-	return nil
+	return err
 }
 
 // provisionedWorkspace is a run's workspace and the plugin that provides it.

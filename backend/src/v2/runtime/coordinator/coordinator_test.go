@@ -234,12 +234,15 @@ func isolated[M proto.Message](message M, err error) (M, error) {
 // fakeRuns is an in-memory RunStore.
 type fakeRuns struct {
 	cancelRequested atomic.Bool
-	mutex           sync.Mutex
-	job             *pipelinespec.PipelineJob
-	claimedBy       string
-	transitions     []string
-	attempts        map[string]string
-	references      map[string]string
+	// onState, when set, is called as each state of the run is recorded,
+	// with mutex held.
+	onState     func(state apiv2.RuntimeState)
+	mutex       sync.Mutex
+	job         *pipelinespec.PipelineJob
+	claimedBy   string
+	transitions []string
+	attempts    map[string]string
+	references  map[string]string
 	// started holds the attempts in flight by task ID, as a database would.
 	started map[string]Attempt
 	// workspaceProvisioner is what the run's pipeline requested a workspace
@@ -273,6 +276,9 @@ func (r *fakeRuns) SetRunState(_ context.Context, _ string, state apiv2.RuntimeS
 		transition += ": " + message
 	}
 	r.transitions = append(r.transitions, transition)
+	if r.onState != nil {
+		r.onState(state)
+	}
 	return nil
 }
 
@@ -848,6 +854,33 @@ func TestExecute_AWorkloadIsKeptUntilItsLogIsRetained(t *testing.T) {
 	}
 	assert.Len(t, f.executor.cleaned, 2)
 	assert.Empty(t, f.runs.attempts)
+}
+
+// A run that is recorded as over holds nothing: its tasks' workloads are
+// released first, whether the tasks succeeded or failed. Otherwise whoever
+// sees the run finished finds its containers still there, and deleting it is
+// refused for a moment.
+func TestExecute_ReleasesEveryWorkloadBeforeTheRunIsRecordedAsOver(t *testing.T) {
+	for name, behavior := range map[string]behavior{
+		"succeeded": succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)}),
+		"failed":    fails("exit 1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, twoStepPipeline)
+			f.executor.behaviors["produce"] = behavior
+			held := -1
+			f.runs.onState = func(state apiv2.RuntimeState) {
+				if state != apiv2.RuntimeState_RUNNING {
+					held = len(f.runs.attempts)
+				}
+			}
+
+			require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+			assert.Zero(t, held, "the run was recorded as over while a task still held its workload")
+			assert.Empty(t, f.runs.attempts)
+		})
+	}
 }
 
 // A workload's resources that cannot be removed when its task ends are not
