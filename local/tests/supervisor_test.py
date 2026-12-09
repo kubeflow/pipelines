@@ -1,0 +1,71 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os
+import pathlib
+import socket
+import sys
+
+import pytest
+from kfp_standalone import supervisor
+
+
+def _server(directory: pathlib.Path, name: str) -> supervisor.Process:
+    """A process that answers its readiness URL, as a server does."""
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    return supervisor.Process(
+        name=name,
+        command=[
+            sys.executable,
+            '-m',
+            'http.server',
+            str(port),
+            '--bind',
+            '127.0.0.1',
+            '--directory',
+            str(directory),
+        ],
+        environment=dict(os.environ),
+        log_path=directory / f'{name}.log',
+        ready_url=f'http://127.0.0.1:{port}/',
+    )
+
+
+# The launcher says "Stopping..." before it stops its servers. When that
+# cannot be written, the servers must not be left running.
+def test_the_servers_are_stopped_when_the_stop_cannot_be_announced(
+    tmp_path: pathlib.Path,
+) -> None:
+    processes = supervisor.Supervisor()
+    first, second = _server(tmp_path, 'first'), _server(tmp_path, 'second')
+    try:
+        processes.start(first)
+        processes.start(second)
+        first.handle.kill()
+        first.handle.wait()
+
+        def closed_output() -> None:
+            raise BrokenPipeError('the terminal is gone')
+
+        with pytest.raises(BrokenPipeError):
+            processes.wait(on_stopping=closed_output)
+
+        assert second.exit_code() is not None, 'a server was left running'
+    finally:
+        for process in (first, second):
+            if process.handle is not None and process.handle.poll() is None:
+                process.handle.kill()
+                process.handle.wait()
