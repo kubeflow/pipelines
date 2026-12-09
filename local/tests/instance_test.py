@@ -20,12 +20,15 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any, Dict, Optional, Sequence
 
 import pytest
 from kfp_standalone import instance
 
 
-def test_default_data_dir_follows_xdg(monkeypatch, tmp_path):
+def test_default_data_dir_follows_xdg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
     assert instance.default_data_dir() == tmp_path / 'kfp-local'
 
@@ -37,7 +40,9 @@ def test_default_data_dir_follows_xdg(monkeypatch, tmp_path):
     )
 
 
-def test_resolve_data_dir_is_absolute(monkeypatch, tmp_path):
+def test_resolve_data_dir_is_absolute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     monkeypatch.chdir(tmp_path)
     resolved = instance.resolve_data_dir('data')
     assert resolved.is_absolute()
@@ -46,7 +51,9 @@ def test_resolve_data_dir_is_absolute(monkeypatch, tmp_path):
 
 # /tmp is a link to /private/tmp on macOS, so "--data-dir /tmp/kfp" and
 # "--data-dir ." from inside it name one directory in two ways.
-def test_a_data_dir_has_one_name_however_it_is_reached(tmp_path):
+def test_a_data_dir_has_one_name_however_it_is_reached(
+    tmp_path: pathlib.Path,
+) -> None:
     real = tmp_path / 'real'
     real.mkdir()
     (tmp_path / 'link').symlink_to(real)
@@ -62,13 +69,13 @@ def test_a_data_dir_has_one_name_however_it_is_reached(tmp_path):
 
 @pytest.mark.parametrize('name', ['50%', 'run#1', 'what?'])
 def test_resolve_data_dir_rejects_what_an_artifact_uri_cannot_carry(
-    tmp_path, name
-):
+    tmp_path: pathlib.Path, name: str
+) -> None:
     with pytest.raises(instance.InstanceError, match='artifact locations'):
         instance.resolve_data_dir(str(tmp_path / name))
 
 
-def test_instance_file_round_trip(tmp_path):
+def test_instance_file_round_trip(tmp_path: pathlib.Path) -> None:
     assert instance.read_instance(tmp_path) is None
 
     running = instance.Instance(
@@ -86,7 +93,9 @@ def test_instance_file_round_trip(tmp_path):
     instance.remove_instance(tmp_path)
 
 
-def test_instance_file_of_a_dead_process_is_ignored(tmp_path):
+def test_instance_file_of_a_dead_process_is_ignored(
+    tmp_path: pathlib.Path,
+) -> None:
     finished = subprocess.Popen([sys.executable, '-c', 'pass'])
     finished.wait()
     instance.write_instance(
@@ -101,20 +110,32 @@ def test_instance_file_of_a_dead_process_is_ignored(tmp_path):
     assert instance.read_instance(tmp_path) is None
 
 
-def _record(data_dir, pid, **fields) -> instance.Instance:
+def _record(
+    data_dir: pathlib.Path,
+    pid: int,
+    *,
+    api_endpoint: str = 'http://127.0.0.1:3002',
+    started: str = '',
+    servers: Sequence[Dict[str, Any]] = (),
+    ready: bool = True,
+) -> instance.Instance:
     return instance.Instance(
         pid=pid,
-        api_endpoint=fields.pop('api_endpoint', 'http://127.0.0.1:3002'),
+        api_endpoint=api_endpoint,
         ui_endpoint=None,
         data_dir=str(data_dir),
-        **fields,
+        started=started,
+        servers=list(servers),
+        ready=ready,
     )
 
 
 # The operating system hands a process ID out again. A record names its
 # launcher by ID and start time, so that another process which happens to
 # have the ID is not taken for it.
-def test_another_process_with_the_recorded_id_is_not_the_launcher(tmp_path):
+def test_another_process_with_the_recorded_id_is_not_the_launcher(
+    tmp_path: pathlib.Path,
+) -> None:
     started = instance.process_start_time(os.getpid())
     assert started, 'ps is needed to tell processes with the same ID apart'
 
@@ -131,7 +152,9 @@ def test_another_process_with_the_recorded_id_is_not_the_launcher(tmp_path):
     assert instance.read_record(tmp_path) is not None
 
 
-def test_find_instance_needs_to_be_told_which_of_several(tmp_path):
+def test_find_instance_needs_to_be_told_which_of_several(
+    tmp_path: pathlib.Path,
+) -> None:
     with pytest.raises(instance.InstanceError, match='No local installation'):
         instance.find_instance(None)
 
@@ -170,7 +193,9 @@ def test_find_instance_needs_to_be_told_which_of_several(tmp_path):
 # under that name. Started again through the directory itself, the
 # installation was registered a second time, and "kfp local env" asked which
 # of two installations was meant.
-def test_an_installation_registered_under_two_names_is_listed_once(tmp_path):
+def test_an_installation_registered_under_two_names_is_listed_once(
+    tmp_path: pathlib.Path,
+) -> None:
     real = tmp_path / 'real'
     real.mkdir()
     link = tmp_path / 'link'
@@ -183,7 +208,9 @@ def test_an_installation_registered_under_two_names_is_listed_once(tmp_path):
     assert instance.find_instance(None) == running
 
 
-def test_an_installation_that_is_still_starting_is_not_handed_out(tmp_path):
+def test_an_installation_that_is_still_starting_is_not_handed_out(
+    tmp_path: pathlib.Path,
+) -> None:
     instance.write_instance(
         tmp_path, _record(tmp_path, os.getpid(), ready=False)
     )
@@ -191,7 +218,9 @@ def test_an_installation_that_is_still_starting_is_not_handed_out(tmp_path):
         instance.find_instance(None)
 
 
-def test_a_launcher_that_is_gone_is_no_longer_listed(tmp_path, own_state):
+def test_a_launcher_that_is_gone_is_no_longer_listed(
+    tmp_path: pathlib.Path, own_state: pathlib.Path
+) -> None:
     finished = subprocess.Popen([sys.executable, '-c', 'pass'])
     finished.wait()
     instance.write_instance(tmp_path, _record(tmp_path, finished.pid))
@@ -207,8 +236,8 @@ def test_a_launcher_that_is_gone_is_no_longer_listed(tmp_path, own_state):
 # removal, it must not lose its registration: "kfp local env" would no
 # longer find it.
 def test_a_launcher_that_registers_while_the_list_is_read_stays_listed(
-    tmp_path, monkeypatch
-):
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     finished = subprocess.Popen([sys.executable, '-c', 'pass'])
     finished.wait()
     instance.write_instance(tmp_path, _record(tmp_path, finished.pid))
@@ -217,7 +246,9 @@ def test_a_launcher_that_registers_while_the_list_is_read_stays_listed(
     )
     read_instance = instance.read_instance
 
-    def read_before_the_replacement_starts(data_dir):
+    def read_before_the_replacement_starts(
+        data_dir: pathlib.Path,
+    ) -> Optional[instance.Instance]:
         found = read_instance(data_dir)
         monkeypatch.setattr(instance, 'read_instance', read_instance)
         instance.write_instance(tmp_path, replacement)
@@ -237,7 +268,9 @@ def _sleeper() -> subprocess.Popen:
     )
 
 
-def test_stop_orphans_stops_what_a_dead_launcher_left(tmp_path):
+def test_stop_orphans_stops_what_a_dead_launcher_left(
+    tmp_path: pathlib.Path,
+) -> None:
     finished = subprocess.Popen([sys.executable, '-c', 'pass'])
     finished.wait()
     orphan, bystander = _sleeper(), _sleeper()
@@ -282,8 +315,8 @@ def test_stop_orphans_stops_what_a_dead_launcher_left(tmp_path):
 # That a process was sent a kill does not say that it is gone. Until it is,
 # it may hold its port, and the record is what the next start finds it by.
 def test_stop_orphans_keeps_the_record_of_a_server_that_does_not_stop(
-    tmp_path, monkeypatch
-):
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     finished = subprocess.Popen([sys.executable, '-c', 'pass'])
     finished.wait()
     orphan = _sleeper()
@@ -317,7 +350,9 @@ def test_stop_orphans_keeps_the_record_of_a_server_that_does_not_stop(
         orphan.wait()
 
 
-def test_stop_orphans_leaves_a_running_installation_alone(tmp_path):
+def test_stop_orphans_leaves_a_running_installation_alone(
+    tmp_path: pathlib.Path,
+) -> None:
     server = _sleeper()
     try:
         instance.write_instance(
@@ -341,7 +376,7 @@ def test_stop_orphans_leaves_a_running_installation_alone(tmp_path):
         server.wait()
 
 
-def test_unreadable_instance_file_is_ignored(tmp_path):
+def test_unreadable_instance_file_is_ignored(tmp_path: pathlib.Path) -> None:
     (tmp_path / instance.INSTANCE_FILE).write_text('{"pid": ')
     assert instance.read_instance(tmp_path) is None
     (tmp_path / instance.INSTANCE_FILE).write_text('{"unexpected": 1}')
@@ -356,7 +391,7 @@ def _listener() -> socket.socket:
     return listener
 
 
-def test_a_listening_port_is_not_free():
+def test_a_listening_port_is_not_free() -> None:
     with _listener() as listener:
         port = listener.getsockname()[1]
         assert not instance.port_is_free(port)
@@ -366,7 +401,7 @@ def test_a_listening_port_is_not_free():
     assert instance.free_port(port) == port
 
 
-def test_a_port_is_free_right_after_its_server_stopped():
+def test_a_port_is_free_right_after_its_server_stopped() -> None:
     # A server that just served a connection leaves it lingering for a while
     # after closing. A probe that does not listen the way the servers do sees
     # the port as taken, and the installation cannot be restarted on the

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import pathlib
 
 import pytest
 from kfp_standalone import instance
@@ -20,8 +21,8 @@ from kfp_standalone import payload as payload_lib
 
 
 def test_locates_the_payload_named_by_the_environment(
-    monkeypatch, fake_payload
-):
+    monkeypatch: pytest.MonkeyPatch, fake_payload: pathlib.Path
+) -> None:
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
     payload = payload_lib.locate()
     assert payload.api_server == fake_payload / 'bin' / 'apiserver'
@@ -32,14 +33,18 @@ def test_locates_the_payload_named_by_the_environment(
     assert payload.ui_static == fake_payload / 'ui' / 'client'
 
 
-def test_an_installation_from_source_says_how_to_build(monkeypatch, tmp_path):
+def test_an_installation_from_source_says_how_to_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     monkeypatch.delenv(payload_lib.PAYLOAD_ENV, raising=False)
     monkeypatch.setattr(payload_lib, '_PACKAGED', tmp_path / 'absent')
     with pytest.raises(instance.InstanceError, match='contains no server'):
         payload_lib.locate()
 
 
-def test_a_directory_that_is_not_a_payload_is_rejected(monkeypatch, tmp_path):
+def test_a_directory_that_is_not_a_payload_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(tmp_path))
     with pytest.raises(
         instance.InstanceError, match='is not a kfp-standalone payload'
@@ -47,7 +52,9 @@ def test_a_directory_that_is_not_a_payload_is_rejected(monkeypatch, tmp_path):
         payload_lib.locate()
 
 
-def test_a_payload_for_another_platform_is_rejected(monkeypatch, fake_payload):
+def test_a_payload_for_another_platform_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, fake_payload: pathlib.Path
+) -> None:
     (fake_payload / 'manifest.json').write_text(
         json.dumps({'platform': 'plan9-mips'})
     )
@@ -57,8 +64,8 @@ def test_a_payload_for_another_platform_is_rejected(monkeypatch, fake_payload):
 
 
 def test_a_server_that_cannot_be_executed_is_rejected(
-    monkeypatch, fake_payload
-):
+    monkeypatch: pytest.MonkeyPatch, fake_payload: pathlib.Path
+) -> None:
     (fake_payload / 'bin' / 'apiserver').chmod(0o644)
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
     with pytest.raises(instance.InstanceError, match='not executable'):
@@ -69,8 +76,8 @@ def test_a_server_that_cannot_be_executed_is_rejected(
 # where the server belongs. A directory can be "executed", which is how it
 # is searched, so it passed the check and the start ended in a traceback.
 def test_a_directory_in_place_of_the_server_is_rejected(
-    monkeypatch, fake_payload
-):
+    monkeypatch: pytest.MonkeyPatch, fake_payload: pathlib.Path
+) -> None:
     (fake_payload / 'bin' / 'apiserver').unlink()
     (fake_payload / 'bin' / 'apiserver').mkdir()
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
@@ -86,8 +93,11 @@ def test_a_directory_in_place_of_the_server_is_rejected(
     ],
 )
 def test_a_manifest_that_cannot_be_used_is_reported_with_what_to_do(
-    monkeypatch, fake_payload, content, problem
-):
+    monkeypatch: pytest.MonkeyPatch,
+    fake_payload: pathlib.Path,
+    content: str,
+    problem: str,
+) -> None:
     manifest = fake_payload / 'manifest.json'
     manifest.write_text(content)
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
@@ -97,14 +107,18 @@ def test_a_manifest_that_cannot_be_used_is_reported_with_what_to_do(
     assert 'reinstall kfp-standalone' in str(error.value)
 
 
-def _payload(fake_payload) -> payload_lib.Payload:
+def _payload(fake_payload: pathlib.Path) -> payload_lib.Payload:
     return payload_lib.Payload(
         root=fake_payload,
         manifest=json.loads((fake_payload / 'manifest.json').read_text()),
     )
 
 
-def test_finds_a_recent_enough_node(monkeypatch, fake_payload, fake_tools):
+def test_finds_a_recent_enough_node(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+) -> None:
     monkeypatch.setenv('PATH', str(fake_tools))
     assert payload_lib.find_node(_payload(fake_payload)) == str(
         fake_tools / 'node'
@@ -112,8 +126,10 @@ def test_finds_a_recent_enough_node(monkeypatch, fake_payload, fake_tools):
 
 
 def test_an_older_node_is_rejected_with_the_alternative(
-    monkeypatch, fake_payload, fake_tools
-):
+    monkeypatch: pytest.MonkeyPatch,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+) -> None:
     monkeypatch.setenv('PATH', str(fake_tools))
     monkeypatch.setenv('FAKE_NODE_VERSION', 'v18.20.4')
     with pytest.raises(instance.InstanceError) as error:
@@ -124,8 +140,10 @@ def test_an_older_node_is_rejected_with_the_alternative(
 
 
 def test_a_missing_node_is_reported_with_the_alternative(
-    monkeypatch, fake_payload, tmp_path
-):
+    monkeypatch: pytest.MonkeyPatch,
+    fake_payload: pathlib.Path,
+    tmp_path: pathlib.Path,
+) -> None:
     monkeypatch.setenv('PATH', str(tmp_path))
     with pytest.raises(instance.InstanceError) as error:
         payload_lib.find_node(_payload(fake_payload))

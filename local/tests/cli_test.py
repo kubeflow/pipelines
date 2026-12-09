@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 import urllib.request
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from kfp_standalone import instance
@@ -47,7 +47,7 @@ class Launcher:
 
     def __init__(
         self, tmp_path: pathlib.Path, payload: pathlib.Path, tools: pathlib.Path
-    ):
+    ) -> None:
         self.data_dir = tmp_path / 'data'
         self.output = tmp_path / 'launcher.out'
         self.environment = dict(os.environ)
@@ -160,7 +160,9 @@ def _gone(pid: int, timeout: float = 10) -> bool:
 
 
 @pytest.fixture
-def launcher(tmp_path, fake_payload, fake_tools):
+def launcher(
+    tmp_path: pathlib.Path, fake_payload: pathlib.Path, fake_tools: pathlib.Path
+) -> Iterator[Launcher]:
     launcher = Launcher(tmp_path, fake_payload, fake_tools)
     yield launcher
     launcher.clean_up()
@@ -194,7 +196,7 @@ def _exports(output: str) -> Dict[str, str]:
     )
 
 
-def test_ui_serves_until_interrupted(launcher):
+def test_ui_serves_until_interrupted(launcher: Launcher) -> None:
     api_port, rpc_port, ui_port = _free_port(), _free_port(), _free_port()
     launcher.start(
         'ui',
@@ -255,7 +257,9 @@ def test_ui_serves_until_interrupted(launcher):
     assert launcher.interrupt() == 0
 
 
-def test_server_needs_no_node(launcher, tmp_path):
+def test_server_needs_no_node(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
     (tmp_path / 'tools' / 'node').unlink()
     api_port = _free_port()
     launcher.start('server', '--api-port', str(api_port))
@@ -272,8 +276,8 @@ def test_server_needs_no_node(launcher, tmp_path):
 # for one without, and runs submitted to the new API were linked to the old
 # UI.
 def test_env_for_an_installation_without_a_ui_clears_the_ui_endpoint(
-    launcher,
-):
+    launcher: Launcher,
+) -> None:
     api_port = _free_port()
     launcher.start('server', '--api-port', str(api_port))
 
@@ -289,7 +293,9 @@ def test_env_for_an_installation_without_a_ui_clears_the_ui_endpoint(
     assert launcher.interrupt() == 0
 
 
-def test_subprocess_executor_needs_no_docker(launcher, tmp_path):
+def test_subprocess_executor_needs_no_docker(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
     (tmp_path / 'tools' / 'docker').unlink()
     launcher.start('server', '--executor', 'subprocess')
     log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
@@ -298,7 +304,7 @@ def test_subprocess_executor_needs_no_docker(launcher, tmp_path):
     assert launcher.interrupt() == 0
 
 
-def test_docker_is_the_default_executor(launcher):
+def test_docker_is_the_default_executor(launcher: Launcher) -> None:
     launcher.start('server')
     log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
     assert 'executor docker None' in log
@@ -309,7 +315,7 @@ def test_docker_is_the_default_executor(launcher):
     assert "'kubernetes' is not one of 'docker', 'subprocess'" in unknown.stderr
 
 
-def test_gc_reports_what_the_server_released(launcher):
+def test_gc_reports_what_the_server_released(launcher: Launcher) -> None:
     stopped = launcher.run('gc')
     assert stopped.returncode == 1
     assert 'Garbage is collected whenever one starts' in stopped.stderr
@@ -323,7 +329,7 @@ def test_gc_reports_what_the_server_released(launcher):
     assert launcher.interrupt() == 0
 
 
-def test_gc_fails_when_something_is_still_held(launcher):
+def test_gc_fails_when_something_is_still_held(launcher: Launcher) -> None:
     launcher.environment['FAKE_GARBAGE'] = 'kept'
     launcher.start('server')
     result = launcher.run('gc')
@@ -346,7 +352,7 @@ def _proxy() -> Iterator[Tuple[str, List[str]]]:
 
         do_POST = do_GET
 
-        def log_message(self, *args) -> None:
+        def log_message(self, *args: Any) -> None:
             pass
 
     server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
@@ -362,7 +368,9 @@ def _proxy() -> Iterator[Tuple[str, List[str]]]:
 # on this machine, where a proxy cannot reach them: asked through it, a
 # healthy server never looked ready, and "kfp local gc" got the proxy's
 # answer.
-def test_a_proxy_in_the_shell_is_not_asked_for_the_local_servers(launcher):
+def test_a_proxy_in_the_shell_is_not_asked_for_the_local_servers(
+    launcher: Launcher,
+) -> None:
     with _proxy() as (proxy, asked):
         launcher.environment['http_proxy'] = proxy
         for bypass in ('no_proxy', 'NO_PROXY'):
@@ -382,7 +390,7 @@ def test_a_proxy_in_the_shell_is_not_asked_for_the_local_servers(launcher):
         assert launcher.interrupt() == 0
 
 
-def _only_the_stand_ins(tmp_path) -> Dict[str, str]:
+def _only_the_stand_ins(tmp_path: pathlib.Path) -> Dict[str, str]:
     """A PATH on which a tool the test removed is really not found.
 
     /usr/bin has a real docker on some machines and a real node on
@@ -391,7 +399,9 @@ def _only_the_stand_ins(tmp_path) -> Dict[str, str]:
     return {'PATH': str(tmp_path / 'tools')}
 
 
-def test_ui_without_node_starts_nothing(launcher, tmp_path):
+def test_ui_without_node_starts_nothing(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
     (tmp_path / 'tools' / 'node').unlink()
     result = launcher.run(
         'ui', '--no-browser', environment=_only_the_stand_ins(tmp_path)
@@ -402,7 +412,9 @@ def test_ui_without_node_starts_nothing(launcher, tmp_path):
     assert not (launcher.data_dir / instance.LOGS).exists()
 
 
-def test_docker_must_be_running(launcher, tmp_path):
+def test_docker_must_be_running(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
     docker = tmp_path / 'tools' / 'docker'
     docker.write_text(
         '#!/bin/sh\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n'
@@ -418,7 +430,7 @@ def test_docker_must_be_running(launcher, tmp_path):
     assert 'docker command was not found' in result.stderr
 
 
-def test_a_requested_port_that_is_taken_is_an_error(launcher):
+def test_a_requested_port_that_is_taken_is_an_error(launcher: Launcher) -> None:
     with socket.socket() as taken:
         taken.bind(('127.0.0.1', 0))
         taken.listen()
@@ -431,7 +443,9 @@ def test_a_requested_port_that_is_taken_is_an_error(launcher):
 # Each probe for a free port ends before the next one, so a port that is
 # free passes for every listener it is tried for. The API server cannot
 # listen twice on it.
-def test_one_port_named_for_two_listeners_is_an_error(launcher):
+def test_one_port_named_for_two_listeners_is_an_error(
+    launcher: Launcher,
+) -> None:
     port = str(_free_port())
     result = launcher.run('server', '--api-port', port, '--rpc-port', port)
     assert result.returncode == 1
@@ -445,8 +459,11 @@ def test_one_port_named_for_two_listeners_is_an_error(launcher):
 # On a machine where 3003 is free, "kfp local server --api-port 3003" gave it
 # to the API and then, as its default, to gRPC as well.
 def test_a_port_named_for_one_listener_is_not_the_default_of_another(
-    tmp_path, fake_payload, fake_tools, monkeypatch
-):
+    tmp_path: pathlib.Path,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from kfp_standalone import runtime
 
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
@@ -473,7 +490,9 @@ def test_a_port_named_for_one_listener_is_not_the_default_of_another(
 # 65536 and -1 ended in a traceback from the socket probe. 0 started a server
 # on a port of its own choosing while the launcher waited for port 0 to answer.
 @pytest.mark.parametrize('port', ['65536', '-1', '0'])
-def test_a_number_that_is_not_a_port_is_refused(launcher, port):
+def test_a_number_that_is_not_a_port_is_refused(
+    launcher: Launcher, port: str
+) -> None:
     result = launcher.run('server', f'--api-port={port}')
     assert result.returncode == 2
     assert "Invalid value for '--api-port'" in result.stderr
@@ -482,7 +501,7 @@ def test_a_number_that_is_not_a_port_is_refused(launcher, port):
     assert launcher.servers() == []
 
 
-def test_a_server_that_fails_to_start_shows_its_log(launcher):
+def test_a_server_that_fails_to_start_shows_its_log(launcher: Launcher) -> None:
     result = launcher.run('server', environment={'FAKE_API_SERVER': 'fail'})
     assert result.returncode == 1
     assert 'The API server exited with code 3 while starting' in result.stderr
@@ -491,7 +510,7 @@ def test_a_server_that_fails_to_start_shows_its_log(launcher):
     assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
 
 
-def test_a_server_that_dies_stops_the_rest(launcher):
+def test_a_server_that_dies_stops_the_rest(launcher: Launcher) -> None:
     api_port, ui_port = _free_port(), _free_port()
     launcher.start(
         'ui',
@@ -518,8 +537,8 @@ def test_a_server_that_dies_stops_the_rest(launcher):
 # leave an installation that is announced as ready, and found by "kfp local
 # env", with nothing behind its API endpoint.
 def test_an_api_server_that_exits_while_the_ui_starts_is_not_announced(
-    launcher,
-):
+    launcher: Launcher,
+) -> None:
     launcher.environment['FAKE_API_SERVER'] = 'brief'
     launcher.environment['FAKE_UI_SERVER'] = 'slow'
 
@@ -534,7 +553,7 @@ def test_an_api_server_that_exits_while_the_ui_starts_is_not_announced(
 
 # Closing the terminal ends the launcher with SIGHUP. Its servers run in
 # sessions of their own and would stay behind.
-def test_closing_the_terminal_stops_the_servers(launcher):
+def test_closing_the_terminal_stops_the_servers(launcher: Launcher) -> None:
     api_port = _free_port()
     launcher.start('ui', '--no-browser', '--api-port', str(api_port))
     servers = launcher.servers()
@@ -547,7 +566,9 @@ def test_closing_the_terminal_stops_the_servers(launcher):
     assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
 
 
-def test_a_stop_request_during_startup_stops_what_has_started(launcher):
+def test_a_stop_request_during_startup_stops_what_has_started(
+    launcher: Launcher,
+) -> None:
     launcher.environment['FAKE_API_SERVER'] = 'slow'
     launcher.begin('server')
     deadline = time.monotonic() + 30
@@ -575,7 +596,9 @@ def test_a_stop_request_during_startup_stops_what_has_started(launcher):
 # A launcher that is killed cannot stop its servers. The next one over the
 # same data must not start a second API server next to the first: they
 # would share the database.
-def test_servers_of_a_killed_launcher_are_stopped_by_the_next(launcher):
+def test_servers_of_a_killed_launcher_are_stopped_by_the_next(
+    launcher: Launcher,
+) -> None:
     api_port = _free_port()
     launcher.start('server', '--api-port', str(api_port))
     (orphan,) = launcher.servers()
@@ -598,7 +621,9 @@ def test_servers_of_a_killed_launcher_are_stopped_by_the_next(launcher):
 # Two launchers started at the same moment both found no installation
 # recorded, since each records its own only after looking, and both started
 # a worker over the same database.
-def test_a_second_launcher_over_the_same_data_starts_nothing(launcher):
+def test_a_second_launcher_over_the_same_data_starts_nothing(
+    launcher: Launcher,
+) -> None:
     launcher.data_dir.mkdir(parents=True)
     # The first launcher, at any point between looking at the directory and
     # recording itself.
@@ -626,8 +651,8 @@ def test_a_second_launcher_over_the_same_data_starts_nothing(launcher):
 # the ID of the launch it belongs to, which the launcher recorded before it
 # started anything: the next launcher recognizes the server by that.
 def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
-    launcher,
-):
+    launcher: Launcher,
+) -> None:
     api_port = _free_port()
     launcher.start('server', '--api-port', str(api_port))
     (unrecorded,) = launcher.servers()
@@ -657,7 +682,7 @@ def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
 # A server that executes pipelines over the data and that no launcher is
 # known to have started is somebody else's: one started by hand, say. It is
 # busy, which is a reason not to start, and no reason to stop it.
-def test_a_server_nobody_recorded_is_not_stopped(launcher):
+def test_a_server_nobody_recorded_is_not_stopped(launcher: Launcher) -> None:
     launcher.start('server')
     (independent,) = launcher.servers()
     launcher.started_servers.append(independent)
@@ -695,8 +720,8 @@ def test_a_server_nobody_recorded_is_not_stopped(launcher):
 
 
 def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
-    launcher,
-):
+    launcher: Launcher,
+) -> None:
     import fcntl
 
     launcher.data_dir.mkdir(parents=True)
@@ -714,7 +739,9 @@ def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
     assert launcher.servers() == []
 
 
-def test_a_server_that_ignores_the_stop_request_is_killed(launcher):
+def test_a_server_that_ignores_the_stop_request_is_killed(
+    launcher: Launcher,
+) -> None:
     launcher.environment['FAKE_API_SERVER'] = 'stubborn'
     launcher.environment['KFP_LOCAL_STOP_TIMEOUT_SECONDS'] = '1'
     launcher.start('server')
@@ -725,8 +752,11 @@ def test_a_server_that_ignores_the_stop_request_is_killed(launcher):
 
 
 def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
-    launcher, tmp_path, fake_payload, fake_tools
-):
+    launcher: Launcher,
+    tmp_path: pathlib.Path,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+) -> None:
 
     def anywhere(command: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -777,7 +807,9 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
     assert launcher.interrupt() == 0
 
 
-def test_ui_opens_the_browser_once_it_is_ready(launcher, tmp_path):
+def test_ui_opens_the_browser_once_it_is_ready(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
     opened = tmp_path / 'opened'
     browser = tmp_path / 'tools' / 'browser'
     browser.write_text(f'#!/bin/sh\necho "$1" > {shlex.quote(str(opened))}\n')
@@ -796,8 +828,12 @@ def test_ui_opens_the_browser_once_it_is_ready(launcher, tmp_path):
 
 
 def test_a_browser_that_cannot_be_opened_is_a_warning(
-    tmp_path, fake_payload, fake_tools, monkeypatch, capsys
-):
+    tmp_path: pathlib.Path,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     from kfp_standalone import runtime
 
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
