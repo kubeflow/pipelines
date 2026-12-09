@@ -328,6 +328,7 @@ type run struct {
 
 // task is the part of a task the tests read.
 type task struct {
+	TaskID         string `json:"task_id"`
 	Name           string `json:"name"`
 	State          string `json:"state"`
 	StatusMetadata struct {

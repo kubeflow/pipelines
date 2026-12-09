@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,23 +183,37 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, status)
 	})
 
-	t.Run("a restart keeps finished runs and fails an interrupted one", func(t *testing.T) {
-		slow := s.createRun("greet slow", pipelineID, versionID, "slow")
+	t.Run("a restarted server continues an interrupted run with the same container", func(t *testing.T) {
+		lingering := s.createRun("greet linger", pipelineID, versionID, "linger")
 		require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond,
-			"the slow task's container must be running before the crash")
+			"the task's container must be running before the crash")
+		container := attemptContainers(t)[0]
+		before := s.tasks(lingering.RunID)["produce"]
+		require.Equal(t, "RUNNING", before.State)
 
 		s.kill()
-		require.Len(t, attemptContainers(t), 1, "a crashed server cannot stop its workload")
+		require.Equal(t, []string{container}, attemptContainers(t), "a crashed server cannot stop its workload")
 		s.start()
 
-		interrupted := s.waitFor(slow.RunID, "FAILED", "SUCCEEDED")
-		require.Equal(t, "FAILED", interrupted.State, "an interrupted run is failed, not replayed")
-		tasks := s.tasks(slow.RunID)
-		assert.Equal(t, "FAILED", tasks["produce"].State)
-		assert.Contains(t, tasks["produce"].StatusMetadata.Message, "was not resumed")
-		assert.Equal(t, "FAILED", tasks["ROOT"].State)
+		// The new server finds the container by its labels and waits for it:
+		// it neither stops it nor starts another.
+		time.Sleep(2 * time.Second)
+		require.Equal(t, []string{container}, attemptContainers(t))
 
-		// The orphaned workload was found by its labels, stopped and released.
+		finished := s.waitFor(lingering.RunID, "FAILED", "SUCCEEDED")
+		tasks := s.tasks(lingering.RunID)
+		require.Equal(t, "SUCCEEDED", finished.State, "produce: %s", tasks["produce"].StatusMetadata.Message)
+		assert.Equal(t, before.TaskID, tasks["produce"].TaskID, "the task that was running is the one that finished")
+		assert.Equal(t, "SUCCEEDED", tasks["produce"].State)
+		// The run went on from there: the next task got the first one's output.
+		assert.Equal(t, "SUCCEEDED", tasks["consume"].State)
+		greeting, err := os.ReadFile(tasks["produce"].artifactPath(t, "greeting"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello linger", string(greeting))
+		log, err := os.ReadFile(tasks["produce"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(log), "producing for linger"), "the component ran once")
+
 		assert.Empty(t, attemptContainers(t))
 		assert.Empty(t, stagingEntries(t, s))
 
@@ -206,9 +221,25 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		var kept run
 		s.get("/runs/"+succeeded.RunID, &kept)
 		assert.Equal(t, "SUCCEEDED", kept.State)
-		greeting, err := os.ReadFile(s.tasks(succeeded.RunID)["produce"].artifactPath(t, "greeting"))
+		greeting, err = os.ReadFile(s.tasks(succeeded.RunID)["produce"].artifactPath(t, "greeting"))
 		require.NoError(t, err)
 		assert.Equal(t, "hello alex", string(greeting))
+	})
+
+	t.Run("a run stopped while the server was down is stopped when it is back", func(t *testing.T) {
+		slow := s.createRun("greet slow, server down", pipelineID, versionID, "slow")
+		require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond)
+		// The stop request is recorded, and the server dies before acting
+		// on it.
+		status, message := s.call(http.MethodPost, "/runs/"+slow.RunID+":terminate", nil, nil)
+		require.Equal(t, http.StatusOK, status, message)
+		s.kill()
+		s.start()
+
+		stopped := s.waitFor(slow.RunID, "CANCELED", "FAILED", "SUCCEEDED")
+		assert.Equal(t, "CANCELED", stopped.State)
+		assert.Empty(t, attemptContainers(t), "the container left running is stopped and released")
+		assert.Empty(t, stagingEntries(t, s))
 	})
 
 	t.Run("a termination signal stops the server", func(t *testing.T) {

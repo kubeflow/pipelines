@@ -3,6 +3,7 @@
 # other. The parameter "name" selects a behavior of "produce":
 #   fail   exit with code 7
 #   slow   run until terminated
+#   linger take fifteen seconds
 # It is written by hand rather than compiled so that it needs no image but
 # busybox and no package installation.
 components:
@@ -38,7 +39,7 @@ deploymentSpec:
         image: busybox:1.37
         command: [sh, -c]
         args:
-        - 'echo "producing for $0"; if [ "$0" = fail ]; then echo "asked to fail" >&2; exit 7; fi; if [ "$0" = slow ]; then trap "exit 0" TERM; sleep 300 & wait; fi; printf "hello %s" "$0" > "$1"; printf "%s" "$(wc -c < "$1" | tr -d " ")" > "$2"'
+        - 'echo "producing for $0"; if [ "$0" = fail ]; then echo "asked to fail" >&2; exit 7; fi; if [ "$0" = slow ]; then trap "exit 0" TERM; sleep 300 & wait; fi; if [ "$0" = linger ]; then sleep 15; fi; printf "hello %s" "$0" > "$1"; printf "%s" "$(wc -c < "$1" | tr -d " ")" > "$2"'
         - "{{$.inputs.parameters['name']}}"
         - "{{$.outputs.artifacts['greeting'].path}}"
         - "{{$.outputs.parameters['length'].output_file}}"

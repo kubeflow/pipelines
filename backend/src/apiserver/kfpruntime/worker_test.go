@@ -276,60 +276,56 @@ func TestWorker_DoesNotStartWithoutItsExecutor(t *testing.T) {
 	assert.Equal(t, model.RuntimeStatePending, queue.state("run-1"))
 }
 
-func TestWorker_FailsInterruptedRunsAndStopsTheirWorkloads(t *testing.T) {
+func TestWorker_ContinuesInterruptedRunsBeforeNewOnes(t *testing.T) {
 	queue := newFakeQueue()
+	// Pending runs sort first in the queue; the runs a previous worker left
+	// must still be taken up before them.
+	queue.add("new", model.RuntimeStatePending)
 	queue.add("interrupted", model.RuntimeStateRunning)
-	live, gone, unknown := "attempt-live", "attempt-gone", "attempt-unknown"
-	reference := model.LargeText(`{"Executor":"fake","Version":1,"Identity":{"RunID":"interrupted","TaskID":"task-live","AttemptID":"attempt-live"}}`)
-	queue.attempts["interrupted"] = []*model.RuntimeTask{
-		{TaskUUID: "task-live", RunUUID: "interrupted", AttemptUUID: &live, ExecutionReference: &reference},
-		// Submitted, but the worker stopped before recording a reference.
-		{TaskUUID: "task-gone", RunUUID: "interrupted", AttemptUUID: &gone},
-		{TaskUUID: "task-unknown", RunUUID: "interrupted", AttemptUUID: &unknown},
-	}
-	plugin := &fakePlugin{recovered: map[string]runtime.RecoveryState{
-		live: runtime.RecoveryRunning, gone: runtime.RecoveryStopped, unknown: runtime.RecoveryUnknown,
-	}}
+	queue.add("stopped-while-down", model.RuntimeStateCancelling)
+	queue.add("done", model.RuntimeStateSucceeded)
 	executor := newFakeRunExecutor(queue)
-	startWorker(t, queue, plugin, executor, 0)
+	// One at a time, so the order of admission is the order of execution.
+	startWorker(t, queue, &fakePlugin{}, executor, 1)
 
-	require.Eventually(t, func() bool { return queue.state("interrupted") == model.RuntimeStateFailed }, time.Second, time.Millisecond)
-	assert.Contains(t, queue.messages["interrupted"], "was not resumed")
-	// The live workload is stopped and released; the absent one only loses
-	// its row; the unknown one keeps everything.
-	assert.Equal(t, []string{live}, plugin.canceled)
-	assert.Equal(t, []string{live}, plugin.cleaned)
-	assert.ElementsMatch(t, []string{live, gone}, queue.finished)
-
-	time.Sleep(20 * time.Millisecond)
-	assert.Empty(t, executor.startedRuns(), "an interrupted run is never replayed")
+	for range 3 {
+		executor.release <- struct{}{}
+		<-executor.finished
+	}
+	assert.Equal(t, []string{"interrupted", "stopped-while-down", "new"}, executor.startedRuns(),
+		"an interrupted run is continued, not failed, and a finished one is left alone")
+	assert.Empty(t, queue.messages["interrupted"], "the worker itself does not fail the run")
 }
 
 func TestWorker_CleansUpWorkspacesThatOutlivedTheirRuns(t *testing.T) {
 	queue := newFakeQueue()
-	// One run was interrupted with its workspace in use; the cleanup of
-	// another failed when it finished; a third still cannot be cleaned up.
-	queue.add("interrupted", model.RuntimeStateRunning)
+	// The cleanup of one run's workspace failed when it finished; another's
+	// still cannot be cleaned up; a third run was interrupted and is about
+	// to be continued with its workspace.
 	queue.add("finished", model.RuntimeStateSucceeded)
 	queue.add("stuck", model.RuntimeStateFailed)
+	queue.add("interrupted", model.RuntimeStateRunning)
 	queue.withWorkspace = []string{"finished", "interrupted", "stuck"}
 	executor := newFakeRunExecutor(queue)
 	executor.workspaceErr = map[string]error{"stuck": errors.New("device busy")}
 	startWorker(t, queue, &fakePlugin{}, executor, 0)
 
-	require.Eventually(t, func() bool { return len(executor.released()) == 2 }, time.Second, time.Millisecond)
-	assert.Equal(t, []string{"finished", "interrupted"}, executor.released())
-	// The interrupted run was failed first: its workspace is not taken from
-	// under a run that is still being executed.
-	assert.Equal(t, model.RuntimeStateFailed, queue.state("interrupted"))
+	require.Eventually(t, func() bool { return len(executor.released()) == 1 }, time.Second, time.Millisecond)
+	// The interrupted run's workspace is not taken from under it.
+	require.Eventually(t, func() bool { return len(executor.startedRuns()) == 1 }, time.Second, time.Millisecond)
+	assert.Equal(t, []string{"finished"}, executor.released())
+	executor.release <- struct{}{}
+	<-executor.finished
 }
 
 func TestWorker_FinishesARunStoppedBeforeItStarted(t *testing.T) {
 	queue := newFakeQueue()
-	// Stopped while still pending: nothing is executing it.
-	queue.add("stopped-early", model.RuntimeStateCancelling)
 	executor := newFakeRunExecutor(queue)
 	startWorker(t, queue, &fakePlugin{}, executor, 0)
+	// Stopped while still pending, with the worker running: nothing is
+	// executing it and nothing of it was ever started.
+	time.Sleep(20 * time.Millisecond)
+	queue.add("stopped-early", model.RuntimeStateCancelling)
 
 	require.Eventually(t, func() bool { return queue.state("stopped-early") == model.RuntimeStateCanceled }, time.Second, time.Millisecond)
 	assert.Empty(t, executor.startedRuns())
