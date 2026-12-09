@@ -32,6 +32,21 @@ STOP_TIMEOUT_SECONDS = float(
     os.environ.get('KFP_LOCAL_STOP_TIMEOUT_SECONDS', '15')
 )
 
+# The servers listen on this machine. A proxy configured in the user's shell
+# cannot reach them, or answers in their place, so requests to them never go
+# through one. The servers themselves keep the user's proxy settings.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_local(request: Any, timeout: float) -> Any:
+    """Opens a URL of a local server, as ``urllib.request.urlopen`` would.
+
+    Args:
+      request: The URL, or a ``urllib.request.Request`` for it.
+      timeout: Seconds to wait for the server.
+    """
+    return _DIRECT.open(request, timeout=timeout)
+
 
 class Interrupted(Exception):
     """A signal asked the launcher to stop before its servers were ready."""
@@ -96,9 +111,7 @@ class Process:
                     f'The end of {self.log_path}:\n{self.log_tail()}'
                 )
             try:
-                with urllib.request.urlopen(
-                    self.ready_url, timeout=2
-                ) as response:
+                with open_local(self.ready_url, timeout=2) as response:
                     if response.status == 200:
                         return
             except (urllib.error.URLError, OSError):
