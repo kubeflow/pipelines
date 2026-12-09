@@ -25,11 +25,12 @@ from kfp_standalone import payload as payload_lib
 
 # Serves the readiness URL on the port given the way the real server takes
 # it. FAKE_API_SERVER=fail makes it exit during startup instead, slow makes
-# it take a minute to start, and stubborn makes it ignore a request to stop.
+# it take a minute to start, stubborn makes it ignore a request to stop, and
+# brief makes it exit shortly after it said it was ready.
 _API_SERVER = """\
 #!{python}
 import http.server, json, os, sys
-import signal, time
+import signal, threading, time
 if os.environ.get('FAKE_API_SERVER') == 'fail':
     print('cannot open the database')
     sys.exit(3)
@@ -57,6 +58,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/apis/v2/healthz' else 404)
         self.end_headers()
+        if os.environ.get('FAKE_API_SERVER') == 'brief':
+            threading.Timer(0.5, os._exit, [5]).start()
     def do_POST(self):
         if self.path != '/apis/v2/runtime/garbage-collection':
             self.send_response(404)
@@ -75,9 +78,13 @@ print('executor', os.environ.get('RUNTIME_EXECUTOR'), os.environ.get('RUNTIME_SU
 http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
 """
 
-# Run by the fake node below: <script> <static directory> <port>.
+# Run by the fake node below: <script> <static directory> <port>. Like the
+# real UI server, it is ready whether or not the API server is there.
+# FAKE_UI_SERVER=slow makes it take a few seconds to start.
 _UI_SERVER = """\
-import http.server, os, sys
+import http.server, os, sys, time
+if os.environ.get('FAKE_UI_SERVER') == 'slow':
+    time.sleep(3)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)

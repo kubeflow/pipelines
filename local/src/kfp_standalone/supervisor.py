@@ -182,13 +182,20 @@ class Supervisor:
         """Starts a process and waits for it to become ready.
 
         on_started is called as soon as the process exists, before it is
-        ready. A failure stops every process started so far.
+        ready. A failure stops every process started so far, and so does
+        a process started earlier that has exited by the time this one
+        is ready.
         """
         try:
             process.start()
             self._processes.append(process)
             on_started(process)
             process.wait_until_ready(should_stop=lambda: self._stop_requested)
+            # A process started earlier may have exited meanwhile. That
+            # the new one is ready does not show it.
+            exited = self._exited()
+            if exited is not None:
+                raise _exited_unexpectedly(exited)
         except BaseException:
             self.stop()
             raise
@@ -202,6 +209,13 @@ class Supervisor:
     def _request_stop(self, signum, frame) -> None:  # pylint: disable=unused-argument
         self._stop_requested = True
 
+    def _exited(self) -> Optional[Process]:
+        """Returns a process that has exited, if one has."""
+        for process in self._processes:
+            if process.exit_code() is not None:
+                return process
+        return None
+
     def wait(self, on_stopping: Callable[[], None] = lambda: None) -> int:
         """Blocks until a signal arrives or a process exits, then stops all.
 
@@ -211,10 +225,7 @@ class Supervisor:
         failed: Optional[Process] = None
         try:
             while not self._stop_requested and failed is None:
-                for process in self._processes:
-                    if process.exit_code() is not None:
-                        failed = process
-                        break
+                failed = self._exited()
                 time.sleep(0.2)
         finally:
             try:
@@ -222,14 +233,18 @@ class Supervisor:
             finally:
                 # Also when the caller could not announce the stop, for
                 # example because its output is closed.
-                code = failed.exit_code() if failed else None
                 self.stop()
         if failed is not None:
-            raise instance.InstanceError(
-                f'The {failed.name} exited unexpectedly with code {code}. '
-                f'The end of {failed.log_path}:\n{failed.log_tail()}'
-            )
+            raise _exited_unexpectedly(failed)
         return 0
+
+
+def _exited_unexpectedly(process: Process) -> instance.InstanceError:
+    return instance.InstanceError(
+        f'The {process.name} exited unexpectedly with code '
+        f'{process.exit_code()}. The end of {process.log_path}:\n'
+        f'{process.log_tail()}'
+    )
 
 
 def base_environment() -> Dict[str, str]:
