@@ -210,4 +210,16 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hello alex", string(greeting))
 	})
+
+	t.Run("a termination signal stops the server", func(t *testing.T) {
+		// Without a cluster nothing kills a server that ignores the signal:
+		// whatever started it, a launcher or a service manager, would hang.
+		require.NoError(t, s.terminate(10*time.Second), "the server must exit cleanly by itself")
+
+		// It stopped without damage: a new server serves the same data.
+		s.start()
+		var kept run
+		s.get("/runs/"+succeeded.RunID, &kept)
+		assert.Equal(t, "SUCCEEDED", kept.State)
+	})
 }
