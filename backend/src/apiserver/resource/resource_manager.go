@@ -3940,14 +3940,20 @@ func (r *ResourceManager) CreatePipelineVersion(pv *model.PipelineVersion) (*mod
 		return nil, err
 	}
 
-	// Create a record in DB (tags are inserted in the same transaction to avoid deadlocks).
+	if readyCreator, ok := r.pipelineStore.(storage.PipelineVersionReadyCreator); ok {
+		version, err := readyCreator.CreatePipelineVersionReady(pv)
+		if err != nil {
+			return nil, util.Wrap(err, "Failed to create pipeline version in PipelineStore")
+		}
+		return version, nil
+	}
+
+	// Preserve the existing flow for stores without SQL READY creation support.
 	version, err := r.pipelineStore.CreatePipelineVersion(pv)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create pipeline version in PipelineStore")
 	}
 
-	// After pipeline version being created in DB and pipeline file being
-	// saved in minio server, set this pipeline version to status ready.
 	version.Status = model.PipelineVersionReady
 	err = r.pipelineStore.UpdatePipelineVersionStatus(version.UUID, version.Status)
 	if err != nil {

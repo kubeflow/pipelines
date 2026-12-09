@@ -10446,3 +10446,63 @@ func TestCreateDefaultExperiment_AdoptsExperimentCreatedConcurrently(t *testing.
 	require.NoError(t, err, "a concurrent create must not fail an otherwise valid request")
 	assert.Equal(t, winner.UUID, got, "the loser must adopt the winner's experiment")
 }
+
+// TestCreatePipelineVersion_UsesAtomicReadyCreation verifies that SQL-backed
+// creation does not rely on a separate status UPDATE to transition a version
+// from CREATING to READY.
+func TestCreatePipelineVersion_UsesAtomicReadyCreation(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	pipeline, err := manager.CreatePipeline(createPipelineV1("atomic-version-pipeline"))
+	require.NoError(t, err)
+
+	// The old create-then-update flow would fail this trigger after inserting
+	// a CREATING row. The SQL-backed atomic path should never execute this UPDATE.
+	_, err = store.DB().Exec(`
+CREATE TRIGGER reject_ready_pipeline_version_update
+BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'simulated READY status update failure');
+END
+`)
+	require.NoError(t, err)
+
+	pv := createPipelineVersion(
+		pipeline.UUID,
+		"atomic-version",
+		"",
+		"",
+		v2SpecHelloWorld,
+		"",
+		"",
+	)
+	pv.Tags = map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+
+	created, err := manager.CreatePipelineVersion(pv)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Equal(t, model.PipelineVersionReady, created.Status)
+
+	persisted, err := manager.GetPipelineVersion(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.PipelineVersionReady, persisted.Status)
+
+	persistedTags, err := store.PipelineStore().GetPipelineVersionTags(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, pv.Tags, persistedTags)
+
+	var creatingCount int
+	err = store.DB().QueryRow(
+		"SELECT COUNT(*) FROM pipeline_versions WHERE Status = ?",
+		model.PipelineVersionCreating,
+	).Scan(&creatingCount)
+	require.NoError(t, err)
+	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
+}
