@@ -41,6 +41,10 @@ WORKER_LOCK = DATABASE + '.worker.lock'
 # Tells the API server which launch it belongs to.
 LAUNCH_ID_ENV = 'KFP_RUNTIME_LAUNCH_ID'
 
+# How long a process may take to be gone after it was killed. A kill cannot
+# be refused, but the process is not gone the moment it is sent.
+_KILL_GRACE_SECONDS = 5.0
+
 # Characters the API server cannot carry in a file:// artifact URI.
 _UNSUPPORTED_PATH_CHARACTERS = '%#?'
 
@@ -299,8 +303,15 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     ports and, worse, the database, which a second set of servers must not
     share. Only a process whose recorded start time matches is touched.
 
+    The record is kept until every one of them is seen to be gone, so that
+    a start that fails here is not followed by one that takes them for
+    stopped.
+
     Returns:
       The IDs of the processes that were stopped.
+
+    Raises:
+      InstanceError: If a server is still there after it was killed.
     """
     record = read_record(data_dir)
     if record is None or _is_process(record.pid, record.started):
@@ -311,22 +322,28 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
         if server.get('started')
         and _is_process(server['pid'], server['started'])
     ]
-    for pid in orphans:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    deadline = time.monotonic() + timeout
-    remaining = list(orphans)
-    while remaining and time.monotonic() < deadline:
-        remaining = [pid for pid in remaining if _exists(pid)]
-        if remaining:
+    remaining = orphans
+    for signum, grace in (
+        (signal.SIGTERM, timeout),
+        (signal.SIGKILL, _KILL_GRACE_SECONDS),
+    ):
+        for pid in remaining:
+            try:
+                os.kill(pid, signum)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + grace
+        while True:
+            remaining = [pid for pid in remaining if _exists(pid)]
+            if not remaining or time.monotonic() > deadline:
+                break
             time.sleep(0.1)
-    for pid in remaining:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    if remaining:
+        raise InstanceError(
+            f'Servers left by an earlier "kfp local" over {data_dir} '
+            f'(processes {", ".join(map(str, remaining))}) did not stop. '
+            'Stop them, then start again.'
+        )
     remove_instance(data_dir)
     return orphans
 
@@ -402,7 +419,7 @@ def stop_unrecorded_server(
             if _worker_lock_is_free(data_dir):
                 return pid
             time.sleep(0.1)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + _KILL_GRACE_SECONDS
     raise InstanceError(
         f'The server left by an earlier "kfp local" over {data_dir} '
         f'(process {pid}) did not stop. Stop it, then start again.'

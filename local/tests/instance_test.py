@@ -212,6 +212,44 @@ def test_stop_orphans_stops_what_a_dead_launcher_left(tmp_path):
             process.wait()
 
 
+# That a process was sent a kill does not say that it is gone. Until it is,
+# it may hold its port, and the record is what the next start finds it by.
+def test_stop_orphans_keeps_the_record_of_a_server_that_does_not_stop(
+    tmp_path, monkeypatch
+):
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    orphan = _sleeper()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {
+                        'pid': orphan.pid,
+                        'started': instance.process_start_time(orphan.pid),
+                    }
+                ],
+            ),
+        )
+        # As a process that is stuck in the kernel looks from outside.
+        monkeypatch.setattr(instance, '_exists', lambda pid: True)
+        monkeypatch.setattr(instance, '_KILL_GRACE_SECONDS', 0.2, raising=False)
+
+        with pytest.raises(instance.InstanceError) as error:
+            instance.stop_orphans(tmp_path, timeout=0.2)
+
+        assert f'processes {orphan.pid}' in str(error.value)
+        assert 'did not stop' in str(error.value)
+        assert instance.read_record(tmp_path) is not None
+    finally:
+        orphan.kill()
+        orphan.wait()
+
+
 def test_stop_orphans_leaves_a_running_installation_alone(tmp_path):
     server = _sleeper()
     try:
