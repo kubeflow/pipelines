@@ -22,6 +22,24 @@ import { loadConfigs } from './configs.js';
 import { isLoopbackHost } from './helpers/loopback.js';
 import { commonSetup } from './integration-tests/test-helper.js';
 
+// Stands in for another process that changes the directory tree at the worst
+// moment: right after a file:// artifact has passed its containment check, and
+// before the handler uses what it opened.
+const afterContainmentCheck = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+vi.mock('./utils.js', async (importOriginal) => {
+  const utils = await importOriginal<typeof import('./utils.js')>();
+  return {
+    ...utils,
+    openFileWithinRoot: async (...args: Parameters<typeof utils.openFileWithinRoot>) => {
+      const result = await utils.openFileWithinRoot(...args);
+      const run = afterContainmentCheck.run;
+      afterContainmentCheck.run = undefined;
+      run?.();
+      return result;
+    },
+  };
+});
+
 // A UI server as "kfp local ui" runs it: no cluster, no object store, artifacts in
 // a directory.
 describe('UI server without Kubernetes', () => {
@@ -46,6 +64,7 @@ describe('UI server without Kubernetes', () => {
   }
 
   afterEach(async () => {
+    afterContainmentCheck.run = undefined;
     await app?.close();
     app = undefined;
     for (const directory of scratch.splice(0)) {
@@ -83,6 +102,28 @@ describe('UI server without Kubernetes', () => {
       expect(response.status).toBe(200);
       expect(response.text).toContain('This artifact is a directory');
       expect(response.text).toContain('config.json\nweights/\n');
+    });
+
+    it('lists the directory that passed the containment check, whatever replaces it', async () => {
+      const root = temporaryDirectory();
+      const outside = temporaryDirectory();
+      fs.writeFileSync(path.join(outside, 'name-outside-the-root'), 'not an artifact');
+      const model = path.join(root, 'model');
+      fs.mkdirSync(model);
+      fs.writeFileSync(path.join(model, 'config.json'), '{}');
+      // Once the check has passed, the directory's path leads out of the root.
+      afterContainmentCheck.run = () => {
+        fs.renameSync(model, path.join(root, 'moved'));
+        fs.symlinkSync(outside, model);
+      };
+
+      const response = await requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+        artifactUrl(model),
+      );
+      expect(fs.readdirSync(model)).toEqual(['name-outside-the-root']);
+      expect(response.text).not.toContain('name-outside-the-root');
+      expect(response.status).toBe(200);
+      expect(response.text).toContain('config.json\n');
     });
 
     it('does not read outside the root, by path or through a link', async () => {
