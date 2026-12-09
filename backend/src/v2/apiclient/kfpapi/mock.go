@@ -311,14 +311,15 @@ func preserveTaskIdentity(existing, update *apiv2.PipelineTask) {
 	if update.GetScopePath() == "" {
 		update.ScopePath = existing.GetScopePath()
 	}
-	if update.ParentTaskId == nil {
-		update.ParentTaskId = existing.ParentTaskId
+	// Copy pointer fields, since the caller may still hold the existing task.
+	if update.ParentTaskId == nil && existing.ParentTaskId != nil {
+		update.ParentTaskId = proto.String(existing.GetParentTaskId())
 	}
 	if update.GetType() == apiv2.PipelineTask_TASK_TYPE_UNSPECIFIED {
 		update.Type = existing.GetType()
 	}
 	if update.TypeAttributes == nil {
-		update.TypeAttributes = existing.GetTypeAttributes()
+		update.TypeAttributes = proto.CloneOf(existing.GetTypeAttributes())
 	}
 }
 

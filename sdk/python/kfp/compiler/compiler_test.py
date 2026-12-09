@@ -5442,7 +5442,14 @@ class TestFanInTaskOutputs(unittest.TestCase):
             with dsl.ParallelFor([1, [2]]) as item:
                 consume(values=[item])
 
-        def consumer_input(pipeline) -> pipeline_spec_pb2.TaskInputsSpec:
+        # The type of a raw record's field comes from its first field.
+        def raw_record_list_field():
+            with dsl.ParallelFor([{'label': 'ok', 'nums': [1]}]) as record:
+                consume_untyped(values=[record.nums])
+
+        def consumer_input(
+            pipeline: graph_component.GraphComponent,
+        ) -> pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec:
             loop_component = next(
                 component
                 for name, component in pipeline.pipeline_spec.components.items()
@@ -5460,6 +5467,7 @@ class TestFanInTaskOutputs(unittest.TestCase):
             constant_record_fields,
             none_item,
             mixed_raw_items,
+            raw_record_list_field,
         ]:
             with (
                 self.subTest(body.__name__),
@@ -5479,9 +5487,44 @@ class TestFanInTaskOutputs(unittest.TestCase):
             with dsl.ParallelFor([1, 2]) as item:
                 consume(values=[item, 3])
 
-        self.assertEqual(
-            consumer_input(typed_items).WhichOneof('kind'), 'parameter_list'
-        )
+        @dsl.component
+        def produce_strings() -> list[str]:
+            return ['a']
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, int]]:
+            return [{'score': 1}]
+
+        @dsl.component
+        def consume_strings(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def builtin_typed_items():
+            with dsl.ParallelFor(produce_strings().output) as item:
+                consume_strings(values=[item])
+
+        @dsl.pipeline
+        def declared_record_field():
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(values=[record.score])
+
+        @dsl.pipeline
+        def raw_record_scalar_field():
+            with dsl.ParallelFor([{'label': 'ok', 'nums': [1]}]) as record:
+                consume_untyped(values=[record.label])
+
+        for pipeline in [
+            typed_items,
+            builtin_typed_items,
+            declared_record_field,
+            raw_record_scalar_field,
+        ]:
+            with self.subTest(pipeline=pipeline.name):
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'),
+                    'parameter_list',
+                )
 
         # An item of an untyped list may hold a list, which a static list
         # can't contain, so it keeps placeholder lowering for an untyped

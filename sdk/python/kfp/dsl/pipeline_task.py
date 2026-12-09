@@ -74,38 +74,46 @@ def _list_item_input_spec(
     )
 
 
-def _is_untyped_loop_item(
+def _may_hold_collection(
     member: pipeline_channel.PipelineParameterChannel,
 ) -> bool:
-    """Returns whether member is a loop item whose type is not reliable.
+    """Returns whether member is a loop item, or a field of one, that may hold
+    a list, a struct or null although its type is scalar.
 
-    An item of an untyped list is typed ``String`` whatever it holds, and
-    an item of a raw list is typed after the list's first element. Either
-    may hold a list or a struct, which a static list can't contain.
-    """
-    if not isinstance(member, for_loop.LoopParameterArgument):
-        return False
-    if member.channel_type == 'String':
-        return True
-    raw_items = member.items_or_pipeline_channel
-    return isinstance(raw_items, list) and (
-        len({type(item) for item in raw_items}) > 1
-    )
-
-
-def _has_unknown_loop_item_type(
-    member: pipeline_channel.PipelineParameterChannel,
-) -> bool:
-    """Returns whether member is a loop item whose type the SDK cannot know.
-
-    Items of an untyped list are typed ``String`` whatever they hold, and
-    the type of a field of a loop item is guessed from one of its values.
+    An item of an untyped list is typed ``String`` whatever it holds, an
+    item of a raw list is typed after the list's first element, and a field
+    of a raw record is typed after the first field of the first record.
     """
     if isinstance(member, for_loop.LoopArgumentVariable):
+        records = member.items_or_pipeline_channel
+        return isinstance(records, list) and any(
+            not isinstance(record, dict)
+            or record.get(member.subvar_name) is None
+            or isinstance(record[member.subvar_name], (list, dict))
+            for record in records
+        )
+    if not isinstance(member, for_loop.LoopParameterArgument):
+        return False
+    items = member.items_or_pipeline_channel
+    if isinstance(items, list):
+        return any(type(item) is not type(items[0]) for item in items)
+    return for_loop._get_loop_item_type(items.channel_type) is None
+
+
+def _has_guessed_type(
+    member: pipeline_channel.PipelineParameterChannel,
+) -> bool:
+    """Returns whether member is a field of a loop item without a declared
+    type, such as a field of a raw record or of an untyped dict."""
+    if not isinstance(member, for_loop.LoopArgumentVariable):
+        return False
+    if isinstance(member.items_or_pipeline_channel, list):
         return True
-    return isinstance(
-        member, for_loop.LoopArgumentVariable
-    ) or _is_untyped_loop_item(member)
+    declared_type = for_loop._get_subvar_type(member.loop_argument.channel_type)
+    return (
+        declared_type is None
+        or type_utils.get_parameter_type(declared_type) is None
+    )
 
 
 def _is_static_parameter_member(
@@ -117,10 +125,10 @@ def _is_static_parameter_member(
     A static item is either a scalar parameter channel compatible with
     the list element type or an ordinary value containing no channels.
     ``None`` is not a static item, since the backend rejects null items.
-    An item of an untyped list is never a static item, because it may
-    hold a list or a struct. A field of a loop item, whose type is
-    guessed, is a static item only for an untyped list, because its
-    compatibility with the element type cannot be checked.
+    A loop item that may hold a list or a struct is never a static item. A
+    field of a loop item whose type is guessed is a static item only for an
+    untyped list, because its compatibility with the element type cannot be
+    checked.
     """
     if not isinstance(member, pipeline_channel.PipelineChannel):
         return (
@@ -134,11 +142,11 @@ def _is_static_parameter_member(
         type_utils.STRUCT,
     ):
         return False
-    if _is_untyped_loop_item(member):
+    if _may_hold_collection(member):
         return False
     if item_spec is None:
         return True
-    if _has_unknown_loop_item_type(member):
+    if _has_guessed_type(member):
         return False
     try:
         type_utils.verify_type_compatibility(
@@ -236,9 +244,12 @@ def classify_list_argument(
         isinstance(member, pipeline_channel.PipelineChannel)
         for member in argument_value
     )
+    # Check a repeated member once, since checking a loop item reads every item
+    # of its loop.
+    unique_members = {id(member): member for member in argument_value}.values()
     if has_channel_member and all(
         _is_static_parameter_member(member, item_spec)
-        for member in argument_value
+        for member in unique_members
     ):
         return ListBinding.STATIC
     return ListBinding.LEGACY
