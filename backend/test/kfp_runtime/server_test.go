@@ -194,10 +194,10 @@ func (s *server) start() {
 	}
 }
 
-// startSecond starts another server over the same data, on ports of its own,
-// and returns what it printed once it exited, or fails the test if it is
-// still running after the timeout.
-func (s *server) startSecond(timeout time.Duration) string {
+// startSecond starts another server over the same data, on ports of its own
+// and with any further settings given, and returns what it printed once it
+// exited, or fails the test if it is still running after the timeout.
+func (s *server) startSecond(timeout time.Duration, extraEnvironment ...string) string {
 	s.t.Helper()
 	second := exec.Command(binary,
 		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
@@ -206,7 +206,7 @@ func (s *server) startSecond(timeout time.Duration) string {
 		fmt.Sprintf("--httpPortFlag=127.0.0.1:%d", freePort(s.t)),
 		"-logtostderr=true",
 	)
-	second.Env = s.environment()
+	second.Env = append(s.environment(), extraEnvironment...)
 	var output bytes.Buffer
 	second.Stdout, second.Stderr = &output, &output
 	require.NoError(s.t, second.Start())

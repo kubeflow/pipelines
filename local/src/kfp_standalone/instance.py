@@ -34,8 +34,12 @@ ARTIFACTS = 'artifacts'
 LOGS = 'logs'
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'
-# Held by the API server for as long as it runs, with its process ID in it.
-WORKER_LOCK = pathlib.Path('runtime') / 'staging.lock'
+# Held by the API server for as long as it runs. It is beside the database,
+# which is what two servers must not share, and holds the server's process
+# ID and, on the next line, the launch ID it was started with.
+WORKER_LOCK = DATABASE + '.worker.lock'
+# Tells the API server which launch it belongs to.
+LAUNCH_ID_ENV = 'KFP_RUNTIME_LAUNCH_ID'
 
 # Characters the API server cannot carry in a file:// artifact URI.
 _UNSUPPORTED_PATH_CHARACTERS = '%#?'
@@ -155,6 +159,11 @@ class Instance:
     servers: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
     # False while the servers are still starting.
     ready: bool = True
+    # Identifies this start of the installation. It is recorded before any
+    # server is started and given to the API server, which writes it into
+    # its lock: a server that holds the lock with this ID was started by
+    # this launcher, also if the launcher died before recording it.
+    launch_id: str = ''
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -338,45 +347,50 @@ def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
 
 
 def stop_unrecorded_server(
-    data_dir: pathlib.Path, timeout: float = 15.0
+    data_dir: pathlib.Path, launch_id: str, timeout: float = 15.0
 ) -> Optional[int]:
-    """Stops a server that runs over the data directory without a record.
+    """Stops the API server a dead launcher started and did not record.
 
     A launcher that dies right after starting the API server, before
-    recording it, leaves a server that no record leads to. The server
-    itself holds a lock for as long as it runs and writes its process ID
-    into it, so it can still be found. The caller holds the directory, so
-    whatever holds that lock has no launcher.
+    recording its process ID, leaves a server that the record does not
+    list. The server itself holds a lock for as long as it runs, with its
+    process ID and the ID of the launch it belongs to. The dead launcher
+    recorded that launch ID before it started anything.
+
+    A server is only stopped when its launch ID is the one a dead launcher
+    recorded. Anything else that holds the lock, such as a server someone
+    started by hand over the same data, is not this command's to stop: the
+    start is refused instead.
+
+    Args:
+      data_dir: The data directory, which the caller holds.
+      launch_id: The launch ID in the record of a launcher that no longer
+        runs, or '' when there is no such record.
 
     Returns:
       The ID of the process that was stopped, or None if there was none.
 
     Raises:
-      InstanceError: If something holds the lock that cannot be identified
-        as the API server, or that does not stop.
+      InstanceError: If a server holds the lock that no dead launcher is
+        known to have started, or if the server does not stop.
     """
     lock = data_dir / WORKER_LOCK
     if _worker_lock_is_free(data_dir):
         return None
     try:
-        pid = int(lock.read_text().strip())
+        holder = lock.read_text().split('\n')
+        pid = int(holder[0].strip())
+        held_for = holder[1].strip() if len(holder) > 1 else ''
     except (OSError, ValueError):
-        pid = 0
-    try:
-        command = subprocess.run(
-            ['ps', '-o', 'command=', '-p', str(pid)],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    except OSError:
-        command = ''
-    if not pid or 'apiserver' not in command:
+        pid, held_for = 0, ''
+    if not pid or not launch_id or held_for != launch_id:
+        who = f'process {pid}' if pid else 'a process'
         raise InstanceError(
-            f'A process still executes pipelines over {data_dir} (it holds '
-            f'{lock}), and it does not look like a server "kfp local" '
-            f'started{f": process {pid}, {command}" if command else ""}. '
-            'Stop it, then start again.'
+            f'Pipelines are already being executed over {data_dir} by {who}, '
+            f'which holds {lock}. Nothing says that "kfp local" started it, '
+            'so it is not stopped. Stop it yourself'
+            + (f' (kill {pid})' if pid else '')
+            + ', or use another --data-dir.'
         )
     deadline = time.monotonic() + timeout
     for signum in (signal.SIGTERM, signal.SIGKILL):

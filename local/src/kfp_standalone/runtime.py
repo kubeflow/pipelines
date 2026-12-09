@@ -21,6 +21,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import uuid
 import webbrowser
 from typing import Callable, Dict, Optional, TextIO
 
@@ -102,10 +103,14 @@ def api_server_process(
     api_port: int,
     rpc_port: int,
     executor: str = DEFAULT_EXECUTOR,
+    launch_id: str = '',
 ) -> supervisor.Process:
     environment = supervisor.base_environment()
     environment.update(
         {
+            # Written by the server into the lock it holds, so that a later
+            # launcher can tell a server of this launch from any other.
+            instance.LAUNCH_ID_ENV: launch_id,
             'DBDRIVERNAME': 'sqlite',
             'DBCONFIG_SQLITECONFIG_PATH': str(data_dir / instance.DATABASE),
             'OBJECTSTORECONFIG_LOCALROOT': str(data_dir / instance.ARTIFACTS),
@@ -238,10 +243,16 @@ def _serve(
     if options.executor == DOCKER:
         check_docker(payload_lib.find_docker())
 
+    # What a launcher that no longer runs left behind. Its record says which
+    # launch that was, and is gone once its recorded servers are stopped.
+    left = instance.read_record(data_dir)
     stopped = instance.stop_orphans(data_dir)
-    # And a server that was started but never recorded, which the above
-    # cannot know of.
-    unrecorded = instance.stop_unrecorded_server(data_dir)
+    # And the API server it started without getting to record it. Only a
+    # server of that launch: anything else that executes pipelines over
+    # this data was not started by "kfp local", and refuses the start.
+    unrecorded = instance.stop_unrecorded_server(
+        data_dir, left.launch_id if left is not None else ''
+    )
     if unrecorded is not None:
         stopped.append(unrecorded)
     if stopped:
@@ -266,6 +277,7 @@ def _serve(
         data_dir=str(data_dir),
         started=instance.process_start_time(os.getpid()),
         ready=False,
+        launch_id=uuid.uuid4().hex,
     )
 
     def started(process: supervisor.Process) -> None:
@@ -286,7 +298,12 @@ def _serve(
         out.flush()
         processes.start(
             api_server_process(
-                payload, data_dir, api_port, rpc_port, options.executor
+                payload,
+                data_dir,
+                api_port,
+                rpc_port,
+                options.executor,
+                record.launch_id,
             ),
             on_started=started,
         )

@@ -161,6 +161,7 @@ uv run --frozen --extra dev pre-commit run --from-ref upstream/main --to-ref HEA
 | The UI shows the old code, or a blank page, after `make client` | The UI server was not restarted. Stop `make -C local ui`, start it again and reload the tab |
 | `the Docker daemon is not reachable` | Start Docker, or use `EXECUTOR=subprocess` |
 | `A local installation is already running over ...` | Another `kfp local` uses `local/.data`. Stop it, or pass another `DATA_DIR` |
+| `Pipelines are already being executed over ...` | An API server that `kfp local` did not start, or has no record of starting, uses the same database, for example one you ran from the IDE. The message names its process; stop it. The server holds `metadata.sqlite.worker.lock` while it runs |
 | A run stays pending after you pulled new commits | The data directory is from an older build: runs are registered with the runtime when they are created, and runs created before that was introduced are not picked up. Submit the run again, or `make -C local clean-data` |
 | A backend change has no effect | `make -C local apiserver` was not run, or the server was not restarted |
 

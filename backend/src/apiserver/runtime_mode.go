@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -280,7 +281,11 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 	// this installation meanwhile, whatever became of what started this one.
 	// It is taken last, so that nothing above can fail while holding it, and
 	// before the worker does anything.
-	held, err := kfpruntime.HoldWorkerLock(stagingRoot)
+	sqliteDatabase := ""
+	if common.GetStringConfigWithDefault("DBDriverName", "") == "sqlite" {
+		sqliteDatabase = common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", "")
+	}
+	held, err := kfpruntime.HoldWorkerLock(kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot), os.Getenv(kfpruntime.LaunchIDEnv))
 	if err != nil {
 		return nil, err
 	}

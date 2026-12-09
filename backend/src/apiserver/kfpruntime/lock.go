@@ -22,6 +22,12 @@ import (
 	"strings"
 )
 
+// LaunchIDEnv names the environment variable by which whatever starts a
+// worker tells it who started it. The worker writes the value next to its
+// process ID into its lock, so that the same starter, and nobody else, can
+// later recognize a worker it lost track of as its own.
+const LaunchIDEnv = "KFP_RUNTIME_LAUNCH_ID"
+
 // WorkerLock is the claim of one process to be the worker of an installation
 // on this machine. It is held until Release or until the process ends,
 // however it ends: the operating system drops it with the process.
@@ -29,24 +35,33 @@ type WorkerLock struct {
 	file *os.File
 }
 
-// WorkerLockPath returns the file a worker over stagingRoot holds its claim
-// on. It is beside the staging directory, not in it: the directory holds
-// attempts only.
-func WorkerLockPath(stagingRoot string) string {
+// WorkerLockPath returns the file a worker holds its claim on.
+//
+// What two workers must not share is the database: both would pick up every
+// pending run in it. With SQLite the database is a file, and the lock is
+// beside it, whatever else the two workers are configured with. For a
+// database server there is no such file on this machine; the lock is then
+// beside the staging directory, which still keeps apart two workers of one
+// installation, and nothing more: workers on other machines, or with other
+// directories, need the leases of a later phase of KEP-15214.
+func WorkerLockPath(sqlitePath, stagingRoot string) string {
+	if sqlitePath != "" {
+		return filepath.Clean(sqlitePath) + ".worker.lock"
+	}
 	return filepath.Clean(stagingRoot) + ".lock"
 }
 
-// HoldWorkerLock claims the installation whose attempts are staged under
-// stagingRoot for this process, and fails if another process holds it.
+// HoldWorkerLock claims the installation for this process by locking path,
+// and fails if another process holds it. launchID is recorded with the
+// claim; see LaunchIDEnv.
 //
 // Two workers over one installation would both pick up every pending run and
 // launch its tasks twice. Whoever starts the server normally prevents that,
 // but cannot when it dies at the wrong moment and leaves a server behind
 // that nothing has a record of. The worker therefore holds its own claim,
 // which exists exactly as long as the worker does. It also names the holder,
-// so that a server left behind can be found and stopped.
-func HoldWorkerLock(stagingRoot string) (*WorkerLock, error) {
-	path := WorkerLockPath(stagingRoot)
+// so that a server left behind can be found.
+func HoldWorkerLock(path, launchID string) (*WorkerLock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create the directory of the worker lock %q: %w", path, err)
 	}
@@ -62,17 +77,18 @@ func HoldWorkerLock(stagingRoot string) (*WorkerLock, error) {
 	if !held {
 		holder := "another process"
 		if content, readErr := os.ReadFile(path); readErr == nil {
-			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(content))); convErr == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(content), "\n", 2)[0])); convErr == nil {
 				holder = fmt.Sprintf("process %d", pid)
 			}
 		}
 		file.Close()
 		return nil, fmt.Errorf("%s already executes the runs of this installation (it holds %q); a second worker would run every task twice. Stop it first", holder, path)
 	}
-	// The holder's ID, for whoever finds the lock taken.
+	// The holder, for whoever finds the lock taken: its process ID, and on
+	// the next line what started it.
 	err = file.Truncate(0)
 	if err == nil {
-		_, err = file.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+		_, err = file.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"+strings.TrimSpace(launchID)+"\n"), 0)
 	}
 	if err != nil {
 		file.Close()
