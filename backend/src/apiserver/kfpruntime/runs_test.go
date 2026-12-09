@@ -172,6 +172,37 @@ func TestRuns_AStopRequestIsNotOverwrittenByAConcurrentStateWrite(t *testing.T) 
 	assert.Equal(t, model.RuntimeStateCanceled, stored.State)
 }
 
+// The stop request can commit after the coordinator last looked for one and
+// before it records how the run ended. The request was accepted, so the run
+// does not end as succeeded or failed behind it.
+func TestRuns_AnAcceptedStopRequestIsNotAnsweredWithAnotherOutcome(t *testing.T) {
+	for _, outcome := range []apiv2.RuntimeState{apiv2.RuntimeState_SUCCEEDED, apiv2.RuntimeState_FAILED} {
+		t.Run(outcome.String(), func(t *testing.T) {
+			runs, runStore, _, _ := newStoredRun(t, `{}`)
+			ctx := context.Background()
+			require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_RUNNING, ""))
+
+			// The request commits right after the worker read the run for
+			// its final write.
+			runs.runs = &stoppedBetween{RunStoreInterface: runStore}
+			require.NoError(t, runs.SetRunState(ctx, "run-1", outcome, ""))
+
+			stored, err := runStore.GetRun("run-1", false)
+			require.NoError(t, err)
+			assert.Equal(t, model.RuntimeStateCanceled, stored.State, "the accepted stop request was overwritten")
+			assert.NotZero(t, stored.FinishedAtInSec)
+		})
+	}
+
+	// Without a request the outcome is recorded as it is.
+	runs, runStore, _, _ := newStoredRun(t, `{}`)
+	require.NoError(t, runs.SetRunState(context.Background(), "run-1", apiv2.RuntimeState_RUNNING, ""))
+	require.NoError(t, runs.SetRunState(context.Background(), "run-1", apiv2.RuntimeState_SUCCEEDED, ""))
+	stored, err := runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateSucceeded, stored.State)
+}
+
 func TestRuns_SucceededRunKeepsItsTasks(t *testing.T) {
 	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
 	require.NoError(t, runs.SetRunState(context.Background(), "run-1", apiv2.RuntimeState_SUCCEEDED, ""))

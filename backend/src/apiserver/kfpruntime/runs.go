@@ -125,16 +125,24 @@ func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeS
 			// until the coordinator sees it.
 			return nil
 		}
+		// Decided again for each read: the run may have changed.
+		target, reason := stored, message
+		if run.State == model.RuntimeStateCancelling && (target == model.RuntimeStateSucceeded || target == model.RuntimeStateFailed) {
+			// The stop request was accepted, and the user was told so. The
+			// coordinator did not see it in time to act on it, but an
+			// accepted request is not answered with another outcome.
+			target, reason = model.RuntimeStateCanceled, "the run was stopped as its last task ended"
+		}
 		asRead := run.State
-		run.State = stored
-		run.Conditions = string(stored.ToExecutionPhase())
-		if stored != model.RuntimeStateRunning {
+		run.State = target
+		run.Conditions = string(target.ToExecutionPhase())
+		if target != model.RuntimeStateRunning {
 			run.FinishedAtInSec = r.time.Now().Unix()
 		}
-		if stored == model.RuntimeStateFailed || stored == model.RuntimeStateCanceled {
+		if target == model.RuntimeStateFailed || target == model.RuntimeStateCanceled {
 			// A task the coordinator finished is already recorded. Whatever
 			// is still running has nothing left to finish it.
-			if err := r.FailRunningTasks(runID, run.FinishedAtInSec, message); err != nil {
+			if err := r.FailRunningTasks(runID, run.FinishedAtInSec, reason); err != nil {
 				return err
 			}
 		}
@@ -143,10 +151,10 @@ func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeS
 			return err
 		}
 		if written {
-			if message != "" {
+			if reason != "" {
 				// Runs have no stored failure message. Task failures are
 				// recorded on the task; this keeps the rest in the server log.
-				glog.Warningf("Run %s is %s: %s", runID, stored, message)
+				glog.Warningf("Run %s is %s: %s", runID, target, reason)
 			}
 			return nil
 		}
