@@ -276,7 +276,7 @@ func (o *Options) requiresOrderingVersion(listable Listable) bool {
 		}
 		fields = []string{"State", "StateHistory", "JobUUID", "ScheduledAtInSec", "FinishedAtInSec"}
 	case *model.Task, model.Task:
-		fields = []string{"Name", "DisplayName", "ParentTaskUUID", "StartedInSec", "FinishedInSec", "StatusMetadata", "StateHistory", "InputParameters", "OutputParameters", "ScopePath", "LifecycleMessage"}
+		fields = []string{"Name", "DisplayName", "ParentTaskUUID", "StartedInSec", "FinishedInSec", "StatusMetadata", "StateHistory", "InputParameters", "OutputParameters", "ScopePath", "LifecycleMessage", "LifecycleCategory"}
 	}
 	for _, field := range fields {
 		if strings.EqualFold(field, o.SortByFieldName) || strings.EqualFold(field, o.SortBySQLColumn) {

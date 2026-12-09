@@ -35,7 +35,7 @@ func TestOrderingVersionAffectedLegacySorts(t *testing.T) {
 		{&model.PipelineVersion{UUID: "v"}, []string{"description"}},
 		{&model.Job{UUID: "j"}, []string{"updated_at"}},
 		{&model.Run{UUID: "r"}, []string{"state", "recurring_run_id", "scheduled_at", "finished_at"}},
-		{&model.Task{UUID: "t"}, []string{"name", "display_name", "parent_task_id", "start_time", "end_time", "scope_path", "lifecycle_message"}},
+		{&model.Task{UUID: "t"}, []string{"name", "display_name", "parent_task_id", "start_time", "end_time", "scope_path", "lifecycle_message", "lifecycle_category"}},
 	}
 	for _, tc := range cases {
 		for _, field := range tc.fields {

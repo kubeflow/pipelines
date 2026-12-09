@@ -32,7 +32,7 @@ func TestTaskPagination_NullableSortFields(t *testing.T) {
 		}{
 			{"name", "Name", false}, {"display_name", "DisplayName", false}, {"scope_path", "ScopePath", false},
 			{"start_time", "StartedInSec", true}, {"end_time", "FinishedInSec", true},
-			{"lifecycle_message", "LifecycleMessage", false},
+			{"lifecycle_message", "LifecycleMessage", false}, {"lifecycle_category", "LifecycleCategory", false},
 		} {
 			for _, direction := range []string{"asc", "desc"} {
 				for _, size := range []int{1, 2, 3} {
