@@ -5436,6 +5436,12 @@ class TestFanInTaskOutputs(unittest.TestCase):
             with dsl.ParallelFor([1, 2]) as item:
                 consume_untyped(values=[item, None])
 
+        # The item type of a raw list comes from its first element, so a
+        # later item may be a list.
+        def mixed_raw_items():
+            with dsl.ParallelFor([1, [2]]) as item:
+                consume(values=[item])
+
         def consumer_input(pipeline) -> pipeline_spec_pb2.TaskInputsSpec:
             loop_component = next(
                 component
@@ -5453,6 +5459,7 @@ class TestFanInTaskOutputs(unittest.TestCase):
             untyped_items,
             constant_record_fields,
             none_item,
+            mixed_raw_items,
         ]:
             with (
                 self.subTest(body.__name__),
@@ -6682,16 +6689,32 @@ class TestPlatformConfig(unittest.TestCase):
         def mount_path_member(name: str):
             uses_paths(paths=[name, '/kfp-workspace/data'])
 
-        # A longer name that starts with the mount path isn't the workspace.
+        # The driver mounts the workspace for an embedded path too.
+        def embedded_mount_path(name: str):
+            uses_paths(paths=[name, '--out=/kfp-workspace/data'])
+
+        def quoted_mount_path(name: str):
+            uses_paths(paths=[name, 'ls "/kfp-workspace"'])
+
+        # A longer name that starts with the mount path isn't the workspace,
+        # nor is a URI that contains it.
         @dsl.pipeline
         def similar_name(name: str):
-            uses_paths(paths=[name, '/kfp-workspace-backup/x'])
+            uses_paths(
+                paths=[
+                    name,
+                    '/kfp-workspace-backup/x',
+                    's3://bucket/kfp-workspace/x',
+                ]
+            )
 
         for pipeline_func in [
             static_list,
             constant_list,
             nested_dict,
             mount_path_member,
+            embedded_mount_path,
+            quoted_mount_path,
         ]:
             with self.subTest(pipeline=pipeline_func.__name__):
                 with self.assertRaisesRegex(

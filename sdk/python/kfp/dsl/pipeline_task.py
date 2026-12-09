@@ -77,14 +77,19 @@ def _list_item_input_spec(
 def _is_untyped_loop_item(
     member: pipeline_channel.PipelineParameterChannel,
 ) -> bool:
-    """Returns whether member is an item of an untyped list.
+    """Returns whether member is a loop item whose type is not reliable.
 
-    Such an item is typed ``String`` whatever it holds, so it may hold a
-    list or a struct, which a static list can't contain.
+    An item of an untyped list is typed ``String`` whatever it holds, and
+    an item of a raw list is typed after the list's first element. Either
+    may hold a list or a struct, which a static list can't contain.
     """
-    return (
-        isinstance(member, for_loop.LoopParameterArgument)
-        and member.channel_type == 'String'
+    if not isinstance(member, for_loop.LoopParameterArgument):
+        return False
+    if member.channel_type == 'String':
+        return True
+    raw_items = member.items_or_pipeline_channel
+    return isinstance(raw_items, list) and (
+        len({type(item) for item in raw_items}) > 1
     )
 
 

@@ -14,6 +14,7 @@
 """Pipeline as a component (aka graph component)."""
 
 import inspect
+import string
 import uuid
 from typing import Any, Callable, List, Optional
 
@@ -30,6 +31,34 @@ from kfp.dsl import (
 )
 from kfp.pipeline_spec import pipeline_spec_pb2
 
+# Characters that can be part of a path or a URI.
+_PATH_CHARACTERS = frozenset(string.ascii_letters + string.digits + '/._-~:')
+
+
+def _mentions_workspace_path(text: str) -> bool:
+    """Reports whether text holds the workspace mount path as a path of its
+    own.
+
+    This matches mentionsWorkspacePath in the backend driver, which mounts
+    the workspace for such a value. The mount path counts at the start of
+    text or after a character that cannot be part of a path, such as the
+    ``=`` in ``--out=/kfp-workspace/data``, and when followed by ``/``, the
+    end of text or another such character. A URI or a longer name that only
+    contains it, such as ``/kfp-workspace-backup/x``, does not count.
+    """
+    mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
+    start = text.find(mount_path)
+    while start >= 0:
+        end = start + len(mount_path)
+        if (start == 0 or text[start - 1] not in _PATH_CHARACTERS) and (
+            end == len(text)
+            or text[end] == '/'
+            or text[end] not in _PATH_CHARACTERS
+        ):
+            return True
+        start = text.find(mount_path, start + 1)
+    return False
+
 
 def _refers_to_workspace(value: Any) -> bool:
     """Reports whether a task input value refers to the workspace.
@@ -40,15 +69,13 @@ def _refers_to_workspace(value: Any) -> bool:
 
     Returns:
         True if a string in value contains the workspace path placeholder
-        or is a path under the workspace mount path, False otherwise.
+        or mentions the workspace mount path (see _mentions_workspace_path),
+        False otherwise.
     """
     if isinstance(value, str):
-        mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
-        # A longer name such as /kfp-workspace-backup is not the workspace.
         return (
             dsl.WORKSPACE_PATH_PLACEHOLDER in value
-            or value == mount_path
-            or value.startswith(mount_path + '/')
+            or _mentions_workspace_path(value)
         )
     if isinstance(value, (list, tuple)):
         return any(_refers_to_workspace(item) for item in value)
