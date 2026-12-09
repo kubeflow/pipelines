@@ -109,7 +109,7 @@ exports[`ExperimentDetails > fetches this experiment's recurring runs 1`] = `
             style="min-width: 130px;"
           >
             <button
-              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
+              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
               id="createNewRunBtn"
               tabindex="0"
               type="button"
@@ -592,7 +592,7 @@ exports[`ExperimentDetails > renders a page with no runs or recurring runs 1`] =
             style="min-width: 130px;"
           >
             <button
-              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
+              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
               id="createNewRunBtn"
               tabindex="0"
               type="button"
@@ -1073,7 +1073,7 @@ exports[`ExperimentDetails > uses an empty string if the experiment has no descr
             style="min-width: 130px;"
           >
             <button
-              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
+              class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
               id="createNewRunBtn"
               tabindex="0"
               type="button"

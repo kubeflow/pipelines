@@ -266,6 +266,11 @@ export const commonCss = stylesheet({
       '&:hover': {
         backgroundColor: theme.palette.primary.dark,
       },
+      // The theme colors a secondary button's label with a two-class selector, which would
+      // otherwise outrank this class and paint the label in the background's color.
+      '&&:not(:disabled)': {
+        color: 'white',
+      },
     },
     backgroundColor: palette.primary.main,
     color: 'white',
