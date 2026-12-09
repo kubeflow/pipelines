@@ -229,6 +229,14 @@ type run struct {
 	// unrecorded is set when an outcome could not be recorded. The run is
 	// then left unfinished rather than given a state that may be wrong.
 	unrecorded error
+	// unreleased holds the attempts whose result could not be recorded.
+	unreleased []heldAttempt
+}
+
+// heldAttempt is an attempt that is over and not released yet.
+type heldAttempt struct {
+	identity runtime.TaskAttemptIdentity
+	result   attemptOutcome
 }
 
 // dag is one execution of a DAG component: the root, a nested pipeline or
@@ -322,6 +330,11 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	}
 	if err != nil {
 		return err
+	}
+	// The run has its outcome, and with it every task has: what was held for
+	// a result that could not be recorded has no use any more.
+	for _, held := range execution.unreleased {
+		execution.release(held.identity, held.result)
 	}
 	// The run is over and none of its tasks is left to use the workspace.
 	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
