@@ -403,3 +403,80 @@ func TestCollect_TakesAnArtifactFromTheCustomPathItsComponentChose(t *testing.T)
 		assert.Contains(t, result.Failure.Message, "is not absolute")
 	})
 }
+
+// A container shares directories with the host, and a link it leaves there is
+// followed on the host. Nothing a component writes may make the worker read,
+// and publish, a file of the host.
+func TestCollect_DoesNotFollowLinksOutOfTheAttempt(t *testing.T) {
+	ctx := context.Background()
+	secret := filepath.Join(t.TempDir(), "host-secret")
+	require.NoError(t, os.WriteFile(secret, []byte("3"), 0o600))
+
+	prepared := func(t *testing.T) *fixture {
+		f := newFixture(t, false)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		return f
+	}
+	modelPath := func(f *fixture) string {
+		return f.area.HostPath(identity, filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "train", "model")))
+	}
+	refused := func(t *testing.T, f *fixture, what string) {
+		t.Helper()
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure, "a link to a host file was followed")
+		assert.Contains(t, result.Failure.Message, what)
+		assert.NoFileExists(t, filepath.Join(f.artifactRoot, "run", "train", "model"), "nothing of the host may be published")
+	}
+
+	t.Run("an artifact that is a link", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		require.NoError(t, os.Symlink(secret, modelPath(f)))
+		refused(t, f, "outside what the task may write")
+	})
+
+	t.Run("a link inside an artifact directory", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(modelPath(f), "nested"), 0o755))
+		require.NoError(t, os.Symlink(secret, filepath.Join(modelPath(f), "nested", "weights")))
+		refused(t, f, "outside what the task may write")
+	})
+
+	t.Run("an output parameter that is a link", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.Symlink(secret, f.area.HostPath(identity, "/tmp/kfp/outputs/rows")))
+		refused(t, f, `output parameter "rows"`)
+	})
+
+	t.Run("a custom path that climbs out", func(t *testing.T) {
+		f := prepared(t)
+		// From the attempt's own directory, enough ".." reach the secret.
+		climb := "/" + strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(secret), "/")
+		reportCustomPath(t, f, climb)
+		var asked []string
+		result, err := f.area.Collect(ctx, identity, func(_ context.Context, workloadPath, _ string) error {
+			asked = append(asked, workloadPath)
+			return os.ErrNotExist
+		})
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		// The path is taken as the container's own, with the climbing removed.
+		assert.Equal(t, []string{filepath.ToSlash(secret)}, asked)
+		assert.NoFileExists(t, filepath.Join(f.artifactRoot, "run", "train", "model"))
+	})
+
+	t.Run("a link that stays inside the attempt is fine", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		real := f.area.HostPath(identity, "/tmp/kfp/outputs/real-model")
+		require.NoError(t, os.WriteFile(real, []byte("weights"), 0o644))
+		require.NoError(t, os.Symlink(real, modelPath(f)))
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		assert.Equal(t, "weights", f.publishedModel(t))
+	})
+}

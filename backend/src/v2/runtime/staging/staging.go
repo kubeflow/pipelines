@@ -437,6 +437,9 @@ func (a *Area) customContent(ctx context.Context, identity runtime.TaskAttemptId
 	if !path.IsAbs(customPath) {
 		return "", fmt.Errorf("its custom path %q is not absolute", customPath)
 	}
+	// The component reports the path, so it is not trusted: without this,
+	// ".." segments would lead out of the attempt's directory on the host.
+	customPath = path.Clean(customPath)
 	if a.inPlace {
 		// The process ran on this host and wrote the file where it said.
 		return filepath.FromSlash(customPath), nil
@@ -462,6 +465,50 @@ func (a *Area) customContent(ctx context.Context, identity runtime.TaskAttemptId
 	return destination, nil
 }
 
+// readContained reads a file a workload wrote, refusing a link that leads out
+// of the attempt's directory.
+func (a *Area) readContained(identity runtime.TaskAttemptIdentity, name string) ([]byte, error) {
+	if _, err := os.Lstat(name); err != nil {
+		return nil, err
+	}
+	if err := a.contained(identity, name); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(name)
+}
+
+// contained reports an error unless name, and everything in it when it is a
+// directory, is inside the attempt's directory once symbolic links are
+// followed.
+//
+// A container shares directories with the host and can leave links in them.
+// A link there is resolved on the host when the host reads it, so one that
+// points at /etc/passwd would publish the host's file, not the container's.
+// A workload that runs in place is a host process with the worker's own
+// access to the host, and needs no such check.
+func (a *Area) contained(identity runtime.TaskAttemptIdentity, name string) error {
+	if a.inPlace {
+		return nil
+	}
+	boundary, err := filepath.EvalSymlinks(a.AttemptDirectory(identity))
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(name, func(entry string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		resolved, err := filepath.EvalSymlinks(entry)
+		if err != nil {
+			return fmt.Errorf("%q cannot be resolved: %w", strings.TrimPrefix(entry, boundary), err)
+		}
+		if resolved != boundary && !strings.HasPrefix(resolved, boundary+string(filepath.Separator)) {
+			return fmt.Errorf("%q is a link to %q, which is outside what the task may write", filepath.Base(entry), resolved)
+		}
+		return nil
+	})
+}
+
 func pathExists(name string) bool {
 	_, err := os.Stat(name)
 	return err == nil
@@ -483,7 +530,7 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 
 	reported := &pipelinespec.ExecutorOutput{}
 	if outputFile := view.GetOutputs().GetOutputFile(); outputFile != "" {
-		content, err := os.ReadFile(a.HostPath(identity, outputFile))
+		content, err := a.readContained(identity, a.HostPath(identity, outputFile))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// Optional: components that report nothing do not write it.
@@ -510,7 +557,7 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		if !ok {
 			return failure(runtime.FatalInfrastructureFailure, "the request declares no type for output parameter %q", name)
 		}
-		text, err := os.ReadFile(a.HostPath(identity, parameter.GetOutputFile()))
+		text, err := a.readContained(identity, a.HostPath(identity, parameter.GetOutputFile()))
 		if err != nil {
 			return failure(runtime.InvalidDeclaredOutput, "the component did not write output parameter %q to %q: %v", name, parameter.GetOutputFile(), err)
 		}
@@ -559,8 +606,11 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 						return failure(runtime.InvalidDeclaredOutput, "output artifact %q could not be read: %v", name, err)
 					}
 				}
-				if _, err := os.Stat(staged); err != nil {
+				if _, err := os.Lstat(staged); err != nil {
 					return failure(runtime.InvalidDeclaredOutput, "declared output artifact %q is missing at %q", name, writtenTo)
+				}
+				if err := a.contained(identity, staged); err != nil {
+					return failure(runtime.InvalidDeclaredOutput, "output artifact %q cannot be published: %v", name, err)
 				}
 				if err := publish(ctx, staged, artifact.GetUri()); err != nil {
 					// The computation succeeded; replaying it could repeat
