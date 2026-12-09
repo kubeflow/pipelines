@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,6 +61,47 @@ type Executor struct {
 	capacity  runtime.ExecutorCapacity
 	stopGrace time.Duration
 	shutDown  atomic.Bool
+
+	mutex sync.Mutex
+	// mounted holds, per workspace directory, the image of the last workload
+	// that had it mounted. See EmptyDirectory.
+	mounted map[string]string
+}
+
+// emptyingAttempts bounds how many local images EmptyDirectory tries.
+const emptyingAttempts = 10
+
+// EmptyDirectory deletes everything inside a host directory as root, from
+// within a container. It is for what containers wrote to a directory they
+// shared with this process, such as a workspace: on a Linux host those files
+// belong to the container's user, usually root, and this process may not be
+// allowed to delete them.
+//
+// Any image that provides sh and rm does. The image of a workload that had
+// the directory mounted is tried first, then other local ones. No image is
+// pulled for this.
+func (e *Executor) EmptyDirectory(ctx context.Context, directory string) error {
+	e.mutex.Lock()
+	preferred := e.mounted[directory]
+	e.mutex.Unlock()
+	local, err := e.engine.Images(ctx)
+	if err != nil {
+		return err
+	}
+	candidates := local
+	if preferred != "" {
+		candidates = append([]string{preferred}, local...)
+	}
+	if len(candidates) > emptyingAttempts {
+		candidates = candidates[:emptyingAttempts]
+	}
+	err = errors.New("no image is present locally to run the removal in")
+	for _, image := range candidates {
+		if err = e.engine.EmptyDirectory(ctx, image, directory); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("could not empty %q from a container of any of %d local images: %w", directory, len(candidates), err)
 }
 
 var (
@@ -182,6 +224,16 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 		if err != nil {
 			// Nothing was launched, so the failure is a known outcome.
 			return runtime.ExecutionReference{}, err
+		}
+		if request.Workspace != nil {
+			if directory, pathErr := workspace.HostPath(request.Workspace); pathErr == nil {
+				e.mutex.Lock()
+				if e.mounted == nil {
+					e.mounted = map[string]string{}
+				}
+				e.mounted[directory] = spec.Image
+				e.mutex.Unlock()
+			}
 		}
 		created, err := e.engine.Create(ctx, spec)
 		if err != nil {

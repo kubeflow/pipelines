@@ -237,7 +237,14 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 	var executor kfpruntimeplugin.WorkloadExecutorPlugin
 	switch name := common.GetRuntimeExecutor(); name {
 	case docker.ExecutorType:
-		executor, err = docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
+		var containers *docker.Executor
+		containers, err = docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
+		if err == nil {
+			// Containers write to a workspace as their own user, which this
+			// process may not be allowed to delete after.
+			workspaces.UseEmptier(containers.EmptyDirectory)
+			executor = containers
+		}
 	case subprocess.ExecutorType:
 		executor, err = subprocess.NewExecutor(subprocess.Options{
 			StagingRoot:    stagingRoot,

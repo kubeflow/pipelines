@@ -45,6 +45,20 @@ var safeRunID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 // Kubernetes volume settings, mean nothing for a directory.
 type HostDirectory struct {
 	root string
+	// emptier, when set, deletes what this process may not. See UseEmptier.
+	emptier Emptier
+}
+
+// Emptier deletes everything inside a directory with more rights than this
+// process has.
+type Emptier func(ctx context.Context, directory string) error
+
+// UseEmptier sets how a workspace is emptied when this process may not
+// delete what is in it. Containers write to a workspace as their own user,
+// usually root, and on a Linux host a worker that is not root cannot delete
+// those files. The executor that ran the containers can, from a container.
+func (p *HostDirectory) UseEmptier(emptier Emptier) {
+	p.emptier = emptier
 }
 
 var _ runtime.WorkspaceProvisionerPlugin = (*HostDirectory)(nil)
@@ -131,12 +145,21 @@ func (p *HostDirectory) ResolveAttachment(_ context.Context, reference runtime.W
 
 // Cleanup deletes the run's directory. Deleting one that is already gone is
 // not an error.
-func (p *HostDirectory) Cleanup(_ context.Context, reference runtime.WorkspaceReference) error {
+func (p *HostDirectory) Cleanup(ctx context.Context, reference runtime.WorkspaceReference) error {
 	directory, err := p.owned(reference)
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(directory); err != nil {
+	err = os.RemoveAll(directory)
+	if err != nil && p.emptier != nil {
+		// What is left belongs to another user. The directory itself is
+		// this process's own and goes once it is empty.
+		if emptyErr := p.emptier(ctx, directory); emptyErr != nil {
+			return fmt.Errorf("failed to delete workspace directory %q (%v), also with more rights; delete it manually: %w", directory, err, emptyErr)
+		}
+		err = os.RemoveAll(directory)
+	}
+	if err != nil {
 		return fmt.Errorf("failed to delete workspace directory %q; delete it manually: %w", directory, err)
 	}
 	return nil

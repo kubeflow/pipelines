@@ -17,6 +17,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -79,6 +80,56 @@ func TestHostDirectory_Lifecycle(t *testing.T) {
 	assert.DirExists(t, filepath.Join(root, "run-2"))
 	// Cleaning up what is already gone is not an error.
 	require.NoError(t, provisioner.Cleanup(ctx, reference))
+}
+
+// On a Linux host a container leaves files in the workspace as its own user,
+// usually root, which a worker that is not root cannot delete. A directory
+// that may not be written to stands in for them here.
+func TestHostDirectory_CleanupUsesTheEmptierForWhatItMayNotDelete(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may delete anything, so nothing here can be undeletable")
+	}
+	ctx := context.Background()
+	provisioner, root := newProvisioner(t)
+	reference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: "run-1"})
+	require.NoError(t, err)
+	directory := filepath.Join(root, "run-1")
+	locked := filepath.Join(directory, "data")
+	require.NoError(t, os.Mkdir(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "test_file.txt"), []byte("from a container"), 0o644))
+	require.NoError(t, os.Chmod(locked, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	// Without more rights the workspace stays, and the error says so.
+	err = provisioner.Cleanup(ctx, reference)
+	require.ErrorContains(t, err, "delete it manually")
+	assert.FileExists(t, filepath.Join(locked, "test_file.txt"))
+
+	// An emptier that fails leaves it too, and both reasons are reported.
+	provisioner.UseEmptier(func(context.Context, string) error { return errors.New("no image is present") })
+	err = provisioner.Cleanup(ctx, reference)
+	require.ErrorContains(t, err, "no image is present")
+	require.ErrorContains(t, err, "also with more rights")
+	assert.DirExists(t, directory)
+
+	var emptied []string
+	provisioner.UseEmptier(func(_ context.Context, target string) error {
+		emptied = append(emptied, target)
+		// As root would.
+		if err := os.Chmod(locked, 0o755); err != nil {
+			return err
+		}
+		return os.RemoveAll(locked)
+	})
+	require.NoError(t, provisioner.Cleanup(ctx, reference))
+	assert.Equal(t, []string{directory}, emptied)
+	assert.NoDirExists(t, directory)
+
+	// A workspace this process can delete does not involve the emptier.
+	reference, err = provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: "run-2"})
+	require.NoError(t, err)
+	require.NoError(t, provisioner.Cleanup(ctx, reference))
+	assert.Len(t, emptied, 1)
 }
 
 func TestHostDirectory_OnlyTouchesItsOwnWorkspaces(t *testing.T) {

@@ -379,3 +379,31 @@ func TestNewExecutor_ValidatesOptions(t *testing.T) {
 	assert.True(t, executor.Capabilities().RecoverLostTasks)
 	assert.False(t, executor.Capabilities().SupportsMultiUser)
 }
+
+// What a container wrote to a directory it shared with the worker can be
+// deleted from a container, by root, when the worker may not delete it.
+func TestExecutor_EmptyDirectoryRemovesWhatContainersLeft(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	fixture, _ := newExecutorFixture(t)
+	shared := t.TempDir()
+	created, err := engine.Create(ctx, ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command:  []string{"sh", "-c", "mkdir -p /workspace/data/.cache && echo x > /workspace/data/test_file.txt && echo y > /workspace/data/.cache/entry && chmod -R go-rwx /workspace/data"},
+		Mounts:   []Mount{{HostPath: shared, ContainerPath: "/workspace"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, engine.Start(ctx, created.ID))
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	require.Zero(t, finished.ExitCode)
+
+	// No workload of this executor had the directory mounted, so it finds an
+	// image among the local ones by itself.
+	require.NoError(t, fixture.executor.EmptyDirectory(ctx, shared))
+
+	remaining, err := os.ReadDir(shared)
+	require.NoError(t, err)
+	assert.Empty(t, remaining)
+}
