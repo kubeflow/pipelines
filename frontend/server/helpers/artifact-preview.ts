@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { posix as path } from 'path';
 import type { Readable } from 'stream';
 import { ArtifactCoordinates, resolveArtifactCoordinates } from './artifact-coordinates.js';
-import { isLauncherArtifactSource, LauncherArtifactSource } from './artifact-sources.js';
+import {
+  FILE_ARTIFACT_BUCKET,
+  isLauncherArtifactSource,
+  LauncherArtifactSource,
+} from './artifact-sources.js';
 
 export const MAX_ARTIFACT_PREVIEW_BYTES = 64 * 1024;
 export const ARTIFACT_PREVIEW_RESPONSE_HEADER = 'X-KFP-Artifact-Preview';
@@ -40,8 +45,11 @@ export type ArtifactPreviewObjectSuffix =
 export const MISSING_PREVIEW_MESSAGE =
   'The preview file is missing. Regenerate the artifact with its preview.';
 
+/** Storage that can hold a preview: an object store, or the local directory of file:// artifacts. */
+export type PreviewParentSource = LauncherArtifactSource | 'file';
+
 export interface ArtifactContentPreviewRequest {
-  parent: ArtifactCoordinates<LauncherArtifactSource>;
+  parent: ArtifactCoordinates<PreviewParentSource>;
   namespace: string;
   signal: AbortSignal;
   /** Appended to the parent key to locate the preview object. */
@@ -65,13 +73,42 @@ export function getPreviewObjectSuffix(descriptor: unknown): ArtifactPreviewObje
   );
 }
 
+/**
+ * Resolves a file:// parent. Such a URI is an absolute path taken literally: no
+ * host and no percent-escapes, as the API server writes it. The key is that
+ * path without its leading slash, which is what the UI sends for the artifact.
+ */
+function parseLocalPreviewParentUri(uri: string): ArtifactCoordinates<'file'> {
+  const localPath = /^file:\/\/(\/[^?#*]*)$/.exec(uri)?.[1].replace(/\/+$/, '');
+  if (
+    !localPath ||
+    // One spelling per directory: the preview is read at this path plus a suffix.
+    path.normalize(localPath) !== localPath ||
+    localPath.length - 1 + IN_DIRECTORY_PREVIEW_SUFFIX.length > 1024
+  ) {
+    throw new ArtifactPreviewError(
+      422,
+      'The parent artifact URI is not a supported exact directory path.',
+    );
+  }
+  return {
+    source: 'file',
+    bucket: FILE_ARTIFACT_BUCKET,
+    key: localPath.slice(1),
+    keyEncoding: 'storage',
+  };
+}
+
 /** Resolves persisted identity without URL normalization changing the object or its owner. */
-export function parsePreviewParentUri(uri: string): ArtifactCoordinates<LauncherArtifactSource> {
+export function parsePreviewParentUri(uri: string): ArtifactCoordinates<PreviewParentSource> {
+  if (uri.startsWith('file:')) {
+    return parseLocalPreviewParentUri(uri);
+  }
   const match = /^(gs|s3|minio):\/\/([^/?#]+)\/([^?#]+)(?:\?([^#]+))?$/.exec(uri);
   if (!match) {
     throw new ArtifactPreviewError(
       422,
-      'Previews require a directory artifact on S3, MinIO, or GCS.',
+      'Previews require a directory artifact on S3, MinIO, GCS, or a local file path.',
     );
   }
   const source = match[1] === 'gs' ? 'gcs' : match[1];

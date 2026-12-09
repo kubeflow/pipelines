@@ -1010,7 +1010,13 @@ export function getArtifactsHandler({
         break;
       case 'file':
         await getLocalArtifactsHandler(
-          { root: options.artifacts.localRoot, bucket, key, download: useParameter || download },
+          {
+            root: options.artifacts.localRoot,
+            bucket,
+            key: objectKey,
+            download: useParameter || download,
+            contentPreview: contentPreview?.signal,
+          },
           peek,
         )(req, res);
         break;
@@ -2162,12 +2168,22 @@ function createLocalDirectoryStore(
  *
  * A directory is answered with a listing of its entries, or, when the request
  * is a download, with an archive of its files.
+ *
+ * @param options.contentPreview set when the key is the preview file of a
+ * Dataset or Model: the cancellation signal of that request. The file is then
+ * read whole, within the limits of a preview.
  */
 function getLocalArtifactsHandler(
-  options: { root: string | undefined; bucket: string; key: string; download?: boolean },
+  options: {
+    root: string | undefined;
+    bucket: string;
+    key: string;
+    download?: boolean;
+    contentPreview?: AbortSignal;
+  },
   peek: number = 0,
 ) {
-  const { root, bucket, key, download = false } = options;
+  const { root, bucket, key, download = false, contentPreview } = options;
   return async (req: Request, res: Response) => {
     if (!root) {
       sendArtifactError(
@@ -2188,7 +2204,26 @@ function getLocalArtifactsHandler(
       console.log(`Failed to open local artifact: ${containmentError?.message || 'unknown error'}`);
       // The same answer for a missing file and for one outside the root, so
       // that the response does not reveal what exists elsewhere on the host.
+      if (contentPreview) {
+        throw new ArtifactPreviewError(404, MISSING_PREVIEW_MESSAGE);
+      }
       sendArtifactError(res, 404, 'Failed to open the artifact file.');
+      return;
+    }
+    if (contentPreview) {
+      // Errors go to the preview handler, which answers them as it does for an object store.
+      let preview: Readable | undefined;
+      try {
+        if (!(await fileHandle.stat()).isFile()) {
+          throw new ArtifactPreviewError(404, MISSING_PREVIEW_MESSAGE);
+        }
+        preview = fileHandle.createReadStream({ autoClose: true });
+      } finally {
+        if (!preview) {
+          await fileHandle.close().catch(() => undefined);
+        }
+      }
+      res.type('application/json').send(await readArtifactPreviewBytes(preview, contentPreview));
       return;
     }
     try {
