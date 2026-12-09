@@ -65,6 +65,38 @@ def test_a_server_that_cannot_be_executed_is_rejected(
         payload_lib.locate()
 
 
+# An interrupted build or installation leaves a payload with a directory
+# where the server belongs. A directory can be "executed", which is how it
+# is searched, so it passed the check and the start ended in a traceback.
+def test_a_directory_in_place_of_the_server_is_rejected(
+    monkeypatch, fake_payload
+):
+    (fake_payload / 'bin' / 'apiserver').unlink()
+    (fake_payload / 'bin' / 'apiserver').mkdir()
+    monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
+    with pytest.raises(instance.InstanceError, match='not executable'):
+        payload_lib.locate()
+
+
+@pytest.mark.parametrize(
+    'content, problem',
+    [
+        ('{"platform": ', 'cannot be read'),
+        ('["linux-x86_64"]', 'is not a JSON object'),
+    ],
+)
+def test_a_manifest_that_cannot_be_used_is_reported_with_what_to_do(
+    monkeypatch, fake_payload, content, problem
+):
+    manifest = fake_payload / 'manifest.json'
+    manifest.write_text(content)
+    monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
+    with pytest.raises(instance.InstanceError) as error:
+        payload_lib.locate()
+    assert f'The payload manifest {manifest} {problem}' in str(error.value)
+    assert 'reinstall kfp-standalone' in str(error.value)
+
+
 def _payload(fake_payload) -> payload_lib.Payload:
     return payload_lib.Payload(
         root=fake_payload,
