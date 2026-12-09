@@ -177,6 +177,49 @@ func TestEngine_EmptyDirectoryRemovesWhatAContainerLeft(t *testing.T) {
 	require.NoError(t, err, "the directory itself is left for its owner to remove")
 }
 
+// A path is the pipeline's to choose, through an artifact's URI. One with a
+// comma must be mounted as it is: unquoted, the comma ends the option's
+// field, and what follows it is read as another, which can name a different
+// host directory to mount.
+func TestEngine_MountsPathsWithCommasAsTheyAre(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	intended := filepath.Join(t.TempDir(), "a,source=", "b")
+	require.NoError(t, os.MkdirAll(intended, 0o777))
+	require.NoError(t, os.Chmod(intended, 0o777))
+
+	created, err := engine.Create(ctx, ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command:  []string{"sh", "-c", `echo written > "/out,put/file"`},
+		Mounts:   []Mount{{HostPath: intended, ContainerPath: "/out,put"}},
+	})
+	require.NoError(t, err, "a path with a comma could not be mounted")
+	require.NoError(t, engine.Start(ctx, created.ID))
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	require.Zero(t, finished.ExitCode)
+	content, err := os.ReadFile(filepath.Join(intended, "file"))
+	require.NoError(t, err, "the directory that was mounted is not the one that was asked for")
+	assert.Equal(t, "written\n", string(content))
+
+	require.NoError(t, engine.EmptyDirectory(ctx, testImage, intended))
+	assert.NoFileExists(t, filepath.Join(intended, "file"))
+}
+
+func TestMountOption(t *testing.T) {
+	option, err := mountOption("type=bind", "source=/plain/path", "target=/in", "readonly")
+	require.NoError(t, err)
+	assert.Equal(t, "type=bind,source=/plain/path,target=/in,readonly", option, "ordinary paths are passed as before")
+
+	option, err = mountOption("type=bind", `source=/s3/b/a,source=/etc`, `target=/say "hi"`)
+	require.NoError(t, err)
+	assert.Equal(t, `type=bind,"source=/s3/b/a,source=/etc","target=/say ""hi"""`, option)
+
+	_, err = mountOption("type=bind", "source=/a\nb")
+	require.ErrorContains(t, err, "line break")
+}
+
 func TestEngine_MissingContainer(t *testing.T) {
 	ctx := context.Background()
 	engine, identity := newTestEngine(t)
