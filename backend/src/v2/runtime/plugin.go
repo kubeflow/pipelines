@@ -358,6 +358,19 @@ type LostTaskRecoverer interface {
 	Recover(ctx context.Context, identity TaskAttemptIdentity, reference *ExecutionReference) (RecoveryResult, error)
 }
 
+// WorkloadLocator is implemented by an executor that can look for an
+// attempt's workload without acting on it.
+//
+// Recover may complete a launch that was interrupted, such as starting a
+// container that was created and never started, which is right for an
+// attempt that is to go on. Whoever is about to stop the workload instead,
+// because its run was stopped or is over, must not make it run first: Locate
+// only finds. Its result is read like Recover's, and a workload it reports
+// can be given to Cancel and Cleanup.
+type WorkloadLocator interface {
+	Locate(ctx context.Context, identity TaskAttemptIdentity, reference *ExecutionReference) (RecoveryResult, error)
+}
+
 // WorkspaceProvisionerPlugin manages shared run storage separately from
 // artifacts. Provision and Cleanup must be idempotent, including after a
 // crash before the reference was recorded.

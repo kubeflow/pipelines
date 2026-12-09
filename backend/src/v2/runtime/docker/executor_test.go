@@ -430,3 +430,39 @@ func TestExecutor_CleanupRemovesStagedFilesOfAContainerThatIsGone(t *testing.T) 
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 	assert.NoDirExists(t, directory)
 }
+
+// A worker can stop between creating a container and starting it. Looking
+// for the attempt's workload must leave it unstarted, so that a run that was
+// stopped meanwhile can have it removed without its component ever running;
+// only resuming the attempt starts it.
+func TestExecutor_LocateDoesNotStartAContainerThatWasOnlyCreated(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	shared := filepath.Dir(marker)
+	require.NoError(t, os.Chmod(shared, 0o777))
+	created, err := fixture.executor.engine.Create(ctx, ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command:  []string{"sh", "-c", "touch /shared/ran"},
+		Mounts:   []Mount{{HostPath: shared, ContainerPath: "/shared"}},
+	})
+	require.NoError(t, err)
+
+	located, err := fixture.executor.Locate(ctx, identity, nil)
+	require.NoError(t, err)
+	require.Equal(t, runtime.RecoveryRunning, located.State)
+	require.NotNil(t, located.Reference)
+	state, err := fixture.executor.engine.Inspect(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, statusCreated, state.Status, "looking for the container started it")
+
+	// Stopping it removes it, and its command never ran.
+	cancellation, err := fixture.executor.Cancel(ctx, *located.Reference)
+	require.NoError(t, err)
+	assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
+	state, err = fixture.executor.engine.Inspect(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Nil(t, state)
+	assert.NoFileExists(t, marker)
+}

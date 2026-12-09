@@ -107,6 +107,7 @@ func (e *Executor) EmptyDirectory(ctx context.Context, directory string) error {
 var (
 	_ runtime.WorkloadExecutorPlugin = (*Executor)(nil)
 	_ runtime.LostTaskRecoverer      = (*Executor)(nil)
+	_ runtime.WorkloadLocator        = (*Executor)(nil)
 )
 
 // NewExecutor validates options and returns an Executor. Call Start before
@@ -379,6 +380,17 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 // Recover locates the attempt by its container labels, so it works even when
 // the reference was never recorded.
 func (e *Executor) Recover(ctx context.Context, identity runtime.TaskAttemptIdentity, _ *runtime.ExecutionReference) (runtime.RecoveryResult, error) {
+	return e.find(ctx, identity, true)
+}
+
+// Locate finds the attempt's container like Recover, and leaves one that was
+// created and never started as it is. Cancel removes such a container
+// without its ever having run.
+func (e *Executor) Locate(ctx context.Context, identity runtime.TaskAttemptIdentity, _ *runtime.ExecutionReference) (runtime.RecoveryResult, error) {
+	return e.find(ctx, identity, false)
+}
+
+func (e *Executor) find(ctx context.Context, identity runtime.TaskAttemptIdentity, start bool) (runtime.RecoveryResult, error) {
 	state, err := e.engine.Find(ctx, identity)
 	if err != nil {
 		return runtime.RecoveryResult{State: runtime.RecoveryUnknown}, failed(runtime.ObservationError, err)
@@ -388,7 +400,7 @@ func (e *Executor) Recover(ctx context.Context, identity runtime.TaskAttemptIden
 		// before starting it, so no container means no workload.
 		return runtime.RecoveryResult{State: runtime.RecoveryStopped}, nil
 	}
-	if state.Status == statusCreated {
+	if state.Status == statusCreated && start {
 		// The submission was interrupted between create and start. Staging
 		// completes before create, so the container is ready to run.
 		if err := e.engine.Start(ctx, state.ID); err != nil {
