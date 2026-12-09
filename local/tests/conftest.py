@@ -21,7 +21,7 @@ import sys
 import textwrap
 
 import pytest
-from kfp_local import payload as payload_lib
+from kfp_standalone import payload as payload_lib
 
 # Serves the readiness URL on the port given the way the real server takes
 # it. FAKE_API_SERVER=fail makes it exit during startup instead, slow makes

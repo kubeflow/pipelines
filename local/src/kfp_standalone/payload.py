@@ -22,7 +22,7 @@ import shutil
 import subprocess
 from typing import Optional
 
-from kfp_local import instance
+from kfp_standalone import instance
 
 # Set to a directory produced by ``local/build.py --payload-only`` to run
 # from a source checkout without building a wheel.
@@ -70,11 +70,11 @@ def locate() -> Payload:
     if not manifest_path.is_file():
         if override:
             raise instance.InstanceError(
-                f'{PAYLOAD_ENV}={override!r} is not a kfp-local payload. '
+                f'{PAYLOAD_ENV}={override!r} is not a kfp-standalone payload. '
                 'Build one with: python local/build.py --payload-only <dir>'
             )
         raise instance.InstanceError(
-            'This kfp-local installation contains no server. It was '
+            'This kfp-standalone installation contains no server. It was '
             'installed from source rather than from a built wheel. Build a '
             'wheel with: python local/build.py'
         )
@@ -82,14 +82,14 @@ def locate() -> Payload:
     built_for = payload.manifest.get('platform')
     if built_for != current_platform():
         raise instance.InstanceError(
-            f'This kfp-local installation was built for {built_for}, but '
+            f'This kfp-standalone installation was built for {built_for}, but '
             f'this machine is {current_platform()}. Install the wheel for '
             'this platform.'
         )
     if not os.access(payload.api_server, os.X_OK):
         raise instance.InstanceError(
             f'The API server at {payload.api_server} is missing or not '
-            'executable; reinstall kfp-local.'
+            'executable; reinstall kfp-standalone.'
         )
     return payload
 

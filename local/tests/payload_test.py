@@ -15,8 +15,8 @@
 import json
 
 import pytest
-from kfp_local import instance
-from kfp_local import payload as payload_lib
+from kfp_standalone import instance
+from kfp_standalone import payload as payload_lib
 
 
 def test_locates_the_payload_named_by_the_environment(
@@ -42,7 +42,7 @@ def test_an_installation_from_source_says_how_to_build(monkeypatch, tmp_path):
 def test_a_directory_that_is_not_a_payload_is_rejected(monkeypatch, tmp_path):
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(tmp_path))
     with pytest.raises(
-        instance.InstanceError, match='is not a kfp-local payload'
+        instance.InstanceError, match='is not a kfp-standalone payload'
     ):
         payload_lib.locate()
 

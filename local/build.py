@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Builds the kfp-local wheel for this machine.
+"""Builds the kfp-standalone wheel for this machine.
 
 The wheel carries the API server, compiled here with the Go toolchain,
 and the UI, built here with Node.js. Run it from anywhere in a checkout:
@@ -22,7 +22,8 @@ local/build.py --payload-only DIR   # payload only, for development
 
 With --payload-only, run the result without installing a wheel:
 
-pip install -e local KFP_LOCAL_PAYLOAD_DIR=DIR kfp-local ui
+pip install -e local -e sdk/python KFP_LOCAL_PAYLOAD_DIR=DIR kfp local
+ui
 """
 
 import argparse

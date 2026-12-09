@@ -96,7 +96,7 @@ jobs:
 
     # The launcher behind "kfp local" (KEP-15214). Its tests start stand-in
     # servers, so they need neither Go, Node.js nor Docker.
-    - name: Run kfp-local launcher tests
+    - name: Run kfp-standalone launcher tests
       run: |
         uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" --no-deps -e local
         python -m pytest local

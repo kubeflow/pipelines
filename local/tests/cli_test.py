@@ -25,8 +25,8 @@ import urllib.request
 from typing import Dict, List, Optional
 
 import pytest
-from kfp_local import instance
-from kfp_local import payload as payload_lib
+from kfp_standalone import instance
+from kfp_standalone import payload as payload_lib
 
 _STARTED = 'Press Ctrl+C to stop.'
 
@@ -38,7 +38,7 @@ def _free_port() -> int:
 
 
 class Launcher:
-    """A ``kfp-local`` command running in the background."""
+    """A ``kfp local`` command running in the background."""
 
     def __init__(
         self, tmp_path: pathlib.Path, payload: pathlib.Path, tools: pathlib.Path
@@ -59,7 +59,7 @@ class Launcher:
         return [
             sys.executable,
             '-m',
-            'kfp_local',
+            'kfp_standalone',
             *arguments,
             '--data-dir',
             str(self.data_dir),
@@ -519,7 +519,7 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
 
     def anywhere(command: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, '-m', 'kfp_local', command],
+            [sys.executable, '-m', 'kfp_standalone', command],
             env=launcher.environment,
             capture_output=True,
             text=True,
@@ -586,7 +586,7 @@ def test_ui_opens_the_browser_once_it_is_ready(launcher, tmp_path):
 def test_a_browser_that_cannot_be_opened_is_a_warning(
     tmp_path, fake_payload, fake_tools, monkeypatch, capsys
 ):
-    from kfp_local import runtime
+    from kfp_standalone import runtime
 
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
     monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')

@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 import pytest
-from kfp_local import instance
+from kfp_standalone import instance
 
 
 def test_default_data_dir_follows_xdg(monkeypatch, tmp_path):
