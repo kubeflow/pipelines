@@ -164,6 +164,7 @@ updates:
       - "/components/PyTorch/pytorch-kfp-components"
       - "/components/google-cloud"
       - "/docs"
+      - "/local"
       - "/release"
       - "/manifests/kustomize/base/installs/multi-user/pipelines-profile-controller"
       - "/samples/core/artifact_previews"
