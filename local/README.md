@@ -20,13 +20,20 @@ inside your Python process without a server.
 
 ## Use
 
+`kfp-local` is not published yet. The project named `kfp-local` on PyPI today
+is an unrelated one, and the released `kfp` SDK (2.17.0) has no `kfp local`
+command. Until a release of both is out, install the two from the same
+checkout:
+
 ```shell
-pip install kfp-local
+python local/build.py                                   # needs Go, a C compiler and Node.js
+pip install local/dist/kfp_local-*.whl ./sdk/python
 kfp local ui
 ```
 
-`kfp-local` installs the `kfp` SDK it works with, whose `kfp local` command it
-provides.
+`kfp local` is the SDK's command, and `kfp-local` provides what it runs. The
+package also installs a `kfp-local` command of its own, which does the same
+and does not depend on the SDK's version: `kfp-local ui`.
 
 `kfp local ui` starts the API server and the UI, prints their addresses and
 opens the UI in a browser. It runs in the foreground; press Ctrl+C to stop.
@@ -97,7 +104,7 @@ and Node.js at the versions the repository pins.
 
 ```shell
 python local/build.py            # writes local/dist/kfp_local-*.whl
-pip install local/dist/kfp_local-*.whl
+pip install local/dist/kfp_local-*.whl ./sdk/python
 ```
 
 ## Develop

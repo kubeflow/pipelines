@@ -26,9 +26,18 @@ import click
 # The contract version between this command and ``kfp_local.cli.main``.
 _CLI_PROTOCOL = 1
 
+# The package is not published yet, and the name is not settled: the
+# "kfp-local" on PyPI today is an unrelated project. Until it is, the only
+# package that works with this command is one built from the same sources.
 _NOT_INSTALLED = (
-    'Running Kubeflow Pipelines locally needs the kfp-local package, which is '
-    'not installed. Install it with:\n\n    pip install kfp-local\n'
+    'Running Kubeflow Pipelines locally needs the kfp-local package of '
+    'Kubeflow Pipelines, which is not installed.\n\n'
+    'It is not published yet. Do not install "kfp-local" from PyPI: that is '
+    'a different project. Build the package from the checkout of '
+    'kubeflow/pipelines this SDK comes from, and install the wheel:\n\n'
+    '    python local/build.py\n'
+    '    pip install local/dist/kfp_local-*.whl\n\n'
+    'See local/README.md in that checkout.\n'
 )
 
 
