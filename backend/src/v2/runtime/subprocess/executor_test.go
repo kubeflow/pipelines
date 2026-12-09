@@ -187,6 +187,42 @@ func TestExecutor_RunsATaskInItsOwnEnvironment(t *testing.T) {
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 }
 
+// nestedEnvironmentScript does what a component compiled with
+// pip_install_in_venv does: it installs a package for the task, then runs
+// its code in an environment of its own that is to see "the system's"
+// packages. In a container those are what was just installed. The module
+// stands in for a package, so that the test needs no network.
+const nestedEnvironmentScript = `
+set -e
+rows_file="$1"; model="$2"
+site=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+echo "value = 7" > "$site/installed_for_the_task.py"
+own=$(mktemp -d)
+python3 -m venv "$own/venv" --system-site-packages --without-pip
+. "$own/venv/bin/activate"
+python3 -c 'import installed_for_the_task, sys; print("nested environment sees", installed_for_the_task.value, "from", sys.prefix)'
+rm -rf "$own"
+echo 3 > "$rows_file"
+echo weights > "$model"
+`
+
+// Regression: such a component failed with ModuleNotFoundError wherever the
+// interpreter the executor is configured with did not itself have the
+// package, which is every machine but a developer's.
+func TestExecutor_AComponentsOwnEnvironmentSeesTheTasksPackages(t *testing.T) {
+	ctx := context.Background()
+	fixture := newExecutorFixture(t)
+
+	reference, err := fixture.executor.Submit(ctx, fixture.request(nestedEnvironmentScript))
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	log := fixture.log(t, fixture.executor, reference)
+	require.Nil(t, result.Failure, "%+v\n%s", result.Failure, log)
+	assert.Contains(t, log, "nested environment sees 7 from ")
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+}
+
 func TestExecutor_SubmittingAnAttemptAgainDoesNotRunItTwice(t *testing.T) {
 	ctx := context.Background()
 	fixture := newExecutorFixture(t)
