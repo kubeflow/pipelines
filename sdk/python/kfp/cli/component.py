@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import contextlib
+import ipaddress
 import logging
 import pathlib
 import re
@@ -78,19 +79,26 @@ def _has_unsafe_dependency_url(value: str) -> bool:
 
 
 def _is_valid_trusted_host(value: str) -> bool:
-    # A trusted host is a hostname with an optional port, not a URL or a
-    # shell fragment. It is written directly into a Dockerfile RUN command.
-    match = re.fullmatch(r'([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?', value)
+    match = re.fullmatch(
+        r'(?:([A-Za-z0-9.-]+)|\[([A-Fa-f0-9:.]+)\])(?::([0-9]{1,5}))?',
+        value,
+    )
     if not match:
         return False
-    hostname, port = match.groups()
-    labels = hostname.removesuffix('.').split('.')
-    if any(
-        not label or len(label) > 63 or label[0] == '-' or label[-1] == '-'
-        for label in labels
-    ):
+    hostname, ipv6, port = match.groups()
+    if port is not None and not 1 <= int(port) <= 65535:
         return False
-    return port is None or 1 <= int(port) <= 65535
+    if ipv6 is not None:
+        try:
+            ipaddress.IPv6Address(ipv6)
+        except ipaddress.AddressValueError:
+            return False
+        return True
+    labels = hostname.removesuffix('.').split('.')
+    return all(
+        label and len(label) <= 63 and label[0] != '-' and label[-1] != '-'
+        for label in labels
+    )
 
 
 # Location at which v2 Python function-based components will stored
@@ -350,7 +358,7 @@ class ComponentBuilder:
             for host in self._pip_trusted_hosts or []
         ):
             raise click.ClickException(
-                'Pip trusted hosts must be hostnames with an optional valid '
+                'Pip trusted hosts must be hostnames or bracketed IPv6 addresses with an optional valid '
                 'port. Remove URLs, credentials, and shell syntax before '
                 'building the component.'
             )

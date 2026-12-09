@@ -676,6 +676,11 @@ class Test(unittest.TestCase):
             'example.invalid:0',
             'example.invalid:65536',
             'example.invalid:invalid',
+            '[2001:db8::1',
+            '[2001:db8:::1]',
+            '[127.0.0.1]',
+            '[2001:db8::1]:0',
+            '[2001:db8::1]:65536',
             'example.invalid..:443',
             'example.invalid; echo dummy-password',
             'example.invalid\\\nRUN echo dummy-password',
@@ -727,6 +732,27 @@ class Test(unittest.TestCase):
         dockerfile = (self._working_dir / 'Dockerfile').read_text()
         self.assertIn('--trusted-host mirror.example. ', dockerfile)
         self.assertIn('--trusted-host mirror.example.:443 ', dockerfile)
+
+    def test_accepts_bracketed_ipv6_trusted_hosts(self):
+        hosts = ['[2001:db8::1]', '[2001:db8::1]:8443']
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_index_urls=['https://pypi.org/simple'],
+                pip_trusted_hosts=hosts,
+            ),
+        )
+
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        for host in hosts:
+            self.assertIn(f"--trusted-host '{host}' ", dockerfile)
 
     def test_rejects_kfp_package_url_before_path_conversion(self):
         # Call the callback directly because Click currently requires this

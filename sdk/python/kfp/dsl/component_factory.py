@@ -21,6 +21,7 @@ import itertools
 import os
 import pathlib
 import re
+import shlex
 import tarfile
 import textwrap
 import typing
@@ -125,7 +126,7 @@ def make_index_url_options(
 
     if pip_trusted_hosts:
         options.extend(
-            f'--trusted-host {trusted_host}'
+            f'--trusted-host {shlex.quote(trusted_host)}'
             for trusted_host in pip_trusted_hosts
         )
 
