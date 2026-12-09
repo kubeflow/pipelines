@@ -410,13 +410,28 @@ def stop_unrecorded_server(
 
 
 def _exists(pid: int) -> bool:
+    """Reports whether a process is still running.
+
+    A process that has exited keeps its ID until its parent collects its
+    exit status, and takes signals meanwhile, without effect. It holds
+    no port and no lock any more, so it counts as gone.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    return True
+    try:
+        state = subprocess.run(
+            ['ps', '-o', 'stat=', '-p', str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        return True
+    return not state.startswith('Z')
 
 
 def _bind(port: int) -> Optional[int]:

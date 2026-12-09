@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 from kfp_standalone import instance
@@ -195,8 +196,13 @@ def test_stop_orphans_stops_what_a_dead_launcher_left(tmp_path):
             ),
         )
 
+        before = time.monotonic()
         assert instance.stop_orphans(tmp_path) == [orphan.pid]
 
+        # It ended when asked to. This test is its parent and has not
+        # collected it yet, which is not a reason to wait out the 15
+        # seconds given to a server that ignores the request.
+        assert time.monotonic() - before < 10
         assert orphan.wait(timeout=10) == -signal.SIGTERM
         assert bystander.poll() is None
         assert instance.read_record(tmp_path) is None
