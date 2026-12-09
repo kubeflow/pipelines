@@ -71,7 +71,10 @@ class TestLocal(unittest.TestCase):
             result = self.invoke('ui')
         self.assertEqual(result.exit_code, 1)
         self.assertIn('python local/build.py', result.output)
-        self.assertIn('pip install local/dist/kfp_local-', result.output)
+        self.assertIn(
+            'pip install local/dist/kfp_local-*.whl ./sdk/python',
+            result.output,
+        )
         # The project of that name on PyPI is not this package.
         self.assertNotIn('pip install kfp-local', result.output)
         self.assertIn('Do not install "kfp-local" from PyPI', result.output)
@@ -86,7 +89,14 @@ class TestLocal(unittest.TestCase):
             'kfp-local 3.0.0 does not work with this version of kfp',
             result.output,
         )
-        self.assertIn('pip install --upgrade kfp kfp-local', result.output)
+        # As for a missing package: both from one checkout, and not the
+        # project of that name on PyPI.
+        self.assertIn(
+            'pip install local/dist/kfp_local-*.whl ./sdk/python',
+            result.output,
+        )
+        self.assertNotIn('kfp kfp-local', result.output)
+        self.assertIn('Do not install "kfp-local" from PyPI', result.output)
         modules['kfp_local.cli'].main.assert_not_called()
 
 

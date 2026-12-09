@@ -29,15 +29,19 @@ _CLI_PROTOCOL = 1
 # The package is not published yet, and the name is not settled: the
 # "kfp-local" on PyPI today is an unrelated project. Until it is, the only
 # package that works with this command is one built from the same sources.
-_NOT_INSTALLED = (
-    'Running Kubeflow Pipelines locally needs the kfp-local package of '
-    'Kubeflow Pipelines, which is not installed.\n\n'
+_HOW_TO_INSTALL = (
     'It is not published yet. Do not install "kfp-local" from PyPI: that is '
     'a different project. Build the package from the checkout of '
-    'kubeflow/pipelines this SDK comes from, and install the wheel:\n\n'
+    'kubeflow/pipelines this SDK comes from, and install both from '
+    'there:\n\n'
     '    python local/build.py\n'
-    '    pip install local/dist/kfp_local-*.whl\n\n'
+    '    pip install local/dist/kfp_local-*.whl ./sdk/python\n\n'
     'See local/README.md in that checkout.\n'
+)
+
+_NOT_INSTALLED = (
+    'Running Kubeflow Pipelines locally needs the kfp-local package of '
+    'Kubeflow Pipelines, which is not installed.\n\n' + _HOW_TO_INSTALL
 )
 
 
@@ -67,8 +71,8 @@ def local(args: tuple[str, ...]) -> None:
     if protocol != _CLI_PROTOCOL:
         click.echo(
             f'The installed kfp-local {getattr(package, "__version__", "")} '
-            'does not work with this version of kfp. Upgrade both:\n\n'
-            '    pip install --upgrade kfp kfp-local\n',
+            'does not work with this version of kfp: the two must come '
+            'from the same sources.\n\n' + _HOW_TO_INSTALL,
             err=True,
         )
         sys.exit(1)
