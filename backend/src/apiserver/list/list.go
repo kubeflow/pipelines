@@ -34,8 +34,12 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
-const currentOrderingVersion uint = 1
-const orderingTokenPrefix = "kfp1:"
+const (
+	nullOrderingVersion        uint = 1 // 2.18 NULL-last ordering
+	storedValueOrderingVersion uint = 2 // requires raw database cursor values
+)
+
+func orderingTokenPrefix(version uint) string { return fmt.Sprintf("kfp%d:", version) }
 
 var orderingTokenEnvelopePattern = regexp.MustCompile(`^kfp[0-9]+:`)
 
@@ -130,11 +134,12 @@ func (t *token) unmarshal(pageToken string) error {
 	errorF := func(err error) error {
 		return util.NewInvalidInputErrorWithDetails(err, "Invalid page token")
 	}
-	hasEnvelope := strings.HasPrefix(pageToken, orderingTokenPrefix)
-	if hasEnvelope {
-		pageToken = strings.TrimPrefix(pageToken, orderingTokenPrefix)
-	} else if orderingTokenEnvelopePattern.MatchString(pageToken) {
-		return util.NewPaginationRestartRequiredError()
+	envelope := orderingTokenEnvelopePattern.FindString(pageToken)
+	if envelope != "" {
+		if envelope != orderingTokenPrefix(nullOrderingVersion) && envelope != orderingTokenPrefix(storedValueOrderingVersion) {
+			return util.NewPaginationRestartRequiredError()
+		}
+		pageToken = strings.TrimPrefix(pageToken, envelope)
 	}
 	b, err := base64.StdEncoding.DecodeString(pageToken)
 	if err != nil {
@@ -185,7 +190,7 @@ func (t *token) unmarshal(pageToken string) error {
 		}
 	}
 
-	if hasEnvelope && t.OrderingVersion != currentOrderingVersion {
+	if envelope != "" && envelope != orderingTokenPrefix(t.OrderingVersion) {
 		return util.NewPaginationRestartRequiredError()
 	}
 	return nil
@@ -247,45 +252,56 @@ func NewOptionsFromToken(nextPageToken string, pageSize int) (*Options, error) {
 	if err := t.unmarshal(nextPageToken); err != nil {
 		return nil, err
 	}
-	return &Options{PageSize: pageSize, token: t, orderingVersionRequired: strings.HasPrefix(nextPageToken, orderingTokenPrefix)}, nil
+	return &Options{PageSize: pageSize, token: t, orderingVersionRequired: orderingTokenEnvelopePattern.MatchString(nextPageToken)}, nil
 }
 
 // ValidateOrdering checks compatibility using the endpoint's model, not token model claims.
 // An ordinary cursor value cannot prove that the remaining result set contains no NULLs.
 func (o *Options) ValidateOrdering(listable Listable) error {
-	required := o.requiresOrderingVersion(listable)
-	if o.OrderingVersion > currentOrderingVersion || (o.OrderingVersion == 0 && required) {
+	required := o.minimumOrderingVersion(listable)
+	if o.OrderingVersion > storedValueOrderingVersion || o.OrderingVersion < required {
 		return util.NewPaginationRestartRequiredError()
 	}
-	o.orderingVersionRequired = required
+	o.orderingVersionRequired = required > 0
 	return nil
 }
 
-func (o *Options) requiresOrderingVersion(listable Listable) bool {
-	var fields []string
+func (o *Options) minimumOrderingVersion(listable Listable) uint {
+	matches := func(fields ...string) bool {
+		for _, field := range fields {
+			if strings.EqualFold(field, o.SortByFieldName) || strings.EqualFold(field, o.SortBySQLColumn) {
+				return true
+			}
+		}
+		return false
+	}
+	var protected bool
 	switch listable := listable.(type) {
 	case *model.Experiment:
-		fields = []string{"StorageState"}
+		if matches("StorageState") {
+			return storedValueOrderingVersion
+		}
 	case *model.Pipeline:
-		fields = []string{"Namespace"}
+		protected = matches("Namespace")
 	case *model.PipelineVersion:
-		fields = []string{"Description"}
+		protected = matches("Description")
 	case *model.Job:
-		fields = []string{"UpdatedAtInSec"}
+		protected = matches("UpdatedAtInSec")
 	case *model.Run:
-		if !listable.IsRegularField(o.SortByFieldName) {
-			return true
+		if matches("StorageState", "ExperimentUUID", "Namespace", "PipelineRuntimeManifest", "StateHistory") {
+			return storedValueOrderingVersion
 		}
-		fields = []string{"State", "StateHistory", "StorageState", "ExperimentUUID", "Namespace", "PipelineRuntimeManifest", "JobUUID", "ScheduledAtInSec", "FinishedAtInSec"}
+		protected = !listable.IsRegularField(o.SortByFieldName) || matches("State", "JobUUID", "ScheduledAtInSec", "FinishedAtInSec")
 	case *model.Task, model.Task:
-		fields = []string{"Name", "DisplayName", "ParentTaskUUID", "StartedInSec", "FinishedInSec", "StatusMetadata", "StateHistory", "InputParameters", "OutputParameters", "ScopePath", "LifecycleMessage", "LifecycleCategory"}
-	}
-	for _, field := range fields {
-		if strings.EqualFold(field, o.SortByFieldName) || strings.EqualFold(field, o.SortBySQLColumn) {
-			return true
+		if matches("DisplayName", "StartedInSec", "FinishedInSec", "StatusMetadata", "InputParameters", "OutputParameters", "ScopePath", "LifecycleMessage", "LifecycleCategory") {
+			return storedValueOrderingVersion
 		}
+		protected = matches("Name", "ParentTaskUUID", "StateHistory")
 	}
-	return false
+	if protected {
+		return nullOrderingVersion
+	}
+	return 0
 }
 
 // NewOptions creates a new Options struct for the given listable. It uses
@@ -298,9 +314,8 @@ func NewOptions(listable Listable, pageSize int, sortBy string, filter *filter.F
 	}
 
 	token := &token{
-		OrderingVersion: currentOrderingVersion,
-		KeyFieldName:    listable.PrimaryKeyColumnName(),
-		ModelName:       listable.GetModelName(),
+		KeyFieldName: listable.PrimaryKeyColumnName(),
+		ModelName:    listable.GetModelName(),
 	}
 
 	// Ignore the case of the letter. Split query string by space.
@@ -349,7 +364,9 @@ func NewOptions(listable Listable, pageSize int, sortBy string, filter *filter.F
 		token.Filter = filter
 	}
 	opts := &Options{PageSize: pageSize, token: token}
-	opts.orderingVersionRequired = opts.requiresOrderingVersion(listable)
+	required := opts.minimumOrderingVersion(listable)
+	opts.orderingVersionRequired = required > 0
+	opts.OrderingVersion = max(nullOrderingVersion, required)
 	return opts, nil
 }
 
@@ -618,7 +635,7 @@ func (o *Options) NextPageToken(listable Listable) (string, error) {
 	}
 	encoded, err := t.marshal()
 	if err == nil && o.orderingVersionRequired {
-		encoded = orderingTokenPrefix + encoded
+		encoded = orderingTokenPrefix(t.OrderingVersion) + encoded
 	}
 	return encoded, err
 }
@@ -659,7 +676,7 @@ func (o *Options) nextPageToken(listable Listable) (*token, error) {
 	}
 
 	return &token{
-		OrderingVersion:     currentOrderingVersion,
+		OrderingVersion:     max(nullOrderingVersion, o.OrderingVersion),
 		SortByFieldName:     o.SortByFieldName,
 		SortBySQLColumn:     o.SortBySQLColumn,
 		SortByFieldValue:    sortByField,

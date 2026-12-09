@@ -397,9 +397,14 @@ describe('RunList', () => {
   });
 
   it('calls error callback when loading runs fails', async () => {
-    listRunsSpy.mockRejectedValue(new Error('bad stuff happened'));
-    const props = generateProps();
+    mockNRuns(1, {});
+    const props = { ...generateProps(), selectedIds: ['testrun1'], onSelectionChange: vi.fn() };
     await renderRunList(props);
+    await screen.findByText('run with id: testrun1');
+    listRunsSpy.mockRejectedValueOnce(new Error('bad stuff happened'));
+    await act(async () => getRunListInstance().refresh());
+    expect(screen.getByText('run with id: testrun1')).toBeVisible();
+    expect(props.onSelectionChange).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(props.onError).toHaveBeenLastCalledWith(
         'Error: failed to fetch runs.',

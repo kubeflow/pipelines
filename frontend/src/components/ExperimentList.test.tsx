@@ -220,8 +220,17 @@ describe('ExperimentList', () => {
   });
 
   it('calls error callback when loading experiment fails', async () => {
-    listExperimentsSpy.mockRejectedValue(new Error('bad stuff happened'));
-    renderExperimentList(generateProps());
+    mockNExperiments(1);
+    const ref = React.createRef<ExperimentList>();
+    render(
+      <MemoryRouter>
+        <ExperimentList ref={ref} {...generateProps()} />
+      </MemoryRouter>,
+    );
+    await screen.findByText('experiment with id: testexperiment1');
+    listExperimentsSpy.mockRejectedValueOnce(new Error('bad stuff happened'));
+    await act(async () => ref.current!.refresh());
+    expect(screen.getByText('experiment with id: testexperiment1')).toBeVisible();
     await waitFor(() =>
       expect(onErrorSpy).toHaveBeenLastCalledWith(
         'Error: failed to list experiments: ',

@@ -161,7 +161,6 @@ class PipelineVersionList extends React.PureComponent<
         await throwIfPaginationRestartRequired(err);
         request.onFailure?.();
         if (request.isCurrent?.() === false) return '';
-        this.setState({ pipelineVersions: [] });
         const error = new Error(await errorToMessage(err));
         if (request.isCurrent?.() === false) return '';
         this.props.onError('Error: failed to fetch runs.', error);

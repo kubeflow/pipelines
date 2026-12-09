@@ -316,7 +316,6 @@ class RecurringRunList extends React.PureComponent<RecurringRunListProps, Recurr
         await throwIfPaginationRestartRequired(err);
         request.onFailure?.();
         if (request.isCurrent?.() === false) return '';
-        this.setState({ recurringRuns: [] });
         const error = new Error(await errorToMessage(err));
         if (request.isCurrent?.() === false) return '';
         this.props.onError('Error: failed to fetch recurring runs.', error);

@@ -122,7 +122,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "CreatedTimestamp", IsDesc: true},
 			},
 			want: &token{
-				OrderingVersion:    currentOrderingVersion,
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "CreatedTimestamp",
 				SortByFieldValue:   int64(1234),
 				SortByFieldPrefix:  "",
@@ -138,7 +138,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "PrimaryKey", IsDesc: true},
 			},
 			want: &token{
-				OrderingVersion:    currentOrderingVersion,
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "PrimaryKey",
 				SortByFieldValue:   "uuid123",
 				SortByFieldPrefix:  "",
@@ -154,7 +154,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "FakeName", IsDesc: false},
 			},
 			want: &token{
-				OrderingVersion:    currentOrderingVersion,
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "FakeName",
 				SortByFieldValue:   "Fake",
 				SortByFieldPrefix:  "",
@@ -174,7 +174,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				},
 			},
 			want: &token{
-				OrderingVersion:    currentOrderingVersion,
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "FakeName",
 				SortByFieldValue:   "Fake",
 				SortByFieldPrefix:  "",
@@ -442,7 +442,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -458,7 +458,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -474,7 +474,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -490,7 +490,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -506,7 +506,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -522,7 +522,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
-					OrderingVersion:     currentOrderingVersion,
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "PrimaryKey",

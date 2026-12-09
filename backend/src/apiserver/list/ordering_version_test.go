@@ -46,14 +46,14 @@ func TestOrderingVersionAffectedLegacySorts(t *testing.T) {
 					require.NoError(t, err)
 					encoded, err := opts.NextPageToken(tc.model)
 					require.NoError(t, err)
-					require.True(t, strings.HasPrefix(encoded, orderingTokenPrefix))
+					require.True(t, strings.HasPrefix(encoded, orderingTokenPrefix(opts.OrderingVersion)))
 					// This is the base64 decoder used by the actual 2.17.2 token implementation.
 					_, oldDecodeError := base64.StdEncoding.DecodeString(encoded)
 					require.Error(t, oldDecodeError)
 					restored, err := NewOptionsFromToken(encoded, 2)
 					require.NoError(t, err)
 					require.NoError(t, restored.ValidateOrdering(tc.model))
-					require.Equal(t, currentOrderingVersion, restored.OrderingVersion)
+					require.Equal(t, opts.OrderingVersion, restored.OrderingVersion)
 					// Remove metadata as a historical reader would when serializing its own token.
 					restored.OrderingVersion = 0
 					legacy, err := restored.marshal()
@@ -64,6 +64,40 @@ func TestOrderingVersionAffectedLegacySorts(t *testing.T) {
 					require.Equal(t, codes.FailedPrecondition, status.Code(err))
 				})
 			}
+		}
+	}
+}
+
+// 2.18 emits bare version-1 tokens for these model fields, with a value
+// that may have been normalized instead of the one stored in SQL.
+func TestOrderingVersion218StoredValueSorts(t *testing.T) {
+	for _, tc := range []struct {
+		model Listable
+		field string
+	}{
+		{&model.Experiment{UUID: "e"}, "storage_state"},
+		{&model.Run{UUID: "r"}, "storage_state"},
+		{&model.Run{UUID: "r"}, "experiment_id"},
+		{&model.Run{UUID: "r"}, "namespace"},
+		{&model.Run{UUID: "r"}, "runtime_details"},
+	} {
+		for _, direction := range []string{"asc", "desc"} {
+			t.Run(tc.model.GetModelName()+"/"+tc.field+"/"+direction, func(t *testing.T) {
+				opts, err := NewOptions(tc.model, 1, tc.field+" "+direction, nil)
+				require.NoError(t, err)
+				cursor, err := opts.nextPageToken(tc.model)
+				require.NoError(t, err)
+				cursor.OrderingVersion = 1
+				cursor.SortByFieldValue = "AVAILABLE"
+				page, err := cursor.marshal()
+				require.NoError(t, err)
+				old, err := NewOptionsFromToken(page, 1)
+				require.NoError(t, err)
+				require.Equal(t, codes.FailedPrecondition, status.Code(old.ValidateOrdering(tc.model)))
+				page, err = opts.NextPageToken(tc.model)
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(page, "kfp2:"), "2.18 must reject a new stored-value cursor")
+			})
 		}
 	}
 }
@@ -92,7 +126,7 @@ func TestOrderingVersionCompatibleTokensAndUntrustedMetadata(t *testing.T) {
 		_, err = NewOptionsFromToken("kfp1:"+encode(), 2)
 		require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	}
-	fields["OrderingVersion"] = 2
+	fields["OrderingVersion"] = 3
 	future, err := NewOptionsFromToken(encode(), 2)
 	require.NoError(t, err)
 	require.Equal(t, codes.FailedPrecondition, status.Code(future.ValidateOrdering(&model.Run{})))
@@ -111,7 +145,7 @@ func TestOrderingVersionCompatibleTokensAndUntrustedMetadata(t *testing.T) {
 	spoofed, err := NewOptionsFromToken(encode(), 2)
 	require.NoError(t, err)
 	require.Equal(t, codes.FailedPrecondition, status.Code(spoofed.ValidateOrdering(&model.Run{})))
-	_, err = NewOptionsFromToken("kfp2:"+encoded, 2)
+	_, err = NewOptionsFromToken("kfp3:"+encoded, 2)
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	_, err = NewOptionsFromToken("kfp1:not-base64", 2)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))

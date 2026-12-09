@@ -16,7 +16,12 @@ Legacy tokens also require a restart when a sort uses a stored value that the AP
 normalizes, such as experiment storage state. For example, the API returns
 `AVAILABLE` for experiments stored as `STORAGESTATE_AVAILABLE`. New cursors
 preserve the stored value so those rows appear exactly once.
-Compatible legacy tokens remain accepted. An unsupported ordering version also
+When upgrading from 2.18.x to the next release, restart saved listings sorted
+by experiment `storage_state` or by run `storage_state`, `experiment_id`,
+`namespace`, `runtime_details`, or `state_history`. The 2.18 ordering version
+cannot attest to the stored values used by these sorts. The new server issues
+a version-2 token for them and rejects older tokens. Unchanged sorts retain
+their previous formats and compatible legacy tokens remain accepted. An unsupported ordering version also
 requires a new listing. Existing identifier, filter and authorization checks remain
 in force; the version is not an authorization credential.
 
@@ -94,3 +99,9 @@ Coordinate the API-server rollout and verify affected listings after all replica
 are updated. This contract addresses NULL ordering; it does not promise continuity
 across arbitrary collation changes, pre-existing source pagination defects, or
 changes to the underlying records while a listing is in progress.
+
+Two pre-existing limitations matter for callers that collect every page.
+Task JSON sorts (`inputs`, `outputs`, `status_metadata`, `state_history`,
+and `type_attributes`) can repeat rows. Artifact sorts on `name` or
+`description` can also repeat rows if historical records contain SQL NULL.
+Choose a stable scalar sort, such as the resource ID, for those traversals.

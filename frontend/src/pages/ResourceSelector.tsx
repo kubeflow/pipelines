@@ -151,7 +151,6 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
       await throwIfPaginationRestartRequired(err);
       request.onFailure?.();
       if (request.isCurrent?.() === false) return '';
-      this.setStateSafe({ resources: [], rows: [] });
       const errorMessage = await errorToMessage(err);
       if (request.isCurrent?.() === false) return '';
       this.props.updateDialog({

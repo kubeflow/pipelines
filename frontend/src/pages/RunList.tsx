@@ -358,7 +358,6 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
         await throwIfPaginationRestartRequired(err);
         request.onFailure?.();
         if (request.isCurrent?.() === false) return '';
-        this.setStateSafe({ runs: [] });
         const error = new Error(await errorToMessage(err));
         if (request.isCurrent?.() === false) return '';
         this.props.onError('Error: failed to fetch runs.', error);

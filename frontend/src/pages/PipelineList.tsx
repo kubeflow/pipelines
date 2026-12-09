@@ -220,16 +220,16 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
       await throwIfPaginationRestartRequired(err);
       request.onFailure?.();
       if (request.isCurrent?.() === false) return '';
-      this.setStateSafe({ displayPipelines: [] });
       const error = err instanceof Error ? err : new Error(await errorToMessage(err));
       if (request.isCurrent?.() === false) return '';
       await this.showPageError('Error: failed to retrieve list of pipelines.', error);
+      return '';
     }
 
     if (request.isCurrent?.() === false) return '';
-    this.setStateSafe({ displayPipelines: (response && response.pipelines) || [] });
+    this.setStateSafe({ displayPipelines });
 
-    return response ? response.next_page_token || '' : '';
+    return response.next_page_token || '';
   }
 
   private _nameCustomRenderer: React.FC<

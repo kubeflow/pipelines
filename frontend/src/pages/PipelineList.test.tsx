@@ -352,9 +352,8 @@ describe('PipelineList', () => {
     });
   });
 
-  it('shows error banner when listing pipelines fails after refresh', async () => {
-    await renderPipelineList();
-    await waitForPipelinesLoad();
+  it('shows error banner and retains pipelines when a refresh fails', async () => {
+    await mountWithNPipelines(1);
     listPipelinesSpy.mockClear();
     const refreshBtn = getToolbarActionFromInstance(ButtonKeys.REFRESH);
     expect(refreshBtn).toBeDefined();
@@ -366,6 +365,7 @@ describe('PipelineList', () => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
     expect(listPipelinesSpy).toHaveBeenLastCalledWith(undefined, '', 10, 'created_at desc', '');
+    expect(screen.getByText('test pipeline name0')).toBeVisible();
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         additionalInfo: 'bad stuff happened',

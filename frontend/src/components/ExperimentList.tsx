@@ -172,7 +172,6 @@ export class ExperimentList extends React.PureComponent<ExperimentListProps, Exp
       await throwIfPaginationRestartRequired(err);
       request.onFailure?.();
       if (request.isCurrent?.() === false) return '';
-      this.setState({ displayExperiments: [] });
       const error = new Error(await errorToMessage(err));
       if (request.isCurrent?.() === false) return '';
       this.props.onError('Error: failed to list experiments: ', error);

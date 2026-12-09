@@ -183,6 +183,18 @@ describe('ResourceSelector', () => {
     ]);
   });
 
+  it('retains the selected resource when a list request fails', async () => {
+    await renderResourceSelector();
+    fireEvent.click(getRowById('some-id-1'));
+    listResourceSpy.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('next-page-btn'));
+    });
+    await waitFor(() => expect(updateDialogSpy).toHaveBeenCalled());
+    expect(getResourceSelectorState()?.selectedIds).toEqual(['some-id-1']);
+    expect(getRowById('some-id-1')).toBeVisible();
+  });
+
   it('shows error dialog if listing fails', async () => {
     TestUtils.makeErrorResponseOnce(listResourceSpy as any, 'woops!');
     TestUtils.makeErrorResponseOnce(listResourceSpy as any, 'woops!');
