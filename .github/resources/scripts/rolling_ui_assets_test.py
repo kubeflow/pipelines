@@ -29,7 +29,7 @@ CHECKER = (
 
 
 class RollingUIAssetsTest(unittest.TestCase):
-    def test_multi_user_pods_compare_local_entry_assets(self):
+    def test_multi_user_pods_compare_local_entry_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for build in ('old', 'new'):

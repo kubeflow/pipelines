@@ -22,33 +22,34 @@ from urllib.request import urlopen
 
 
 class EntryAssets(HTMLParser):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
-        self.assets = set()
+        self.assets: set[str] = set()
 
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'script' and attrs.get('src'):
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        attributes = dict(attrs)
+        if tag == 'script':
+            src = attributes.get('src')
             # Kubeflow's central dashboard serves this injected script.
-            if attrs['src'] != '/dashboard_lib.bundle.js':
-                self.assets.add(attrs['src'])
-        if (
-            tag == 'link'
-            and set(attrs.get('rel', '').split())
-            & {'stylesheet', 'modulepreload'}
-            and attrs.get('href')
-        ):
-            self.assets.add(attrs['href'])
+            if src and src != '/dashboard_lib.bundle.js':
+                self.assets.add(src)
+        elif tag == 'link':
+            href = attributes.get('href')
+            rel = (attributes.get('rel') or '').split()
+            if href and {'stylesheet', 'modulepreload'}.intersection(rel):
+                self.assets.add(href)
 
 
-def read_asset(url):
+def read_asset(url: str) -> bytes:
     with urlopen(url, timeout=15) as response:
         if response.headers.get_content_type() == 'text/html':
             raise ValueError(f'{url} returned HTML for an asset')
         return response.read()
 
 
-def check(source, peer):
+def check(source: str, peer: str) -> bool:
     parser = EntryAssets()
     with urlopen(source, timeout=15) as response:
         parser.feed(response.read().decode('utf-8'))
