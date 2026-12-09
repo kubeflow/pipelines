@@ -284,9 +284,20 @@ def test_gc_fails_when_something_is_still_held(launcher):
     assert launcher.interrupt() == 0
 
 
+def _only_the_stand_ins(tmp_path) -> Dict[str, str]:
+    """A PATH on which a tool the test removed is really not found.
+
+    /usr/bin has a real docker on some machines and a real node on
+    others.
+    """
+    return {'PATH': str(tmp_path / 'tools')}
+
+
 def test_ui_without_node_starts_nothing(launcher, tmp_path):
     (tmp_path / 'tools' / 'node').unlink()
-    result = launcher.run('ui', '--no-browser')
+    result = launcher.run(
+        'ui', '--no-browser', environment=_only_the_stand_ins(tmp_path)
+    )
     assert result.returncode == 1
     assert 'needs Node.js' in result.stderr
     assert 'Traceback' not in result.stderr
@@ -304,7 +315,7 @@ def test_docker_must_be_running(launcher, tmp_path):
     assert 'Cannot connect to the Docker daemon' in result.stderr
 
     docker.unlink()
-    result = launcher.run('server')
+    result = launcher.run('server', environment=_only_the_stand_ins(tmp_path))
     assert result.returncode == 1
     assert 'docker command was not found' in result.stderr
 
