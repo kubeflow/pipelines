@@ -191,7 +191,7 @@ def collect_garbage(api_endpoint: str) -> dict:
         method='POST',
     )
     try:
-        with urllib.request.urlopen(request, timeout=300) as response:
+        with supervisor.open_local(request, timeout=300) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors='replace').strip()

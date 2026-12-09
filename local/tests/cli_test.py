@@ -13,6 +13,8 @@
 # limitations under the License.
 """Runs the command as a user would, against a stand-in payload."""
 
+import contextlib
+import http.server
 import io
 import json
 import os
@@ -21,9 +23,10 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from kfp_standalone import instance
@@ -283,6 +286,54 @@ def test_gc_fails_when_something_is_still_held(launcher):
     assert '1 runs still hold resources:' in result.stderr
     assert 'run-3: its workload has not stopped yet' in result.stderr
     assert launcher.interrupt() == 0
+
+
+@contextlib.contextmanager
+def _proxy() -> Iterator[Tuple[str, List[str]]]:
+    """An HTTP proxy that forwards nothing and notes what it was asked for."""
+    asked: List[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_error(502)
+
+        do_POST = do_GET
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}', asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# A proxy configured in the shell is for the outside world. The servers are
+# on this machine, where a proxy cannot reach them: asked through it, a
+# healthy server never looked ready, and "kfp local gc" got the proxy's
+# answer.
+def test_a_proxy_in_the_shell_is_not_asked_for_the_local_servers(launcher):
+    with _proxy() as (proxy, asked):
+        launcher.environment['http_proxy'] = proxy
+        for bypass in ('no_proxy', 'NO_PROXY'):
+            launcher.environment.pop(bypass, None)
+
+        launcher.begin('server')
+        deadline = time.monotonic() + 60
+        while _STARTED not in launcher.text() and not asked:
+            assert launcher.process.poll() is None, launcher.text()
+            assert time.monotonic() < deadline, launcher.text()
+            time.sleep(0.05)
+        assert not asked, 'the readiness probe went to the proxy'
+
+        collected = launcher.run('gc')
+        assert collected.returncode == 0, collected.stderr
+        assert not asked, 'the garbage collection went to the proxy'
+        assert launcher.interrupt() == 0
 
 
 def _only_the_stand_ins(tmp_path) -> Dict[str, str]:
