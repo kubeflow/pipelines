@@ -40,6 +40,9 @@ type fakeQueue struct {
 	// withAttempts those with attempts that were not finished.
 	withWorkspace []string
 	withAttempts  []string
+	// staleAsPending lists runs that the list of pending runs still names
+	// although they are over.
+	staleAsPending []string
 }
 
 func (q *fakeQueue) ListRunIDsWithAttempts() ([]string, error) {
@@ -75,6 +78,10 @@ func (q *fakeQueue) ListRunIDsInState(states ...model.RuntimeState) ([]string, e
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
 	var runIDs []string
+	if len(states) == 1 && states[0] == model.RuntimeStatePending {
+		// A list that was read a moment before these runs finished.
+		runIDs = append(runIDs, q.staleAsPending...)
+	}
 	for _, runID := range q.order {
 		for _, state := range states {
 			if q.states[runID] == state {
@@ -402,6 +409,35 @@ func TestWorker_ContinuesARunWhoseExecutionEndedWithoutAnOutcome(t *testing.T) {
 	<-executor.finished
 	assert.Equal(t, []string{"unlucky", "unlucky"}, executor.startedRuns(), "the run is continued, by the same worker")
 	require.Eventually(t, func() bool { return queue.state("unlucky") == model.RuntimeStateSucceeded }, time.Second, time.Millisecond)
+}
+
+// The list of pending runs is read before a slot is taken. A run on it can
+// have been finished meanwhile by an execution that was just ending. It is
+// not executed again, and not queued to be continued over and over.
+func TestWorker_DoesNotExecuteARunThatIsOverByTheTimeItHasASlot(t *testing.T) {
+	queue := newFakeQueue()
+	queue.add("finished-meanwhile", model.RuntimeStateSucceeded)
+	queue.add("pending", model.RuntimeStatePending)
+	queue.staleAsPending = []string{"finished-meanwhile"}
+	executor := newFakeRunExecutor(queue)
+	worker := NewWorker(queue, &fakePlugin{}, executor, 5*time.Millisecond, 0)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		require.NoError(t, <-done)
+	})
+
+	executor.release <- struct{}{}
+	<-executor.finished
+	require.Eventually(t, func() bool { return queue.state("pending") == model.RuntimeStateSucceeded }, time.Second, time.Millisecond)
+	// Several more polls see the stale entry.
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, []string{"pending"}, executor.startedRuns(), "a run that was over was executed again")
+	worker.mutex.Lock()
+	defer worker.mutex.Unlock()
+	assert.Empty(t, worker.unfinished)
 }
 
 func TestWorker_FinishesARunStoppedBeforeItStarted(t *testing.T) {

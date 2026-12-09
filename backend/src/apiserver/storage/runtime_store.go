@@ -141,7 +141,12 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 		RetryCount: int32(retry), ExecutionRequest: &stored,
 	}
 	if !notBefore.IsZero() {
+		// Rounded up to the second that is stored: rounded down, a worker
+		// that takes over would launch the retry up to a second early.
 		eligibleAt := notBefore.Unix()
+		if notBefore.Nanosecond() > 0 {
+			eligibleAt++
+		}
 		attempt.NextEligibleAtInSec = &eligibleAt
 		attempt.State = model.RuntimeTaskBackoff
 	}

@@ -120,6 +120,11 @@ func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeS
 		if err != nil {
 			return err
 		}
+		if stored == model.RuntimeStateRunning && (run.State == model.RuntimeStateSucceeded || run.State == model.RuntimeStateFailed || run.State == model.RuntimeStateCanceled) {
+			// A run that is over is not made a running one again, by
+			// whoever picked it up from a list that was out of date.
+			return fmt.Errorf("run %s is already %s and is not executed again", runID, run.State)
+		}
 		if stored == model.RuntimeStateRunning && run.State == model.RuntimeStateCancelling {
 			// A stop request that arrived before the run started must survive
 			// until the coordinator sees it.

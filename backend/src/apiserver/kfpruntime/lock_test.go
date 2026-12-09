@@ -67,6 +67,25 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 		"two workers over one database with different staging directories hold different locks")
 	assert.Equal(t, "/data/metadata.sqlite.worker.lock", WorkerLockPath("/data/./metadata.sqlite", "/data/runtime/staging"))
 	assert.NotEqual(t, WorkerLockPath("/a/metadata.sqlite", "/s"), WorkerLockPath("/b/metadata.sqlite", "/s"))
+	// Nor does the name the database is reached by: through a link to its
+	// directory it is the same database, and the same lock, also before the
+	// database file exists.
+	real := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(real, alias))
+	assert.Equal(t,
+		WorkerLockPath(filepath.Join(real, "metadata.sqlite"), ""),
+		WorkerLockPath(filepath.Join(alias, "metadata.sqlite"), ""),
+		"two workers that reach one database by different names hold different locks")
+	assert.Equal(t,
+		WorkerLockPath("", filepath.Join(real, "runtime", "staging")),
+		WorkerLockPath("", filepath.Join(alias, "runtime", "staging")))
+	first, err := HoldWorkerLock(WorkerLockPath(filepath.Join(real, "metadata.sqlite"), ""), "")
+	require.NoError(t, err)
+	_, err = HoldWorkerLock(WorkerLockPath(filepath.Join(alias, "metadata.sqlite"), ""), "")
+	require.ErrorContains(t, err, "already executes the runs of this installation")
+	first.Release()
+
 	// With a database server there is no file to lock beside: one worker
 	// per staging directory is all this machine can enforce.
 	assert.Equal(t, "/data/runtime/staging.lock", WorkerLockPath("", "/data/runtime/staging/"))

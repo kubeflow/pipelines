@@ -73,6 +73,23 @@ type Worker struct {
 	retryAfter time.Duration
 	// lock is the worker's claim to its installation, or nil.
 	lock *WorkerLock
+	// collecting serializes garbage collection.
+	collecting sync.Mutex
+}
+
+// unfinishedRun reports whether the run is still one to execute: pending,
+// running or being stopped. When that cannot be told, it is taken to be.
+func (w *Worker) unfinishedRun(runID string) bool {
+	unfinished, err := w.runs.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	if err != nil {
+		return true
+	}
+	for _, candidate := range unfinished {
+		if candidate == runID {
+			return true
+		}
+	}
+	return false
 }
 
 // Holding makes the worker keep the claim to its installation for as long as
@@ -156,11 +173,25 @@ func (w *Worker) Run(ctx context.Context) error {
 			if !w.admit(runID, capacity) {
 				return false
 			}
+			if !w.unfinishedRun(runID) {
+				// The list this run came from is older than its slot: an
+				// execution that was just ending may have finished it
+				// since. A run that is over is not executed again.
+				w.release(runID, capacity)
+				return true
+			}
 			running.Add(1)
 			go func() {
 				defer running.Done()
 				defer w.release(runID, capacity)
-				if err := w.execute.Execute(ctx, runID); err != nil && ctx.Err() == nil {
+				err := w.execute.Execute(ctx, runID)
+				if err == nil {
+					// Whatever pause was pending for it is moot.
+					w.mutex.Lock()
+					delete(w.unfinished, runID)
+					w.mutex.Unlock()
+				}
+				if err != nil && ctx.Err() == nil {
 					// The run is still recorded as running, and nothing
 					// else would pick it up before the next start. It is
 					// continued from where it is, after a pause.
@@ -190,7 +221,15 @@ func (w *Worker) Run(ctx context.Context) error {
 		// running and hold the executor's capacity.
 		if len(interrupted) == 0 {
 			for _, runID := range pending {
-				start(runID)
+				// A run whose execution failed before it was recorded as
+				// running is still pending. It waits out its pause like any
+				// other run that is to be continued.
+				w.mutex.Lock()
+				_, paused := w.unfinished[runID]
+				w.mutex.Unlock()
+				if !paused {
+					start(runID)
+				}
 			}
 		}
 		select {
@@ -279,6 +318,11 @@ func (r GarbageReport) String() string {
 // Runs that are pending, being executed, or waiting to be continued are left
 // alone. It is safe to call at any time and as often as wanted.
 func (w *Worker) CollectGarbage(ctx context.Context) GarbageReport {
+	// One collection at a time. Two that settle the same attempt would both
+	// fetch its log, and the one that comes second, after the workload's
+	// files are gone, would replace the retained log with an empty one.
+	w.collecting.Lock()
+	defer w.collecting.Unlock()
 	report := GarbageReport{Settled: []string{}, Kept: map[string]string{}}
 	withAttempts, err := w.runs.ListRunIDsWithAttempts()
 	if err != nil {
