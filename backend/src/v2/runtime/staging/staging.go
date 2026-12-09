@@ -38,6 +38,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 	"gocloud.dev/blob"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -73,6 +74,9 @@ var metricsSchemaTitles = map[string]bool{
 type stagedRequest struct {
 	ExecutorInput        json.RawMessage  `json:"executorInput"`
 	OutputParameterTypes map[string]int32 `json:"outputParameterTypes"`
+	// WorkspaceHostPath is the host directory of the run's workspace when
+	// the attempt uses it.
+	WorkspaceHostPath string `json:"workspaceHostPath,omitempty"`
 }
 
 // Area holds the files of task attempts under one host directory.
@@ -163,10 +167,19 @@ func requestView(executorInput *pipelinespec.ExecutorInput) *pipelinespec.Execut
 // workloadView returns the executor input as the attempt's workload must see
 // it: the request's own paths, or for a workload that runs in place, where
 // each of them is staged.
-func (a *Area) workloadView(identity runtime.TaskAttemptIdentity, executorInput *pipelinespec.ExecutorInput) *pipelinespec.ExecutorInput {
+//
+// workspace is the host directory of the run's workspace, or "". Parameters
+// name the workspace by the path it is mounted at in a container; a process
+// that runs in place is given the directory itself.
+func (a *Area) workloadView(identity runtime.TaskAttemptIdentity, executorInput *pipelinespec.ExecutorInput, workspace string) *pipelinespec.ExecutorInput {
 	view := requestView(executorInput)
 	if !a.inPlace {
 		return view
+	}
+	if workspace != "" {
+		for name, value := range view.GetInputs().GetParameterValues() {
+			view.Inputs.ParameterValues[name] = replaceInStrings(value, component.WorkspaceMountPath, workspace)
+		}
 	}
 	if outputs := view.GetOutputs(); outputs != nil {
 		if outputs.GetOutputFile() != "" {
@@ -190,6 +203,29 @@ func (a *Area) workloadView(identity runtime.TaskAttemptIdentity, executorInput 
 		}
 	}
 	return view
+}
+
+// replaceInStrings returns value with old replaced by new in every string it
+// holds, at any depth.
+func replaceInStrings(value *structpb.Value, old, new string) *structpb.Value {
+	switch kind := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		return structpb.NewStringValue(strings.ReplaceAll(kind.StringValue, old, new))
+	case *structpb.Value_ListValue:
+		replaced := &structpb.ListValue{}
+		for _, element := range kind.ListValue.GetValues() {
+			replaced.Values = append(replaced.Values, replaceInStrings(element, old, new))
+		}
+		return structpb.NewListValue(replaced)
+	case *structpb.Value_StructValue:
+		replaced := &structpb.Struct{Fields: map[string]*structpb.Value{}}
+		for name, field := range kind.StructValue.GetFields() {
+			replaced.Fields[name] = replaceInStrings(field, old, new)
+		}
+		return structpb.NewStructValue(replaced)
+	default:
+		return value
+	}
 }
 
 // artifactRequestPath returns the path of an artifact's content in a request
@@ -233,6 +269,13 @@ func (a *Area) Prepare(ctx context.Context, request runtime.TaskExecutionRequest
 	if len(request.Container.GetCommand()) == 0 {
 		return Prepared{}, failed(runtime.FatalInfrastructureFailure, errors.New("the component has no command; an image's default entrypoint is not run"))
 	}
+	workspacePath := ""
+	if request.Workspace != nil {
+		var err error
+		if workspacePath, err = workspace.HostPath(request.Workspace); err != nil {
+			return Prepared{}, failed(runtime.FatalInfrastructureFailure, err)
+		}
+	}
 	// A previous submission may have been interrupted while staging.
 	if err := os.RemoveAll(a.AttemptDirectory(identity)); err != nil {
 		return Prepared{}, failed(runtime.RetryableInfrastructureFailure, err)
@@ -274,12 +317,17 @@ func (a *Area) Prepare(ctx context.Context, request runtime.TaskExecutionRequest
 	if err != nil {
 		return Prepared{}, err
 	}
-	workload := a.workloadView(identity, request.ExecutorInput)
+	if workspacePath != "" {
+		// The run's workspace is not staged: every task works on the same
+		// directory.
+		directories = append(directories, Directory{HostPath: workspacePath, RequestPath: component.WorkspaceMountPath})
+	}
+	workload := a.workloadView(identity, request.ExecutorInput, workspacePath)
 	command, args, err := component.CompileCmdAndArgs(workload, request.Container.GetCommand()[0], append(append([]string{}, request.Container.GetCommand()[1:]...), request.Container.GetArgs()...))
 	if err != nil {
 		return Prepared{}, failed(runtime.FatalInfrastructureFailure, err)
 	}
-	if err := a.writeRequest(request); err != nil {
+	if err := a.writeRequest(request, workspacePath); err != nil {
 		return Prepared{}, failed(runtime.RetryableInfrastructureFailure, err)
 	}
 	return Prepared{ExecutorInput: workload, Command: append([]string{command}, args...), Directories: directories}, nil
@@ -327,12 +375,12 @@ func download(ctx context.Context, uri, destination string) error {
 	return objectstore.DownloadBlob(ctx, bucket, destination, key)
 }
 
-func (a *Area) writeRequest(request runtime.TaskExecutionRequest) error {
+func (a *Area) writeRequest(request runtime.TaskExecutionRequest, workspacePath string) error {
 	executorInput, err := protojson.Marshal(request.ExecutorInput)
 	if err != nil {
 		return err
 	}
-	staged := stagedRequest{ExecutorInput: executorInput, OutputParameterTypes: map[string]int32{}}
+	staged := stagedRequest{ExecutorInput: executorInput, OutputParameterTypes: map[string]int32{}, WorkspaceHostPath: workspacePath}
 	for name, parameterType := range request.OutputParameterTypes {
 		staged.OutputParameterTypes[name] = int32(parameterType)
 	}
@@ -352,24 +400,24 @@ func (a *Area) writeRequest(request runtime.TaskExecutionRequest) error {
 	return os.Rename(temporary, filepath.Join(directory, requestFileName))
 }
 
-func (a *Area) readRequest(identity runtime.TaskAttemptIdentity) (*pipelinespec.ExecutorInput, map[string]pipelinespec.ParameterType_ParameterTypeEnum, error) {
+func (a *Area) readRequest(identity runtime.TaskAttemptIdentity) (*pipelinespec.ExecutorInput, map[string]pipelinespec.ParameterType_ParameterTypeEnum, string, error) {
 	content, err := os.ReadFile(filepath.Join(a.AttemptDirectory(identity), requestFileName))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	var staged stagedRequest
 	if err := json.Unmarshal(content, &staged); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	executorInput := &pipelinespec.ExecutorInput{}
 	if err := protojson.Unmarshal(staged.ExecutorInput, executorInput); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	types := map[string]pipelinespec.ParameterType_ParameterTypeEnum{}
 	for name, parameterType := range staged.OutputParameterTypes {
 		types[name] = pipelinespec.ParameterType_ParameterTypeEnum(parameterType)
 	}
-	return executorInput, types, nil
+	return executorInput, types, staged.WorkspaceHostPath, nil
 }
 
 func failure(condition runtime.FailureCondition, format string, arguments ...any) (runtime.TaskExecutionResult, error) {
@@ -380,12 +428,12 @@ func failure(condition runtime.FailureCondition, format string, arguments ...any
 // publishes its artifacts. It can be repeated: reading and publication
 // overwrite in place.
 func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity) (runtime.TaskExecutionResult, error) {
-	executorInput, parameterTypes, err := a.readRequest(identity)
+	executorInput, parameterTypes, workspacePath, err := a.readRequest(identity)
 	if err != nil {
 		return failure(runtime.FatalInfrastructureFailure, "the staged request of attempt %q is unreadable, so its outputs cannot be collected: %v", identity.AttemptID, err)
 	}
 	view := requestView(executorInput)
-	workload := a.workloadView(identity, executorInput)
+	workload := a.workloadView(identity, executorInput, workspacePath)
 
 	reported := &pipelinespec.ExecutorOutput{}
 	if outputFile := view.GetOutputs().GetOutputFile(); outputFile != "" {
@@ -425,6 +473,15 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 			return failure(runtime.InvalidDeclaredOutput, "output parameter %q is not a valid %s: %v", name, parameterType, err)
 		}
 		result.OutputParameters[name] = value
+	}
+
+	if a.inPlace && workspacePath != "" {
+		// The process named workspace files by the host directory. They are
+		// recorded by the mounted path, which is what every executor's tasks
+		// are given.
+		for name, value := range result.OutputParameters {
+			result.OutputParameters[name] = replaceInStrings(value, workspacePath, component.WorkspaceMountPath)
+		}
 	}
 
 	for name, list := range executorInput.GetOutputs().GetArtifacts() {
