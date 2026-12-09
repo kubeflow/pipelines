@@ -69,13 +69,20 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	run.State = model.RuntimeStatePending
 	run.Conditions = string(run.State.ToExecutionPhase())
 
+	// The run is registered as the KFP runtime's before it exists. Only a
+	// registered run is picked up by the runtime's worker, and only it is
+	// stopped and deleted the runtime's way, whatever the server that
+	// handles the request is configured with by then.
+	if r.runtimeStore == nil {
+		return nil, util.NewInternalServerError(fmt.Errorf("no runtime store is configured"), "Failed to create a run")
+	}
+	if err := r.runtimeStore.RegisterRun(run.UUID); err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to create a run")
+	}
 	if platform.GetPlatforms()["kubernetes"].GetPipelineConfig().GetWorkspace() != nil {
 		// Recorded before the run exists, so that no worker can execute the
 		// run without knowing that its tasks expect a workspace. The stored
 		// job does not carry the platform spec.
-		if r.runtimeStore == nil {
-			return nil, util.NewInternalServerError(fmt.Errorf("no runtime store is configured"), "Failed to create a run with a workspace")
-		}
 		if err := r.runtimeStore.RequestWorkspace(run.UUID, workspace.HostDirectoryType); err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a run")
 		}
@@ -93,6 +100,35 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 // deleteKFPRuntimeRun deletes a run of the KFP runtime, once nothing of it is
 // still executing or awaiting cleanup. Deleting earlier would lose the only
 // record of a workload that may still be running.
+// runEngine says which engine a run belongs to and whether this server can
+// act on it. A run stays with the engine it was created for: a server that
+// was since configured for the other one has no means to stop the run's
+// workloads or to clean up after them, and must not pretend to.
+//
+// It returns true for a run of the KFP runtime, false for one of Argo
+// Workflows, and an error when this server is configured for the other
+// engine.
+func (r *ResourceManager) runEngine(run *model.Run, operation string) (bool, error) {
+	owned := false
+	if r.runtimeStore != nil {
+		var err error
+		if owned, err = r.runtimeStore.Owns(run.UUID); err != nil {
+			return false, util.NewInternalServerError(err, "Failed to %s run %s", operation, run.UUID)
+		}
+	}
+	switch {
+	case owned && !common.UsesKFPRuntime():
+		return false, util.NewFailedPreconditionError(
+			fmt.Errorf("run %s belongs to the KFP runtime", run.UUID),
+			"Failed to %s run %s: it was created on the KFP runtime, and this server runs pipelines on Argo Workflows. Use a server configured with %s", operation, run.UUID, common.RuntimeExecutor)
+	case !owned && common.UsesKFPRuntime():
+		return false, util.NewFailedPreconditionError(
+			fmt.Errorf("run %s does not belong to the KFP runtime", run.UUID),
+			"Failed to %s run %s: it was created for Argo Workflows, and this server runs pipelines on the KFP runtime (%s=%s). Use a server without that setting", operation, run.UUID, common.RuntimeExecutor, common.GetRuntimeExecutor())
+	}
+	return owned, nil
+}
+
 func (r *ResourceManager) deleteKFPRuntimeRun(run *model.Run) error {
 	switch run.State {
 	case model.RuntimeStateSucceeded, model.RuntimeStateFailed, model.RuntimeStateCanceled, model.RuntimeStateSkipped:

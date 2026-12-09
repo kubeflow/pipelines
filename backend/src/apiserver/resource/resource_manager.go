@@ -1191,7 +1191,11 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
-	if common.UsesKFPRuntime() {
+	onKFPRuntime, err := r.runEngine(run, "delete")
+	if err != nil {
+		return err
+	}
+	if onKFPRuntime {
 		return r.deleteKFPRuntimeRun(run)
 	}
 	if run.Namespace == "" {
@@ -1365,11 +1369,17 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
 	}
 
+	// Decided before the request is recorded: a server of the other engine
+	// would record a request that nothing acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
 	}
-	if common.UsesKFPRuntime() {
+	if onKFPRuntime {
 		// There is no workflow to stop. The runtime worker sees the
 		// recorded request and stops the run's workloads.
 		return nil

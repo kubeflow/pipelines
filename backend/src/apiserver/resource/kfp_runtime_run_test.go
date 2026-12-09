@@ -192,6 +192,59 @@ func TestTerminateRun_KFPRuntimeRecordsTheRequestWithoutAWorkflow(t *testing.T) 
 	assert.Equal(t, model.RuntimeStateCancelling, stored.State, "the worker carries the request out")
 }
 
+// A run stays with the engine it was created for. A server that was since
+// configured for the other engine cannot stop the run's workloads or clean
+// up after them, so it refuses instead of deleting the run's record while
+// its containers live on, or recording a stop request nothing acts on.
+func TestRuns_AreStoppedAndDeletedOnlyByTheirOwnEngine(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	ctx := context.Background()
+	newRun := func(name string) *model.Run {
+		created, err := manager.CreateRun(ctx, &model.Run{
+			UUID:         util.NewDeterministicUUID(name),
+			DisplayName:  name,
+			PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+			ExperimentId: experiment.UUID,
+		})
+		require.NoError(t, err)
+		return created
+	}
+	refused := func(err error, reason string) {
+		t.Helper()
+		require.Error(t, err)
+		assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+		assert.Contains(t, err.Error(), reason)
+	}
+
+	onArgo := newRun("on argo")
+	useKFPRuntime(t)
+	onRuntime := newRun("on the runtime")
+	owned, err := store.RuntimeStore().Owns(onRuntime.UUID)
+	require.NoError(t, err)
+	require.True(t, owned, "a run is registered with the runtime when it is created")
+
+	// The runtime's server leaves Argo's run alone.
+	refused(manager.TerminateRun(ctx, onArgo.UUID), "created for Argo Workflows")
+	refused(manager.DeleteRun(ctx, onArgo.UUID), "created for Argo Workflows")
+	stored, err := manager.GetRun(onArgo.UUID)
+	require.NoError(t, err)
+	assert.NotEqual(t, model.RuntimeStateCancelling, stored.State, "no stop request is recorded for a run this server cannot stop")
+
+	// And after the server was restarted for Argo, it leaves the runtime's.
+	viper.Set(common.RuntimeExecutor, "")
+	refused(manager.TerminateRun(ctx, onRuntime.UUID), "created on the KFP runtime")
+	refused(manager.DeleteRun(ctx, onRuntime.UUID), "created on the KFP runtime")
+	stored, err = manager.GetRun(onRuntime.UUID)
+	require.NoError(t, err, "the run and its cleanup guards are still there")
+	assert.Equal(t, model.RuntimeStatePending, stored.State)
+
+	// Each engine still handles its own.
+	require.NoError(t, manager.TerminateRun(ctx, onArgo.UUID))
+	viper.Set(common.RuntimeExecutor, "docker")
+	require.NoError(t, manager.TerminateRun(ctx, onRuntime.UUID))
+}
+
 func TestDeleteRun_KFPRuntimeWaitsForTheRunToBeSettled(t *testing.T) {
 	store, manager, experiment := initWithExperiment(t)
 	defer store.Close()
