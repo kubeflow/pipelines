@@ -14,7 +14,6 @@
 """Pipeline as a component (aka graph component)."""
 
 import inspect
-import string
 import uuid
 from typing import Any, Callable, List, Optional
 
@@ -31,34 +30,6 @@ from kfp.dsl import (
 )
 from kfp.pipeline_spec import pipeline_spec_pb2
 
-# Characters that can be part of a path or a URI.
-_PATH_CHARACTERS = frozenset(string.ascii_letters + string.digits + '/._-~:')
-
-
-def _mentions_workspace_path(text: str) -> bool:
-    """Reports whether text holds the workspace mount path as a path of its
-    own.
-
-    This matches mentionsWorkspacePath in the backend driver, which mounts
-    the workspace for such a value. The mount path counts at the start of
-    text or after a character that cannot be part of a path, such as the
-    ``=`` in ``--out=/kfp-workspace/data``, and when followed by ``/``, the
-    end of text or another such character. A URI or a longer name that only
-    contains it, such as ``/kfp-workspace-backup/x``, does not count.
-    """
-    mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
-    start = text.find(mount_path)
-    while start >= 0:
-        end = start + len(mount_path)
-        if (start == 0 or text[start - 1] not in _PATH_CHARACTERS) and (
-            end == len(text)
-            or text[end] == '/'
-            or text[end] not in _PATH_CHARACTERS
-        ):
-            return True
-        start = text.find(mount_path, start + 1)
-    return False
-
 
 def _refers_to_workspace(value: Any) -> bool:
     """Reports whether a task input value refers to the workspace.
@@ -69,13 +40,13 @@ def _refers_to_workspace(value: Any) -> bool:
 
     Returns:
         True if a string in value contains the workspace path placeholder
-        or mentions the workspace mount path (see _mentions_workspace_path),
-        False otherwise.
+        or a path under the workspace mount path, False otherwise.
     """
     if isinstance(value, str):
         return (
             dsl.WORKSPACE_PATH_PLACEHOLDER in value
-            or _mentions_workspace_path(value)
+            or dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
+            is not None
         )
     if isinstance(value, (list, tuple)):
         return any(_refers_to_workspace(item) for item in value)
@@ -149,6 +120,21 @@ class GraphComponent(base_component.BaseComponent):
         self.component_spec.implementation.graph = pipeline_spec
         self.component_spec.platform_spec = platform_spec
 
+    def _is_nullable_pipeline_input(self, value: Any) -> bool:
+        """Returns whether value is an input of this pipeline that is null when
+        the caller doesn't set it."""
+        if (
+            not isinstance(value, pipeline_channel.PipelineParameterChannel)
+            or value.task_name is not None
+        ):
+            return False
+        input_spec = (self.component_spec.inputs or {}).get(value.name)
+        return (
+            input_spec is not None
+            and input_spec.optional
+            and input_spec.default is None
+        )
+
     def _detect_workspace_usage_in_tasks(
         self, tasks: List[pipeline_task.PipelineTask]
     ) -> bool:
@@ -167,13 +153,15 @@ class GraphComponent(base_component.BaseComponent):
                     if _refers_to_workspace(input_value):
                         return True
 
-            # An input that the task doesn't set takes its default value.
+            # An input that the task doesn't set, or binds to an unset
+            # optional pipeline input, takes its default value.
             for input_name, input_spec in (
                 task.component_spec.inputs or {}
             ).items():
-                if input_name not in task.inputs and _refers_to_workspace(
-                    input_spec.default
-                ):
+                if (
+                    input_name not in task.inputs
+                    or self._is_nullable_pipeline_input(task.inputs[input_name])
+                ) and _refers_to_workspace(input_spec.default):
                     return True
 
         return False

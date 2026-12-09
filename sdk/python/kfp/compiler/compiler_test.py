@@ -6693,6 +6693,9 @@ class TestPlatformConfig(unittest.TestCase):
         def embedded_mount_path(name: str):
             uses_paths(paths=[name, '--out=/kfp-workspace/data'])
 
+        def search_path(name: str):
+            uses_paths(paths=[name, '/opt/lib:/kfp-workspace:/usr/lib'])
+
         def quoted_mount_path(name: str):
             uses_paths(paths=[name, 'ls "/kfp-workspace"'])
 
@@ -6714,6 +6717,7 @@ class TestPlatformConfig(unittest.TestCase):
             nested_dict,
             mount_path_member,
             embedded_mount_path,
+            search_path,
             quoted_mount_path,
         ]:
             with self.subTest(pipeline=pipeline_func.__name__):
@@ -6750,7 +6754,17 @@ class TestPlatformConfig(unittest.TestCase):
         workspace = dsl.PipelineConfig(
             workspace=dsl.WorkspaceConfig(size='1Gi')
         )
-        for pipeline_func in [omitted_list, omitted_string, omitted_in_loop]:
+
+        # An unset optional pipeline input falls back to the default too.
+        def unset_optional_input(paths: Optional[List[str]] = None):
+            list_default(paths=paths)
+
+        for pipeline_func in [
+            omitted_list,
+            omitted_string,
+            omitted_in_loop,
+            unset_optional_input,
+        ]:
             with self.subTest(pipeline=pipeline_func.__name__):
                 with self.assertRaisesRegex(
                     ValueError, r'PipelineConfig\.workspace\.size is not set'
@@ -6763,6 +6777,12 @@ class TestPlatformConfig(unittest.TestCase):
         def overridden():
             list_default(paths=['/data/model'])
             string_default(path='/data/model')
+
+        # Nor is one behind a pipeline input that always has a value.
+        @dsl.pipeline
+        def bound(required: List[str], path: str = '/data/model'):
+            list_default(paths=required)
+            string_default(path=path)
 
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,

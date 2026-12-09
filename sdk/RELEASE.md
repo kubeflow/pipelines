@@ -166,9 +166,10 @@
 * On KFP backend 3.0.0 or later, an artifact that an importer downloaded
   into the workspace is read from the workspace when it reaches a task through
   a nested pipeline input or a static list, and the cache keys of such tasks
-  change once. A list, dict or struct parameter that contains
-  `dsl.WORKSPACE_PATH_PLACEHOLDER` or a path under `/kfp-workspace` mounts the
-  workspace, and the placeholder is substituted in it.
+  change once. A list, dict or struct parameter that contains a path under
+  `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
+  substituted in constants and component input defaults, but not in lists or
+  dicts passed as pipeline arguments.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

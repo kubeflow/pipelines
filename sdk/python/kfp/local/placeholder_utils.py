@@ -13,15 +13,19 @@
 # limitations under the License.
 """Utilities for working with placeholders."""
 
+import copy
 import functools
 import json
 import random
 import re
 from typing import Any, Dict, List, Optional, Union
 
+from google.protobuf import struct_pb2
+
 from kfp import dsl
 from kfp.dsl import constants as dsl_constants
 from kfp.local import config
+from kfp.pipeline_spec import pipeline_spec_pb2
 
 
 def make_random_id() -> str:
@@ -124,28 +128,75 @@ def resolve_self_references_in_executor_input(
                     pipeline_task_id=pipeline_task_id,
                 )
             )
-        elif isinstance(v, (list, dict)):
-            executor_input_dict['inputs']['parameterValues'][k] = (
-                _replace_nested_workspace_placeholders(v)
-            )
     return executor_input_dict
 
 
-def _replace_nested_workspace_placeholders(value: Any) -> Any:
-    """Returns value with the workspace path placeholder replaced in every
-    string, including the strings of lists and dicts at any depth."""
-    if isinstance(value, str) and dsl.WORKSPACE_PATH_PLACEHOLDER in value:
-        return value.replace(
-            dsl.WORKSPACE_PATH_PLACEHOLDER, _get_workspace_path()
-        )
-    if isinstance(value, list):
-        return [_replace_nested_workspace_placeholders(item) for item in value]
-    if isinstance(value, dict):
-        return {
-            key: _replace_nested_workspace_placeholders(item)
-            for key, item in value.items()
-        }
-    return value
+def expand_authored_workspace_paths(
+    pipeline_spec: pipeline_spec_pb2.PipelineSpec,
+) -> pipeline_spec_pb2.PipelineSpec:
+    """Returns a copy of pipeline_spec with the workspace path expanded in the
+    constants and component input defaults that the pipeline author wrote.
+
+    Expanding them before the run keeps runtime values, such as pipeline
+    arguments and task outputs, out of it: the backend passes those on
+    unchanged. A string passed straight to a container is left as is,
+    since resolve_individual_placeholder expands it.
+    """
+    pipeline_spec = copy.deepcopy(pipeline_spec)
+    components = pipeline_spec.components
+    dag_names = {
+        name
+        for name, component in components.items()
+        if component.WhichOneof('implementation') == 'dag'
+    }
+    for name, component in components.items():
+        for parameter in component.input_definitions.parameters.values():
+            _expand_workspace_paths(
+                parameter.default_value, include_string=name in dag_names
+            )
+    for component in [pipeline_spec.root, *components.values()]:
+        for task in component.dag.tasks.values():
+            for parameter in task.inputs.parameters.values():
+                for item in parameter.parameter_list.items:
+                    _expand_workspace_paths(item.constant, include_string=True)
+                _expand_workspace_paths(
+                    parameter.runtime_value.constant,
+                    include_string=task.component_ref.name in dag_names,
+                )
+    return pipeline_spec
+
+
+def _expand_workspace_paths(
+    value: struct_pb2.Value, include_string: bool
+) -> None:
+    """Expands the workspace path in the strings of a list or struct at any
+    depth, and in value itself if include_string is set."""
+    kind = value.WhichOneof('kind')
+    if kind == 'string_value' and include_string:
+        expanded = _replace_workspace_path(value.string_value)
+        if expanded != value.string_value:
+            value.string_value = expanded
+    elif kind == 'list_value':
+        for item in value.list_value.values:
+            _expand_workspace_paths(item, include_string=True)
+    elif kind == 'struct_value':
+        for field in value.struct_value.fields.values():
+            _expand_workspace_paths(field, include_string=True)
+
+
+def _replace_workspace_path(text: str) -> str:
+    """Returns text with the workspace mount path and the workspace path
+    placeholder replaced by the path that a task sees."""
+    if (
+        dsl.WORKSPACE_PATH_PLACEHOLDER not in text
+        and not dsl_constants.WORKSPACE_MOUNT_PATH_PATTERN.search(text)
+    ):
+        return text
+    workspace_path = _get_workspace_path()
+    text = dsl_constants.WORKSPACE_MOUNT_PATH_PATTERN.sub(
+        lambda _: workspace_path, text
+    )
+    return text.replace(dsl.WORKSPACE_PATH_PLACEHOLDER, workspace_path)
 
 
 def _get_workspace_path() -> str:
@@ -285,6 +336,11 @@ def resolve_io_placeholders(
 
     # e.g., placeholder = "inputs.parameters[''text'']"
     for placeholder in placeholders:
+        # Authored workspace paths are already expanded, so this one is text in
+        # a runtime list or dict, which the backend passes on unchanged.
+        if placeholder == 'workspace_path':
+            continue
+
         if 'json_escape' in placeholder:
             raise ValueError('JSON escape placeholders are not supported.')
 
@@ -388,17 +444,7 @@ def resolve_individual_placeholder(
 ) -> str:
     """Replaces placeholders for a single element."""
 
-    if (
-        dsl.WORKSPACE_PATH_PLACEHOLDER in element
-        or dsl_constants.WORKSPACE_MOUNT_PATH in element
-    ):
-        workspace_value = _get_workspace_path()
-        element = element.replace(
-            dsl_constants.WORKSPACE_MOUNT_PATH, workspace_value
-        )
-        element = element.replace(
-            dsl.WORKSPACE_PATH_PLACEHOLDER, workspace_value
-        )
+    element = _replace_workspace_path(element)
 
     # match on literal for constant placeholders
     PLACEHOLDERS = {

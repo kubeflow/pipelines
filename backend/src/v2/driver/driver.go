@@ -580,9 +580,10 @@ func mentionsWorkspacePath(text string) bool {
 	return false
 }
 
-// isPathCharacter reports whether c can be part of a path or a URI.
+// isPathCharacter reports whether c can be part of a path. A colon is not, since
+// it separates the paths of a search path such as /kfp-workspace:/opt/lib.
 func isPathCharacter(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("/._-~:", c) >= 0
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("/._-~", c) >= 0
 }
 
 // getWorkspaceMount gets the workspace volume and volume mount.

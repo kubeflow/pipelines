@@ -1215,6 +1215,9 @@ func TestMentionsWorkspacePath(t *testing.T) {
 		`ls "/kfp-workspace"`:                  true,
 		"/kfp-workspace and more":              true,
 		"/kfp-workspaces":                      false,
+		"/kfp-workspace:/opt/lib":              true,
+		"/opt/lib:/kfp-workspace/lib":          true,
+		"gs://kfp-workspace/x":                 false,
 	} {
 		assert.Equal(t, expected, mentionsWorkspacePath(text), text)
 	}

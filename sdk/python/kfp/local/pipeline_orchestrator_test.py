@@ -1102,6 +1102,79 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
                         pipeline().output, os.path.join(workspace_root, 'model')
                     )
 
+    def test_lists_expand_only_authored_workspace_paths(self):
+        import tempfile
+
+        workspace_config = dsl.PipelineConfig(
+            workspace=dsl.WorkspaceConfig(size='1Gi')
+        )
+
+        @dsl.component
+        def read(paths: List[str]) -> str:
+            with open(paths[0]) as f:
+                return f.read()
+
+        @dsl.component
+        def echo(values: list) -> list:
+            return values
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def constant_list() -> str:
+            return read(paths=['/kfp-workspace/file']).output
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def static_list(name: str = 'other') -> str:
+            return read(paths=['/kfp-workspace/file', name]).output
+
+        @dsl.pipeline
+        def inner(path: str, name: str) -> str:
+            return read(paths=[path, name]).output
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def nested_string(name: str = 'other') -> str:
+            return inner(
+                path=dsl.WORKSPACE_PATH_PLACEHOLDER + '/file', name=name
+            ).output
+
+        @dsl.pipeline
+        def forwarded(values: list) -> list:
+            return echo(values=values).output
+
+        @dsl.component
+        def check(values: list):
+            # Built at run time, so that it isn't a placeholder in the command.
+            assert values == ['{{' + '$.workspace_path}}/file'], values
+
+        @dsl.pipeline
+        def looped(batches: List[list]):
+            with dsl.ParallelFor(batches) as batch:
+                check(values=batch)
+
+        # The name starts like the mount path, as the default workspace's does.
+        with tempfile.TemporaryDirectory(
+            prefix='kfp-workspace-'
+        ) as workspace_root:
+            local.init(
+                local.SubprocessRunner(),
+                pipeline_root=ROOT_FOR_TESTING,
+                workspace_root=workspace_root,
+            )
+            for pipeline in [constant_list, static_list, nested_string]:
+                with self.subTest(pipeline=pipeline.name):
+                    # Each run removes the workspace when it ends.
+                    os.makedirs(workspace_root, exist_ok=True)
+                    with open(os.path.join(workspace_root, 'file'), 'w') as f:
+                        f.write('content')
+                    self.assertEqual(pipeline().output, 'content')
+
+            # The backend passes runtime values on unchanged.
+            values = [
+                dsl.WORKSPACE_PATH_PLACEHOLDER + '/file',
+                '/kfp-workspace/file',
+            ]
+            self.assertEqual(forwarded(values=values).output, values)
+            looped(batches=[[dsl.WORKSPACE_PATH_PLACEHOLDER + '/file']])
+
     def test_docker_runner_workspace_functionality(self):
         import tempfile
 
