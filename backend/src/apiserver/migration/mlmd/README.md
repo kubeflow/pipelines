@@ -8,10 +8,11 @@ already-native installations start without MLMD.
 
 ## Production cutover
 
-Use the released CLI or API startup to migrate an MLMD-backed MySQL database
-during a planned maintenance window. Rehearse with the same release on a
-disposable installation. Keep the KFP API offline from shutdown through
-migration and validation or rollback.
+Keep production MLMD-backed installations on KFP 2.18. The shipped CLI and API
+server refuse legacy cutover and unfinished migration cleanup pending
+[nonblocking database cutover qualification](../../../../../proposals/12147-mlmd-removal/database-migration-design.md#production-cutover-qualification).
+Use the released CLI for read-only preflight. The upgrade procedure below is
+for disposable rehearsals.
 
 ### Read-only preflight
 
@@ -140,23 +141,22 @@ the backup table in place. The migrator repeats verification before dropping it.
 
 ### 1. Prepare the workstation and candidate
 
-Rehearse on a fresh disposable KFP 2.18.0 cluster and databases. For production,
-use the released CLI from [preflight](#read-only-preflight). Use Bash on a
+Rehearse on a fresh disposable KFP 2.18.0 cluster and databases. Use Bash on a
 workstation with `kubectl`, `curl`, `jq`, and access to the intended cluster, KFP MySQL
 database, and original MLMD gRPC endpoint. Verify your Kubernetes context and put
 the CLI on `PATH` for `cutover.sh`. To build the CLI for a rehearsal:
 
 ```bash
 kubectl config current-context
-go build -o mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
+go build -tags=mlmd_migration_test -o mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
 export PATH="$PWD:$PATH"
 mlmd-migrate --check-release-eligibility
 ```
 
-For both execution paths, use an API image from the same release as the CLI.
-The [upgrade workflow](../../../../../.github/workflows/upgrade-test.yml) uses
-the normal API image and CLI build for both paths. Make the image available to
-the cluster. Prepare the candidate Deployment with
+For both execution paths, use a rehearsal API image built from the same commit
+as the CLI. Follow the [upgrade workflow](../../../../../.github/workflows/upgrade-test.yml)
+to build both binaries with `mlmd_migration_test` and load the rehearsal image
+into the disposable cluster. Prepare the candidate Deployment with
 zero replicas and MySQL credentials distinct from the old API's dedicated
 writer account. The CLI needs schema and data write access for CLI-first, and
 the new API needs it for startup and normal operation. Prepare the target API's
@@ -681,17 +681,18 @@ handshakes, and MLMD RPCs are outside these SQL counts.
 
 From the repository root, use a fresh disposable Kind cluster named
 `kfp-mlmd-upgrade`. Follow the [upgrade workflow](../../../../../.github/workflows/upgrade-test.yml)
-to deploy the pinned 2.18.0 release, build the release CLI, and load the
-matching API image. The shell runner needs `kubectl`, Docker, Python
+to deploy the pinned 2.18.0 release, build the rehearsal CLI, and load the
+matching rehearsal API image. The shell runner needs `kubectl`, Docker, Python
 with the [fixture dependencies](fixturetools/requirements.txt), `jq`, and GNU
-`time`. Set `RUNNER_TEMP` to the local directory used to build the release CLI.
+`time`. Set `RUNNER_TEMP` to the local directory that contains the
+`mlmd-rehearsal` build directory.
 
 ```bash
 mode=cli-first
 evidence_dir="$(mktemp -d)"
 MLMD_UPGRADE_SCALE_EXECUTIONS=1000 \
   bash .github/resources/scripts/run-mlmd-upgrade.sh "$mode" \
-  kfp-api-server:upgrade-ci "$RUNNER_TEMP/mlmd-migrate-release" "$evidence_dir"
+  kfp-api-server:mlmd-rehearsal "$RUNNER_TEMP/mlmd-rehearsal/mlmd-migrate" "$evidence_dir"
 jq . "$evidence_dir/scale-summary.json"
 ```
 

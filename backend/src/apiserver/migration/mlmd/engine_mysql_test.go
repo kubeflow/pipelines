@@ -737,7 +737,7 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	})
 	endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: sourceWithUnsupportedExecution(t)})
 	binary := filepath.Join(t.TempDir(), "mlmd-migrate")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/mlmd-migrate")
+	build := exec.Command("go", "build", "-tags=mlmd_migration_test", "-o", binary, "./cmd/mlmd-migrate")
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, string(output))
 	sourceOnly := func(database mysqlDriver.Config, flags ...string) *exec.Cmd {

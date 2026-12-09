@@ -73,6 +73,9 @@ func run() error {
 	options := mlmd.MigrationOptions{DestinationModeUnspecified: true}
 	var extraHeaders headers
 	if len(args) == 1 && args[0] == "--check-release-eligibility" {
+		if !mlmd.CutoverEnabled {
+			return errors.New(mlmd.CutoverHoldMessage)
+		}
 		return nil
 	}
 	validate := len(args) != 0 && args[0] == "validate"
@@ -85,6 +88,9 @@ func run() error {
 	flags.SetOutput(flag.CommandLine.Output())
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: "+usage+" [options]")
+		if !mlmd.CutoverEnabled {
+			fmt.Fprintln(flags.Output(), mlmd.CutoverHoldMessage)
+		}
 		fmt.Fprintln(flags.Output(), "Use a planned maintenance window and back up the KFP database before migration.")
 		fmt.Fprintln(flags.Output(), "For migration, supply both disk measurements or verify capacity independently and pass --skip-capacity-check.")
 		flags.PrintDefaults()
@@ -168,6 +174,9 @@ func run() error {
 	}
 	if validate && (drainCheck || gateOnly || capacityOnly) {
 		return fmt.Errorf("validate cannot be combined with a check mode")
+	}
+	if !mlmd.CutoverEnabled && !validate && !cutoverCapacity && !capacityOnly && !drainCheck && !gateOnly && !scheduleInventory {
+		return errors.New(mlmd.CutoverHoldMessage)
 	}
 	if dsn == "" && dsnFile == "" {
 		dsn = os.Getenv("KFP_MLMD_MYSQL_DSN")

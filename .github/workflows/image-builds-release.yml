@@ -94,7 +94,7 @@ jobs:
           grep -Eq '^[[:space:]]+build[[:space:]]+vcs.modified=false$' "$output/build-info.txt"
           (cd "$output" && sha256sum mlmd-migrate > SHA256SUMS)
           tar -czf "$RUNNER_TEMP/mlmd-migrate-linux-$ARCHITECTURE.tar.gz" \
-            -C "$output" mlmd-migrate SHA256SUMS build-info.txt cli-release-eligibility.log cli-preflight.log
+            -C "$output" mlmd-migrate SHA256SUMS build-info.txt cli-hold.log cli-preflight.log
       - name: Upload migration CLI for the backend release
         if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

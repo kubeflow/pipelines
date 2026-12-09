@@ -102,6 +102,10 @@ case "$1" in
     echo "mlmd-migrate $1" >> "$KFP_TEST_LOG"
     ;;
 esac
+if [[ "$1" == "--check-release-eligibility" && "$KFP_TEST_RELEASE_HELD" == "true" ]]; then
+  echo 'production MLMD migration is disabled' >&2
+  exit 1
+fi
 if [[ "$1" == "check-cutover-capacity" ]]; then
   if [[ "${KFP_TEST_FAIL_CAPACITY:-}" == true ]]; then
     echo 'supply disk measurements or pass --skip-capacity-check' >&2
@@ -122,13 +126,14 @@ echo '{"status":"ok"}'
 	for name, source := range programs {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(source), 0700))
 	}
-	run := func(code, body string, failValidation string, args ...string) (string, error) {
+	run := func(code, body string, failValidation, releaseHeld string, args ...string) (string, error) {
 		command := exec.Command("bash", append([]string{"cutover.sh"}, args...)...)
 		command.Env = append(os.Environ(),
 			"PATH="+dir+":"+os.Getenv("PATH"),
 			"KFP_TEST_CURL_STATUS="+code,
 			"KFP_TEST_CURL_BODY="+body,
 			"KFP_TEST_FAIL_VALIDATE="+failValidation,
+			"KFP_TEST_RELEASE_HELD="+releaseHeld,
 			"KFP_TEST_LOG="+logFile,
 			"KFP_TEST_GATEWAY_PATCH=../../../../../manifests/kustomize/components/mlmd-maintenance/istio-rest-patch.json",
 			"KFP_MLMD_MYSQL_DSN=fixture-dsn",
@@ -137,6 +142,13 @@ echo '{"status":"ok"}'
 		return string(output), err
 	}
 	const maintenanceBody = `{"code":14,"message":"Service down while migration underway"}`
+	output, err := run("503", maintenanceBody, "false", "true")
+	require.Error(t, err)
+	require.Contains(t, output, "production MLMD migration is disabled")
+	log, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	require.Equal(t, "mlmd-migrate --check-release-eligibility\n", string(log))
+	require.NoError(t, os.Truncate(logFile, 0))
 	t.Run("multi-user legacy ListRuns requires an authorized namespace", func(t *testing.T) {
 		curl, err := exec.LookPath("curl")
 		require.NoError(t, err)
@@ -176,7 +188,7 @@ echo '{"status":"ok"}'
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				t.Setenv("KFP_MLMD_SOURCE_RUN_NAMESPACE", test.namespace)
-				output, err := run("503", maintenanceBody, "false")
+				output, err := run("503", maintenanceBody, "false", "false")
 				require.Error(t, err, output)
 				if test.authorized {
 					require.Contains(t, output, "supply disk measurements or pass --skip-capacity-check")
@@ -192,7 +204,7 @@ echo '{"status":"ok"}'
 	})
 	t.Run("capacity refused before workload changes", func(t *testing.T) {
 		t.Setenv("KFP_TEST_FAIL_CAPACITY", "true")
-		output, runErr := run("503", maintenanceBody, "false")
+		output, runErr := run("503", maintenanceBody, "false", "false")
 		require.Error(t, runErr, output)
 		require.Contains(t, output, "supply disk measurements or pass --skip-capacity-check")
 		log, err := os.ReadFile(logFile)
@@ -203,7 +215,7 @@ echo '{"status":"ok"}'
 	})
 	t.Run("offline rule already installed", func(t *testing.T) {
 		t.Setenv("KFP_TEST_GATEWAY_RULE", "offline-first")
-		output, err := run("503", maintenanceBody, "false")
+		output, err := run("503", maintenanceBody, "false", "false")
 		require.Error(t, err)
 		require.Contains(t, output, "Cannot verify the normal Istio route")
 		log, err := os.ReadFile(logFile)
@@ -222,7 +234,7 @@ echo '{"status":"ok"}'
 			t.Setenv("KFP_MLMD_MAINTENANCE_ALTERNATE_URLS", test.alternate)
 			t.Setenv("KFP_MLMD_MAINTENANCE_API_LOGS", test.logs)
 			t.Setenv("KFP_TEST_BYPASS_PROBE", test.bypass)
-			output, err := run("503", maintenanceBody, "false")
+			output, err := run("503", maintenanceBody, "false", "false")
 			require.Error(t, err)
 			require.Contains(t, output, test.wantError)
 			log, err := os.ReadFile(logFile)
@@ -248,7 +260,7 @@ echo '{"status":"ok"}'
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("KFP_TEST_BYPASS_PROBE", test.bypassProbe)
-			output, err := run(test.status, test.body, "false")
+			output, err := run(test.status, test.body, "false", "false")
 			require.Error(t, err)
 			require.Contains(t, output, "expected JSON for "+test.rejectedRoute)
 			log, err := os.ReadFile(logFile)
@@ -265,7 +277,7 @@ echo '{"status":"ok"}'
 	const deploymentFlags = " <--namespace=kubeflow> <--deployment=stage-ml-pipeline> <--recurring-deployment=stage-ml-pipeline-scheduledworkflow>"
 	t.Run("gateway changed during drain", func(t *testing.T) {
 		t.Setenv("KFP_TEST_GATEWAY_RULE", "changed-after-drain")
-		output, err := run("503", maintenanceBody, "false", deploymentArgs...)
+		output, err := run("503", maintenanceBody, "false", "false", deploymentArgs...)
 		require.Error(t, err)
 		require.Contains(t, output, "Cannot verify the normal Istio route")
 		log, err := os.ReadFile(logFile)
@@ -274,16 +286,16 @@ echo '{"status":"ok"}'
 		require.NotContains(t, string(log), "scale deployment/stage-ml-pipeline --replicas=0")
 		require.NoError(t, os.Truncate(logFile, 0))
 	})
-	output, err := run("503", maintenanceBody, "true", deploymentArgs...)
+	output, err = run("503", maintenanceBody, "true", "false", deploymentArgs...)
 	require.Error(t, err, output)
-	log, err := os.ReadFile(logFile)
+	log, err = os.ReadFile(logFile)
 	require.NoError(t, err)
 	require.Contains(t, string(log), "mlmd-migrate <validate>"+deploymentFlags+"\n")
 	require.NotContains(t, string(log), "scale deployment/stage-ml-pipeline --replicas=0")
 	require.NoError(t, os.Truncate(logFile, 0))
 	t.Setenv("KFP_TEST_ACTIVE_DRAIN", "true")
 	t.Setenv("KFP_MLMD_SOURCE_RUN_NAMESPACE", "tenant-profile")
-	output, err = run("503", maintenanceBody, "false", append(deploymentArgs, "--mysql-dsn-file", "path with spaces")...)
+	output, err = run("503", maintenanceBody, "false", "false", append(deploymentArgs, "--mysql-dsn-file", "path with spaces")...)
 	require.NoError(t, err, output)
 	require.Contains(t, output, "establish the database writer fence")
 	log, err = os.ReadFile(logFile)

@@ -105,6 +105,11 @@ func TestMLMDReleasedStartup(t *testing.T) {
 		var values map[string]any
 		require.NoError(t, json.Unmarshal([]byte(config), &values))
 		setConfig(t, values)
+		if os.Getenv("KFP_MLMD_TEST_ALLOW_CUTOVER") == "true" {
+			db, _, _, _ := initDBClientWithMigration(context.Background(), 10*time.Second, true)
+			require.NoError(t, db.Close())
+			return
+		}
 		db, _, _, _ := initDBClient(context.Background(), 10*time.Second)
 		require.NoError(t, db.Close())
 		return
@@ -164,9 +169,9 @@ func testReleasedStartupFailure(t *testing.T, dsn, taskName string) {
 	require.Equal(t, 11, runCount)
 
 	output, err := runReleasedStartup(t, settings, time.Minute,
-		"GOTRACEBACK=none", "METADATA_GRPC_SERVICE_HOST=", "METADATA_GRPC_SERVICE_PORT=")
+		"KFP_MLMD_TEST_ALLOW_CUTOVER=false", "GOTRACEBACK=none", "METADATA_GRPC_SERVICE_HOST=", "METADATA_GRPC_SERVICE_PORT=")
 	require.Error(t, err, "current startup must reject the populated released schema")
-	require.Contains(t, string(output), "legacy MLMD schema requires METADATA_GRPC_SERVICE_HOST and METADATA_GRPC_SERVICE_PORT")
+	require.Contains(t, string(output), "production MLMD migration is disabled")
 	require.Equal(t, before, releasedTaskRows(t, db), "failed startup must preserve every released task row")
 	require.NoError(t, db.QueryRow(hasNativePods).Scan(&nativePods))
 	require.False(t, nativePods, "startup must refuse migration before changing the schema")

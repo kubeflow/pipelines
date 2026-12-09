@@ -66,6 +66,7 @@ func runMigrationStartup(t *testing.T, settings map[string]any, timeout time.Dur
 		require.NoError(t, err)
 	}
 	env := []string{
+		"KFP_MLMD_TEST_ALLOW_CUTOVER=true",
 		"KUBECONFIG=" + kubeconfig, "POD_NAME=new-api",
 		"MLMD_MIGRATION_AVAILABLE_DISK_BYTES=1073741824", "MLMD_MIGRATION_DATABASE_BYTES=1048576",
 		"METADATA_GRPC_SERVICE_HOST=" + host, "METADATA_GRPC_SERVICE_PORT=" + port,
@@ -146,14 +147,22 @@ func TestMLMDStartupMigrationAndNativeRestart(t *testing.T) {
 	required, err = mlmd.NeedsMigration(context.Background(), db)
 	require.NoError(t, err)
 	require.False(t, required)
-	start(false, true)
+	output, err := runReleasedStartup(t, settings, time.Minute, "KFP_MLMD_TEST_ALLOW_CUTOVER=false")
+	require.NoError(t, err, string(output))
 
 	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
 	require.NoError(t, err)
+	output, err = runReleasedStartup(t, settings, time.Minute, "KFP_MLMD_TEST_ALLOW_CUTOVER=false")
+	require.Error(t, err, string(output))
+	require.Contains(t, string(output), mlmd.CutoverHoldMessage)
+	state, err := mlmd.ClassifyStartup(context.Background(), db, "mysql")
+	require.NoError(t, err)
+	require.Equal(t, mlmd.CleanupPending, state, "a held release must retain the migration backup")
+
 	_, err = db.Exec("UPDATE mlmd_migration_complete SET Evidence=NULL WHERE ID=1")
 	require.NoError(t, err)
 	require.Contains(t, start(false, false), "cleanup evidence is missing")
-	state, err := mlmd.ClassifyStartup(context.Background(), db, "mysql")
+	state, err = mlmd.ClassifyStartup(context.Background(), db, "mysql")
 	require.NoError(t, err)
 	require.Equal(t, mlmd.CleanupPending, state)
 	start(true, true)
@@ -268,7 +277,7 @@ func TestMLMD218ReleasedStartupMigration(t *testing.T) {
 			}
 			if mode == "CLI" {
 				binary := filepath.Join(t.TempDir(), "mlmd-migrate")
-				build := exec.Command("go", "build", "-o", binary, "github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate")
+				build := exec.Command("go", "build", "-tags=mlmd_migration_test", "-o", binary, "github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate")
 				output, err := build.CombinedOutput()
 				require.NoError(t, err, string(output))
 				ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)

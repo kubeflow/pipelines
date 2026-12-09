@@ -44,6 +44,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	commonsql "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
@@ -519,6 +520,10 @@ func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialec
 }
 
 func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	return initDBClientWithMigration(ctx, initConnectionTimeout, mlmd.CutoverEnabled)
+}
+
+func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.Duration, allowCutover bool) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -566,7 +571,7 @@ func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sq
 	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
 	util.TerminateIfError(err)
 	if !bootstrapped {
-		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName))
+		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover))
 		legacy, err := isLegacySchema(db)
 		if err != nil {
 			glog.Fatalf("failed to detect schema version: %v", err)

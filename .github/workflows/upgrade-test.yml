@@ -196,6 +196,31 @@ jobs:
             sudo apt-get install -y build-essential
           fi
 
+      - name: Build disposable migration binaries
+        run: |
+          set -euo pipefail
+          rehearsal="$RUNNER_TEMP/mlmd-rehearsal"
+          evidence="$RUNNER_TEMP/mlmd-upgrade-evidence"
+          mkdir -p "$rehearsal"
+          status=0
+          docker run --rm --network=none --entrypoint /bin/mlmd-migrate kfp-api-server:upgrade-ci \
+            --check-release-eligibility > "$evidence/image-cli-hold.log" 2>&1 || status=$?
+          if [[ "$status" != 1 ]] || ! grep -Fq 'production MLMD migration is disabled' "$evidence/image-cli-hold.log"; then
+            cat "$evidence/image-cli-hold.log" >&2
+            exit 1
+          fi
+          CGO_ENABLED=1 go build -buildvcs=true -mod=readonly -tags=mlmd_migration_test \
+            -o "$rehearsal/apiserver" ./backend/src/apiserver
+          CGO_ENABLED=0 go build -buildvcs=true -mod=readonly -tags=mlmd_migration_test \
+            -o "$rehearsal/mlmd-migrate" ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
+          "$rehearsal/mlmd-migrate" --check-release-eligibility
+          go version -m "$rehearsal/apiserver" "$rehearsal/mlmd-migrate" > "$evidence/rehearsal-binaries.txt"
+          docker build --network=none -t kfp-api-server:mlmd-rehearsal -f - "$rehearsal" <<'DOCKERFILE'
+          FROM kfp-api-server:upgrade-ci
+          COPY apiserver mlmd-migrate /bin/
+          DOCKERFILE
+          kind load docker-image --name "$CLUSTER_NAME" kfp-api-server:mlmd-rehearsal
+
       - name: Deploy pinned KFP 2.18.0
         run: |
           release=555bfa60a70da88c594960bdacfd78fa7c061043
@@ -223,8 +248,8 @@ jobs:
           KFP_MLMD_MYSQL_FOREGROUND_WRITE_BUDGET: ${{ inputs.mlmd_foreground_write_budget }}
         run: >-
           bash .github/resources/scripts/run-mlmd-upgrade.sh
-          "$UPGRADE_MODE" kfp-api-server:upgrade-ci
-          "$RUNNER_TEMP/mlmd-migrate-release"
+          "$UPGRADE_MODE" kfp-api-server:mlmd-rehearsal
+          "$RUNNER_TEMP/mlmd-rehearsal/mlmd-migrate"
           "$RUNNER_TEMP/mlmd-upgrade-evidence"
 
       - name: Inspect upgrade failure

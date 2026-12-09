@@ -35,7 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string) error {
+func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string, allowCutover bool) error {
 	state, err := mlmd.ClassifyStartup(ctx, db, dialect)
 	if err != nil {
 		return err
@@ -53,6 +53,9 @@ func migrateMLMDOnStartup(ctx context.Context, db *sql.DB, dialect string) error
 		if err != nil || len(pending) == 0 {
 			return err
 		}
+	}
+	if !allowCutover {
+		return fmt.Errorf("%s", mlmd.CutoverHoldMessage)
 	}
 	host, port := os.Getenv("METADATA_GRPC_SERVICE_HOST"), os.Getenv("METADATA_GRPC_SERVICE_PORT")
 	if state == mlmd.MigrationRequired && (host == "" || port == "") {

@@ -295,10 +295,21 @@ func writeCredentialTestFile(t *testing.T, content string) string {
 	return path
 }
 
-func TestDefaultCLIPermitsCutover(t *testing.T) {
+func TestReleaseCLIRefusesCutover(t *testing.T) {
 	t.Setenv("KFP_MLMD_MYSQL_DSN", "")
-	require.NoError(t, runTestCLI(t, io.Discard, "--check-release-eligibility"))
-	require.ErrorContains(t, runTestCLI(t, io.Discard), "KFP_MLMD_MYSQL_DSN is required")
+	require.ErrorContains(t, runTestCLI(t, io.Discard, "--check-release-eligibility"), "production MLMD migration is disabled")
+	require.ErrorContains(t, runTestCLI(t, io.Discard), "production MLMD migration is disabled")
+	for _, args := range [][]string{
+		{"validate"},
+		{"validate", "--source-only"},
+		{"--drain-check"},
+		{"--gate-only"},
+		{"--schedule-inventory"},
+		{"check-cutover-capacity", "--skip-capacity-check"},
+		{"--check-capacity", "--available-disk-bytes=1", "--mlmd-database-bytes=1"},
+	} {
+		require.ErrorContains(t, runTestCLI(t, io.Discard, args...), "KFP_MLMD_MYSQL_DSN is required", args)
+	}
 }
 
 func TestSourceOnlyRequiresValidate(t *testing.T) {

@@ -6,7 +6,7 @@
 set -euo pipefail
 
 if [[ $# -ne 4 ]]; then
-  echo 'Usage: run-mlmd-upgrade.sh <cli-first|startup-only> <release-api-image> <release-cli> <evidence-dir>' >&2
+  echo 'Usage: run-mlmd-upgrade.sh <cli-first|startup-only> <rehearsal-api-image> <rehearsal-cli> <evidence-dir>' >&2
   exit 2
 fi
 mode="${1:?expected cli-first or startup-only}"
@@ -14,8 +14,8 @@ case "$mode" in
   cli-first|startup-only) ;;
   *) echo "Unknown upgrade mode: $mode" >&2; exit 2 ;;
 esac
-image="${2:?expected Kind-loaded release API server image}"
-binary="${3:?expected release migration CLI}"
+image="${2:?expected Kind-loaded rehearsal API server image}"
+binary="${3:?expected rehearsal migration CLI}"
 evidence="${4:?expected verification evidence directory}"
 scale_executions="${MLMD_UPGRADE_SCALE_EXECUTIONS:-}"
 scenario="${MLMD_UPGRADE_SCENARIO:-clean}"
@@ -41,9 +41,10 @@ rollout_timeout_seconds=300
 if [[ -n "$scale_executions" && "$mode" == startup-only ]]; then
   rollout_timeout_seconds=4200
 fi
+"$binary" --check-release-eligibility
 mkdir -p "$evidence"
 jq -n --arg mode "$mode" --arg scenario "$scenario" --arg checkout "$(git rev-parse HEAD)" \
-  --arg pr_head "${UPGRADE_PR_HEAD:-}" '{$mode, $scenario, $checkout, $pr_head}' > "$evidence/candidate.json"
+  --arg image "$image" --arg pr_head "${UPGRADE_PR_HEAD:-}" '{$mode, $scenario, $checkout, $image, $pr_head}' > "$evidence/candidate.json"
 fixture=backend/src/apiserver/migration/mlmd/testdata/release_218
 writer_fence=backend/src/apiserver/migration/mlmd/writer-fence.sql
 root="$(mktemp -d)"

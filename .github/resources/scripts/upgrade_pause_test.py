@@ -120,6 +120,9 @@ class UpgradeWorkflowTest(unittest.TestCase):
             'Ensure a C toolchain for the rehearsal build'
         )
         self.assertLess(names.index('Create cluster'), setup_index)
+        self.assertLess(
+            setup_index, names.index('Build disposable migration binaries')
+        )
         setup = steps[setup_index]
         self.assertNotIn('if', setup)
 
@@ -173,8 +176,12 @@ class UpgradeWorkflowTest(unittest.TestCase):
         self.assertIn('build-mlmd-migrate.sh', standalone_cli)
         self.assertIn('"$RUNNER_TEMP/mlmd-upgrade-evidence"', standalone_cli)
         upgrade = steps['Verify pinned upgrade and rollback']['run']
-        self.assertIn('kfp-api-server:upgrade-ci', upgrade)
-        self.assertIn('"$RUNNER_TEMP/mlmd-migrate-release"', upgrade)
+        self.assertIn('kfp-api-server:mlmd-rehearsal', upgrade)
+        self.assertIn('"$RUNNER_TEMP/mlmd-rehearsal/mlmd-migrate"', upgrade)
+        rehearsal = steps['Build disposable migration binaries']['run']
+        self.assertIn('FROM kfp-api-server:upgrade-ci', rehearsal)
+        self.assertIn('-tags=mlmd_migration_test', rehearsal)
+        self.assertIn('"$evidence/image-cli-hold.log"', rehearsal)
         runner = RUNNER.read_text()
         self.assertIn('verify_mlmd_upgrade.py history ', runner)
         self.assertIn('mlmd-upgrade-helpers.sh', runner)

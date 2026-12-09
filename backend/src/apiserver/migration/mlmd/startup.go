@@ -20,6 +20,9 @@ import (
 	"fmt"
 )
 
+// CutoverHoldMessage explains how to proceed while release binaries are read-only for legacy cutover.
+const CutoverHoldMessage = "production MLMD migration is disabled pending nonblocking database cutover qualification; keep the installation on KFP 2.18"
+
 // StartupState describes work that must finish before native schema reconciliation.
 type StartupState int
 
