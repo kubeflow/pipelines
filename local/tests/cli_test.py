@@ -494,15 +494,9 @@ def test_a_server_that_dies_stops_the_rest(launcher):
         str(ui_port),
     )
 
-    listening = subprocess.run(
-        ['lsof', '-ti', f'tcp:{api_port}', '-sTCP:LISTEN'],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.split()
-    if not listening:
-        pytest.skip('lsof is needed to find the API server process')
-    os.kill(int(listening[0]), signal.SIGKILL)
+    # The launcher records its servers in the order it starts them.
+    api_server, _ = launcher.servers()
+    os.kill(api_server, signal.SIGKILL)
 
     assert launcher.process.wait(timeout=30) == 1
     assert 'The API server exited unexpectedly' in launcher.text()
