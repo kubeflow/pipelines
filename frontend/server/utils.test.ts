@@ -18,6 +18,7 @@ import * as path from 'path';
 import {
   PreviewStream,
   findFileOnPodVolume,
+  openEntryOfDirectoryHandle,
   openFileWithinRoot,
   parseError,
   readDirectoryOfHandle,
@@ -371,6 +372,44 @@ describe('utils', () => {
         expect(
           entries.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort(),
         ).toEqual(['data.csv', 'nested/']);
+      } finally {
+        await directory?.close();
+      }
+    });
+
+    it('opens entries of the open directory, and no link among them', async () => {
+      const rootPath = makeTempDirectory();
+      const outsidePath = makeTempDirectory();
+      fs.writeFileSync(path.join(outsidePath, 'data.csv'), 'outside secret');
+      const directoryPath = path.join(rootPath, 'artifact');
+      fs.mkdirSync(directoryPath);
+      fs.writeFileSync(path.join(directoryPath, 'data.csv'), 'a,b');
+      fs.symlinkSync(path.join(outsidePath, 'data.csv'), path.join(directoryPath, 'link'));
+
+      const [directory, error] = await openFileWithinRoot(directoryPath, rootPath);
+      expect(error).toBeUndefined();
+      try {
+        // The same name now leads to another file by path.
+        fs.renameSync(directoryPath, path.join(rootPath, 'moved'));
+        fs.symlinkSync(outsidePath, directoryPath);
+        expect(fs.readFileSync(path.join(directoryPath, 'data.csv'), 'utf8')).toBe(
+          'outside secret',
+        );
+
+        const entry = await openEntryOfDirectoryHandle(directory!, 'data.csv');
+        try {
+          expect(await entry.readFile({ encoding: 'utf8' })).toBe('a,b');
+        } finally {
+          await entry.close();
+        }
+        await expect(openEntryOfDirectoryHandle(directory!, 'link')).rejects.toMatchObject({
+          code: 'ELOOP',
+        });
+        for (const name of ['', '.', '..', '../moved', 'nested/file']) {
+          await expect(openEntryOfDirectoryHandle(directory!, name), name).rejects.toThrow(
+            /not the name of a directory entry/,
+          );
+        }
       } finally {
         await directory?.close();
       }

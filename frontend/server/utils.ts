@@ -322,6 +322,25 @@ export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dire
   return fsPromises.readdir(await getPathOfOpenDirectory(directory), { withFileTypes: true });
 }
 
+/**
+ * Opens an entry of the directory that an open handle refers to. The entry is
+ * looked up in that directory, wherever the directory's path leads now, and a
+ * symbolic link is refused rather than followed.
+ */
+export async function openEntryOfDirectoryHandle(
+  directory: FileHandle,
+  name: string,
+): Promise<FileHandle> {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+    throw new Error(`${JSON.stringify(name)} is not the name of a directory entry`);
+  }
+  return fsPromises.open(
+    `${await getPathOfOpenDirectory(directory)}/${name}`,
+    // O_NONBLOCK returns at once from an entry that has become a named pipe.
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
+}
+
 function isPathWithinRoot(filePath: string, rootPath: string): boolean {
   const relativeFilePath = path.relative(rootPath, filePath);
   return (

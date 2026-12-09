@@ -16,6 +16,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import requests from 'supertest';
+import * as tar from 'tar-stream';
+import * as zlib from 'zlib';
 
 import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
@@ -63,6 +65,35 @@ describe('UI server without Kubernetes', () => {
     return `/artifacts/get?source=file&bucket=local&key=${encodeURIComponent(file.slice(1))}${extra}`;
   }
 
+  // The response body as bytes; supertest decodes only the types it knows.
+  function binary(request: requests.Test): requests.Test {
+    return request.buffer(true).parse((response, callback) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('end', () => callback(null, Buffer.concat(chunks)));
+      response.on('error', (error: Error) => callback(error, undefined));
+    });
+  }
+
+  function readTarGz(archive: Buffer): Promise<Record<string, string>> {
+    const extract = tar.extract();
+    const files: Record<string, string> = {};
+    return new Promise((resolve, reject) => {
+      extract.on('entry', (header, stream, next) => {
+        const chunks: Buffer[] = [];
+        stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+        stream.on('end', () => {
+          files[header.name] = Buffer.concat(chunks).toString();
+          next();
+        });
+        stream.on('error', reject);
+      });
+      extract.on('finish', () => resolve(files));
+      extract.on('error', reject);
+      extract.end(zlib.gunzipSync(archive));
+    });
+  }
+
   afterEach(async () => {
     afterContainmentCheck.run = undefined;
     await app?.close();
@@ -102,6 +133,67 @@ describe('UI server without Kubernetes', () => {
       expect(response.status).toBe(200);
       expect(response.text).toContain('This artifact is a directory');
       expect(response.text).toContain('config.json\nweights/\n');
+    });
+
+    it('downloads a directory artifact as an archive of its files', async () => {
+      const root = temporaryDirectory();
+      const outside = temporaryDirectory();
+      fs.writeFileSync(path.join(outside, 'secret'), 'not an artifact');
+      const model = path.join(root, 'model');
+      fs.mkdirSync(path.join(model, 'weights'), { recursive: true });
+      fs.writeFileSync(path.join(model, 'config.json'), '{"layers": 2}');
+      fs.writeFileSync(path.join(model, 'weights', 'part-0'), 'weights');
+      fs.writeFileSync(path.join(model, 'weights', 'empty'), '');
+      // Links are left out: what they name need not be part of the artifact.
+      fs.symlinkSync(path.join(outside, 'secret'), path.join(model, 'link'));
+      fs.symlinkSync(outside, path.join(model, 'linked-directory'));
+
+      const server = start({ ARTIFACTS_LOCAL_ROOT: root }).app;
+      const response = await binary(requests(server).get(artifactUrl(model, '&download=true')));
+      expect(response.status).toBe(200);
+      expect(response.headers['content-type']).toBe('application/gzip');
+      expect(response.headers['content-disposition']).toContain('filename="model.tar.gz"');
+      expect(await readTarGz(response.body)).toEqual({
+        'config.json': '{"layers": 2}',
+        'weights/empty': '',
+        'weights/part-0': 'weights',
+      });
+
+      // A preview of the same artifact is still its listing.
+      const preview = await requests(server).get(artifactUrl(model));
+      expect(preview.text).toContain('This artifact is a directory');
+    });
+
+    it('archives the directory that passed the containment check, whatever replaces it', async () => {
+      const root = temporaryDirectory();
+      const outside = temporaryDirectory();
+      fs.writeFileSync(path.join(outside, 'secret'), 'not an artifact');
+      const model = path.join(root, 'model');
+      fs.mkdirSync(model);
+      fs.writeFileSync(path.join(model, 'config.json'), '{}');
+      afterContainmentCheck.run = () => {
+        fs.renameSync(model, path.join(root, 'moved'));
+        fs.symlinkSync(outside, model);
+      };
+
+      const response = await binary(
+        requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+          artifactUrl(model, '&download=true'),
+        ),
+      );
+      expect(fs.readdirSync(model)).toEqual(['secret']);
+      expect(response.status).toBe(200);
+      expect(await readTarGz(response.body)).toEqual({ 'config.json': '{}' });
+    });
+
+    it('answers a download of an empty directory artifact with 404', async () => {
+      const root = temporaryDirectory();
+      fs.mkdirSync(path.join(root, 'model'));
+      const response = await requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+        artifactUrl(path.join(root, 'model'), '&download=true'),
+      );
+      expect(response.status).toBe(404);
+      expect(response.text).toContain('No objects found');
     });
 
     it('lists the directory that passed the containment check, whatever replaces it', async () => {
