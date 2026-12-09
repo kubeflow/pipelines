@@ -263,8 +263,19 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 		// A run that is being stopped must not have a launch completed for
 		// it first: its workload is only looked for, to be stopped.
 		recovered, err := find(r.ctx, recoverer, request.Identity, reference, !r.stopping())
-		if err != nil || recovered.State == runtime.RecoveryUnknown {
-			return attemptOutcome{reference: reference, failure: fmt.Sprintf("the executor cannot tell whether the task's workload still exists; it was not submitted again: %v", err)}
+		// A backend that cannot be asked for a moment, as right after the
+		// machine started, says nothing about the workload. It is asked
+		// again, as it is when it stops answering later on: the task is not
+		// failed for it, and nothing is submitted meanwhile.
+		for pause := c.options.ReconcileInterval; err != nil || recovered.State == runtime.RecoveryUnknown; {
+			if r.stopping() || r.ctx.Err() != nil || !r.sleep(pause) {
+				return attemptOutcome{reference: reference, failure: fmt.Sprintf("the executor cannot tell whether the task's workload still exists; it was not submitted again: %v", err)}
+			}
+			glog.Warningf("Run %s: the workload of attempt %s cannot be looked for and is looked for again in %s: %v", r.id, request.Identity.AttemptID, pause, err)
+			if pause *= 2; pause > maxReconcileInterval {
+				pause = maxReconcileInterval
+			}
+			recovered, err = find(r.ctx, recoverer, request.Identity, reference, !r.stopping())
 		}
 		if recovered.Reference != nil {
 			reference = recovered.Reference
