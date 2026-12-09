@@ -196,6 +196,19 @@ func (s *RuntimeStore) ListAttempts(runID string) ([]*model.RuntimeTask, error) 
 	return attempts, nil
 }
 
+// ListRunIDsWithAttempts returns the runs that have attempts that were not
+// finished.
+func (s *RuntimeStore) ListRunIDsWithAttempts() ([]string, error) {
+	var runIDs []string
+	err := s.db.Model(&model.RuntimeTask{}).Distinct().
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "RunUUID"}}).
+		Pluck("RunUUID", &runIDs).Error
+	if err != nil {
+		return nil, fmt.Errorf("list the runs with unfinished attempts: %w", err)
+	}
+	return runIDs, nil
+}
+
 // ListRunIDsInState returns the runs in any of the given states, oldest
 // first.
 func (s *RuntimeStore) ListRunIDsInState(states ...model.RuntimeState) ([]string, error) {

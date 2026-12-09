@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/kfpruntime"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -206,4 +207,28 @@ func TestExitAfterTermination_WaitsForTheSignalAndTheWorker(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server did not exit after the worker stopped")
 	}
+}
+
+type fakeCollector struct{ calls int }
+
+func (c *fakeCollector) CollectGarbage(context.Context) kfpruntime.GarbageReport {
+	c.calls++
+	return kfpruntime.GarbageReport{Settled: []string{"run-1"}, Kept: map[string]string{"run-2": "its workload has not stopped yet"}, Attempts: 3}
+}
+
+func TestCollectGarbageHandler(t *testing.T) {
+	collector := &fakeCollector{}
+	handler := collectGarbageHandler(collector)
+
+	// Reading must not change anything.
+	response := httptest.NewRecorder()
+	handler(response, httptest.NewRequest(http.MethodGet, "/apis/v2/runtime/garbage-collection", nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, response.Code)
+	assert.Zero(t, collector.calls)
+
+	response = httptest.NewRecorder()
+	handler(response, httptest.NewRequest(http.MethodPost, "/apis/v2/runtime/garbage-collection", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, 1, collector.calls)
+	assert.JSONEq(t, `{"settled":["run-1"],"kept":{"run-2":"its workload has not stopped yet"},"attempts":3}`, response.Body.String())
 }

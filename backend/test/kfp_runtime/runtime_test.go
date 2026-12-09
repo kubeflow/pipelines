@@ -242,6 +242,24 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.Empty(t, stagingEntries(t, s))
 	})
 
+	t.Run("garbage collection finds nothing left by these runs", func(t *testing.T) {
+		// Every run above released what it held, including the ones that
+		// were stopped, failed or interrupted.
+		var report struct {
+			Settled  []string          `json:"settled"`
+			Kept     map[string]string `json:"kept"`
+			Attempts int               `json:"attempts"`
+		}
+		status, message := s.call(http.MethodPost, "/runtime/garbage-collection", nil, &report)
+		require.Equal(t, http.StatusOK, status, message)
+		assert.Empty(t, report.Settled)
+		assert.Empty(t, report.Kept)
+		assert.Zero(t, report.Attempts)
+
+		status, _ = s.call(http.MethodGet, "/runtime/garbage-collection", nil, nil)
+		assert.Equal(t, http.StatusMethodNotAllowed, status)
+	})
+
 	t.Run("a termination signal stops the server", func(t *testing.T) {
 		// Without a cluster nothing kills a server that ignores the signal:
 		// whatever started it, a launcher or a service manager, would hang.

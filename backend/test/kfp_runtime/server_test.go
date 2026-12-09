@@ -146,18 +146,7 @@ func (s *server) start() {
 		fmt.Sprintf("--httpPortFlag=127.0.0.1:%d", httpPort),
 		"-logtostderr=true",
 	)
-	// Nothing of the developer's or runner's Kubernetes access is inherited.
-	s.process.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + s.home,
-		"KUBECONFIG=" + filepath.Join(s.home, "absent-kubeconfig"),
-		"DOCKER_HOST=" + s.dockerHost(),
-		"DBDRIVERNAME=sqlite",
-		"DBCONFIG_SQLITECONFIG_PATH=" + filepath.Join(s.data, "metadata.sqlite"),
-		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
-		"RUNTIME_EXECUTOR=" + s.executor,
-		"POD_NAMESPACE=local",
-	}
+	s.process.Env = s.environment()
 	s.process.Stdout, s.process.Stderr = logFile, logFile
 	require.NoError(s.t, s.process.Start())
 	logFile.Close()
@@ -194,6 +183,22 @@ func (s *server) start() {
 		}
 		require.True(s.t, time.Now().Before(deadline), "the API server did not become healthy")
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// environment returns the server's environment. Nothing of the developer's
+// or runner's Kubernetes access is inherited.
+func (s *server) environment() []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + s.home,
+		"KUBECONFIG=" + filepath.Join(s.home, "absent-kubeconfig"),
+		"DOCKER_HOST=" + s.dockerHost(),
+		"DBDRIVERNAME=sqlite",
+		"DBCONFIG_SQLITECONFIG_PATH=" + filepath.Join(s.data, "metadata.sqlite"),
+		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
+		"RUNTIME_EXECUTOR=" + s.executor,
+		"POD_NAMESPACE=local",
 	}
 }
 

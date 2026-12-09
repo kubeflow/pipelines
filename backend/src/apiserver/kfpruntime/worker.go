@@ -33,9 +33,10 @@ const DefaultConcurrentRuns = 16
 // RunExecutor executes one run to completion and records its outcome.
 type RunExecutor interface {
 	Execute(ctx context.Context, runID string) error
-	// ReleaseWorkspace cleans up the workspace of a run that is over, if it
-	// still has one.
-	ReleaseWorkspace(ctx context.Context, runID string) error
+	// Settle releases what a run that is over still holds: attempts whose
+	// workload could not be stopped or cleaned up, and its workspace. It
+	// returns how many attempts it released.
+	Settle(ctx context.Context, runID string) (int, error)
 }
 
 // RunQueue is the worker's view of the stored runs.
@@ -45,6 +46,9 @@ type RunQueue interface {
 	// ListRunIDsWithWorkspace returns the runs whose workspace has not been
 	// cleaned up.
 	ListRunIDsWithWorkspace() ([]string, error)
+	// ListRunIDsWithAttempts returns the runs with attempts that were not
+	// finished.
+	ListRunIDsWithAttempts() ([]string, error)
 }
 
 // Worker executes the pending runs it finds in the database. Exactly one
@@ -59,6 +63,8 @@ type Worker struct {
 
 	mutex    sync.Mutex
 	inFlight map[string]bool
+	// continuing holds the interrupted runs that wait to be continued.
+	continuing map[string]bool
 }
 
 // NewWorker returns a Worker that polls for pending runs every interval and
@@ -84,7 +90,17 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.releaseWorkspaces(ctx, interrupted)
+	// With nothing executing yet, what finished runs still hold can only be
+	// left over.
+	w.mutex.Lock()
+	w.continuing = map[string]bool{}
+	for _, runID := range interrupted {
+		w.continuing[runID] = true
+	}
+	w.mutex.Unlock()
+	if report := w.CollectGarbage(ctx); len(report.Settled)+len(report.Kept) > 0 {
+		glog.Infof("Garbage collection at start: %s", report)
+	}
 
 	capacity := make(chan struct{}, w.maxRuns)
 	var running sync.WaitGroup
@@ -117,6 +133,12 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}
 		interrupted = waiting
+		w.mutex.Lock()
+		w.continuing = map[string]bool{}
+		for _, runID := range interrupted {
+			w.continuing[runID] = true
+		}
+		w.mutex.Unlock()
 		for _, runID := range pending {
 			start(runID)
 		}
@@ -183,25 +205,70 @@ func (w *Worker) release(runID string, capacity chan struct{}) {
 	<-capacity
 }
 
-// releaseWorkspaces cleans up the workspaces whose cleanup failed when their
-// run finished. It runs at start, when nothing is executing: the only runs
-// that still need their workspace are the ones about to be continued.
-func (w *Worker) releaseWorkspaces(ctx context.Context, continued []string) {
-	runIDs, err := w.runs.ListRunIDsWithWorkspace()
+// GarbageReport is what a garbage collection did.
+type GarbageReport struct {
+	// Settled lists the runs whose leftovers were all released.
+	Settled []string `json:"settled"`
+	// Kept maps each run that still holds something to the reason.
+	Kept map[string]string `json:"kept"`
+	// Attempts is the number of attempts released.
+	Attempts int `json:"attempts"`
+}
+
+func (r GarbageReport) String() string {
+	return fmt.Sprintf("%d runs settled, %d attempts released, %d runs still hold resources", len(r.Settled), r.Attempts, len(r.Kept))
+}
+
+// CollectGarbage releases what runs that are over still hold: workloads and
+// staged files of attempts that could not be stopped or cleaned up when the
+// run ended, and workspaces whose cleanup failed. A run keeps its tasks, logs
+// and outcome; only resources are released.
+//
+// Runs that are pending, being executed, or waiting to be continued are left
+// alone. It is safe to call at any time and as often as wanted.
+func (w *Worker) CollectGarbage(ctx context.Context) GarbageReport {
+	report := GarbageReport{Settled: []string{}, Kept: map[string]string{}}
+	withAttempts, err := w.runs.ListRunIDsWithAttempts()
 	if err != nil {
-		glog.Errorf("Failed to list the workspaces to clean up; they are kept until the next start: %v", err)
-		return
+		report.Kept["(all runs)"] = err.Error()
+		return report
 	}
-	inUse := map[string]bool{}
-	for _, runID := range continued {
-		inUse[runID] = true
+	withWorkspace, err := w.runs.ListRunIDsWithWorkspace()
+	if err != nil {
+		report.Kept["(all runs)"] = err.Error()
+		return report
 	}
-	for _, runID := range runIDs {
-		if inUse[runID] {
+	unfinished, err := w.runs.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	if err != nil {
+		report.Kept["(all runs)"] = err.Error()
+		return report
+	}
+	skip := map[string]bool{}
+	for _, runID := range unfinished {
+		skip[runID] = true
+	}
+	w.mutex.Lock()
+	for runID := range w.inFlight {
+		skip[runID] = true
+	}
+	for runID := range w.continuing {
+		skip[runID] = true
+	}
+	w.mutex.Unlock()
+
+	for _, runID := range append(withAttempts, withWorkspace...) {
+		if skip[runID] {
 			continue
 		}
-		if err := w.execute.ReleaseWorkspace(ctx, runID); err != nil {
-			glog.Warningf("The workspace of run %s is kept until the next start: %v", runID, err)
+		// Listed for both its attempts and its workspace: once is enough.
+		skip[runID] = true
+		released, err := w.execute.Settle(ctx, runID)
+		report.Attempts += released
+		if err != nil {
+			report.Kept[runID] = err.Error()
+			continue
 		}
+		report.Settled = append(report.Settled, runID)
 	}
+	return report
 }

@@ -191,6 +191,25 @@ func TestRuntimeStore_ListAttemptsIsPerRun(t *testing.T) {
 	assert.Equal(t, "task-b", attempts[1].TaskUUID)
 }
 
+func TestRuntimeStore_ListRunIDsWithAttempts(t *testing.T) {
+	store := newRuntimeStore(t)
+	withAttempts, err := store.ListRunIDsWithAttempts()
+	require.NoError(t, err)
+	assert.Empty(t, withAttempts)
+
+	require.NoError(t, store.StartAttempt("run-2", "task-a", "attempt-a", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-c", "attempt-c", 0, "{}"))
+	withAttempts, err = store.ListRunIDsWithAttempts()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run-1", "run-2"}, withAttempts, "each run once")
+
+	require.NoError(t, store.FinishAttempt("task-a", "attempt-a"))
+	withAttempts, err = store.ListRunIDsWithAttempts()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run-1"}, withAttempts)
+}
+
 func TestRuntimeStore_FailRunningTasksOfOneRun(t *testing.T) {
 	store := newRuntimeStore(t)
 	running, succeeded := model.TaskStatus(apiv2.PipelineTask_RUNNING), model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)

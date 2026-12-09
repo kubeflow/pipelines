@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -276,4 +277,28 @@ func exitAfterTermination(ctx context.Context, workerStopped <-chan struct{}, ex
 	<-ctx.Done()
 	<-workerStopped
 	exit()
+}
+
+// garbageCollector is the part of a worker that the garbage collection
+// endpoint needs.
+type garbageCollector interface {
+	CollectGarbage(ctx context.Context) kfpruntime.GarbageReport
+}
+
+// collectGarbageHandler serves on-demand garbage collection of the KFP
+// runtime: it releases what finished runs still hold and reports what it
+// did.
+func collectGarbageHandler(collector garbageCollector) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", http.MethodPost)
+			http.Error(writer, "garbage collection changes state; use POST", http.StatusMethodNotAllowed)
+			return
+		}
+		report := collector.CollectGarbage(request.Context())
+		writer.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(writer).Encode(report); err != nil {
+			glog.Errorf("Failed to write the garbage collection report: %v", err)
+		}
+	}
 }

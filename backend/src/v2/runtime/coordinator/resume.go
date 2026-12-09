@@ -15,7 +15,9 @@
 package coordinator
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -297,35 +299,56 @@ func (r *run) settleLeftAttempts() {
 	if r.before == nil {
 		return
 	}
-	c := r.coordinator
 	r.before.mutex.Lock()
 	left := r.before.attempts
 	r.before.attempts = map[string]Attempt{}
 	r.before.mutex.Unlock()
 	for _, attempt := range left {
-		identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: attempt.TaskID, AttemptID: attempt.AttemptID}
-		if err := r.settle(identity, attempt.Reference); err != nil {
+		if err := r.coordinator.settleAttempt(r.ctx, r.id, attempt); err != nil {
 			glog.Warningf("Attempt %s of run %s is kept for a later start: %v", attempt.AttemptID, r.id, err)
-			continue
-		}
-		if err := c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID); err != nil {
-			glog.Warningf("The record of attempt %s could not be removed: %v", attempt.AttemptID, err)
 		}
 	}
 }
 
-// settle stops whatever workload an attempt has and releases its resources.
-func (r *run) settle(identity runtime.TaskAttemptIdentity, storedReference string) error {
-	c := r.coordinator
+// Settle releases what a run that is over still holds: attempts whose
+// workload could not be stopped or cleaned up when the run ended, and its
+// workspace. It returns how many attempts it released. Whatever it cannot
+// release is kept as it is and reported, so that calling it again retries.
+//
+// It must not be called for a run that is being executed.
+func (c *Coordinator) Settle(ctx context.Context, runID string) (int, error) {
+	attempts, err := c.options.Runs.Attempts(runID)
+	if err != nil {
+		return 0, err
+	}
+	released := 0
+	var problems []error
+	for _, attempt := range attempts {
+		if err := c.settleAttempt(ctx, runID, attempt); err != nil {
+			problems = append(problems, fmt.Errorf("attempt %s of task %s: %w", attempt.AttemptID, attempt.TaskID, err))
+			continue
+		}
+		released++
+	}
+	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
+		problems = append(problems, fmt.Errorf("workspace: %w", err))
+	}
+	return released, errors.Join(problems...)
+}
+
+// settleAttempt stops whatever workload an attempt has, releases its
+// resources and removes its record.
+func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt Attempt) error {
+	identity := runtime.TaskAttemptIdentity{RunID: runID, TaskID: attempt.TaskID, AttemptID: attempt.AttemptID}
 	var reference *runtime.ExecutionReference
-	if storedReference != "" {
+	if attempt.Reference != "" {
 		reference = &runtime.ExecutionReference{}
-		if err := json.Unmarshal([]byte(storedReference), reference); err != nil {
+		if err := json.Unmarshal([]byte(attempt.Reference), reference); err != nil {
 			return fmt.Errorf("its execution reference is unreadable: %w", err)
 		}
 	}
 	if recoverer, ok := c.options.Executor.(runtime.LostTaskRecoverer); ok {
-		recovered, err := recoverer.Recover(r.ctx, identity, reference)
+		recovered, err := recoverer.Recover(ctx, identity, reference)
 		if err != nil {
 			return err
 		}
@@ -333,22 +356,24 @@ func (r *run) settle(identity runtime.TaskAttemptIdentity, storedReference strin
 		case runtime.RecoveryStopped:
 			reference = nil
 		case runtime.RecoveryUnknown:
-			return fmt.Errorf("the executor cannot tell whether its workload still exists")
+			return errors.New("the executor cannot tell whether its workload still exists")
 		default:
 			if recovered.Reference != nil {
 				reference = recovered.Reference
 			}
 		}
 	}
-	if reference == nil {
-		return nil
+	if reference != nil {
+		cancellation, err := c.options.Executor.Cancel(ctx, *reference)
+		if err != nil {
+			return err
+		}
+		if cancellation.State != runtime.TerminationConfirmed {
+			return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
+		}
+		if err := c.options.Executor.Cleanup(ctx, *reference); err != nil {
+			return err
+		}
 	}
-	cancellation, err := c.options.Executor.Cancel(r.ctx, *reference)
-	if err != nil {
-		return err
-	}
-	if cancellation.State != runtime.TerminationConfirmed {
-		return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
-	}
-	return c.options.Executor.Cleanup(r.ctx, *reference)
+	return c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID)
 }
