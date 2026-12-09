@@ -24,6 +24,7 @@ from kfp.cli import (
     diagnose_me_cli,
     dsl,
     experiment,
+    local,
     pipeline,
     recurring_run,
     run,
@@ -43,6 +44,7 @@ COMMANDS = {
         diagnose_me_cli.diagnose_me,
         component.component,
         dsl.dsl,
+        local.local,
         visualize.visualize,
     },
 }
