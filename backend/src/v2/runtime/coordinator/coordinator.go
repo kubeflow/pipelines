@@ -229,14 +229,6 @@ type run struct {
 	// unrecorded is set when an outcome could not be recorded. The run is
 	// then left unfinished rather than given a state that may be wrong.
 	unrecorded error
-	// unreleased holds the attempts whose result could not be recorded.
-	unreleased []heldAttempt
-}
-
-// heldAttempt is an attempt that is over and not released yet.
-type heldAttempt struct {
-	identity runtime.TaskAttemptIdentity
-	result   attemptOutcome
 }
 
 // dag is one execution of a DAG component: the root, a nested pipeline or
@@ -319,13 +311,6 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return execution.unrecorded
 	}
 	execution.settleLeftAttempts()
-	// Every task has its outcome, and the run is about to get one. What was
-	// held for a result that could not be recorded has no use any more, and
-	// is released before the run is recorded as over, like its workspace
-	// below: a finished run holds nothing, and can be deleted at once.
-	for _, held := range execution.unreleased {
-		execution.release(held.identity, held.result)
-	}
 	// None of the run's tasks is left to use the workspace. It is deleted
 	// before the run is recorded as over, so that a finished run is one that
 	// can be deleted, and whoever sees it finished does not find its
@@ -803,6 +788,16 @@ func (r *run) finishDAGTask(taskID string, result outcome) {
 	if r.ctx.Err() != nil {
 		// The worker is stopping: the DAG is not over, only this execution
 		// of it. The next worker continues it.
+		return
+	}
+	r.mutex.Lock()
+	lost := r.unrecorded != nil
+	r.mutex.Unlock()
+	if lost {
+		// The outcome of a task could not be recorded, and the run is left
+		// unfinished for that. No DAG is concluded over a task that is
+		// still stored as running: whoever continues the run concludes them
+		// once that task has its outcome.
 		return
 	}
 	api := r.coordinator.options.API
