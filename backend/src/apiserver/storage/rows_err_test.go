@@ -395,13 +395,13 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 			"UUID", "Namespace", "RunUUID", "Pods", "CreatedAtInSec", "StartedInSec", "FinishedInSec",
 			"Fingerprint", "Name", "DisplayName", "ParentTaskUUID", "State", "StatusMetadata",
 			"StateHistory", "InputParameters", "OutputParameters", "Type", "TypeAttrs",
-			"ScopePath", "LogicalKey", "LifecycleMessage", "LifecycleCategory",
+			"ScopePath", "LogicalKey", "LifecycleMessage", "LifecycleCategory", "CachedTaskUUID",
 		},
 		[]driver.Value{
 			"task-1", "ns", "run-1", nil, int64(1), nil, nil,
 			"fp", "tname", "tdisplay", nil, int64(1), nil,
 			nil, nil, nil, int64(1), nil,
-			nil, nil, nil, nil,
+			nil, nil, nil, nil, nil,
 		},
 		func(rows *sql.Rows) (int, error) {
 			store := NewTaskStore(nil, fakeTime, fakeUUID, sqliteDialect)

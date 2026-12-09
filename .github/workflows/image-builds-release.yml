@@ -61,6 +61,48 @@ jobs:
       - id: commit
         run: echo "sha=$(git -C release-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  package-migration-cli:
+    needs: resolve-source
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-latest
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve-source.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+      - name: Build, verify, and archive the untagged migration CLI
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/release-migration-cli"
+          bash .github/resources/scripts/build-mlmd-migrate.sh "$output/mlmd-migrate" "$output"
+          go version -m "$output/mlmd-migrate" > "$output/build-info.txt"
+          grep -Eq '^[[:space:]]+build[[:space:]]+GOOS=linux$' "$output/build-info.txt"
+          grep -Eq "^[[:space:]]+build[[:space:]]+GOARCH=$ARCHITECTURE$" "$output/build-info.txt"
+          grep -Eq "^[[:space:]]+build[[:space:]]+vcs.revision=$SOURCE_SHA$" "$output/build-info.txt"
+          grep -Eq '^[[:space:]]+build[[:space:]]+vcs.modified=false$' "$output/build-info.txt"
+          (cd "$output" && sha256sum mlmd-migrate > SHA256SUMS)
+          tar -czf "$RUNNER_TEMP/mlmd-migrate-linux-$ARCHITECTURE.tar.gz" \
+            -C "$output" mlmd-migrate SHA256SUMS build-info.txt cli-hold.log cli-preflight.log
+      - name: Upload migration CLI for the backend release
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mlmd-migrate-linux-${{ matrix.architecture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mlmd-migrate-linux-${{ matrix.architecture }}.tar.gz
+          if-no-files-found: error
+
   build-images-for-release:
     needs: resolve-source
     permissions:
@@ -121,7 +163,7 @@ jobs:
       push: ${{ !inputs.dry_run }}
 
   create-manifests:
-    needs: [resolve-source, build-images-for-release]
+    needs: [resolve-source, build-images-for-release, package-migration-cli]
     if: ${{ !inputs.dry_run }}
     permissions:
       contents: read
