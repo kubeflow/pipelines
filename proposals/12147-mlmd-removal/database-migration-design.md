@@ -109,7 +109,7 @@ Both entry points use the same migration logic. Only how migration is triggered 
 
 **Phase 1 — Pre-migration validation**
 
-- Classify the KFP database before migration writes or startup schema reconciliation. Legacy MLMD migration supports MySQL only. Reject legacy PostgreSQL with an actionable error before changing its schema or data. Fresh and already-native PostgreSQL follow normal startup without MLMD.
+- Classify the KFP database before migration writes or startup schema reconciliation. The preview migrator supports MySQL and MariaDB 10.8.3 or later, with MariaDB 10.11 covered in backend presubmit. Reject legacy PostgreSQL with an actionable error before changing its schema or data. Fresh and already-native PostgreSQL follow normal startup without MLMD.
 - Verify MLMD gRPC connectivity.
 - Verify KFP database connectivity and sufficient disk space (estimated ~2× MLMD database size).
 - Confirm all MLMD contexts (runs) have a corresponding row in `run_details`. Orphaned MLMD records (contexts without a `run_details` counterpart) are logged as warnings and skipped rather than failing the entire migration. This handles common partial-failure states from past runs.
@@ -202,11 +202,8 @@ On API server startup, decide whether to migrate from **schema / progress state*
 1. **Migration required (always try):** the KFP schema is out of date relative to the post-MLMD-removal target **or** a migration is already in progress (for example leftover `tasks_pre_migration`, or the checklist below is only partially satisfied). Enter maintenance mode and migrate/resume.
 2. **MLMD connection required when migrating:** if migration is required and MLMD gRPC connection config is missing, **fail startup**. The operator/installer must supply connection info for upgrade boots (see [MLMD connection configuration](#mlmd-connection-configuration)).
 3. **Classify before writes.** Fresh and confirmed native installations follow normal startup. Legacy or interrupted MySQL upgrades enter maintenance mode. Fail with a diagnostic if the schema cannot be classified safely.
-4. **Already current (skip migration):** schema is already at the target shape **and** the completion predicates below are satisfied (including no leftover temp tables). Skip migrate and serve normally. MLMD connection config is not required in this case.
-5. **Migration complete (leave maintenance):** all of:
-   - Insert stages done: for executions, artifacts, and events, the first missing deterministic key is past the max migratable MLMD ID (and/or counts match migratable MLMD entities after Phase 1 skip rules).
-   - Parent fixup done: zero tasks that need a parent still have `ParentTaskUUID IS NULL`.
-   - Cleanup done: `tasks_pre_migration` is absent.
+4. **Already current (skip migration):** qualify the native schema and check that `tasks_pre_migration` and `tasks_migration_tmp` are absent. This check uses only the KFP database. Skip migration and serve normally without MLMD connection config.
+5. **Migration complete (leave maintenance):** with MLMD available, validate the migrated rows, cache keys, parent links, and counts against the migration plan. Confirm `tasks_migration_tmp` is absent, then drop `tasks_pre_migration`. If the backup still exists on restart, use MLMD to revalidate before cleanup. `mlmd_migration_state` stores the cache cutoff.
 
 #### MLMD connection configuration
 
@@ -268,6 +265,7 @@ The same fixup applies to nested trees. Pass 1 may use `parent_dag_id` for TaskT
 |---|---|---|
 | `NEW` | RUNTIME_STATE_UNSPECIFIED (0) | |
 | `RUNNING` (legacy root DAG with a `SUCCEEDED` or `FAILED` run) | Owning run's state in `run_details` | Verify that the execution name is `run/<UUID>` and its unique MLMD PipelineRun association identifies the same KFP run. |
+| `RUNNING` (legacy nested DAG in a `SUCCEEDED` or `FAILED` run) | Derived from its verified direct children, bottom-up | Require a positive child count from `iteration_count` when present, otherwise `total_dag_tasks`, and exactly that many retained same-run children, all terminal. Use `FAILED` if any child failed, `CACHED` if all were cached, `SKIPPED` if all were skipped, and `SUCCEEDED` otherwise. Preserve the recorded finish time. |
 | `RUNNING` | RUNNING (1) | |
 | `COMPLETE` | SUCCEEDED (2) | |
 | `FAILED` | FAILED (4) | |
@@ -316,7 +314,7 @@ the SQL string columns.
 
 - **Timestamps.** Store native times in seconds. Exact timestamps, execution last-update times, and event times stay in MLMD or its backup.
 - **Parameters.** Keep typed values. Set I/O types and producer references when the saved spec and captured values establish them. Otherwise leave them unspecified.
-- **Lineage.** Link `INPUT` and `OUTPUT` events with migrated endpoints, a known I/O type, and one nonempty named step. Store the step name in `artifact_tasks.ArtifactKey` and the verified producer name and output key in `ProducerTaskName` and `ProducerKey`. Use empty strings for unavailable producer values. Validate that `RunUUID` matches the task's run. The separate foreign keys verify each reference independently. Set producer iteration only for verified indices.  Report skipped events.
+- **Lineage.** Link `INPUT` and `OUTPUT` events with migrated endpoints, a known I/O type, and one nonempty named step. For outputs published by KFP 2.18.2 or later, a second named step can contain the publishing pod UID. For a `COMPLETE` execution with `output_artifact_pod_uid`, select matching tagged outputs when the marker matches `pod_uid`. If the marker differs, select untagged outputs from the older launcher. Skip tagged outputs without a verified attempt and report ambiguous selected outputs. Store the first step name in `artifact_tasks.ArtifactKey` and the verified producer name and output key in `ProducerTaskName` and `ProducerKey`. Use empty strings for unavailable producer values. Validate that `RunUUID` matches the task's run. The separate foreign keys verify each reference independently. Set producer iteration only for verified indices.  Report skipped events.
 - **Other metadata.** Unmapped fields stay in MLMD or its backup. Use KFP run configuration for the configured pipeline root and launcher configuration for storage credentials.
 
 **Artifacts → Artifacts (metrics splitting)**
@@ -388,13 +386,14 @@ Both migration paths require a full KFP API service stop after active runs drain
 and their final reports are stored. Keep the service offline until migration and
 validation succeed or rollback is complete.
 
+During the drain, block new submissions and keep runtime traffic to the old API available so active runs can finish and store their final reports. During schema migration, data migration, and validation, the API service is unavailable to users and runtime clients. An upgraded API pod running the startup migration stays unready until validation and cleanup finish.
 
-While migration is in progress, the API server enters maintenance mode: user facing APIs (creating/listing/starting runs, and similar control-plane operations) return a clear error such as "Kubeflow Pipelines is down for maintenance. Try again later." so users do not operate against half-migrated data.
-The KFP API service is unavailable during schema migration, data migration, and validation.
-
-Internal runtime traffic from the persistence agent, driver, and launcher must still succeed so suspended in-flight steps can finish and report status before cancel and migrate.
-
-Health/readiness: the pod may be up for migration and that runtime traffic, but readiness should still signal that the service is not ready for normal user traffic.
+Route public API calls to an independent responder before stopping the old API,
+keeping the old API reachable for runtime reports during the drain. The responder
+returns `Service down while migration underway` with HTTP `503` for REST and
+`UNAVAILABLE` for gRPC. Keep it active through retries. Restore public traffic
+after the upgraded API passes migration validation and is ready, or after the
+restored API is verified and ready following rollback.
 
 #### Handling In-Flight Runs
 
@@ -414,7 +413,7 @@ Recommended upgrade flow:
 1. Enter maintenance mode (block new user submissions, keep persistence agent / driver / launcher working so the current step can still finish and report).
 2. Wait for all KFP runs and Argo Workflows to reach terminal state and confirm their final reports are stored. If any remain active, do not migrate.
    Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new work blocked.
-   Before shutdown, pass `mlmd-migrate --check-capacity` and reuse both measured byte counts in the [CLI flags or API startup environment](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+   Verify disk capacity before shutdown. The [capacity guide](../../backend/src/apiserver/migration/mlmd/README.md#verify-disk-capacity) explains how to measure available space and run `mlmd-migrate --check-capacity` with both byte counts. Reuse those measurements in the migration configuration.
 3. Drain and terminate every old API replica; verify none can still serve requests or write to the database, then recheck that no run or Workflow became active. Keep the upgraded API in maintenance mode.
    To terminate the old replicas, scale the old API Deployment to zero and wait for all its Pods to terminate before starting the upgraded API.
 4. Back up the KFP database, then run schema and data migration (Phases 2–3). Refuse startup only if migration cannot proceed.
@@ -422,7 +421,6 @@ Recommended upgrade flow:
 5. Exit maintenance mode and resume submissions and recurring-run triggers after the [completion checklist](#migration-completion-checklist) passes.
 
 The administrator manages deployment resources and must keep old API replicas and recurring-run triggers stopped throughout migration, including preventing deployment controllers from restoring them. The migrator validates observable prerequisites and refuses migration with actionable errors when they are unmet.
-Wait until migration finishes successfully before retrying canceled runs.
 
 #### Backup and Recovery
 
@@ -483,7 +481,7 @@ For skipped executions, log the MLMD execution ID as the source ID. Log the fina
 - **Resume after crash:** Inject a failure mid-way through Phase 3. Restart migration. Assert binary search resumes at the first missing ID and the final state matches a clean run.
 - **Inconsistent resume state:** Verify an interior gap or conflicting field blocks completion and identifies the source record.
 - **Parent fixup resume:** Crash after execution inserts but before/during parent resolution. Restart. Assert unresolved parents are fixed via UUID v5.
-- **Completion checklist:** Interrupt before validation is recorded and again before cleanup. Verify an unvalidated upgrade requires MLMD. Verify a validated upgrade finishes cleanup and restarts without MLMD.
+- **Completion checklist:** Interrupt before validation and again before the legacy backup is dropped. Verify both restarts require MLMD. Verify the completed upgrade restarts without MLMD after cleanup.
 - **PostgreSQL boundary:** Verify CLI and startup reject a legacy PostgreSQL schema before writes. Verify fresh and already-native PostgreSQL start without MLMD.
 - **Drain gate:** Assert CLI and API migration refuse to start while a KFP run or Argo Workflow is active, and proceed only after terminal reports are stored and old API replicas are gone.
 - **Large metrics artifacts:** Seed MLMD with multi-metric artifacts. Assert correct splitting and deterministic UUID v5 assignment. Assert artifact counts stay within an expected ratio vs MLMD when metrics are split.

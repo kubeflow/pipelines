@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -138,6 +139,91 @@ func TestTaskAPIFieldMap(t *testing.T) {
 	for _, modelField := range (&model.Task{}).APIToModelFieldMap() {
 		assert.Contains(t, taskColumns, modelField)
 	}
+}
+
+func TestTaskStoreOperatesWithDeferredCacheColumn(t *testing.T) {
+	db, original, _ := initializeTaskStore()
+	defer db.Close()
+	_, err := db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID")
+	require.NoError(t, err)
+	store := NewTaskStore(db, original.time, original.uuid, original.dbDialect)
+
+	producer := testUUID2
+	created, err := store.CreateTask(&model.Task{
+		RunUUID: "run-1", Namespace: "ns1", Name: "cache-hit",
+		State: model.TaskStatus(apiv2.PipelineTask_CACHED), Fingerprint: "cache-key", CachedTaskUUID: &producer,
+	})
+	require.NoError(t, err)
+	fetched, err := store.GetTask(created.UUID)
+	require.NoError(t, err)
+	require.Nil(t, fetched.CachedTaskUUID)
+	batch, err := store.GetTasksByIDs([]string{created.UUID})
+	require.NoError(t, err)
+	require.Nil(t, batch[created.UUID].CachedTaskUUID)
+
+	updated, err := store.UpdateTask(&model.Task{
+		UUID: created.UUID, StatusMetadata: model.JSONData{"customProperties": map[string]any{"note": "keep"}},
+	})
+	require.NoError(t, err)
+	require.Nil(t, updated.CachedTaskUUID)
+
+	_, err = db.Exec("ALTER TABLE tasks ADD COLUMN CachedTaskUUID varchar(191)")
+	require.NoError(t, err)
+	seedDeferredCacheProducer(t, store, producer)
+	updated, err = store.UpdateTask(&model.Task{UUID: created.UUID, Name: "updated", CachedTaskUUID: &producer})
+	require.NoError(t, err)
+	require.Equal(t, &producer, updated.CachedTaskUUID)
+	var stored string
+	require.NoError(t, db.QueryRow("SELECT CachedTaskUUID FROM tasks WHERE UUID=?", created.UUID).Scan(&stored))
+	require.Equal(t, producer, stored)
+	require.Equal(t, "keep", updated.StatusMetadata["customProperties"].(map[string]any)["note"])
+}
+
+func TestTaskStoreRetriesFailedCacheColumnInspection(t *testing.T) {
+	db, original, _ := initializeTaskStore()
+	defer db.Close()
+	existing, err := original.CreateTask(&model.Task{RunUUID: "run-1", Namespace: "ns1", Name: "existing"})
+	require.NoError(t, err)
+	_, err = db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID")
+	require.NoError(t, err)
+
+	// Hold the only connection until the constructor's schema probe times out.
+	db.SetMaxOpenConns(1)
+	connection, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	defer connection.Close()
+	store := NewTaskStore(db, original.time, util.NewFakeUUIDGeneratorOrFatal(testUUID2, nil), original.dbDialect)
+	require.NoError(t, connection.Close())
+
+	fetched, err := store.GetTask(existing.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, fetched.CachedTaskUUID, "reads must use the compatible projection after a failed probe")
+	producer := testUUID3
+	created, err := store.CreateTask(&model.Task{
+		RunUUID: "run-1", Namespace: "ns1", Name: "cache-hit",
+		State: model.TaskStatus(apiv2.PipelineTask_CACHED), Fingerprint: "cache-key", CachedTaskUUID: &producer,
+	})
+	require.NoError(t, err)
+	require.Nil(t, created.CachedTaskUUID)
+
+	_, err = db.Exec("ALTER TABLE tasks ADD COLUMN CachedTaskUUID varchar(191)")
+	require.NoError(t, err)
+	seedDeferredCacheProducer(t, store, producer)
+	_, err = store.UpdateTask(&model.Task{UUID: created.UUID, CachedTaskUUID: &producer})
+	require.NoError(t, err)
+	fetched, err = store.GetTask(created.UUID)
+	require.NoError(t, err)
+	require.Equal(t, &producer, fetched.CachedTaskUUID)
+}
+
+func seedDeferredCacheProducer(t *testing.T, store *TaskStore, id string) {
+	t.Helper()
+	producerStore := NewTaskStore(store.db, store.time, util.NewFakeUUIDGeneratorOrFatal(id, nil), store.dbDialect)
+	_, err := producerStore.CreateTask(&model.Task{
+		RunUUID: "run-2", Namespace: "ns2", Name: "cache-producer",
+		State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), Fingerprint: "cache-key",
+	})
+	require.NoError(t, err)
 }
 
 func TestCreateTask_Success(t *testing.T) {
