@@ -121,7 +121,15 @@ type Options struct {
 	// RetryBackoffScale scales the wait before a retry; tests shorten it.
 	// Zero means the pipeline's own durations.
 	RetryBackoffScale float64
+	// ReconcileInterval is the first pause before asking the executor again
+	// about a workload whose outcome it could not tell. It doubles up to
+	// maxReconcileInterval. Zero means two seconds.
+	ReconcileInterval time.Duration
 }
+
+// maxReconcileInterval caps the pause between two checks of a workload whose
+// outcome is unknown.
+const maxReconcileInterval = 30 * time.Second
 
 // Coordinator executes runs.
 type Coordinator struct {
@@ -149,6 +157,9 @@ func New(options Options) (*Coordinator, error) {
 	}
 	if options.CancelPollInterval <= 0 {
 		options.CancelPollInterval = defaultCancelPollInterval
+	}
+	if options.ReconcileInterval <= 0 {
+		options.ReconcileInterval = 2 * time.Second
 	}
 	coordinator := &Coordinator{options: options, clients: clients{api: options.API}}
 	if capacity.MaxActiveTasks != nil {
