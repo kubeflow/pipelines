@@ -27,30 +27,47 @@ import (
 )
 
 func TestHoldWorkerLock_OneWorkerPerInstallation(t *testing.T) {
-	stagingRoot := filepath.Join(t.TempDir(), "runtime", "staging")
+	path := WorkerLockPath(filepath.Join(t.TempDir(), "data", "metadata.sqlite"), "/anywhere/staging")
 
-	first, err := HoldWorkerLock(stagingRoot)
+	first, err := HoldWorkerLock(path, "launch-1")
 	require.NoError(t, err)
-	assert.NoDirExists(t, stagingRoot, "the lock is beside the staging directory, which holds attempts only")
-	holder, err := os.ReadFile(WorkerLockPath(stagingRoot))
+	holder, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("%d\n", os.Getpid()), string(holder))
+	assert.Equal(t, fmt.Sprintf("%d\nlaunch-1\n", os.Getpid()), string(holder), "the process, and what started it")
 
 	// A second worker over the same installation does not start, and is
 	// told who holds it.
-	_, err = HoldWorkerLock(stagingRoot)
+	_, err = HoldWorkerLock(path, "launch-2")
 	require.ErrorContains(t, err, fmt.Sprintf("process %d already executes the runs of this installation", os.Getpid()))
 	require.ErrorContains(t, err, "would run every task twice")
+	holder, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("%d\nlaunch-1\n", os.Getpid()), string(holder), "a refused claim changes nothing")
 
 	// Another installation is not affected.
-	other, err := HoldWorkerLock(filepath.Join(t.TempDir(), "staging"))
+	other, err := HoldWorkerLock(WorkerLockPath(filepath.Join(t.TempDir(), "metadata.sqlite"), "/anywhere/staging"), "")
 	require.NoError(t, err)
 	other.Release()
 
 	// Once the worker is gone, the next one can start.
 	first.Release()
 	first.Release()
-	second, err := HoldWorkerLock(stagingRoot)
+	second, err := HoldWorkerLock(path, "")
 	require.NoError(t, err)
 	second.Release()
+}
+
+// What two workers must not share is the database. Two servers over one
+// SQLite file therefore claim the same lock, whatever staging directory each
+// is configured with.
+func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
+	assert.Equal(t,
+		WorkerLockPath("/data/metadata.sqlite", "/data/runtime/staging"),
+		WorkerLockPath("/data/metadata.sqlite", "/somewhere/else/staging"),
+		"two workers over one database with different staging directories hold different locks")
+	assert.Equal(t, "/data/metadata.sqlite.worker.lock", WorkerLockPath("/data/./metadata.sqlite", "/data/runtime/staging"))
+	assert.NotEqual(t, WorkerLockPath("/a/metadata.sqlite", "/s"), WorkerLockPath("/b/metadata.sqlite", "/s"))
+	// With a database server there is no file to lock beside: one worker
+	// per staging directory is all this machine can enforce.
+	assert.Equal(t, "/data/runtime/staging.lock", WorkerLockPath("", "/data/runtime/staging/"))
 }

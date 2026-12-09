@@ -14,6 +14,7 @@
 """Runs the command as a user would, against a stand-in payload."""
 
 import io
+import json
 import os
 import pathlib
 import signal
@@ -456,10 +457,11 @@ def test_a_second_launcher_over_the_same_data_starts_nothing(launcher):
 
 
 # A launcher can die after starting the API server and before recording
-# it. Its lock on the directory goes with it, the server stays, and nothing
-# recorded leads to it. The server holds a lock of its own, so a second one
-# does not start beside it, and the next launcher finds it there.
-def test_a_server_that_was_never_recorded_is_stopped_by_the_next_launcher(
+# its process ID. Its lock on the directory goes with it, the server stays,
+# and the record does not list it. The server holds a lock of its own, with
+# the ID of the launch it belongs to, which the launcher recorded before it
+# started anything: the next launcher recognizes the server by that.
+def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     launcher,
 ):
     api_port = _free_port()
@@ -468,8 +470,13 @@ def test_a_server_that_was_never_recorded_is_stopped_by_the_next_launcher(
     launcher.started_servers.append(unrecorded)
     launcher.process.kill()
     launcher.process.wait()
-    # As if it had died one step earlier.
-    (launcher.data_dir / instance.INSTANCE_FILE).unlink()
+    # As if it had died one step earlier: the launch is recorded, the
+    # server is not.
+    record_file = launcher.data_dir / instance.INSTANCE_FILE
+    record = json.loads(record_file.read_text())
+    assert record['launch_id']
+    record['servers'] = []
+    record_file.write_text(json.dumps(record))
     assert _exists(unrecorded)
 
     # Other ports, so nothing but the lock stands in the way of a second
@@ -483,22 +490,62 @@ def test_a_server_that_was_never_recorded_is_stopped_by_the_next_launcher(
     assert launcher.interrupt() == 0
 
 
+# A server that executes pipelines over the data and that no launcher is
+# known to have started is somebody else's: one started by hand, say. It is
+# busy, which is a reason not to start, and no reason to stop it.
+def test_a_server_nobody_recorded_is_not_stopped(launcher):
+    launcher.start('server')
+    (independent,) = launcher.servers()
+    launcher.started_servers.append(independent)
+    launcher.process.kill()
+    launcher.process.wait()
+    # No record of any launch: nothing ties the server to "kfp local".
+    (launcher.data_dir / instance.INSTANCE_FILE).unlink()
+
+    refused = launcher.run('server')
+
+    assert refused.returncode == 1
+    assert f'by process {independent}' in refused.stderr
+    assert 'Nothing says that "kfp local" started it' in refused.stderr
+    assert f'kill {independent}' in refused.stderr
+    assert _exists(independent), 'a server it could not identify was stopped'
+
+    # Nor is a server of another launch than the one on record.
+    (launcher.data_dir / instance.INSTANCE_FILE).write_text(
+        json.dumps(
+            {
+                'pid': launcher.process.pid,
+                'api_endpoint': 'http://127.0.0.1:1',
+                'ui_endpoint': None,
+                'data_dir': str(launcher.data_dir),
+                'started': 'Mon Jan  1 00:00:00 2001',
+                'ready': False,
+                'launch_id': 'another-launch',
+            }
+        )
+    )
+    refused = launcher.run('server')
+    assert refused.returncode == 1
+    assert 'Nothing says that "kfp local" started it' in refused.stderr
+    assert _exists(independent)
+
+
 def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
     launcher,
 ):
     import fcntl
 
+    launcher.data_dir.mkdir(parents=True)
     lock = launcher.data_dir / instance.WORKER_LOCK
-    lock.parent.mkdir(parents=True)
     with open(lock, 'a+') as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        held.write(str(os.getpid()))
+        held.write(str(os.getpid()) + '\n\n')
         held.flush()
 
         result = launcher.run('server')
 
     assert result.returncode == 1
-    assert 'does not look like a server "kfp local" started' in result.stderr
+    assert 'Nothing says that "kfp local" started it' in result.stderr
     assert f'process {os.getpid()}' in result.stderr
     assert launcher.servers() == []
 

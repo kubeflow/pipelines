@@ -290,6 +290,13 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.Contains(t, output, "already executes the runs of this installation")
 		assert.Contains(t, output, fmt.Sprintf("process %d", s.process.Process.Pid))
 
+		// It is the database the two must not share. A second server that
+		// stages its tasks somewhere else would still execute the same runs.
+		elsewhere := "RUNTIME_STAGINGROOT=" + filepath.Join(t.TempDir(), "staging")
+		output = s.startSecond(60*time.Second, elsewhere)
+		assert.Contains(t, output, "already executes the runs of this installation",
+			"a second worker over the same database started, with another staging directory")
+
 		// The first one is not disturbed.
 		var kept run
 		s.get("/runs/"+succeeded.RunID, &kept)

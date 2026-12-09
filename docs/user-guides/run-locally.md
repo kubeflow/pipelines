@@ -128,7 +128,9 @@ process cannot be picked up by another one.
 If the command is killed instead, its servers keep running. The next `kfp
 local ui` or `kfp local server` over the same data directory stops them before
 it starts its own. Only one installation can run over a data directory at a
-time.
+time. A server over the same data that `kfp local` did not start, such as one
+you started by hand, is never stopped: the command refuses to start and names
+its process.
 
 ## Differences from a cluster
 
@@ -164,6 +166,11 @@ time.
 `A local installation is already running over ...`
 : Another `kfp local` uses the same data directory. Stop it, or pass a
   different `--data-dir`.
+
+`Pipelines are already being executed over ...`
+: A server that `kfp local` has no record of starting uses the same database.
+  The message names its process. Stop it yourself, or pass a different
+  `--data-dir`.
 
 A run is refused with `the KFP runtime does not support this pipeline yet`
 : The message lists the tasks and the features they use that need Kubernetes.
