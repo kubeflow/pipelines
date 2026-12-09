@@ -760,6 +760,10 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 		"container: {image: produce, command: [produce], resources: {accelerator: {type: nvidia.com/gpu, count: 1}}}", 1)
 	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil, fullCapabilities), `task "produce" uses an accelerator`)
 
+	modelcar := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
+		"importer: {artifactUri: {constant: \"oci://registry.example/model:1\"}, typeSchema: {schemaTitle: system.Model}}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, modelcar), nil, fullCapabilities), `task "produce" uses a model in an OCI image`)
+
 	pvc := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"container: {image: argostub/createpvc}", 1)
 	require.ErrorContains(t, Validate(jobFromYAML(t, pvc), nil, fullCapabilities), `task "produce" uses a Kubernetes operation`)
