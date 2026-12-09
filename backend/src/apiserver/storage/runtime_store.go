@@ -37,6 +37,27 @@ func NewRuntimeStore(db *gorm.DB) *RuntimeStore {
 	return &RuntimeStore{db: db}
 }
 
+// RegisterRun records that the run belongs to the KFP runtime. It is called
+// when the run is created: a database can also hold runs that Argo Workflows
+// executes, and only a registered run is the runtime's to execute, stop or
+// delete. Registering a run again changes nothing.
+func (s *RuntimeStore) RegisterRun(runID string) error {
+	owned := &model.RuntimeRun{RunUUID: runID}
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(owned).Error; err != nil {
+		return fmt.Errorf("register run %s with the KFP runtime: %w", runID, err)
+	}
+	return nil
+}
+
+// Owns reports whether the run belongs to the KFP runtime.
+func (s *RuntimeStore) Owns(runID string) (bool, error) {
+	var count int64
+	if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID}).Count(&count).Error; err != nil {
+		return false, fmt.Errorf("look up the runtime of run %s: %w", runID, err)
+	}
+	return count > 0, nil
+}
+
 // ClaimRun records executorType as the executor of the run, unless one is
 // already recorded, and returns the recorded executor. A caller configured
 // with a different executor must not continue the run.
@@ -45,8 +66,7 @@ func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
 	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(claim).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
 	}
-	// A run that requested a workspace has its row from creation, without an
-	// executor.
+	// A run has its row from creation, without an executor.
 	if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID, "ExecutorType": ""}).
 		Updates(map[string]any{"ExecutorType": executorType}).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
@@ -217,12 +237,14 @@ func (s *RuntimeStore) ListRunIDsWithAttempts() ([]string, error) {
 	return runIDs, nil
 }
 
-// ListRunIDsInState returns the runs in any of the given states, oldest
-// first.
+// ListRunIDsInState returns the runs of the KFP runtime in any of the given
+// states, oldest first. Runs that were not registered with it, such as those
+// Argo Workflows executes in the same database, are not its to touch.
 func (s *RuntimeStore) ListRunIDsInState(states ...model.RuntimeState) ([]string, error) {
 	var runIDs []string
 	err := s.db.Model(&model.Run{}).
 		Where(map[string]any{"State": states}).
+		Where("? IN (?)", clause.Column{Name: "UUID"}, s.db.Model(&model.RuntimeRun{}).Select("RunUUID")).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "CreatedAtInSec"}}).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "UUID"}}).
 		Pluck("UUID", &runIDs).Error

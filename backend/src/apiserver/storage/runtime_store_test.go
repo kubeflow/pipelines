@@ -45,7 +45,29 @@ func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
 		{UUID: "done", RunDetails: model.RunDetails{State: model.RuntimeStateSucceeded, CreatedAtInSec: 5}},
 	} {
 		require.NoError(t, store.db.Create(run).Error)
+		require.NoError(t, store.RegisterRun(run.UUID))
 	}
+	// Runs that Argo Workflows executes can be in the same database. They
+	// were never registered with the runtime, and are not its to execute.
+	for _, run := range []*model.Run{
+		{UUID: "argo-pending", RunDetails: model.RunDetails{State: model.RuntimeStatePending, CreatedAtInSec: 1}},
+		{UUID: "argo-running", RunDetails: model.RunDetails{State: model.RuntimeStateRunning, CreatedAtInSec: 2}},
+	} {
+		require.NoError(t, store.db.Create(run).Error)
+	}
+	for runID, want := range map[string]bool{"running": true, "argo-running": false, "unknown": false} {
+		owned, err := store.Owns(runID)
+		require.NoError(t, err)
+		assert.Equal(t, want, owned, runID)
+	}
+	// Registering again keeps what was recorded since.
+	executor, err := store.ClaimRun("running", "docker")
+	require.NoError(t, err)
+	require.Equal(t, "docker", executor)
+	require.NoError(t, store.RegisterRun("running"))
+	executor, err = store.ClaimRun("running", "subprocess")
+	require.NoError(t, err)
+	assert.Equal(t, "docker", executor)
 
 	pending, err := store.ListRunIDsInState(model.RuntimeStatePending)
 	require.NoError(t, err)
