@@ -17,6 +17,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -135,15 +136,22 @@ func (s *RuntimeStore) ListRunIDsWithWorkspace() ([]string, error) {
 // retry is the number of retries the task has used, and request what a
 // worker needs to finish the attempt after a restart: neither can be derived
 // again once the task's inputs were resolved.
-func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, request string) error {
+//
+// notBefore is when a retry may be launched; the zero time means at once.
+func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, request string, notBefore time.Time) error {
 	stored := model.LargeText(request)
 	attempt := &model.RuntimeTask{
 		TaskUUID: taskID, RunUUID: runID, AttemptUUID: &attemptID, State: model.RuntimeTaskSubmitting,
 		RetryCount: int32(retry), ExecutionRequest: &stored,
 	}
+	if !notBefore.IsZero() {
+		eligibleAt := notBefore.Unix()
+		attempt.NextEligibleAtInSec = &eligibleAt
+		attempt.State = model.RuntimeTaskBackoff
+	}
 	err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "TaskUUID"}},
-		DoUpdates: clause.AssignmentColumns([]string{"RunUUID", "AttemptUUID", "State", "RetryCount", "ExecutionRequest", "ExecutionReference"}),
+		DoUpdates: clause.AssignmentColumns([]string{"RunUUID", "AttemptUUID", "State", "RetryCount", "NextEligibleAtInSec", "ExecutionRequest", "ExecutionReference"}),
 	}).Create(attempt).Error
 	if err != nil {
 		return fmt.Errorf("record attempt %s of task %s: %w", attemptID, taskID, err)

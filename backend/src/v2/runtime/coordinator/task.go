@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"time"
 
 	"github.com/golang/glog"
@@ -184,7 +185,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	attemptID := uuid.NewString()
 	if started != nil {
 		attemptID = started.AttemptID
-	} else if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored); err != nil {
+	} else if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, time.Time{}); err != nil {
 		// Durable before submission: a crash after launch must leave a trace
 		// of the workload.
 		return r.lost(err)
@@ -207,6 +208,13 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		if !again || r.stopping() {
 			break
 		}
+		if result.condition == runtime.RetryableInfrastructureFailure {
+			// Whatever the pipeline asks for, a failing backend is given
+			// time before it is tried again.
+			if floor := infrastructureBackoff(retry, rand.Float64()); floor > wait {
+				wait = floor
+			}
+		}
 		if scale := c.options.RetryBackoffScale; scale > 0 {
 			wait = time.Duration(float64(wait) * scale)
 		}
@@ -219,7 +227,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		// one, so that a worker that takes over during the wait finds the
 		// retry to continue with.
 		attemptID = uuid.NewString()
-		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored); err != nil {
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored, time.Now().Add(wait)); err != nil {
 			return r.lost(err)
 		}
 		request.Identity.AttemptID = attemptID
@@ -376,6 +384,25 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 		wait = limit
 	}
 	return wait, true
+}
+
+// Retries after an infrastructure failure wait at least this long, doubling
+// with each retry, whatever the pipeline's own backoff says.
+const (
+	infrastructureBackoffBase = time.Second
+	infrastructureBackoffMax  = time.Minute
+)
+
+// infrastructureBackoff returns the least wait before the retry that follows
+// an infrastructure failure. jitter, in [0, 1), spreads it over the upper half
+// of the doubled base, so that tasks that failed together do not all come
+// back together.
+func infrastructureBackoff(retriesUsed int, jitter float64) time.Duration {
+	wait := time.Duration(float64(infrastructureBackoffBase) * math.Pow(2, float64(retriesUsed)))
+	if wait > infrastructureBackoffMax || wait <= 0 {
+		wait = infrastructureBackoffMax
+	}
+	return wait/2 + time.Duration(jitter*float64(wait/2))
 }
 
 // attemptOutcome is what one attempt produced.

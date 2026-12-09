@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -262,8 +263,12 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 	}
 	if reference == nil {
 		// Nothing was launched, or the executor confirmed that nothing is
-		// left of it. Submitting is idempotent per attempt, and an executor
-		// that cannot tell refuses.
+		// left of it. A retry that was waiting waits out what is left.
+		if wait := time.Until(started.NotBefore); wait > 0 && !r.sleep(wait) {
+			return attemptOutcome{resolved: true, failure: terminatedMessage}
+		}
+		// Submitting is idempotent per attempt, and an executor that cannot
+		// tell whether it ran refuses.
 		return r.attempt(request, executorInput)
 	}
 

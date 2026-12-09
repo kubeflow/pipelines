@@ -19,6 +19,7 @@ package kfpruntime
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -73,6 +74,9 @@ func (r *Runs) Attempts(runID string) ([]coordinator.Attempt, error) {
 		}
 		if row.ExecutionReference != nil {
 			attempt.Reference = string(*row.ExecutionReference)
+		}
+		if row.NextEligibleAtInSec != nil {
+			attempt.NotBefore = time.Unix(*row.NextEligibleAtInSec, 0)
 		}
 		attempts = append(attempts, attempt)
 	}
