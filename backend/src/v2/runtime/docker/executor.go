@@ -227,7 +227,11 @@ func (e *Executor) Wait(ctx context.Context, reference runtime.ExecutionReferenc
 		}
 		return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: runtime.UserWorkloadFailure, Message: message}}, nil
 	}
-	return e.staging.Collect(ctx, reference.Identity)
+	// A component may write an artifact to a path of its own, which is in
+	// the container's filesystem. The container is kept until cleanup.
+	return e.staging.Collect(ctx, reference.Identity, func(ctx context.Context, containerPath, destination string) error {
+		return e.engine.Copy(ctx, containerID, containerPath, destination)
+	})
 }
 
 // Cancel stops the attempt's container and returns once it has stopped. The

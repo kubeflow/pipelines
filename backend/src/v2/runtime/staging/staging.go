@@ -424,10 +424,56 @@ func failure(condition runtime.FailureCondition, format string, arguments ...any
 	return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: condition, Message: fmt.Sprintf(format, arguments...)}}, nil
 }
 
+// Fetch copies a file or directory that a workload wrote outside the staged
+// directories, at workloadPath, to destination on the host.
+type Fetch func(ctx context.Context, workloadPath, destination string) error
+
+// fetchedDirectory holds, in an attempt's directory, what Fetch copied.
+const fetchedDirectory = "fetched"
+
+// customContent returns where on the host the content of an output artifact
+// is, when its component chose the path it wrote it to.
+func (a *Area) customContent(ctx context.Context, identity runtime.TaskAttemptIdentity, customPath, label string, fetch Fetch) (string, error) {
+	if !path.IsAbs(customPath) {
+		return "", fmt.Errorf("its custom path %q is not absolute", customPath)
+	}
+	if a.inPlace {
+		// The process ran on this host and wrote the file where it said.
+		return filepath.FromSlash(customPath), nil
+	}
+	if staged := a.HostPath(identity, customPath); pathExists(staged) {
+		// Inside one of the directories the workload shares with the host.
+		return staged, nil
+	}
+	if fetch == nil {
+		return "", fmt.Errorf("its custom path %q is outside the directories this executor can read", customPath)
+	}
+	destination := filepath.Join(a.AttemptDirectory(identity), fetchedDirectory, label)
+	// Collection can be repeated.
+	if err := os.RemoveAll(destination); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return "", err
+	}
+	if err := fetch(ctx, customPath, destination); err != nil {
+		return "", err
+	}
+	return destination, nil
+}
+
+func pathExists(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
+}
+
 // Collect reads the outputs of a workload that ended successfully and
 // publishes its artifacts. It can be repeated: reading and publication
 // overwrite in place.
-func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity) (runtime.TaskExecutionResult, error) {
+//
+// fetch retrieves what a component wrote to a path of its own choosing that
+// the host cannot see; nil when the workload has no such paths.
+func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity, fetch Fetch) (runtime.TaskExecutionResult, error) {
 	executorInput, parameterTypes, workspacePath, err := a.readRequest(identity)
 	if err != nil {
 		return failure(runtime.FatalInfrastructureFailure, "the staged request of attempt %q is unreadable, so its outputs cannot be collected: %v", identity.AttemptID, err)
@@ -490,11 +536,13 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 			artifact := proto.Clone(declared).(*pipelinespec.RuntimeArtifact)
 			viewArtifact := view.GetOutputs().GetArtifacts()[name].GetArtifacts()[index]
 			storedElsewhere := false
+			customPath := ""
 			if reportedList := reported.GetArtifacts()[name]; len(reportedList.GetArtifacts()) > index {
 				update := proto.Clone(reportedList.GetArtifacts()[index]).(*pipelinespec.RuntimeArtifact)
-				if update.GetCustomPath() != "" {
-					return failure(runtime.InvalidDeclaredOutput, "output artifact %q sets custom_path, which this executor does not support; write to the artifact's path instead", name)
-				}
+				// The component may have written the artifact to a path of
+				// its own choosing instead of the one it was given.
+				customPath = update.GetCustomPath()
+				update.CustomPath = nil
 				// The component saw the workload's view of the URI. Only a
 				// different URI means it stored the artifact itself.
 				if update.GetUri() == workload.GetOutputs().GetArtifacts()[name].GetArtifacts()[index].GetUri() {
@@ -504,9 +552,15 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 				component.MergeRuntimeArtifacts(update, artifact)
 			}
 			if !storedElsewhere && !metricsSchemaTitles[artifact.GetType().GetSchemaTitle()] {
-				staged := a.HostPath(identity, artifactRequestPath(viewArtifact))
+				staged, writtenTo := a.HostPath(identity, artifactRequestPath(viewArtifact)), artifactRequestPath(viewArtifact)
+				if customPath != "" {
+					writtenTo = customPath
+					if staged, err = a.customContent(ctx, identity, customPath, fmt.Sprintf("%s-%d", name, index), fetch); err != nil {
+						return failure(runtime.InvalidDeclaredOutput, "output artifact %q could not be read: %v", name, err)
+					}
+				}
 				if _, err := os.Stat(staged); err != nil {
-					return failure(runtime.InvalidDeclaredOutput, "declared output artifact %q is missing at %q", name, artifactRequestPath(viewArtifact))
+					return failure(runtime.InvalidDeclaredOutput, "declared output artifact %q is missing at %q", name, writtenTo)
 				}
 				if err := publish(ctx, staged, artifact.GetUri()); err != nil {
 					// The computation succeeded; replaying it could repeat

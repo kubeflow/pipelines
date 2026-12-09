@@ -304,6 +304,17 @@ func (e *Engine) Wait(ctx context.Context, id string) (ContainerState, error) {
 	return *state, nil
 }
 
+// Copy copies a file or directory from the container's filesystem to
+// destination on the host, which must not exist. It works on a container
+// that has exited.
+func (e *Engine) Copy(ctx context.Context, id, containerPath, destination string) error {
+	var stderr bytes.Buffer
+	if err := e.run(ctx, nil, io.Discard, &stderr, "cp", id+":"+containerPath, destination); err != nil {
+		return fmt.Errorf("failed to copy %q from container %s: %s", containerPath, id, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // Logs copies the container's standard output and error to destination. With
 // follow it continues until the container stops or ctx is canceled.
 func (e *Engine) Logs(ctx context.Context, id string, follow bool, destination io.Writer) error {
