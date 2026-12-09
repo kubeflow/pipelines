@@ -3,8 +3,9 @@
 ## Summary
 
 The proposal is to run a standalone Kubeflow Pipelines (KFP) API server and UI locally, without
-requiring Kubernetes, SeaweedFS, or a database server. Users would install an additional `kfp-local`
-Python package and run `kfp local ui`, then submit pipelines through the existing SDK or UI.
+requiring Kubernetes, SeaweedFS, or a database server. Users would install the SDK with its `local`
+extra, `pip install "kfp[local]"`, and run `kfp local ui`, then submit pipelines through the
+existing SDK or UI.
 
 This requires moving pipeline orchestration out of workflow-engine-specific abstractions and into a
 KFP-owned runtime. The runtime would initially execute tasks through subprocess and Docker plugins,
@@ -590,9 +591,13 @@ case StaleAttemptReport:
 
 ### Phase 2: Package the Local Experience
 
-Publish `kfp-local` as a separate Python package with platform-specific wheels for Linux and macOS
-on amd64 and ARM64. The wheels contain the compiled Go binaries, compiled Node.js backend, and
-browser UI assets. Users need Node.js for the UI and Docker for Docker execution, but do not need Go
+Publish the server as a separate Python package, `kfp-standalone`, with platform-specific wheels for
+Linux and macOS on amd64 and ARM64, and install it through an SDK extra: `pip install "kfp[local]"`.
+Users never install the package by name. An extra can only add packages, it cannot add files to the
+SDK's own wheel, so the binaries need a package of their own; putting them into the SDK would make
+every `pip install kfp` a platform-specific download of tens of megabytes. A plain `pip install kfp`
+is unchanged, and the SDK's `all` extra does not include `local`. The wheels contain the compiled Go
+binaries, compiled Node.js backend, and browser UI assets. Users need Node.js for the UI and Docker for Docker execution, but do not need Go
 or frontend build tools. Component images must support the Docker host's CPU architecture, or Docker
 must be configured to emulate it.
 
@@ -600,15 +605,20 @@ Decommissioning the Node.js UI server and consolidating its functionality into t
 would simplify packaging and remove the UI's Node.js runtime dependency. This would benefit the
 local experience but is outside the scope of this KEP.
 
-The SDK adds a `local` CLI command group that lazily delegates to the optional `kfp-local` package,
-with an installation message when it is absent. The package declares the minimum SDK version
-providing that integration and uses its own Python module namespace, separate from the existing
-`kfp.local` module.
+The SDK adds a `local` CLI command group that lazily delegates to the `kfp-standalone` package, with
+an installation message naming the extra when it is absent. The SDK and the package are released
+together under one version and pin each other exactly: the extra installs the package of the SDK's
+version, and the package requires the SDK of its own. The package uses its own Python module
+namespace, `kfp_standalone`, separate from the existing `kfp.local` module, and installs no command
+of its own. Its documentation is part of the Kubeflow Pipelines documentation, not a site of its own.
+
+An earlier version of this proposal named the package `kfp-local` and had users install it directly.
+That name belongs to an unrelated project on PyPI.
 
 A user can start KFP and submit an existing compiled pipeline:
 
 ```shell
-pip install kfp-local
+pip install "kfp[local]"
 kfp local ui
 ```
 
