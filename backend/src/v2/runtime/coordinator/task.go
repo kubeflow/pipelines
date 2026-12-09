@@ -219,11 +219,18 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			wait = time.Duration(float64(wait) * scale)
 		}
 		// The attempt is over and will be replaced: release what it holds.
-		// Its log was retained under its own name. If it was not, or if the
-		// release fails, the attempt stays as it is and the task is not
-		// retried: a task has one recorded attempt, and replacing this one
-		// would leave its workload, and its log, without a record.
-		if result.logUnretained || !r.cleanUp(request.Identity, result) {
+		// Its log was retained under its own name. If it was not, the retry
+		// waits until it is: a task has one recorded attempt, and replacing
+		// this one would leave its workload, and its log, without a record.
+		// Trouble with the log store postpones the retry; it does not
+		// change what the pipeline does.
+		if result.logUnretained {
+			if !r.retainLogsEventually(*result.reference, executorInput) {
+				break
+			}
+			result.logUnretained = false
+		}
+		if !r.cleanUp(request.Identity, result) {
 			break
 		}
 		// The next attempt is recorded before the wait, in place of this
@@ -649,9 +656,10 @@ func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pi
 	c := r.coordinator
 	var err error
 	for attempt := 1; ; attempt++ {
-		// The run's context may be over, when the run was stopped; the log
-		// is wanted all the same, unless the worker itself is stopping.
-		if err = c.copyLogs(context.WithoutCancel(r.active), reference, executorInput); err == nil {
+		// The worker's context, not the run's: a log is wanted also of a run
+		// that was stopped, but a copy that hangs must not keep a worker
+		// that is shutting down from doing so.
+		if err = c.copyLogs(r.ctx, reference, executorInput); err == nil {
 			return true
 		}
 		if attempt == logCopyAttempts || r.ctx.Err() != nil {
@@ -664,6 +672,27 @@ func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pi
 	}
 	glog.Warningf("The log of attempt %s could not be retained and stays with the %s executor until it can: %v", reference.Identity.AttemptID, c.options.Executor.Type(), err)
 	return false
+}
+
+// retainLogsEventually copies an attempt's log, again and again with growing
+// pauses, until it is retained. It reports false if the run was stopped or
+// the worker is stopping first; the attempt then still holds its log.
+func (r *run) retainLogsEventually(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) bool {
+	c := r.coordinator
+	pause := c.options.ReconcileInterval
+	for {
+		if !r.sleep(pause) || r.ctx.Err() != nil {
+			return false
+		}
+		err := c.copyLogs(r.ctx, reference, executorInput)
+		if err == nil {
+			return true
+		}
+		glog.Warningf("Run %s: the retry of a task waits for the log of attempt %s to be retained, which is tried again in %s: %v", r.id, reference.Identity.AttemptID, pause, err)
+		if pause *= 2; pause > maxReconcileInterval {
+			pause = maxReconcileInterval
+		}
+	}
 }
 
 // copyLogs writes the log of an attempt's workload to the artifact declared

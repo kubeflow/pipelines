@@ -759,7 +759,8 @@ func (f *fixture) retainedLogs(t *testing.T) []string {
 	t.Helper()
 	var logs []string
 	require.NoError(t, filepath.Walk(f.artifactRoot, func(path string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() && filepath.Base(path) == executorLogsKey {
+		// A retry's log has the key with the retry's number after it.
+		if err == nil && !info.IsDir() && strings.HasPrefix(filepath.Base(path), executorLogsKey) {
 			content, readErr := os.ReadFile(path)
 			require.NoError(t, readErr)
 			logs = append(logs, string(content))
@@ -782,6 +783,35 @@ func TestExecute_ALogCopyThatFailsIsTriedAgain(t *testing.T) {
 	assert.Len(t, f.retainedLogs(t), 2)
 	assert.Empty(t, f.runs.attempts)
 	assert.Len(t, f.executor.cleaned, 2)
+}
+
+// A retry replaces the task's attempt, so it cannot go ahead while the
+// attempt before it still holds its log. It waits for the log instead of
+// being given up: an outage of the log store does not turn a task that
+// would have succeeded on its retry into a failed one.
+func TestExecute_ARetryWaitsForTheLogOfTheAttemptBeforeIt(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	var calls atomic.Int32
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if calls.Add(1) == 1 {
+			return fails("exit 1")(request)
+		}
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	// The log store is down for the first attempt's three copies and for
+	// two more after them.
+	f.executor.logFailures = 5
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions(), "the retry was given up for a log")
+	assert.Equal(t, []string{"produce", "produce", "consume"}, f.executor.ran())
+	assert.Len(t, f.retainedLogs(t), 3, "the log of the failed attempt, of its retry, and of consume")
+	assert.Empty(t, f.runs.attempts)
+	assert.Len(t, f.executor.cleaned, 3)
 }
 
 // While a log cannot be copied, the workload's resources are the only place
