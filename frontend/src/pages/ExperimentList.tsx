@@ -214,7 +214,6 @@ export class ExperimentList extends Page<{ namespace?: string }, ExperimentListS
       await throwIfPaginationRestartRequired(err);
       request.onFailure?.();
       if (request.isCurrent?.() === false) return '';
-      this.setStateSafe({ displayExperiments: [] });
       const error = err instanceof Error ? err : new Error(await errorToMessage(err));
       if (request.isCurrent?.() === false) return '';
       await this.showPageError('Error: failed to retrieve list of experiments.', error);

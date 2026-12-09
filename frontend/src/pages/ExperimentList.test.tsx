@@ -284,8 +284,11 @@ describe('ExperimentList', () => {
     loggerErrorSpy.mockRestore();
   });
 
-  it('shows error banner when listing experiments fails after refresh', async () => {
-    await renderExperimentList();
+  it('shows a refresh error and keeps the selected run visible and actionable', async () => {
+    await mountWithNExperiments(1, 1);
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    const row = (await screen.findByText('test run name0')).closest('[data-testid="table-row"]')!;
+    await userEvent.click(row);
     listExperimentsSpy.mockClear();
     const refreshBtn = getInstance().getInitialToolbarState().actions[ButtonKeys.REFRESH];
     expect(refreshBtn).toBeDefined();
@@ -293,6 +296,11 @@ describe('ExperimentList', () => {
     await act(async () => {
       await refreshBtn!.action();
     });
+    expect(screen.getByText('test run name0')).toBeVisible();
+    expect(getInstance().state.selectedIds).toEqual(['test-run-id0']);
+    const actions = updateToolbarSpy.mock.calls.at(-1)?.[0].actions;
+    expect(actions[ButtonKeys.CLONE_RUN].disabled).toBe(false);
+    expect(actions[ButtonKeys.ARCHIVE].disabled).toBe(false);
     expect(listExperimentsSpy).toHaveBeenCalledTimes(1);
     expect(listExperimentsSpy).toHaveBeenLastCalledWith(...LIST_EXPERIMENT_DEFAULTS);
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
