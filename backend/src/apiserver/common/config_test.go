@@ -1111,3 +1111,35 @@ func TestRunsGCIndexConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, prepareOnly)
 }
+
+// The configuration file is reloaded under a running server, but a runtime's
+// worker and clients are only set up at startup: what the server answers
+// with must not follow the reload.
+func TestRuntimeExecutor_IsFixedOnceTheServerStarted(t *testing.T) {
+	previous := viper.Get(RuntimeExecutor)
+	t.Cleanup(func() {
+		viper.Set(RuntimeExecutor, previous)
+		startedWithRuntimeExecutor.Store(nil)
+	})
+
+	// Until the server fixes it, as in tests, the configuration decides.
+	viper.Set(RuntimeExecutor, "")
+	assert.False(t, UsesKFPRuntime())
+	viper.Set(RuntimeExecutor, "docker")
+	assert.True(t, UsesKFPRuntime())
+
+	// A server that started for Argo Workflows stays on it.
+	viper.Set(RuntimeExecutor, "")
+	assert.Equal(t, "", FixRuntimeExecutor())
+	viper.Set(RuntimeExecutor, "docker")
+	assert.False(t, UsesKFPRuntime(), "a reloaded configuration switched the runtime of a running server")
+	assert.Equal(t, "", GetRuntimeExecutor())
+	assert.Equal(t, "docker", ConfiguredRuntimeExecutor(), "the change is still visible, to be reported")
+
+	// And one that started on the KFP runtime keeps its executor.
+	assert.Equal(t, "docker", FixRuntimeExecutor())
+	viper.Set(RuntimeExecutor, "subprocess")
+	assert.Equal(t, "docker", GetRuntimeExecutor())
+	viper.Set(RuntimeExecutor, "")
+	assert.True(t, UsesKFPRuntime())
+}
