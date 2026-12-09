@@ -14,7 +14,7 @@ inside your Python process without a server.
 
 | To | You need |
 | --- | --- |
-| Run pipelines | Docker, running on this machine |
+| Run pipelines | Docker, running on this machine, or `--executor subprocess` |
 | Use the UI | Node.js 24 or newer |
 | Submit pipelines from Python | The `kfp` SDK |
 
@@ -45,6 +45,19 @@ client.Client().create_run_from_pipeline_package('pipeline.yaml')
 | `kfp local ui` | Starts the API server and the UI |
 | `kfp local server` | Starts the API server only; needs no Node.js |
 | `kfp local env` | Prints `export` lines pointing the SDK at the running server |
+| `kfp local gc` | Releases what finished runs still hold, if releasing it failed when they ended |
+
+`kfp local ui` and `kfp local server` take `--executor`:
+
+| Executor | How a task runs | Runs |
+| --- | --- | --- |
+| `docker` (default) | As a container of the component's image | Every component |
+| `subprocess` | As a process on this machine, in a new virtual environment of the Python that runs `kfp local` | Lightweight Python components only; the image is ignored |
+
+Stopping the server does not stop the tasks that are running. When it starts
+again it continues their runs: with Docker it waits for the same containers,
+with `subprocess` the interrupted tasks fail, because a process cannot be
+picked up by another one.
 
 Each command takes `--data-dir`. The default is `$XDG_DATA_HOME/kfp-local`, or
 `~/.local/share/kfp-local`.
@@ -53,7 +66,7 @@ Each command takes `--data-dir`. The default is `$XDG_DATA_HOME/kfp-local`, or
 | --- | --- |
 | `metadata.sqlite` | Pipelines, runs, tasks and artifact records |
 | `artifacts/` | Artifacts and task logs |
-| `runtime/` | Files of tasks that are running |
+| `runtime/` | Files of tasks that are running, and the workspaces of running runs |
 | `logs/` | Logs of the API server and the UI server |
 
 ## Limits
@@ -63,6 +76,8 @@ Each command takes `--data-dir`. The default is `$XDG_DATA_HOME/kfp-local`, or
 - Recurring runs are not available.
 - Settings that only mean something on Kubernetes, such as node selectors,
   Secrets and persistent volume claims, are rejected when a run is created.
+  A pipeline workspace is provided as a directory; its size is not enforced.
+- A failed run cannot be retried; create a new run.
 
 ## Build from source
 

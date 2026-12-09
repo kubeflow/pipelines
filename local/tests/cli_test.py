@@ -215,6 +215,31 @@ def test_docker_is_the_default_executor(launcher):
     assert "'kubernetes' is not one of 'docker', 'subprocess'" in unknown.stderr
 
 
+def test_gc_reports_what_the_server_released(launcher):
+    stopped = launcher.run('gc')
+    assert stopped.returncode == 1
+    assert 'Garbage is collected whenever one starts' in stopped.stderr
+
+    launcher.start('server')
+    result = launcher.run('gc')
+    assert result.returncode == 0, result.stderr
+    assert 'Released 3 task attempts of 2 finished runs.' in result.stdout
+    assert 'run-1' in result.stdout and 'run-2' in result.stdout
+    assert result.stderr == ''
+    assert launcher.interrupt() == 0
+
+
+def test_gc_fails_when_something_is_still_held(launcher):
+    launcher.environment['FAKE_GARBAGE'] = 'kept'
+    launcher.start('server')
+    result = launcher.run('gc')
+    assert result.returncode == 1
+    assert 'Released 3 task attempts of 2 finished runs.' in result.stdout
+    assert '1 runs still hold resources:' in result.stderr
+    assert 'run-3: its workload has not stopped yet' in result.stderr
+    assert launcher.interrupt() == 0
+
+
 def test_ui_without_node_starts_nothing(launcher, tmp_path):
     (tmp_path / 'tools' / 'node').unlink()
     result = launcher.run('ui', '--no-browser')

@@ -14,10 +14,13 @@
 """Assembles and runs a local Kubeflow Pipelines installation."""
 
 import dataclasses
+import json
 import os
 import pathlib
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import webbrowser
 from typing import Callable, Dict, Optional, TextIO
 
@@ -168,6 +171,32 @@ def ui_environment(data_dir: pathlib.Path, api_port: int) -> Dict[str, str]:
         'STREAM_LOGS_FROM_SERVER_API': 'false',
         'NODE_ENV': 'production',
     }
+
+
+def collect_garbage(api_endpoint: str) -> dict:
+    """Asks the running server to release what finished runs still hold.
+
+    Returns:
+      The server's report: the runs settled, the runs that still hold
+      something and why, and the number of attempts released.
+    """
+    request = urllib.request.Request(
+        f'{api_endpoint}/apis/v2/runtime/garbage-collection',
+        data=b'',
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode(errors='replace').strip()
+        raise instance.InstanceError(
+            f'The server refused to collect garbage: {detail or error}'
+        ) from error
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise instance.InstanceError(
+            f'The server at {api_endpoint} did not answer: {error}'
+        ) from error
 
 
 def serve(
