@@ -419,6 +419,25 @@ def test_a_server_that_dies_stops_the_rest(launcher):
     assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
 
 
+# The UI server answers its readiness URL whether or not the API server is
+# there. An API server that exits while the UI server is starting must not
+# leave an installation that is announced as ready, and found by "kfp local
+# env", with nothing behind its API endpoint.
+def test_an_api_server_that_exits_while_the_ui_starts_is_not_announced(
+    launcher,
+):
+    launcher.environment['FAKE_API_SERVER'] = 'brief'
+    launcher.environment['FAKE_UI_SERVER'] = 'slow'
+
+    launcher.begin('ui', '--no-browser')
+
+    assert launcher.process.wait(timeout=60) == 1
+    assert 'The API server exited unexpectedly with code 5' in launcher.text()
+    assert _STARTED not in launcher.text()
+    assert 'KFP UI' not in launcher.text()
+    assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
+
+
 # Closing the terminal ends the launcher with SIGHUP. Its servers run in
 # sessions of their own and would stay behind.
 def test_closing_the_terminal_stops_the_servers(launcher):
