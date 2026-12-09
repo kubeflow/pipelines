@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/staging"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
@@ -256,10 +257,15 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 
 	prepared, err := e.staging.Prepare(ctx, request)
 	if err != nil {
+		e.discardStaging(request.Identity)
 		return runtime.ExecutionReference{}, err
 	}
 	started, err := e.launch(request, prepared)
 	if err != nil {
+		// No process was started. Left in place, the attempt's directory
+		// would make a later submission of the same attempt look like one
+		// another worker had started, and nothing would ever remove it.
+		e.discardStaging(request.Identity)
 		return runtime.ExecutionReference{}, err
 	}
 	e.attempts[request.Identity.AttemptID] = started
@@ -273,6 +279,9 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 	environment := e.attemptFile(identity, environmentDirectory)
 	work := e.attemptFile(identity, workDirectory)
 	if err := os.MkdirAll(work, 0o700); err != nil {
+		return nil, failed(runtime.RetryableInfrastructureFailure, err)
+	}
+	if err := os.MkdirAll(e.attemptFile(identity, temporaryDirectory), 0o700); err != nil {
 		return nil, failed(runtime.RetryableInfrastructureFailure, err)
 	}
 	log, err := os.OpenFile(e.attemptFile(identity, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -307,6 +316,18 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 	return started, nil
 }
 
+// discardStaging removes the directory of an attempt for which no process was
+// started.
+func (e *Executor) discardStaging(identity runtime.TaskAttemptIdentity) {
+	if err := os.RemoveAll(e.staging.AttemptDirectory(identity)); err != nil {
+		glog.Warningf("The files staged for attempt %s, which was not launched, could not be removed: %v", identity.AttemptID, err)
+	}
+}
+
+// temporaryDirectory is where an attempt's process is told to keep its
+// temporary files, beside its environment.
+const temporaryDirectory = "tmp"
+
 // processEnvironment returns the environment of an attempt's process: the
 // worker's own, with the attempt's virtual environment activated and the
 // component's variables on top.
@@ -331,6 +352,12 @@ func processEnvironment(inherited []string, environment string, request runtime.
 	set("PATH", binaries+string(os.PathListSeparator)+variables["PATH"])
 	set("VIRTUAL_ENV", environment)
 	set("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+	// Temporary files are kept under the attempt's own directory, so that
+	// they go when the attempt is cleaned up. That covers what the component
+	// creates through Python, and on Linux the copy of its source that the
+	// SDK's launcher makes with mktemp and leaves behind. mktemp on macOS
+	// does not look at TMPDIR, so that copy still stays there.
+	set("TMPDIR", filepath.Join(filepath.Dir(environment), temporaryDirectory))
 	for _, variable := range request.Container.GetEnv() {
 		if variable.GetName() == "PATH" {
 			// The component's PATH is where its own programs are looked up,

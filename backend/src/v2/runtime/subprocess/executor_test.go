@@ -145,6 +145,7 @@ echo "stage=$STAGE rate=$rate"
 echo "python=$(command -v python3)"
 echo "pip=$(python3 -m pip --version)"
 echo "environment=$VIRTUAL_ENV"
+echo "temporary=$(python3 -c 'import tempfile; print(tempfile.mkdtemp())')"
 echo 3 > "$rows_file"
 echo "weights for rate $rate" > "$model"
 `
@@ -172,6 +173,16 @@ func TestExecutor_RunsATaskInItsOwnEnvironment(t *testing.T) {
 	attemptDirectory := fixture.executor.staging.AttemptDirectory(fixture.identity)
 	environment := filepath.Join(attemptDirectory, environmentDirectory)
 	log := fixture.log(t, fixture.executor, reference)
+	// So are the temporary files of whatever honors TMPDIR, which is the
+	// component's Python on every system and mktemp on Linux: they go with
+	// the attempt.
+	_, temporary, found := strings.Cut(log, "temporary=")
+	require.True(t, found)
+	temporary = strings.SplitN(temporary, "\n", 2)[0]
+	assert.True(t, strings.HasPrefix(temporary, filepath.Join(fixture.executor.staging.AttemptDirectory(fixture.identity), temporaryDirectory)+string(filepath.Separator)), temporary)
+	assert.DirExists(t, temporary)
+	defer func() { assert.NoDirExists(t, temporary, "the task's temporary files outlived the attempt") }()
+
 	assert.Contains(t, log, "stage=training rate=0.5")
 	assert.Contains(t, log, "python="+filepath.Join(environment, "bin", "python3"))
 	assert.Contains(t, log, "environment="+environment)
@@ -578,6 +589,7 @@ func TestProcessEnvironment(t *testing.T) {
 		"EMPTY=",
 		"VIRTUAL_ENV=/staging/attempt/venv",
 		"PIP_DISABLE_PIP_VERSION_CHECK=1",
+		"TMPDIR=/staging/attempt/tmp",
 		"STAGE=training",
 	}, environment)
 
