@@ -15,7 +15,10 @@ classifiers = [
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
 ]
-dependencies = ["click>=8.1,<9"]
+# kfp-local is released with the SDK, under the same version. "kfp local" is
+# the SDK's command, so the SDK must be at least as new as this package:
+# tests/packaging_test.py fails when the two numbers drift apart.
+dependencies = ["click>=8.1,<9", "kfp>=2.17.0"]
 
 [project.urls]
 Documentation = "https://www.kubeflow.org/docs/components/pipelines/"
