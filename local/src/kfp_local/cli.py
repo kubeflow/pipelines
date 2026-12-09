@@ -37,13 +37,26 @@ def _run(function, *args, **kwargs) -> None:
         sys.exit(1)
 
 
+_EXECUTOR_OPTION = click.option(
+    '--executor',
+    type=click.Choice(runtime.EXECUTORS),
+    default=runtime.DEFAULT_EXECUTOR,
+    show_default=True,
+    help='How tasks run. docker runs every component in its container image. '
+    'subprocess needs no Docker: it runs lightweight Python components as '
+    'processes on this machine, each in a new virtual environment, and '
+    'rejects pipelines with other components.',
+)
+
+
 @click.group(name='local')
 @click.version_option(version=kfp_local.__version__, prog_name='kfp-local')
 def local() -> None:
     """Run Kubeflow Pipelines on this machine, without Kubernetes.
 
-    Pipelines run as Docker containers. Runs, artifacts and logs are
-    kept in a local directory and survive restarts.
+    Pipelines run as Docker containers, or with --executor subprocess as
+    local Python processes. Runs, artifacts and logs are kept in a local
+    directory and survive restarts.
     """
 
 
@@ -73,17 +86,19 @@ def local() -> None:
 @click.option(
     '--no-browser', is_flag=True, help='Do not open the UI in a browser.'
 )
+@_EXECUTOR_OPTION
 def ui(
     data_dir: Optional[str],
     ui_port: Optional[int],
     api_port: Optional[int],
     rpc_port: Optional[int],
     no_browser: bool,
+    executor: str,
 ) -> None:
     """Start the API server and the UI, and open the UI in a browser.
 
-    Runs in the foreground; press Ctrl+C to stop. Needs Docker and
-    Node.js.
+    Runs in the foreground; press Ctrl+C to stop. Needs Node.js, and
+    Docker unless --executor subprocess is given.
     """
     _run(
         runtime.serve,
@@ -94,6 +109,7 @@ def ui(
             ui_port=ui_port,
             with_ui=True,
             open_browser=not no_browser,
+            executor=executor,
         ),
     )
 
@@ -114,13 +130,17 @@ def ui(
     help='Port for the gRPC API. [default: '
     f'{runtime.DEFAULT_RPC_PORT}, or a free port if it is taken]',
 )
+@_EXECUTOR_OPTION
 def server(
-    data_dir: Optional[str], api_port: Optional[int], rpc_port: Optional[int]
+    data_dir: Optional[str],
+    api_port: Optional[int],
+    rpc_port: Optional[int],
+    executor: str,
 ) -> None:
     """Start the API server without the UI.
 
-    Runs in the foreground; press Ctrl+C to stop. Needs Docker, but not
-    Node.js.
+    Runs in the foreground; press Ctrl+C to stop. Needs no Node.js, and
+    Docker only without --executor subprocess.
     """
     _run(
         runtime.serve,
@@ -130,6 +150,7 @@ def server(
             rpc_port=rpc_port,
             with_ui=False,
             open_browser=False,
+            executor=executor,
         ),
     )
 
