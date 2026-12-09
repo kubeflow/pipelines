@@ -399,6 +399,29 @@ def validate_run(run, identity, *, check_conclusion=True):
         )
 
 
+def may_hide_next_page(suffix: str, document, next_page: str | None) -> bool:
+    """Tell whether a stored page could end a listing that has since grown.
+
+    GitHub's ETag covers a page's body, not its Link header. A last page
+    that gains a successor without changing itself still returns 304,
+    and the stored page would end pagination before the new one. Such a
+    page is read unconditionally. A bare array shows nothing about being
+    full. A counted listing has total_count in every page, so growth
+    changes the body; its last page is still read again when it is full.
+    """
+    if next_page is not None:
+        return False
+    if isinstance(document, list):
+        return True
+    if not isinstance(document, dict) or 'total_count' not in document:
+        return False
+    size = re.search(r'[?&]per_page=([0-9]+)', suffix)
+    return size is None or any(
+        isinstance(value, list) and len(value) >= int(size[1])
+        for value in document.values()
+    )
+
+
 class GitHub:
     def __init__(self, repository, revalidation: Path | None = None):
         require(
@@ -494,6 +517,8 @@ class GitHub:
 
     def page(self, suffix, cache):
         cached = self.pages.get(suffix) if cache else None
+        if cached and may_hide_next_page(suffix, cached[1], cached[2]):
+            cached = None
         status, headers, body = self.response(
             suffix, cached[0] if cached else None
         )

@@ -15,6 +15,9 @@
 const crypto = require('node:crypto');
 
 const WRITES = new Set(['createCommitStatus', 'addLabels', 'removeLabel']);
+// Listings whose pages wrap their items with total_count on api.github.com.
+const COUNTED = new Set(['actions.listWorkflowRunsForRepo', 'actions.listJobsForWorkflowRunAttempt',
+  'checks.listForRef', 'repos.getCombinedStatusForRef']);
 const etagOf = data => `W/"${crypto.createHash('sha256').update(JSON.stringify(data ?? null)).digest('hex')}"`;
 
 // before-after-hook binds every wrapper to the caller's options object. A
@@ -57,7 +60,8 @@ async function answer(options, read, counts) {
 }
 
 // Route a method-level fake client through the pipeline without changing what
-// its methods return. Paginated reads count as one request per call.
+// its methods return. Paginated reads count as one single-page request per
+// call, shaped like the page GitHub would return for that listing.
 function install(github) {
   const counts = {charged: 0, notModified: 0, conditional: 0};
   const {hook, send} = pipeline();
@@ -83,20 +87,61 @@ function install(github) {
   const iterator = paginate.iterator;
   github.paginate = async (method, params) => {
     const options = {method: 'GET', url: `paginate ${name(method)}`, ...params, headers: {}};
-    return (await send(options, () => answer(options,
-      async () => ({data: await paginate(target(method), params)}), counts))).data;
+    const counted = COUNTED.has(name(method));
+    const response = await send(options, () => answer(options, async () => {
+      const items = await paginate(target(method), params);
+      return {data: counted ? {total_count: items.length, items} : items};
+    }, counts));
+    return counted ? response.data.items : response.data;
   };
   github.paginate.iterator = async function* (method, params) {
     const options = {method: 'GET', url: `iterator ${name(method)}`, ...params, headers: {}};
     const response = await send(options, () => answer(options, async () => {
       const pages = [];
       for await (const page of iterator(target(method), params)) pages.push(page);
-      return {data: pages};
+      return {data: COUNTED.has(name(method)) ? {total_count: pages.length, pages} : pages};
     }, counts));
-    yield* response.data;
+    yield* (Array.isArray(response.data) ? response.data : response.data.pages);
   };
   github.hook = hook;
   return counts;
 }
 
-module.exports = {pipeline, answer, install, etagOf};
+// A client that serves lists in pages and follows `Link` like Octokit's
+// paginate: the first request carries the route and its parameters, later ones
+// only the URL of the previous page's next link. As on api.github.com, the
+// ETag covers a page's body, not its Link header, and a 304 carries no Link.
+// A list is a bare array, or `{key, items}` for a `total_count` wrapper.
+function paged(lists) {
+  const counts = {charged: 0, notModified: 0, conditional: 0};
+  const {hook, send} = pipeline();
+  const serve = options => answer(options, async () => {
+    const [route, query = ''] = options.url.split('?');
+    const parameters = new URLSearchParams(query);
+    const size = Number(options.per_page ?? parameters.get('per_page') ?? 30);
+    const page = Number(options.page ?? parameters.get('page') ?? 1);
+    const list = lists[route];
+    const items = (Array.isArray(list) ? list : list.items).slice((page - 1) * size, page * size);
+    const total = (Array.isArray(list) ? list : list.items).length;
+    const headers = page * size < total
+      ? {link: `<${route}?per_page=${size}&page=${page + 1}>; rel="next"`} : {};
+    return structuredClone({headers,
+      data: Array.isArray(list) ? items : {total_count: total, [list.key]: items}});
+  }, counts);
+  const paginate = async (route, parameters = {}) => {
+    const results = [];
+    let options = {method: 'GET', url: route, ...parameters, headers: {}};
+    for (;;) {
+      const response = await send(options, () => serve(options));
+      const data = response.data;
+      results.push(...(Array.isArray(data) ? data : Object.values(data).find(Array.isArray)));
+      const next = /<([^<>]+)>;\s*rel="next"/.exec(response.headers.link || '');
+      if (!next) return results;
+      options = {method: 'GET', url: next[1], headers: {}};
+    }
+  };
+  const timeline = '/repos/{owner}/{repo}/issues/{issue_number}/timeline';
+  return {counts, github: {hook, paginate, rest: {issues: {listEventsForTimeline: timeline}}}};
+}
+
+module.exports = {pipeline, answer, install, paged, etagOf};

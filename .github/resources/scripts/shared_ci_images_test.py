@@ -420,6 +420,66 @@ class SharedImageTests(unittest.TestCase):
             'api.revalidation = revalidation_path(args.state)', source
         )
 
+    def test_full_last_page_is_polled_again_until_its_successor_appears(self):
+        api = shared.GitHub('upstream/pipelines')
+        api.polling = True
+        suffix = 'actions/runs/10/artifacts?per_page=100'
+        page2 = suffix + '&page=2'
+        link = f'<https://api.github.com/{api.prefix}/{page2}>; rel="next"'
+        full = {
+            'total_count': 100,
+            'artifacts': [{'id': i} for i in range(100)],
+        }
+        # Artifact 101 leaves the first 100 unchanged. Even if GitHub kept the
+        # first page's ETag, a full last page is never asked for a 304.
+        responses = [
+            self.response(document=full, headers={'ETag': '"full"'}),
+            self.response(document=full, headers={'ETag': '"full"'}),
+            self.response(
+                document=dict(full, total_count=101),
+                headers={'ETag': '"full"', 'Link': link},
+            ),
+            self.response(
+                document={'total_count': 101, 'artifacts': [{'id': 100}]},
+                headers={'ETag': '"last"'},
+            ),
+            self.response(304),
+            self.response(304),
+        ]
+        with mock.patch.object(
+            shared.subprocess, 'run', side_effect=responses
+        ) as request:
+            self.assertEqual(len(api.artifacts(10)), 100)
+            self.assertEqual(len(api.artifacts(10)), 100)
+            self.assertEqual(len(api.artifacts(10)), 101)
+            # With a next link and a short last page, both are revalidated.
+            self.assertEqual(len(api.artifacts(10)), 101)
+        commands = [call.args[0] for call in request.call_args_list]
+        for command in commands[:4]:
+            self.assertFalse(any('If-None-Match' in arg for arg in command))
+        self.assertIn('If-None-Match: "full"', commands[4])
+        self.assertIn('If-None-Match: "last"', commands[5])
+        self.assertEqual(request.call_count, 6)
+
+    def test_pages_that_could_hide_a_successor(self):
+        counted = {'total_count': 2, 'artifacts': [{'id': 1}, {'id': 2}]}
+        run = run_for(self.producer)
+        for suffix, document, next_page, expected in (
+            ('artifacts?per_page=2', counted, None, True),
+            ('artifacts?per_page=3', counted, None, False),
+            ('artifacts?per_page=2', counted, 'artifacts?page=2', False),
+            ('artifacts?page=1&per_page=2', counted, None, True),
+            ('artifacts', counted, None, True),
+            ('refs?per_page=100', [{'ref': 'a'}], None, True),
+            ('refs?per_page=100', [{'ref': 'a'}], 'refs?page=2', False),
+            ('actions/runs/10', run, None, False),
+        ):
+            with self.subTest(suffix=suffix, next_page=next_page):
+                self.assertIs(
+                    shared.may_hide_next_page(suffix, document, next_page),
+                    expected,
+                )
+
     def test_uncached_304_and_unsafe_pagination_fail_closed(self):
         api = shared.GitHub('upstream/pipelines')
         for response in [

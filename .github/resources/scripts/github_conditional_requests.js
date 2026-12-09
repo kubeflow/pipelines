@@ -50,6 +50,30 @@ function conditional(options) {
     ['if-none-match', 'if-modified-since'].includes(name.toLowerCase()));
 }
 
+function pageSize(options) {
+  const size = Number(options.per_page ?? /[?&]per_page=(\d+)/.exec(options.url)?.[1]);
+  return Number.isSafeInteger(size) && size > 0 ? size : null;
+}
+
+// GitHub's ETag covers a page's body, not its Link header. When a last page
+// gains a successor without changing itself, its ETag stays the same and the
+// 304 may omit Link, so the stored headers would end pagination before the
+// new page. A page that could do that is always read unconditionally:
+// - A page with a next link is safe: pagination continues to that page.
+// - A bare array without one is never revalidated. Nothing in its body shows
+//   whether it is full, and some endpoints ignore the requested page size.
+// - A counted listing carries total_count in every page, so growth changes
+//   the body. Its last page is still read again when it is full.
+// - Anything else is a single resource and has no next page.
+function mayHideNextPage(cached, options) {
+  if (/rel="next"/.test(cached.headers.link || '')) return false;
+  const data = cached.data;
+  if (Array.isArray(data)) return true;
+  if (!('total_count' in data) && !('total_commits' in data)) return false;
+  const size = pageSize(options);
+  return size === null || Object.values(data).some(list => Array.isArray(list) && list.length >= size);
+}
+
 // Like the workflow inventory cache, entries live in this job's runner temp
 // directory and are bound to the run attempt and this file's revision. Never
 // restore them from Actions artifacts or caches, or from PR-executed code.
@@ -124,7 +148,11 @@ async function withConditionalRequests(github, operation, {store = createStore()
       const entry = store.read(key);
       // Parse before sending the validator so a 304 can always be answered.
       if (valid(entry)) cached = {...entry, data: JSON.parse(entry.data)};
-    } catch { /* Missing, interrupted or corrupt entries are misses. */ }
+      if (cached && mayHideNextPage(cached, options)) cached = null;
+    } catch {
+      // Missing, interrupted or corrupt entries are misses.
+      cached = null;
+    }
     if (!key) return request(options);
     if (!cached) {
       const response = await request(options);

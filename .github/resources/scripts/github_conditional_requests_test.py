@@ -303,6 +303,214 @@ const {withConditionalRequests} = require(process.argv[1]);
         )
 
 
+PAGED = r"""
+const {withConditionalRequests} = require(process.argv[1]);
+const {paged} = require(process.argv[2]);
+const {freshAfter} = require(process.argv[3]);
+const options = JSON.parse(process.argv[4]);
+const TIMELINE = '/repos/{owner}/{repo}/issues/{issue_number}/timeline';
+const RUNS = '/repos/{owner}/{repo}/actions/runs';
+const events = count => Array.from({length: count}, (_, id) => ({id, event: 'labeled',
+  created_at: '2026-12-01T00:00:00Z'}));
+const lists = {[TIMELINE]: events(options.events ?? 0),
+  [RUNS]: {key: 'workflow_runs', items: events(options.runs ?? 0)}};
+const {github, counts} = paged(lists);
+const context = {repo: {owner: 'kubeflow', repo: 'pipelines'}};
+const cutoff = () => freshAfter(github, context, {number: 7});
+const retarget = () => lists[TIMELINE].push({id: 'retarget', event: 'base_ref_changed',
+  created_at: '2026-12-09T19:00:00Z'});
+const charged = async read => {
+  const before = {...counts};
+  const value = await read();
+  return {value, charged: counts.charged - before.charged, notModified: counts.notModified - before.notModified};
+};
+const finish = value => process.stdout.write(JSON.stringify(value));
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+class PaginationBoundaryTest(unittest.TestCase):
+    """A stored page must never end a listing that has since grown."""
+
+    RETARGET = '2026-12-09T19:00:00Z'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def run_script(self, script, options, env=None):
+        result = subprocess.run(
+            [
+                'node',
+                '-e',
+                PAGED + script,
+                str(HELPER),
+                str(FIXTURE),
+                str(SCRIPTS / 'ci_passed.js'),
+                json.dumps(options),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env
+            or {
+                key: value
+                for key, value in os.environ.items()
+                if key != 'RUNNER_TEMP'
+            },
+        )
+        return json.loads(result.stdout)
+
+    def test_retarget_after_a_full_last_timeline_page_moves_the_cutoff(self):
+        # GitHub's ETag covers a page's body, not its Link header. Event 101
+        # leaves the first page of 100 unchanged, and its 304 carries no Link.
+        result = self.run_script(
+            r"""
+(async () => {
+  const out = await withConditionalRequests(github, async () => {
+    const before = await cutoff();
+    retarget();
+    return {before, after: await charged(cutoff)};
+  });
+  finish({...out, unconditional: await cutoff()});
+})();
+""",
+            {'events': 100},
+        )
+        self.assertIsNone(result['before'])
+        self.assertEqual(result['unconditional'], self.RETARGET)
+        self.assertEqual(result['after']['value'], self.RETARGET)
+        # The last page and the new page are both ordinary reads.
+        self.assertEqual(result['after']['charged'], 2)
+        self.assertEqual(result['after']['notModified'], 0)
+
+    def test_retarget_is_read_when_finalize_follows_prepare(self):
+        # The publisher's steps are separate processes sharing runner temp.
+        env = environment(self.directory)
+        first = self.run_script(
+            r"""
+(async () => finish({cutoff: await withConditionalRequests(github, cutoff)}))();
+""",
+            {'events': 100},
+            env,
+        )
+        second = self.run_script(
+            r"""
+(async () => { retarget(); finish({cutoff: await withConditionalRequests(github, cutoff)}); })();
+""",
+            {'events': 100},
+            env,
+        )
+        self.assertIsNone(first['cutoff'])
+        self.assertEqual(second['cutoff'], self.RETARGET)
+
+    def test_growth_at_every_page_boundary_matches_an_unconditional_read(self):
+        for count in (0, 1, 99, 100, 101, 199, 200, 201, 300):
+            with self.subTest(events=count):
+                result = self.run_script(
+                    r"""
+(async () => {
+  const out = await withConditionalRequests(github, async () => {
+    const before = await cutoff();
+    const repeated = await cutoff();
+    retarget();
+    const after = await cutoff();
+    lists[TIMELINE].push(...events(100));
+    return {before, repeated, after, later: await cutoff(),
+      length: (await github.paginate(TIMELINE, {per_page: 100})).length};
+  });
+  finish(out);
+})();
+""",
+                    {'events': count},
+                )
+                self.assertIsNone(result['before'])
+                self.assertIsNone(result['repeated'])
+                self.assertEqual(result['after'], self.RETARGET)
+                self.assertEqual(result['later'], self.RETARGET)
+                self.assertEqual(result['length'], count + 101)
+
+    def test_only_pages_with_a_next_link_are_revalidated_in_a_bare_array(self):
+        script = r"""
+(async () => {
+  const out = await withConditionalRequests(github, async () => {
+    await cutoff();
+    return await charged(cutoff);
+  });
+  finish(out);
+})();
+"""
+        # An earlier page hands over to the next page either way.
+        for count in (150, 200):
+            with self.subTest(events=count):
+                pages = self.run_script(script, {'events': count})
+                self.assertEqual(
+                    (pages['charged'], pages['notModified']), (1, 1)
+                )
+        # The last page of a bare array is read again whatever its length:
+        # some endpoints ignore the requested page size.
+        for count in (0, 1, 42, 100):
+            with self.subTest(events=count):
+                last = self.run_script(script, {'events': count})
+                self.assertEqual((last['charged'], last['notModified']), (1, 0))
+
+    def test_full_last_page_of_a_counted_listing_is_read_again(self):
+        script = r"""
+(async () => {
+  const read = () => github.paginate(RUNS, {per_page: 100});
+  const out = await withConditionalRequests(github, async () => {
+    await read();
+    const repeated = await charged(read);
+    lists[RUNS].items.push({id: 'new'});
+    const grown = await charged(read);
+    return {repeated: {...repeated, value: repeated.value.length},
+      grown: {...grown, value: grown.value.length}};
+  });
+  finish(out);
+})();
+"""
+        for count, charged, not_modified in (
+            (100, 1, 0),
+            (200, 1, 1),
+            # total_count is in every page, so a short last page changes
+            # whenever the listing grows.
+            (60, 0, 1),
+            (160, 0, 2),
+        ):
+            with self.subTest(runs=count):
+                result = self.run_script(script, {'runs': count})
+                self.assertEqual(
+                    result['repeated'],
+                    {
+                        'value': count,
+                        'charged': charged,
+                        'notModified': not_modified,
+                    },
+                )
+                self.assertEqual(result['grown']['value'], count + 1)
+                self.assertEqual(result['grown']['notModified'], 0)
+
+    def test_counted_last_page_of_unknown_size_is_never_revalidated(self):
+        # Without a requested page size, any last page could be a full one.
+        result = self.run_script(
+            r"""
+(async () => {
+  const read = () => github.paginate(RUNS);
+  const out = await withConditionalRequests(github, async () => {
+    await read();
+    const repeated = await charged(read);
+    lists[RUNS].items.push({id: 'new'});
+    return {repeated: repeated.notModified, grown: (await read()).length};
+  });
+  finish(out);
+})();
+""",
+            {'runs': 12},
+        )
+        self.assertEqual(result, {'repeated': 0, 'grown': 13})
+
+
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
 class PublisherRevalidationTest(unittest.TestCase):
     """Run the production publisher against an API that honors validators."""
@@ -328,19 +536,19 @@ class PublisherRevalidationTest(unittest.TestCase):
         self.assertEqual(result['requestCounts']['checks'], 2)
         transport = result['transport']
         reads = sum(
-            result['requestCounts'][name]
-            for name in ('files', 'timeline', 'checks', 'base')
+            result['requestCounts'][name] for name in ('runs', 'checks', 'base')
         )
-        # PR files, timeline, check runs and the base ref do not change while
-        # one PR is published, so only their first read is charged.
+        # Workflow runs, check runs and the base ref do not change while one
+        # PR is published, so only the first read of each request is charged.
         self.assertGreaterEqual(transport['notModified'], reads - 4, result)
         # The PR and its status do change, and those reads are charged again.
         self.assertGreater(transport['conditional'], transport['notModified'])
-        # Half of the publication's 30 requests are no longer charged.
+        # PR files, timeline and associated PRs are bare arrays whose single
+        # page could hide a new one, so each of their 9 reads stays charged.
         self.assertEqual(
             transport['charged'] + transport['notModified'], 30, result
         )
-        self.assertLessEqual(transport['charged'], 15, result)
+        self.assertEqual(transport['charged'], 21, result)
 
     def test_steps_do_not_share_validators_without_a_runner_directory(self):
         shared = self.publish({})['transport']
