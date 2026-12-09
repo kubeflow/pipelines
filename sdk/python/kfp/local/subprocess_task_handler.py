@@ -148,7 +148,8 @@ def run_local_subprocess(
 def replace_python_executable(
     full_command: List[str], new_executable: str
 ) -> List[str]:
-    """Replaces Python executables in SDK-generated command strings, not arguments.
+    """Replaces Python executables in SDK-generated command strings, not
+    arguments.
 
     Args:
         full_command: SDK-generated split argv command and arguments.
