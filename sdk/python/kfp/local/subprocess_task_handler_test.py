@@ -107,13 +107,13 @@ class TestRunLocalSubproces(unittest.TestCase):
 
 
 class TestUseCurrentPythonExecutable(unittest.TestCase):
-    def test(self):
-        full_command = ['python3 -c "from kfp import dsl"']
+    def test_replaces_executable_in_split_argv(self):
+        full_command = ['python3', '-m', 'kfp.executor_main']
         actual = subprocess_task_handler.replace_python_executable(
             full_command=full_command,
             new_executable='/foo/bar/python3',
         )
-        expected = ['/foo/bar/python3 -c "from kfp import dsl"']
+        expected = ['/foo/bar/python3', '-m', 'kfp.executor_main']
         self.assertEqual(actual, expected)
 
 
@@ -146,7 +146,10 @@ _KFP_RUNTIME=true python3 -m kfp.executor_main \
             new_executable='/foo/bar/python.exe',
         )
 
-        expected_script = script.replace('python3', '/foo/bar/python.exe', 1)
+        expected_script = script.replace(
+            'python3 -m ',
+            '/foo/bar/python.exe -m ',
+        )
         expected = [
             'sh',
             '-ec',
