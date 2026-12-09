@@ -207,11 +207,38 @@ func failedTasks(tasks map[string]task) string {
 	var failures []string
 	for name, recorded := range tasks {
 		if recorded.State == "FAILED" && recorded.StatusMetadata.Message != "" {
-			failures = append(failures, fmt.Sprintf("%s: %s", name, recorded.StatusMetadata.Message))
+			failures = append(failures, fmt.Sprintf("%s: %s%s", name, recorded.StatusMetadata.Message, logTail(recorded)))
 		}
 	}
 	sort.Strings(failures)
 	return strings.Join(failures, "; ")
+}
+
+// logTailLines is how much of a failed task's log a test failure shows.
+const logTailLines = 30
+
+// logTail returns the end of a task's retained log, which says why a
+// component failed, or "" when the task has none.
+func logTail(recorded task) string {
+	for _, output := range recorded.Outputs.Artifacts {
+		if output.Key != "executor-logs" || len(output.Artifacts) != 1 {
+			continue
+		}
+		path, isFile := strings.CutPrefix(output.Artifacts[0].URI, "file://")
+		if !isFile {
+			continue
+		}
+		content, err := os.ReadFile(filepath.FromSlash(path))
+		if err != nil {
+			return fmt.Sprintf(" (its log could not be read: %v)", err)
+		}
+		lines := strings.Split(strings.TrimRight(string(content), "\n"), "\n")
+		if len(lines) > logTailLines {
+			lines = lines[len(lines)-logTailLines:]
+		}
+		return "\n    the end of its log:\n      " + strings.Join(lines, "\n      ")
+	}
+	return ""
 }
 
 // The pipelines that the cluster suite runs are run here on each executor,
