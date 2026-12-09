@@ -30,6 +30,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -116,7 +117,16 @@ func (a *Area) AttemptDirectory(identity runtime.TaskAttemptIdentity) string {
 
 // HostPath returns where a path of the request is staged on the host.
 func (a *Area) HostPath(identity runtime.TaskAttemptIdentity, requestPath string) string {
-	return filepath.Join(a.AttemptDirectory(identity), mirrorDirectory, filepath.FromSlash(requestPath))
+	// Cleaned as an absolute path first, so that no ".." in it can lead out
+	// of the attempt's directory, whoever chose the path.
+	return filepath.Join(a.AttemptDirectory(identity), mirrorDirectory, filepath.FromSlash(path.Clean("/"+requestPath)))
+}
+
+// climbs reports whether a request path has a ".." segment. Such a path names
+// one place to a workload, which resolves it, and another here, where it is
+// kept inside the attempt's directory: it cannot be staged faithfully.
+func climbs(requestPath string) bool {
+	return slices.Contains(strings.Split(requestPath, "/"), "..")
 }
 
 // Directory is a staged directory and the path it has in the request.
@@ -306,6 +316,12 @@ func (a *Area) Prepare(ctx context.Context, request runtime.TaskExecutionRequest
 				// URI only.
 				continue
 			}
+			// Checked before anything is written: the URI is the
+			// pipeline's to choose, and the download below is made by this
+			// process, with its access to the host.
+			if climbs(requestPath) {
+				return Prepared{}, failed(runtime.FatalInfrastructureFailure, fmt.Errorf("input artifact %q has URI %q, whose path contains \"..\"; use a URI without it", name, artifact.GetUri()))
+			}
 			requestDirectories[path.Dir(requestPath)] = true
 			if err := download(ctx, artifact.GetUri(), a.HostPath(identity, requestPath)); err != nil {
 				return Prepared{}, failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("failed to stage input artifact %q from %q: %w", name, artifact.GetUri(), err))
@@ -494,16 +510,51 @@ func (a *Area) contained(identity runtime.TaskAttemptIdentity, name string) erro
 	if err != nil {
 		return err
 	}
-	return filepath.WalkDir(name, func(entry string, _ fs.DirEntry, err error) error {
+	return containedIn(boundary, name, map[string]bool{})
+}
+
+// containedIn checks name and everything that reading it reaches, following
+// every link as the reader will. Walking a directory does not enter the
+// directories its links point to, and does not enter name itself when name
+// is a link; whoever publishes the tree does. A link to a directory inside
+// the boundary is therefore checked like that directory, wherever it is.
+func containedIn(boundary, name string, checked map[string]bool) error {
+	inside := func(entry string) (string, error) {
+		resolved, err := filepath.EvalSymlinks(entry)
+		if err != nil {
+			return "", fmt.Errorf("%q cannot be resolved: %w", filepath.Base(entry), err)
+		}
+		if resolved != boundary && !strings.HasPrefix(resolved, boundary+string(filepath.Separator)) {
+			return "", fmt.Errorf("%q is a link to %q, which is outside what the task may write", filepath.Base(entry), resolved)
+		}
+		return resolved, nil
+	}
+	root, err := inside(name)
+	if err != nil {
+		return err
+	}
+	if checked[root] {
+		// Links can form a cycle; each directory is checked once.
+		return nil
+	}
+	checked[root] = true
+	return filepath.WalkDir(root, func(entry string, info fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		resolved, err := filepath.EvalSymlinks(entry)
-		if err != nil {
-			return fmt.Errorf("%q cannot be resolved: %w", strings.TrimPrefix(entry, boundary), err)
+		if info.Type()&fs.ModeSymlink == 0 {
+			return nil
 		}
-		if resolved != boundary && !strings.HasPrefix(resolved, boundary+string(filepath.Separator)) {
-			return fmt.Errorf("%q is a link to %q, which is outside what the task may write", filepath.Base(entry), resolved)
+		resolved, err := inside(entry)
+		if err != nil {
+			return err
+		}
+		target, err := os.Stat(resolved)
+		if err != nil {
+			return err
+		}
+		if target.IsDir() {
+			return containedIn(boundary, resolved, checked)
 		}
 		return nil
 	})

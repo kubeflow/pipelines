@@ -445,6 +445,32 @@ func TestCollect_DoesNotFollowLinksOutOfTheAttempt(t *testing.T) {
 		refused(t, f, "outside what the task may write")
 	})
 
+	// Reading a tree follows a link to a directory and reads what is in it;
+	// walking the tree does not enter it. The check has to go where the
+	// reader goes.
+	t.Run("an artifact that is a link to a directory holding a link", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		real := filepath.Join(filepath.Dir(modelPath(f)), "real")
+		require.NoError(t, os.MkdirAll(real, 0o755))
+		require.NoError(t, os.Symlink(secret, filepath.Join(real, "weights")))
+		require.NoError(t, os.Symlink("real", modelPath(f)))
+		refused(t, f, "outside what the task may write")
+	})
+
+	t.Run("a link inside an artifact to a directory holding a link", func(t *testing.T) {
+		f := prepared(t)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		elsewhere := filepath.Join(filepath.Dir(modelPath(f)), "elsewhere")
+		require.NoError(t, os.MkdirAll(elsewhere, 0o755))
+		require.NoError(t, os.Symlink(secret, filepath.Join(elsewhere, "weights")))
+		require.NoError(t, os.MkdirAll(modelPath(f), 0o755))
+		require.NoError(t, os.Symlink(elsewhere, filepath.Join(modelPath(f), "nested")))
+		// And links that lead back to where they started end the check.
+		require.NoError(t, os.Symlink(modelPath(f), filepath.Join(elsewhere, "back")))
+		refused(t, f, "outside what the task may write")
+	})
+
 	t.Run("an output parameter that is a link", func(t *testing.T) {
 		f := prepared(t)
 		require.NoError(t, os.Symlink(secret, f.area.HostPath(identity, "/tmp/kfp/outputs/rows")))
@@ -479,4 +505,30 @@ func TestCollect_DoesNotFollowLinksOutOfTheAttempt(t *testing.T) {
 		require.Nil(t, result.Failure, "%+v", result.Failure)
 		assert.Equal(t, "weights", f.publishedModel(t))
 	})
+}
+
+// An input artifact's URI is the pipeline's to choose, and this process
+// downloads it to where the URI says. ".." in it must not lead the download
+// out of the attempt's directory, to a file of the host.
+func TestPrepare_RefusesAnInputArtifactWhosePathClimbs(t *testing.T) {
+	f := newFixture(t, false)
+	dataset := f.request.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0]
+	outside := filepath.Join(filepath.Dir(f.area.Root()), "written-by-the-worker")
+	// From the mirror of the request's paths, enough ".." reach it.
+	dataset.Uri = "s3://bucket/" + strings.Repeat("../", 12) + strings.TrimPrefix(filepath.ToSlash(outside), "/")
+
+	_, err := f.area.Prepare(context.Background(), f.request)
+
+	// Refused for its path, before any download is attempted.
+	require.ErrorContains(t, err, `whose path contains ".."`)
+	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+	assert.NoFileExists(t, outside)
+	assert.NoDirExists(t, filepath.Dir(outside)+"/s3")
+
+	// Whatever path is asked for, the host path of it is inside the
+	// attempt's directory.
+	for _, requestPath := range []string{"/s3/bucket/../../../../../etc/passwd", "../../etc/passwd", "/a/b/../c"} {
+		host := f.area.HostPath(identity, requestPath)
+		assert.True(t, strings.HasPrefix(host, f.area.AttemptDirectory(identity)+string(filepath.Separator)), "%s leads to %s", requestPath, host)
+	}
 }
