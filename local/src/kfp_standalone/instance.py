@@ -191,6 +191,24 @@ def _registration(data_dir: pathlib.Path) -> pathlib.Path:
     return state_dir() / 'instances' / name
 
 
+@contextlib.contextmanager
+def _registrations() -> Iterator[None]:
+    """Holds the list of running installations while it is changed.
+
+    A launcher registers itself after it has written its record. A
+    command that reads the list removes the registration of a launcher
+    that is gone, and a new launcher over the same data registers under
+    the same name. Both do so holding this, so that the removal cannot
+    follow a look that the new launcher has since made untrue.
+    """
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / 'instances.lock', 'a+') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        # Closing the file releases the lock.
+        yield
+
+
 def write_instance(data_dir: pathlib.Path, instance: Instance) -> None:
     """Records the installation for other commands to find."""
     target = data_dir / INSTANCE_FILE
@@ -201,7 +219,8 @@ def write_instance(data_dir: pathlib.Path, instance: Instance) -> None:
     # was not told.
     registration = _registration(data_dir)
     registration.parent.mkdir(parents=True, exist_ok=True)
-    registration.write_text(str(data_dir))
+    with _registrations():
+        registration.write_text(str(data_dir))
 
 
 def remove_instance(data_dir: pathlib.Path) -> None:
@@ -232,6 +251,30 @@ def read_instance(data_dir: pathlib.Path) -> Optional[Instance]:
     return record
 
 
+def _unregister_unless_running(
+    registration: pathlib.Path,
+) -> Optional[Instance]:
+    """Removes the registration of an installation that no longer runs.
+
+    Looks again first, holding the list: a launcher may have started over
+    the same data, and registered itself, since the caller looked.
+
+    Returns:
+      The installation, if one is running after all.
+    """
+    with _registrations():
+        try:
+            running = read_instance(pathlib.Path(registration.read_text()))
+        except OSError:
+            return None
+        if running is None:
+            try:
+                registration.unlink()
+            except OSError:
+                pass
+        return running
+
+
 def running_instances() -> List[Instance]:
     """Returns this user's running installations, wherever their data is."""
     found = []
@@ -248,10 +291,8 @@ def running_instances() -> List[Instance]:
         running = read_instance(data_dir)
         if running is None:
             # Left by a launcher that could not clean up.
-            try:
-                registration.unlink()
-            except OSError:
-                pass
+            running = _unregister_unless_running(registration)
+        if running is None:
             continue
         # Registered under a second name, through a symbolic link, it is
         # still one installation.

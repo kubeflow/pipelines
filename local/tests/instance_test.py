@@ -197,6 +197,36 @@ def test_a_launcher_that_is_gone_is_no_longer_listed(tmp_path, own_state):
     assert not list((own_state / 'kfp-local' / 'instances').iterdir())
 
 
+# The registration of a launcher that is gone is removed by whoever reads
+# the list. A new launcher over the same data registers under the same name.
+# If it does so between the look that found the old one gone and the
+# removal, it must not lose its registration: "kfp local env" would no
+# longer find it.
+def test_a_launcher_that_registers_while_the_list_is_read_stays_listed(
+    tmp_path, monkeypatch
+):
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    instance.write_instance(tmp_path, _record(tmp_path, finished.pid))
+    replacement = _record(
+        tmp_path, os.getpid(), api_endpoint='http://127.0.0.1:4000'
+    )
+    read_instance = instance.read_instance
+
+    def read_before_the_replacement_starts(data_dir):
+        found = read_instance(data_dir)
+        monkeypatch.setattr(instance, 'read_instance', read_instance)
+        instance.write_instance(tmp_path, replacement)
+        return found
+
+    monkeypatch.setattr(
+        instance, 'read_instance', read_before_the_replacement_starts
+    )
+
+    assert instance.running_instances() == [replacement]
+    assert instance.running_instances() == [replacement]
+
+
 def _sleeper() -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, '-c', 'import time; time.sleep(120)']
