@@ -34,6 +34,8 @@ ARTIFACTS = 'artifacts'
 LOGS = 'logs'
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'
+# Held by the API server for as long as it runs, with its process ID in it.
+WORKER_LOCK = pathlib.Path('runtime') / 'staging.lock'
 
 # Characters the API server cannot carry in a file:// artifact URI.
 _UNSUPPORTED_PATH_CHARACTERS = '%#?'
@@ -318,6 +320,79 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
             pass
     remove_instance(data_dir)
     return orphans
+
+
+def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
+    """Reports whether no server holds the installation's worker lock."""
+    try:
+        handle = open(data_dir / WORKER_LOCK, 'r+')
+    except FileNotFoundError:
+        return True
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        # Closing the file gives the lock back.
+        return True
+
+
+def stop_unrecorded_server(
+    data_dir: pathlib.Path, timeout: float = 15.0
+) -> Optional[int]:
+    """Stops a server that runs over the data directory without a record.
+
+    A launcher that dies right after starting the API server, before
+    recording it, leaves a server that no record leads to. The server
+    itself holds a lock for as long as it runs and writes its process ID
+    into it, so it can still be found. The caller holds the directory, so
+    whatever holds that lock has no launcher.
+
+    Returns:
+      The ID of the process that was stopped, or None if there was none.
+
+    Raises:
+      InstanceError: If something holds the lock that cannot be identified
+        as the API server, or that does not stop.
+    """
+    lock = data_dir / WORKER_LOCK
+    if _worker_lock_is_free(data_dir):
+        return None
+    try:
+        pid = int(lock.read_text().strip())
+    except (OSError, ValueError):
+        pid = 0
+    try:
+        command = subprocess.run(
+            ['ps', '-o', 'command=', '-p', str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        command = ''
+    if not pid or 'apiserver' not in command:
+        raise InstanceError(
+            f'A process still executes pipelines over {data_dir} (it holds '
+            f'{lock}), and it does not look like a server "kfp local" '
+            f'started{f": process {pid}, {command}" if command else ""}. '
+            'Stop it, then start again.'
+        )
+    deadline = time.monotonic() + timeout
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:
+            pass
+        while time.monotonic() < deadline:
+            if _worker_lock_is_free(data_dir):
+                return pid
+            time.sleep(0.1)
+        deadline = time.monotonic() + 5
+    raise InstanceError(
+        f'The server left by an earlier "kfp local" over {data_dir} '
+        f'(process {pid}) did not stop. Stop it, then start again.'
+    )
 
 
 def _exists(pid: int) -> bool:

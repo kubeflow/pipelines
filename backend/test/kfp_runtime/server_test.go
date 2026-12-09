@@ -194,6 +194,35 @@ func (s *server) start() {
 	}
 }
 
+// startSecond starts another server over the same data, on ports of its own,
+// and returns what it printed once it exited, or fails the test if it is
+// still running after the timeout.
+func (s *server) startSecond(timeout time.Duration) string {
+	s.t.Helper()
+	second := exec.Command(binary,
+		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
+		"--sampleconfig=",
+		fmt.Sprintf("--rpcPortFlag=127.0.0.1:%d", freePort(s.t)),
+		fmt.Sprintf("--httpPortFlag=127.0.0.1:%d", freePort(s.t)),
+		"-logtostderr=true",
+	)
+	second.Env = s.environment()
+	var output bytes.Buffer
+	second.Stdout, second.Stderr = &output, &output
+	require.NoError(s.t, second.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- second.Wait() }()
+	select {
+	case err := <-exited:
+		require.Error(s.t, err, "the second server exited as if it had done its work")
+	case <-time.After(timeout):
+		second.Process.Kill()
+		<-exited
+		s.t.Fatalf("a second server over the same data was still running after %s:\n%s", timeout, tail(output.String(), 20))
+	}
+	return output.String()
+}
+
 // environment returns the environment of the server and of an independent
 // worker for it. Nothing of the developer's or runner's Kubernetes access is
 // inherited.

@@ -71,6 +71,15 @@ type Worker struct {
 	unfinished map[string]time.Time
 	// retryAfter is how long such a run waits.
 	retryAfter time.Duration
+	// lock is the worker's claim to its installation, or nil.
+	lock *WorkerLock
+}
+
+// Holding makes the worker keep the claim to its installation for as long as
+// it runs, and returns the worker.
+func (w *Worker) Holding(lock *WorkerLock) *Worker {
+	w.lock = lock
+	return w
 }
 
 // unfinishedRunRetry is how long a run whose execution ended without an
@@ -108,6 +117,9 @@ func NewWorker(runs RunQueue, executor runtime.WorkloadExecutorPlugin, execute R
 // worker cannot start, for example because the executor's backend is
 // unreachable.
 func (w *Worker) Run(ctx context.Context) error {
+	// The claim to the installation is given up when the worker has let go
+	// of its runs, and not before.
+	defer w.lock.Release()
 	if err := w.executor.Start(ctx); err != nil {
 		return fmt.Errorf("the %s executor cannot start: %w", w.executor.Type(), err)
 	}

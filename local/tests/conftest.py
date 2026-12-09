@@ -38,6 +38,20 @@ if os.environ.get('FAKE_API_SERVER') == 'slow':
     time.sleep(60)
 if os.environ.get('FAKE_API_SERVER') == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+# As the real server: one worker per installation, by a lock it holds for
+# as long as it runs, with its process ID in it.
+import fcntl, pathlib
+lock = pathlib.Path(os.environ['OBJECTSTORECONFIG_LOCALROOT']).parent / 'runtime' / 'staging.lock'
+lock.parent.mkdir(parents=True, exist_ok=True)
+held = open(lock, 'a+')
+try:
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    print('process', lock.read_text().strip(), 'already executes the runs of this installation')
+    sys.exit(4)
+held.truncate(0)
+held.write(str(os.getpid()))
+held.flush()
 port = next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--httpPortFlag='))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):

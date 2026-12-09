@@ -455,6 +455,54 @@ def test_a_second_launcher_over_the_same_data_starts_nothing(launcher):
     assert launcher.interrupt() == 0
 
 
+# A launcher can die after starting the API server and before recording
+# it. Its lock on the directory goes with it, the server stays, and nothing
+# recorded leads to it. The server holds a lock of its own, so a second one
+# does not start beside it, and the next launcher finds it there.
+def test_a_server_that_was_never_recorded_is_stopped_by_the_next_launcher(
+    launcher,
+):
+    api_port = _free_port()
+    launcher.start('server', '--api-port', str(api_port))
+    (unrecorded,) = launcher.servers()
+    launcher.started_servers.append(unrecorded)
+    launcher.process.kill()
+    launcher.process.wait()
+    # As if it had died one step earlier.
+    (launcher.data_dir / instance.INSTANCE_FILE).unlink()
+    assert _exists(unrecorded)
+
+    # Other ports, so nothing but the lock stands in the way of a second
+    # server.
+    launcher.start('server')
+
+    assert 'Stopped 1 server processes' in launcher.text()
+    assert _gone(unrecorded), 'two servers execute runs over one database'
+    (replacement,) = launcher.servers()
+    assert replacement != unrecorded
+    assert launcher.interrupt() == 0
+
+
+def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
+    launcher,
+):
+    import fcntl
+
+    lock = launcher.data_dir / instance.WORKER_LOCK
+    lock.parent.mkdir(parents=True)
+    with open(lock, 'a+') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.write(str(os.getpid()))
+        held.flush()
+
+        result = launcher.run('server')
+
+    assert result.returncode == 1
+    assert 'does not look like a server "kfp local" started' in result.stderr
+    assert f'process {os.getpid()}' in result.stderr
+    assert launcher.servers() == []
+
+
 def test_a_server_that_ignores_the_stop_request_is_killed(launcher):
     launcher.environment['FAKE_API_SERVER'] = 'stubborn'
     launcher.environment['KFP_LOCAL_STOP_TIMEOUT_SECONDS'] = '1'
