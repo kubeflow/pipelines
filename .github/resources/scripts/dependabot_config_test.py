@@ -16,6 +16,7 @@
 import json
 import re
 import subprocess
+import tomllib
 import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -554,8 +555,15 @@ class DependabotConfigTest(unittest.TestCase):
         }
 
         # Workspace manifests have one owner. Exported requirements are outputs,
-        # not an independent pip dependency graph.
-        workspace_directories = {'/', '/sdk/python'}
+        # not an independent pip dependency graph. A member that pip also
+        # updated could have its manifest changed without the lock it shares.
+        workspace = tomllib.loads(
+            (REPOSITORY_ROOT / 'pyproject.toml').read_text()
+        )['tool']['uv']['workspace']
+        workspace_directories = {'/'} | {
+            f'/{member}' for member in workspace['members']
+        }
+        self.assertEqual(workspace_directories, {'/', '/sdk/python', '/local'})
         self.assertEqual(
             self.configured_directories('pip'),
             python_directories - workspace_directories,

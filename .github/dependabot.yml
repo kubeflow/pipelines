@@ -156,7 +156,8 @@ updates:
   - package-ecosystem: pip
     # Generated API clients are excluded: their requirements express generated
     # compatibility minimums and must be changed through API regeneration.
-    # The root and SDK form the uv workspace; uv owns those manifests and lock.
+    # The root, the SDK and kfp-standalone (/local) form the uv workspace; uv
+    # owns those manifests and the lock they share.
     directories:
       - "/.github/scripts"
       - "/backend/src/apiserver/migration/mlmd/fixturetools"
@@ -164,7 +165,6 @@ updates:
       - "/components/PyTorch/pytorch-kfp-components"
       - "/components/google-cloud"
       - "/docs"
-      - "/local"
       - "/release"
       - "/manifests/kustomize/base/installs/multi-user/pipelines-profile-controller"
       - "/samples/core/artifact_previews"
