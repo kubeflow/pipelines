@@ -184,7 +184,7 @@ matplotlib-inline==0.1.7
     #   ipython
 mdurl==0.1.2
     # via markdown-it-py
-mistune==3.3.4
+mistune==3.4.0
     # via
     #   -r requirements.in
     #   nbconvert
