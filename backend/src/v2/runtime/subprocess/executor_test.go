@@ -30,6 +30,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -232,6 +233,52 @@ func TestExecutor_RejectsAComponentThatNeedsItsImage(t *testing.T) {
 	require.ErrorContains(t, err, "use the Docker executor")
 	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
 	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(fixture.identity))
+}
+
+func TestExecutor_UsesTheRunsWorkspaceWhereItIs(t *testing.T) {
+	ctx := context.Background()
+	fixture := newExecutorFixture(t)
+	provisioner, err := workspace.NewHostDirectory(filepath.Join(t.TempDir(), "workspaces"))
+	require.NoError(t, err)
+	workspaceReference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: "run"})
+	require.NoError(t, err)
+	attachment, err := provisioner.ResolveAttachment(ctx, workspaceReference, runtime.ExecutionTarget{Executor: ExecutorType})
+	require.NoError(t, err)
+	directory, err := workspace.HostPath(&attachment)
+	require.NoError(t, err)
+
+	// The task is told where the workspace is the way every executor's tasks
+	// are: by the path a container has it mounted at. A host process has no
+	// mounts, so it must be given the directory itself, and what it reports
+	// must be recorded by the mounted path again, for the next task.
+	request := fixture.request(`set -e
+location="$3"
+mkdir -p "$location"
+echo shared > "$location/file"
+printf '{"parameterValues":{"written":"%s/file"}}' "$location" > "$OUTPUT_FILE"
+echo 1 > "$1"; echo model > "$2"`)
+	request.Container.Args[3] = "{{$.inputs.parameters['location']}}"
+	request.ExecutorInput.Inputs.ParameterValues["location"] = structpb.NewStringValue("/kfp-workspace/data")
+	request.ExecutorInput.Outputs.Parameters["written"] = &pipelinespec.ExecutorInput_OutputParameter{OutputFile: "/tmp/kfp/outputs/written"}
+	request.OutputParameterTypes["written"] = pipelinespec.ParameterType_STRING
+	request.Container.Env = append(request.Container.Env, &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{
+		Name: "OUTPUT_FILE", Value: fixture.executor.staging.HostPath(fixture.identity, "/tmp/kfp_outputs/output_metadata.json"),
+	})
+	request.Workspace = &attachment
+
+	reference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v\n%s", result.Failure, fixture.log(t, fixture.executor, reference))
+
+	shared, err := os.ReadFile(filepath.Join(directory, "data", "file"))
+	require.NoError(t, err)
+	assert.Equal(t, "shared\n", string(shared))
+	assert.Equal(t, "/kfp-workspace/data/file", result.OutputParameters["written"].GetStringValue())
+
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+	assert.FileExists(t, filepath.Join(directory, "data", "file"), "the workspace belongs to the run, not the attempt")
 }
 
 func processExists(pid int) bool {
@@ -452,7 +499,9 @@ func TestExecutor_ValidatesItsOptionsAndReferences(t *testing.T) {
 	foreign := runtime.ExecutionReference{Executor: "docker", Version: 1, Data: []byte(`{"containerId":"abc"}`)}
 	_, err = executor.Wait(context.Background(), foreign)
 	require.ErrorContains(t, err, "was not issued by subprocess/v1")
-	assert.Equal(t, runtime.ExecutorCapabilities{}, executor.Capabilities())
+	// No containers, no limits, no recovery; a host directory is the one
+	// kind of workspace a host process can use.
+	assert.Equal(t, runtime.ExecutorCapabilities{SupportedWorkspaceProvisioners: []string{"host-directory"}}, executor.Capabilities())
 }
 
 func TestProcessEnvironment(t *testing.T) {

@@ -32,6 +32,7 @@ import (
 
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/staging"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 )
 
 // ExecutorType is recorded on runs executed by this plugin.
@@ -137,9 +138,9 @@ func (e *Executor) Type() string { return ExecutorType }
 
 // Capabilities returns what the subprocess executor supports: no containers,
 // no enforced resource limits, and no recovery of a process whose worker is
-// gone.
+// gone. A task uses a host-directory workspace where it is.
 func Capabilities() runtime.ExecutorCapabilities {
-	return runtime.ExecutorCapabilities{}
+	return runtime.ExecutorCapabilities{SupportedWorkspaceProvisioners: []string{workspace.HostDirectoryType}}
 }
 
 func (e *Executor) Capabilities() runtime.ExecutorCapabilities { return Capabilities() }
@@ -224,9 +225,6 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 	}
 	if request.Container == nil {
 		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, errors.New("the subprocess executor needs the component's command; the request has none"))
-	}
-	if request.Workspace != nil {
-		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, errors.New("the subprocess executor does not support pipeline run workspaces yet"))
 	}
 	if !runtime.IsLightweightPythonComponent(request.Container.GetCommand()) {
 		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, fmt.Errorf("the subprocess executor runs lightweight Python components only, and this component needs its image %q; use the Docker executor", request.Container.GetImage()))

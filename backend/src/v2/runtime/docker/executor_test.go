@@ -25,6 +25,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -264,6 +265,44 @@ func TestExecutor_CancelStopsTheContainerAndKeepsItsLogs(t *testing.T) {
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 }
 
+func TestExecutor_MountsTheRunsWorkspace(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	provisioner, err := workspace.NewHostDirectory(filepath.Join(t.TempDir(), "workspaces"))
+	require.NoError(t, err)
+	reference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: identity.RunID})
+	require.NoError(t, err)
+	attachment, err := provisioner.ResolveAttachment(ctx, reference, runtime.ExecutionTarget{Executor: ExecutorType})
+	require.NoError(t, err)
+	directory, err := workspace.HostPath(&attachment)
+	require.NoError(t, err)
+	// What an earlier task of the run left in the workspace.
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "from-earlier-task"), []byte("shared"), 0o644))
+
+	// The script reads and writes the workspace at the path every task is
+	// given for it, then produces its declared outputs.
+	script := `set -e
+cat /kfp-workspace/from-earlier-task
+echo "from this task" > /kfp-workspace/from-this-task
+echo 1 > "$3"; mkdir -p "$4"; echo weights > "$4/weights"`
+	request := fixture.request(t, identity, script)
+	request.Workspace = &attachment
+
+	executionReference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, executionReference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+
+	written, err := os.ReadFile(filepath.Join(directory, "from-this-task"))
+	require.NoError(t, err)
+	assert.Equal(t, "from this task\n", string(written))
+
+	// Releasing the attempt leaves the workspace to the run's other tasks.
+	require.NoError(t, fixture.executor.Cleanup(ctx, executionReference))
+	assert.FileExists(t, filepath.Join(directory, "from-this-task"))
+}
+
 func TestExecutor_RejectsWorkItCannotRun(t *testing.T) {
 	ctx := context.Background()
 	fixture, identity := newExecutorFixture(t)
@@ -273,9 +312,11 @@ func TestExecutor_RejectsWorkItCannotRun(t *testing.T) {
 	_, err := fixture.executor.Submit(ctx, process)
 	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
 
+	// A workspace that is not a directory on this host cannot be mounted.
 	workspace := fixture.request(t, identity, "true")
-	workspace.Workspace = &runtime.WorkspaceAttachment{Provisioner: "host-directory"}
+	workspace.Workspace = &runtime.WorkspaceAttachment{Provisioner: "pvc", Version: 1}
 	_, err = fixture.executor.Submit(ctx, workspace)
+	require.ErrorContains(t, err, "is not a host directory")
 	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
 
 	unsafeIdentity := fixture.request(t, identity, "true")

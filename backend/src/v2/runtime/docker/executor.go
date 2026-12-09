@@ -26,6 +26,7 @@ import (
 
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/staging"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 )
 
 // ExecutorType is recorded on runs executed by this plugin.
@@ -101,6 +102,8 @@ func Capabilities() runtime.ExecutorCapabilities {
 		RecoverLostTasks:       true,
 		SupportsContainers:     true,
 		SupportsResourceLimits: true,
+		// Mounted into the container at the workspace path.
+		SupportedWorkspaceProvisioners: []string{workspace.HostDirectoryType},
 	}
 }
 
@@ -168,9 +171,6 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 	}
 	if request.Container == nil {
 		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, errors.New("the Docker executor runs container workloads only; use the subprocess executor for process workloads"))
-	}
-	if request.Workspace != nil {
-		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, errors.New("the Docker executor does not support pipeline run workspaces yet"))
 	}
 
 	existing, err := e.engine.Find(ctx, request.Identity)
