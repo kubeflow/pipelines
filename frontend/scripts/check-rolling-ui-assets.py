@@ -11,8 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-"""Check whether two deployed UI versions can serve each other's entry assets."""
+"""Compare pod-served entry assets across two UI versions."""
 
 import argparse
 import sys
@@ -30,7 +29,9 @@ class EntryAssets(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == 'script' and attrs.get('src'):
-            self.assets.add(attrs['src'])
+            # Kubeflow's central dashboard serves this injected script.
+            if attrs['src'] != '/dashboard_lib.bundle.js':
+                self.assets.add(attrs['src'])
         if (
             tag == 'link'
             and set(attrs.get('rel', '').split())
@@ -59,7 +60,6 @@ def check(source, peer):
         original = urljoin(source, asset)
         if urlsplit(original).netloc != urlsplit(source).netloc:
             raise ValueError(f'Expected a locally served entry asset: {asset}')
-        expected = read_asset(original)
         if urlsplit(asset).netloc:
             location = urlsplit(original)
             target = urlsplit(peer)
@@ -69,10 +69,11 @@ def check(source, peer):
         else:
             candidate = urljoin(peer, asset)
         try:
+            expected = read_asset(original)
             if read_asset(candidate) != expected:
                 raise ValueError('content differs')
         except (HTTPError, ValueError) as error:
-            print(f'{source} -> {candidate}: {error}', file=sys.stderr)
+            print(f'{original} <-> {candidate}: {error}', file=sys.stderr)
             ok = False
     return ok
 

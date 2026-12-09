@@ -418,9 +418,11 @@ UI on port 3001, run this from the repository root:
 python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
 ```
 
-The check reads each page and requests its entry scripts and styles from both
-versions. It exits nonzero for missing or different entry assets. It does not
-exercise lazy-loaded chunks or API compatibility.
+The check compares the entry scripts and styles served by both UI Pods. In a
+multi-user deployment, it skips the root script `/dashboard_lib.bundle.js`,
+which the central dashboard supplies. A missing or different Pod-served asset
+causes the check to exit nonzero. Lazy-loaded chunks and API compatibility
+require separate validation.
 
 Operators remaining on 2.18 can optionally enable rolling updates after adoption
 using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).
