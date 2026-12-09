@@ -170,6 +170,15 @@ jobs:
     - name: Download Go modules
       run: bash .github/resources/scripts/download-go-modules.sh
 
+    # The subprocess executor runs a component with the Python on PATH, in
+    # place of the component's image. The compiled test pipelines are written
+    # for python:3.11 images and pin packages, such as pandas 2.2.0, that do
+    # not install on the newest Python a runner may come with.
+    - name: Set up the Python the test pipelines are written for
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
     # Runs pipelines on the KFP runtime (KEP-15214): the API server on SQLite
     # and a local artifact root, with the Docker and subprocess executors and
     # no cluster.
