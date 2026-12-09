@@ -145,8 +145,8 @@ test-backend: ## Test the runtime and the API server; needs Docker and python3
 	cd $(ROOT) && KFP_REQUIRE_DOCKER=1 KFP_REQUIRE_PYTHON=1 go test ./backend/src/v2/runtime/... ./backend/src/apiserver/...
 
 .PHONY: test-e2e
-test-e2e: ## Run pipelines on a real server and Docker, end to end
-	cd $(ROOT) && KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1
+test-e2e: ## Run pipelines on a real server, end to end, on both executors (about ten minutes)
+	cd $(ROOT) && KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1 -timeout 60m
 
 # ---- Cleaning ---------------------------------------------------------------
 

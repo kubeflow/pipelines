@@ -19,7 +19,10 @@
 // The suite builds the binary and needs a Docker daemon, so it only runs when
 // KFP_RUNTIME_E2E is set:
 //
-//	KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1
+//	KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1 -timeout 60m
+//
+// It takes about ten minutes, most of them for the compiled test pipelines,
+// which is more than the default timeout of go test.
 package kfpruntime
 
 import (
@@ -336,7 +339,15 @@ func pipelineSpec(t *testing.T, name string) map[string]any {
 // version ID.
 func (s *server) uploadPipeline(name, file string) (string, string) {
 	s.t.Helper()
-	content, err := os.ReadFile(filepath.Join("testdata", file))
+	return s.uploadPipelineFile(name, filepath.Join("testdata", file))
+}
+
+// uploadPipelineFile uploads the pipeline at path and returns its ID and
+// version ID.
+func (s *server) uploadPipelineFile(name, path string) (string, string) {
+	s.t.Helper()
+	file := filepath.Base(path)
+	content, err := os.ReadFile(path)
 	require.NoError(s.t, err)
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
