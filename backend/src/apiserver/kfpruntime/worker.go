@@ -17,6 +17,7 @@ package kfpruntime
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -65,6 +66,30 @@ type Worker struct {
 	inFlight map[string]bool
 	// continuing holds the interrupted runs that wait to be continued.
 	continuing map[string]bool
+	// unfinished holds the runs whose execution ended without an outcome,
+	// with the time from which each is continued.
+	unfinished map[string]time.Time
+	// retryAfter is how long such a run waits.
+	retryAfter time.Duration
+}
+
+// unfinishedRunRetry is how long a run whose execution ended without an
+// outcome waits before it is continued.
+const unfinishedRunRetry = 30 * time.Second
+
+// dueAgain returns, and forgets, the unfinished runs whose pause is over.
+func (w *Worker) dueAgain() []string {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	var due []string
+	for runID, from := range w.unfinished {
+		if !time.Now().Before(from) {
+			due = append(due, runID)
+			delete(w.unfinished, runID)
+		}
+	}
+	sort.Strings(due)
+	return due
 }
 
 // NewWorker returns a Worker that polls for pending runs every interval and
@@ -73,7 +98,10 @@ func NewWorker(runs RunQueue, executor runtime.WorkloadExecutorPlugin, execute R
 	if maxRuns <= 0 {
 		maxRuns = DefaultConcurrentRuns
 	}
-	return &Worker{runs: runs, executor: executor, execute: execute, interval: interval, maxRuns: maxRuns, inFlight: map[string]bool{}}
+	return &Worker{
+		runs: runs, executor: executor, execute: execute, interval: interval, maxRuns: maxRuns,
+		inFlight: map[string]bool{}, unfinished: map[string]time.Time{}, retryAfter: unfinishedRunRetry,
+	}
 }
 
 // Run serves runs until ctx is canceled. It returns an error only when the
@@ -121,11 +149,18 @@ func (w *Worker) Run(ctx context.Context) error {
 				defer running.Done()
 				defer w.release(runID, capacity)
 				if err := w.execute.Execute(ctx, runID); err != nil && ctx.Err() == nil {
-					glog.Errorf("Run %s is unfinished because its outcome could not be recorded: %v", runID, err)
+					// The run is still recorded as running, and nothing
+					// else would pick it up before the next start. It is
+					// continued from where it is, after a pause.
+					glog.Errorf("Run %s is unfinished and will be continued in %s: %v", runID, w.retryAfter, err)
+					w.mutex.Lock()
+					w.unfinished[runID] = time.Now().Add(w.retryAfter)
+					w.mutex.Unlock()
 				}
 			}()
 			return true
 		}
+		interrupted = append(interrupted, w.dueAgain()...)
 		var waiting []string
 		for _, runID := range interrupted {
 			if !start(runID) {
@@ -139,8 +174,12 @@ func (w *Worker) Run(ctx context.Context) error {
 			w.continuing[runID] = true
 		}
 		w.mutex.Unlock()
-		for _, runID := range pending {
-			start(runID)
+		// What was already executing comes first: its workloads may be
+		// running and hold the executor's capacity.
+		if len(interrupted) == 0 {
+			for _, runID := range pending {
+				start(runID)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -170,7 +209,8 @@ func (w *Worker) cancelIdleRuns(ctx context.Context, interrupted []string) {
 	}
 	for _, runID := range canceling {
 		w.mutex.Lock()
-		executing := w.inFlight[runID]
+		_, unfinished := w.unfinished[runID]
+		executing := w.inFlight[runID] || unfinished
 		w.mutex.Unlock()
 		if executing || toContinue[runID] {
 			continue
@@ -252,6 +292,9 @@ func (w *Worker) CollectGarbage(ctx context.Context) GarbageReport {
 		skip[runID] = true
 	}
 	for runID := range w.continuing {
+		skip[runID] = true
+	}
+	for runID := range w.unfinished {
 		skip[runID] = true
 	}
 	w.mutex.Unlock()
