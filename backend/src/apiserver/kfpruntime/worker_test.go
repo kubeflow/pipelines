@@ -36,6 +36,14 @@ type fakeQueue struct {
 	attempts map[string][]*model.RuntimeTask
 	finished []string
 	messages map[string]string
+	// withWorkspace lists the runs whose workspace was not cleaned up.
+	withWorkspace []string
+}
+
+func (q *fakeQueue) ListRunIDsWithWorkspace() ([]string, error) {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	return append([]string{}, q.withWorkspace...), nil
 }
 
 func newFakeQueue() *fakeQueue {
@@ -95,6 +103,26 @@ type fakeRunExecutor struct {
 	maxSeen  int
 	release  chan struct{}
 	finished chan string
+	// releasedWorkspaces lists the runs whose workspace was cleaned up, and
+	// workspaceErr fails the cleanup of the run it is keyed by.
+	releasedWorkspaces []string
+	workspaceErr       map[string]error
+}
+
+func (e *fakeRunExecutor) ReleaseWorkspace(_ context.Context, runID string) error {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	if err := e.workspaceErr[runID]; err != nil {
+		return err
+	}
+	e.releasedWorkspaces = append(e.releasedWorkspaces, runID)
+	return nil
+}
+
+func (e *fakeRunExecutor) released() []string {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	return append([]string{}, e.releasedWorkspaces...)
 }
 
 func (e *fakeRunExecutor) Execute(ctx context.Context, runID string) error {
@@ -275,6 +303,25 @@ func TestWorker_FailsInterruptedRunsAndStopsTheirWorkloads(t *testing.T) {
 
 	time.Sleep(20 * time.Millisecond)
 	assert.Empty(t, executor.startedRuns(), "an interrupted run is never replayed")
+}
+
+func TestWorker_CleansUpWorkspacesThatOutlivedTheirRuns(t *testing.T) {
+	queue := newFakeQueue()
+	// One run was interrupted with its workspace in use; the cleanup of
+	// another failed when it finished; a third still cannot be cleaned up.
+	queue.add("interrupted", model.RuntimeStateRunning)
+	queue.add("finished", model.RuntimeStateSucceeded)
+	queue.add("stuck", model.RuntimeStateFailed)
+	queue.withWorkspace = []string{"finished", "interrupted", "stuck"}
+	executor := newFakeRunExecutor(queue)
+	executor.workspaceErr = map[string]error{"stuck": errors.New("device busy")}
+	startWorker(t, queue, &fakePlugin{}, executor, 0)
+
+	require.Eventually(t, func() bool { return len(executor.released()) == 2 }, time.Second, time.Millisecond)
+	assert.Equal(t, []string{"finished", "interrupted"}, executor.released())
+	// The interrupted run was failed first: its workspace is not taken from
+	// under a run that is still being executed.
+	assert.Equal(t, model.RuntimeStateFailed, queue.state("interrupted"))
 }
 
 func TestWorker_FinishesARunStoppedBeforeItStarted(t *testing.T) {

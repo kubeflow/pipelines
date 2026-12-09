@@ -35,6 +35,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/docker"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/executors"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/subprocess"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -185,7 +186,9 @@ const (
 	// creates each task's virtual environment from; by default python3 on
 	// PATH.
 	runtimeSubprocessPython = "Runtime.Subprocess.Python"
-	objectStoreLocalRoot    = "ObjectStoreConfig.LocalRoot"
+	// runtimeWorkspaceRoot holds one directory per run that uses a workspace.
+	runtimeWorkspaceRoot = "Runtime.WorkspaceRoot"
+	objectStoreLocalRoot = "ObjectStoreConfig.LocalRoot"
 	// runtimePollInterval is how often the worker looks for pending runs.
 	runtimePollInterval = 2 * time.Second
 )
@@ -201,19 +204,26 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 		// share a filesystem.
 		stagingRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "staging")
 	}
+	workspaceRoot := common.GetStringConfigWithDefault(runtimeWorkspaceRoot, "")
+	if workspaceRoot == "" && localRoot != "" {
+		workspaceRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "workspaces")
+	}
 	pipelineRoot := common.GetStringConfigWithDefault(runtimeDefaultPipelineRoot, "")
 	if pipelineRoot == "" && localRoot != "" {
 		pipelineRoot = "file://" + filepath.ToSlash(filepath.Join(filepath.Clean(localRoot), "v2", "artifacts"))
 	}
-	if stagingRoot == "" || pipelineRoot == "" {
-		return nil, fmt.Errorf("the KFP runtime needs a staging directory and a default pipeline root; set %s, or both %s and %s",
-			objectStoreLocalRoot, runtimeStagingRoot, runtimeDefaultPipelineRoot)
+	if stagingRoot == "" || pipelineRoot == "" || workspaceRoot == "" {
+		return nil, fmt.Errorf("the KFP runtime needs a staging directory, a workspace directory and a default pipeline root; set %s, or all of %s, %s and %s",
+			objectStoreLocalRoot, runtimeStagingRoot, runtimeWorkspaceRoot, runtimeDefaultPipelineRoot)
+	}
+	workspaces, err := workspace.NewHostDirectory(workspaceRoot)
+	if err != nil {
+		return nil, err
 	}
 
 	// Local hardware is the limit: by default, one workload per CPU.
 	maxActiveTasks := common.GetIntConfigWithDefault(runtimeMaxActiveTasks, goruntime.NumCPU())
 	var executor kfpruntimeplugin.WorkloadExecutorPlugin
-	var err error
 	switch name := common.GetRuntimeExecutor(); name {
 	case docker.ExecutorType:
 		executor, err = docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
@@ -240,11 +250,14 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 	}
 	runs := kfpruntime.NewRuns(clients.RunStore(), clients.RuntimeStore(), clients.Time())
 	runCoordinator, err := coordinator.New(coordinator.Options{
-		API:                 kfpapi.New(apiClient),
-		Runs:                runs,
-		Executor:            executor,
-		DefaultPipelineRoot: pipelineRoot,
-		CacheDisabled:       !common.GetBoolConfigWithDefault("CacheEnabled", true),
+		API:      kfpapi.New(apiClient),
+		Runs:     runs,
+		Executor: executor,
+		// Both built-in executors run on this host, where a directory is
+		// all a workspace needs to be.
+		WorkspaceProvisioners: []kfpruntimeplugin.WorkspaceProvisionerPlugin{workspaces},
+		DefaultPipelineRoot:   pipelineRoot,
+		CacheDisabled:         !common.GetBoolConfigWithDefault("CacheEnabled", true),
 	})
 	if err != nil {
 		return nil, err

@@ -122,6 +122,42 @@ func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.
 	assert.Zero(t, total, "a rejected run is not stored")
 }
 
+func TestCreateRun_KFPRuntimeRecordsAWorkspaceRequest(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	ctx := context.Background()
+
+	// The platform spec is where a pipeline asks for a workspace, and it is
+	// not part of the job the worker executes.
+	manifest := v2SpecHelloWorld + "\n---\nplatforms:\n  kubernetes:\n    pipelineConfig:\n      workspace:\n        size: 1Gi\n"
+	withWorkspace, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "with workspace",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(manifest), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	provisioner, reference, err := store.RuntimeStore().Workspace(withWorkspace.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, "host-directory", provisioner)
+	assert.Empty(t, reference, "nothing is provisioned before the run executes")
+
+	// A finished run whose workspace is still there cannot be deleted: the
+	// run's record is the only reference to it.
+	stored, err := store.RunStore().GetRun(withWorkspace.UUID, false)
+	require.NoError(t, err)
+	stored.State = model.RuntimeStateSucceeded
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+	require.NoError(t, store.RuntimeStore().SetWorkspaceReference(withWorkspace.UUID, `{"Provisioner":"host-directory"}`))
+	err = manager.DeleteRun(ctx, withWorkspace.UUID)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+	assert.Contains(t, err.Error(), "its workspace has not been deleted yet")
+
+	require.NoError(t, store.RuntimeStore().SetWorkspaceReference(withWorkspace.UUID, ""))
+	require.NoError(t, manager.DeleteRun(ctx, withWorkspace.UUID))
+}
+
 func TestCreateRun_KFPRuntimeRejectsRecurringRuns(t *testing.T) {
 	store, manager, experiment := initWithExperiment(t)
 	defer store.Close()

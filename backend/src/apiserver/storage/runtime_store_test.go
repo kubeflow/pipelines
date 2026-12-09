@@ -73,6 +73,57 @@ func TestRuntimeStore_ClaimRunKeepsTheFirstExecutor(t *testing.T) {
 	assert.Equal(t, "subprocess", executor)
 }
 
+func TestRuntimeStore_WorkspaceOfARun(t *testing.T) {
+	store := newRuntimeStore(t)
+
+	// A run that asked for nothing has nothing.
+	provisioner, reference, err := store.Workspace("plain")
+	require.NoError(t, err)
+	assert.Empty(t, provisioner)
+	assert.Empty(t, reference)
+	require.ErrorContains(t, store.SetWorkspaceReference("plain", `{"path":"/w"}`), "no runtime record")
+
+	// The request is recorded when the run is created, before any worker
+	// has claimed it, and claiming keeps it.
+	require.NoError(t, store.RequestWorkspace("run-1", "host-directory"))
+	executor, err := store.ClaimRun("run-1", "docker")
+	require.NoError(t, err)
+	assert.Equal(t, "docker", executor)
+	executor, err = store.ClaimRun("run-1", "subprocess")
+	require.NoError(t, err)
+	assert.Equal(t, "docker", executor, "the first executor is kept")
+	provisioner, reference, err = store.Workspace("run-1")
+	require.NoError(t, err)
+	assert.Equal(t, "host-directory", provisioner)
+	assert.Empty(t, reference)
+
+	withWorkspace, err := store.ListRunIDsWithWorkspace()
+	require.NoError(t, err)
+	assert.Empty(t, withWorkspace)
+
+	require.NoError(t, store.SetWorkspaceReference("run-1", `{"path":"/workspaces/run-1"}`))
+	_, reference, err = store.Workspace("run-1")
+	require.NoError(t, err)
+	assert.Equal(t, `{"path":"/workspaces/run-1"}`, reference)
+	withWorkspace, err = store.ListRunIDsWithWorkspace()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run-1"}, withWorkspace)
+
+	// Cleaned up: the reference goes, the record of the request stays.
+	require.NoError(t, store.SetWorkspaceReference("run-1", ""))
+	provisioner, reference, err = store.Workspace("run-1")
+	require.NoError(t, err)
+	assert.Equal(t, "host-directory", provisioner)
+	assert.Empty(t, reference)
+	withWorkspace, err = store.ListRunIDsWithWorkspace()
+	require.NoError(t, err)
+	assert.Empty(t, withWorkspace)
+	// Clearing what is already clear, or of a deleted run, is not an error.
+	require.NoError(t, store.SetWorkspaceReference("run-1", ""))
+	require.NoError(t, store.DeleteRun("run-1"))
+	require.NoError(t, store.SetWorkspaceReference("run-1", ""))
+}
+
 func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 	store := newRuntimeStore(t)
 

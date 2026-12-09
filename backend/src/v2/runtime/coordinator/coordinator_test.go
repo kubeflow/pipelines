@@ -229,6 +229,23 @@ type fakeRuns struct {
 	transitions     []string
 	attempts        map[string]string
 	references      map[string]string
+	// workspaceProvisioner is what the run's pipeline requested a workspace
+	// from, and workspaceReference what that provisioner returned.
+	workspaceProvisioner string
+	workspaceReference   string
+}
+
+func (r *fakeRuns) Workspace(string) (string, string, error) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	return r.workspaceProvisioner, r.workspaceReference, nil
+}
+
+func (r *fakeRuns) SetWorkspaceReference(_, reference string) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.workspaceReference = reference
+	return nil
 }
 
 func (r *fakeRuns) PipelineJob(context.Context, string) (*pipelinespec.PipelineJob, error) {
@@ -305,14 +322,23 @@ type fakeExecutor struct {
 	// hold, when set, keeps every attempt running until it is closed or the
 	// wait is canceled.
 	hold chan struct{}
+	// capabilities, when set, replaces fullCapabilities.
+	capabilities *runtime.ExecutorCapabilities
 }
 
-// fullCapabilities are those of an executor that runs containers and
-// enforces their limits, as Docker does.
-var fullCapabilities = runtime.ExecutorCapabilities{SupportsContainers: true, SupportsResourceLimits: true}
+// fullCapabilities are those of an executor that runs containers, enforces
+// their limits and can use a workspace, as Docker does.
+var fullCapabilities = runtime.ExecutorCapabilities{
+	SupportsContainers:             true,
+	SupportsResourceLimits:         true,
+	SupportedWorkspaceProvisioners: []string{"fake-directory"},
+}
 
 func (e *fakeExecutor) Type() string { return "fake" }
 func (e *fakeExecutor) Capabilities() runtime.ExecutorCapabilities {
+	if e.capabilities != nil {
+		return *e.capabilities
+	}
 	return fullCapabilities
 }
 func (e *fakeExecutor) Capacity() runtime.ExecutorCapacity {
@@ -688,10 +714,10 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 
 	platform := &pipelinespec.PlatformSpec{Platforms: map[string]*pipelinespec.SinglePlatformSpec{"kubernetes": {
 		DeploymentSpec: &pipelinespec.PlatformDeploymentConfig{Executors: map[string]*structpb.Struct{"exec-consume": {}}},
-		PipelineConfig: &pipelinespec.PipelineConfig{},
+		PipelineConfig: &pipelinespec.PipelineConfig{ResourceTtlOnCompletion: 60},
 	}}}
 	err := Validate(jobFromYAML(t, twoStepPipeline), platform, fullCapabilities)
 	require.ErrorContains(t, err, `task "consume" uses Kubernetes-specific settings`)
-	require.ErrorContains(t, err, "pipeline-level Kubernetes settings")
+	require.ErrorContains(t, err, "pipeline-level settings of the Argo Workflow")
 	assert.NotContains(t, err.Error(), `task "produce"`, "a task without Kubernetes settings is not blamed")
 }

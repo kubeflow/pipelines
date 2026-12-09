@@ -347,6 +347,18 @@ type task struct {
 	} `json:"outputs"`
 }
 
+// outputParameter returns the value of the task's output parameter.
+func (t task) outputParameter(test *testing.T, key string) any {
+	test.Helper()
+	for _, output := range t.Outputs.Parameters {
+		if output.Key == key {
+			return output.Value
+		}
+	}
+	test.Fatalf("task %s has no output parameter %q", t.Name, key)
+	return nil
+}
+
 // artifactPath returns where the task's output artifact is stored.
 func (t task) artifactPath(test *testing.T, key string) string {
 	test.Helper()

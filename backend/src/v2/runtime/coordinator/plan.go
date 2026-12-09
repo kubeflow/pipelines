@@ -24,6 +24,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -100,8 +101,18 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec,
 	}
 
 	checker := &checker{plan: planned, kubernetes: platform.GetPlatforms()["kubernetes"], capabilities: capabilities, visited: map[string]bool{}}
-	if checker.kubernetes.GetPipelineConfig() != nil {
-		checker.reject("(pipeline)", "pipeline-level Kubernetes settings, such as a workspace")
+	if config := checker.kubernetes.GetPipelineConfig(); config != nil {
+		if config.GetWorkspace() != nil && len(capabilities.SupportedWorkspaceProvisioners) == 0 {
+			checker.problems = append(checker.problems, unsupported{task: "(pipeline)", byExecutor: true, feature: "a workspace"})
+		}
+		// A workspace is provided as a directory; its size and Kubernetes
+		// volume settings have no meaning for one. Everything else in the
+		// configuration controls the Argo Workflow object.
+		rest := proto.Clone(config).(*pipelinespec.PipelineConfig)
+		rest.Workspace = nil
+		if !proto.Equal(rest, &pipelinespec.PipelineConfig{}) {
+			checker.reject("(pipeline)", "pipeline-level settings of the Argo Workflow, such as a time to live or a deadline")
+		}
 	}
 	if err := checker.checkDAG(spec.GetRoot()); err != nil {
 		return nil, err

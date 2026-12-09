@@ -274,3 +274,43 @@ func TestRunsLightweightPythonComponentsWithoutDocker(t *testing.T) {
 		assert.Contains(t, message, "Use the Docker executor")
 	})
 }
+
+// Tasks of a run exchange files through a workspace: one writes a file there
+// and passes its path on, the next reads it. The workspace is a host
+// directory that exists for the duration of the run. A container has it
+// mounted at the workspace path; a host process is given the directory
+// itself, and the path is recorded the same way for both.
+func TestTasksShareAWorkspace(t *testing.T) {
+	requireSuite(t)
+	for _, executor := range []string{"docker", "subprocess"} {
+		t.Run(executor, func(t *testing.T) {
+			s := newServer(t)
+			s.executor = executor
+			s.start()
+			pipelineID, versionID := s.uploadPipeline("workspace", "python_workspace.yaml")
+
+			var created run
+			status, message := s.call(http.MethodPost, "/runs", map[string]any{
+				"display_name":               "shared workspace",
+				"pipeline_version_reference": map[string]string{"pipeline_id": pipelineID, "pipeline_version_id": versionID},
+			}, &created)
+			require.Equal(t, http.StatusOK, status, message)
+			finished := s.waitWithin(10*time.Minute, created.RunID, "SUCCEEDED", "FAILED")
+			tasks := s.tasks(created.RunID)
+			require.Equal(t, "SUCCEEDED", finished.State, "write: %s; read: %s",
+				tasks["write-to-workspace"].StatusMetadata.Message, tasks["read-from-workspace"].StatusMetadata.Message)
+
+			assert.Equal(t, "/kfp-workspace/data/test_file.txt", tasks["write-to-workspace"].outputParameter(t, "Output"))
+			assert.Equal(t, "Hello from workspace!", tasks["read-from-workspace"].outputParameter(t, "Output"))
+
+			// The run is over, and so is its workspace.
+			workspaces, err := os.ReadDir(filepath.Join(s.data, "runtime", "workspaces"))
+			require.NoError(t, err)
+			assert.Empty(t, workspaces)
+			assert.Empty(t, stagingEntries(t, s))
+			// With nothing left to clean up, the run can be deleted.
+			status, message = s.call(http.MethodDelete, "/runs/"+created.RunID, nil, nil)
+			assert.Equal(t, http.StatusOK, status, message)
+		})
+	}
+}
