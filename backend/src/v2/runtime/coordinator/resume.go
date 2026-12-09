@@ -358,6 +358,11 @@ func (c *Coordinator) Settle(ctx context.Context, runID string) (int, error) {
 		}
 		released++
 	}
+	if len(problems) > 0 {
+		// A workload that could not be stopped or cleaned up may still use
+		// the workspace.
+		return released, errors.Join(problems...)
+	}
 	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
 		problems = append(problems, fmt.Errorf("workspace: %w", err))
 	}

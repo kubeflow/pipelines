@@ -491,19 +491,53 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 	if !r.acquire() {
 		return attemptOutcome{failure: terminatedMessage, resolved: true}
 	}
+	if r.stopping() {
+		// The run was stopped while the task waited for capacity, and the
+		// wait happened to end with a free slot instead of with the stop.
+		// Nothing is started for a stopped run, and stopping a workload
+		// after the fact does not undo its having started.
+		r.releaseSlot()
+		return attemptOutcome{failure: terminatedMessage, resolved: true}
+	}
 	result := r.submitAndObserve(request, executorInput)
 	r.releaseSlotOf(identity, result)
 	return result
 }
 
 func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
-	reference, err := r.coordinator.options.Executor.Submit(r.ctx, request)
-	if err != nil {
-		condition := runtime.ConditionOf(err)
-		// A terminal condition means nothing was launched.
-		return attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
+	c := r.coordinator
+	reference, err := c.options.Executor.Submit(r.ctx, request)
+	if err == nil {
+		return r.observe(request.Identity, reference, executorInput)
 	}
-	return r.observe(request.Identity, reference, executorInput)
+	condition := runtime.ConditionOf(err)
+	// A terminal condition means nothing was launched.
+	unstarted := attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
+	recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)
+	if condition != runtime.UncertainSubmission || !recovers {
+		return unstarted
+	}
+	// The executor does not know whether the workload was launched: its
+	// backend accepted the request, say, and the answer was lost. The
+	// attempt's identity is recorded, so the executor can look for the
+	// workload by it. The task is not failed over a workload that runs,
+	// and no second one is submitted.
+	recovered, recoverErr := recoverer.Recover(r.ctx, request.Identity, nil)
+	switch {
+	case recoverErr != nil || recovered.State == runtime.RecoveryUnknown:
+		return unstarted
+	case recovered.State == runtime.RecoveryStopped:
+		// Nothing of the attempt exists: the submission did not happen.
+		unstarted.resolved = true
+		unstarted.condition = runtime.RetryableInfrastructureFailure
+		return unstarted
+	case recovered.State == runtime.RecoveryCompleted && recovered.Result != nil:
+		return r.resultOf(recovered.Reference, *recovered.Result, executorInput)
+	case recovered.Reference == nil:
+		return unstarted
+	}
+	glog.Infof("Run %s: the submission of attempt %s was uncertain, and its workload was found: %v", r.id, request.Identity.AttemptID, err)
+	return r.observe(request.Identity, *recovered.Reference, executorInput)
 }
 
 // releaseSlotOf returns an attempt's unit of executor capacity, unless its

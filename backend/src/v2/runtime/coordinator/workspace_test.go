@@ -163,6 +163,43 @@ func TestWorkspace_IsGoneBeforeARunStoppedEarlyIsRecordedAsCanceled(t *testing.T
 	assert.Empty(t, f.executor.submitted)
 }
 
+// A workload that could not be confirmed stopped may still be running, and
+// using the workspace. The workspace is not deleted under it: it stays with
+// the attempt, and goes when the attempt is settled.
+func TestWorkspace_IsKeptWhileAWorkloadMayStillRun(t *testing.T) {
+	ctx := context.Background()
+	f, provisioner := newWorkspaceFixture(t, true)
+	// The workload is launched, the answer is lost, and the executor cannot
+	// find out more.
+	f.executor.answersLost = map[string]bool{"produce": true}
+	f.executor.cannotLocate = true
+
+	require.NoError(t, f.coordinator.Execute(ctx, "run-1"))
+
+	transitions := f.transitions()
+	require.Len(t, transitions, 2)
+	assert.True(t, strings.HasPrefix(transitions[1], "FAILED"), transitions[1])
+	assert.Len(t, f.runs.attempts, 1, "the attempt of a workload that may run is kept")
+	assert.Empty(t, provisioner.cleaned, "the workspace was deleted under a workload that may still be running")
+	assert.NotEmpty(t, f.runs.workspaceReference)
+
+	// Settling does not delete it either while the workload cannot be found.
+	_, err := f.coordinator.Settle(ctx, "run-1")
+	require.Error(t, err)
+	assert.Empty(t, provisioner.cleaned)
+
+	// The backend answers again: the workload is stopped, and then the
+	// workspace goes.
+	f.executor.mutex.Lock()
+	f.executor.cannotLocate = false
+	f.executor.mutex.Unlock()
+	released, err := f.coordinator.Settle(ctx, "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, released)
+	assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
+	assert.Empty(t, f.runs.workspaceReference)
+}
+
 func TestWorkspace_IsCleanedUpAfterAFailedRun(t *testing.T) {
 	f, provisioner := newWorkspaceFixture(t, true)
 	f.executor.behaviors["produce"] = fails("exit 1")
