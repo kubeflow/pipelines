@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang/glog"
@@ -234,10 +235,38 @@ func GetDurationConfigWithDefault(configName string, value time.Duration) time.D
 // Workflows.
 const RuntimeExecutor = "Runtime.Executor"
 
-// GetRuntimeExecutor returns the configured KFP runtime executor, or "" for
-// an Argo Workflows deployment.
-func GetRuntimeExecutor() string {
+// startedWithRuntimeExecutor is the executor the server started with, once
+// FixRuntimeExecutor was called.
+var startedWithRuntimeExecutor atomic.Pointer[string]
+
+// FixRuntimeExecutor makes the runtime the server starts with the one it
+// keeps until it exits, and returns its executor.
+//
+// The configuration file is watched and reloaded, but the clients, the
+// interceptors and the worker of a runtime are only set up at startup. If
+// request handling followed a reloaded value, a server that started for Argo
+// Workflows would accept runs for a runtime that has no worker, and the other
+// way around. Changing the runtime therefore takes a restart.
+func FixRuntimeExecutor() string {
+	executor := ConfiguredRuntimeExecutor()
+	startedWithRuntimeExecutor.Store(&executor)
+	return executor
+}
+
+// ConfiguredRuntimeExecutor returns the executor the configuration names
+// right now, which differs from GetRuntimeExecutor after the configuration
+// was changed under a running server.
+func ConfiguredRuntimeExecutor() string {
 	return GetStringConfigWithDefault(RuntimeExecutor, "")
+}
+
+// GetRuntimeExecutor returns the KFP runtime executor this server runs with,
+// or "" for an Argo Workflows deployment.
+func GetRuntimeExecutor() string {
+	if started := startedWithRuntimeExecutor.Load(); started != nil {
+		return *started
+	}
+	return ConfiguredRuntimeExecutor()
 }
 
 // UsesKFPRuntime reports whether runs execute on the KFP-owned runtime, which
