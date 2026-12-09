@@ -158,6 +158,28 @@ The following resources do not currently support isolation and are shared withou
 
 * Artifacts, Executions, and other metadata entities in [Machine Learning Metadata (MLMD)](https://www.tensorflow.org/tfx/guide/mlmd).
 
+## Mirror the profile controller for air-gapped installations
+
+Before applying the multi-user manifests, mirror
+`ghcr.io/kubeflow/kfp-profile-controller` at the tag used by your installation.
+Main uses `master` after the default-branch image has been published. Copy the
+image index and its platform manifests if the cluster uses both AMD64 and ARM64.
+
+An existing Kustomize image override for `docker.io/alpine/k8s` no longer
+matches this controller. Add an entry for the new source name to your install
+overlay. For example, if the mirror preserves the tag:
+
+```yaml
+images:
+- name: ghcr.io/kubeflow/kfp-profile-controller
+  newName: registry.example.com/kubeflow/kfp-profile-controller
+```
+
+For a digest-pinned installation, set `digest` on this entry to the digest
+verified in your mirror. Render the overlay with `kubectl kustomize` and
+check the image in the `kubeflow-pipelines-profile-controller` Deployment
+before applying it. Keep the previous runtime in the mirror for rollback.
+
 ## Roll back the profile controller runtime
 
 If profiles stop reconciling after switching to the KFP profile-controller image,
