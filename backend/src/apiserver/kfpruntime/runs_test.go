@@ -130,6 +130,48 @@ func TestRuns_StopRequestSurvivesUntilTheRunIsCanceled(t *testing.T) {
 	assert.Equal(t, "terminated", task.StatusMetadata["message"])
 }
 
+// stoppedBetween is a run store in which the user stops the run right after
+// the worker read it, which is the moment a read-then-write loses a request.
+type stoppedBetween struct {
+	storage.RunStoreInterface
+	stopped bool
+}
+
+func (s *stoppedBetween) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
+	run, err := s.RunStoreInterface.GetRun(runID, hydrateTasks)
+	if err == nil && !s.stopped {
+		s.stopped = true
+		if err := s.TerminateRun(runID); err != nil {
+			return nil, err
+		}
+	}
+	return run, err
+}
+
+func TestRuns_AStopRequestIsNotOverwrittenByAConcurrentStateWrite(t *testing.T) {
+	runs, runStore, _, _ := newStoredRun(t, `{}`)
+	ctx := context.Background()
+	runs.runs = &stoppedBetween{RunStoreInterface: runStore}
+
+	// The worker read the run as pending and is about to record it as
+	// running when the stop request commits.
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_RUNNING, ""))
+
+	stored, err := runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCancelling, stored.State, "the stop request was overwritten")
+	requested, err := runs.CancelRequested(ctx, "run-1")
+	require.NoError(t, err)
+	assert.True(t, requested)
+
+	// A final state is still recorded over the request: the run is over.
+	runs.runs = &stoppedBetween{RunStoreInterface: runStore, stopped: true}
+	require.NoError(t, runs.SetRunState(ctx, "run-1", apiv2.RuntimeState_CANCELED, "terminated"))
+	stored, err = runStore.GetRun("run-1", false)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCanceled, stored.State)
+}
+
 func TestRuns_SucceededRunKeepsItsTasks(t *testing.T) {
 	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
 	require.NoError(t, runs.SetRunState(context.Background(), "run-1", apiv2.RuntimeState_SUCCEEDED, ""))
