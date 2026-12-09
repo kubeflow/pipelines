@@ -93,7 +93,12 @@ func jobFromYAML(t *testing.T, pipeline string) *pipelinespec.PipelineJob {
 type serialAPI struct {
 	mutex sync.Mutex
 	mock  *kfpapi.MockAPI
+	// unreachable, when set, fails every change of a task, as an API server
+	// or a database that cannot be reached does.
+	unreachable atomic.Bool
 }
+
+var errUnreachable = errors.New("the API server cannot be reached")
 
 func (a *serialAPI) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*apiv2.Run, error) {
 	a.mutex.Lock()
@@ -118,12 +123,18 @@ func (a *serialAPI) CreateTask(ctx context.Context, request *apiv2.CreateTaskReq
 }
 
 func (a *serialAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	if a.unreachable.Load() {
+		return nil, errUnreachable
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	return isolated(a.mock.UpdateTask(ctx, isolate(request)))
 }
 
 func (a *serialAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
+	if a.unreachable.Load() {
+		return nil, errUnreachable
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	return isolated(a.mock.UpdateTasksBulk(ctx, isolate(request)))
@@ -349,6 +360,8 @@ type fakeExecutor struct {
 	completed []string
 	// beforeWait, when set, is called as each wait begins.
 	beforeWait func(request runtime.TaskExecutionRequest)
+	// cleanupErr, when set, fails every cleanup.
+	cleanupErr error
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -496,6 +509,9 @@ func (e *fakeExecutor) Logs(_ context.Context, reference runtime.ExecutionRefere
 func (e *fakeExecutor) Cleanup(_ context.Context, reference runtime.ExecutionReference) error {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
+	if e.cleanupErr != nil {
+		return e.cleanupErr
+	}
 	e.cleaned = append(e.cleaned, reference.Identity.AttemptID)
 	return nil
 }
@@ -712,6 +728,57 @@ func TestExecute_AWorkloadThatDisappearedFailsItsTask(t *testing.T) {
 	assert.Contains(t, f.runs.transitions[1], "is gone and left no result")
 	assert.Equal(t, []string{"produce"}, f.executor.ran())
 	assert.Empty(t, f.runs.attempts, "nothing is left to find")
+}
+
+// A workload's resources that cannot be removed when its task ends are not
+// forgotten: the attempt stays recorded until a later pass removes them.
+func TestExecute_AnAttemptThatCannotBeCleanedUpIsKeptForLater(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.cleanupErr = errors.New("the daemon is restarting")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	// The tasks' outcomes do not depend on it.
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	assert.Len(t, f.runs.attempts, 2, "both attempts still hold resources")
+	assert.Empty(t, f.executor.cleaned)
+
+	f.executor.cleanupErr = nil
+	released, err := f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 2, released)
+	assert.Len(t, f.executor.cleaned, 2)
+	assert.Empty(t, f.runs.attempts)
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState(), "what the tasks recorded is not touched")
+}
+
+// A result that cannot be recorded is not a result of the run. The run is
+// left unfinished, with the attempt that holds the result, and continuing it
+// records that result without running the component a second time.
+func TestExecute_AResultThatCannotBeRecordedLeavesTheRunUnfinished(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	var outage sync.Once
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// The API goes away while the component runs.
+		outage.Do(func() { f.api.unreachable.Store(true) })
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+
+	err := f.coordinator.Execute(context.Background(), "run-1")
+
+	require.Error(t, err, "the run must not be reported as finished")
+	assert.Equal(t, []string{"RUNNING"}, f.runs.transitions, "neither succeeded nor failed")
+	assert.Len(t, f.runs.attempts, 1, "the attempt and its result are kept")
+	assert.Empty(t, f.executor.cleaned)
+	assert.Equal(t, []string{"produce"}, f.executor.ran())
+
+	f.api.unreachable.Store(false)
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "produce is not run again")
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.runs.attempts)
 }
 
 func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) {
