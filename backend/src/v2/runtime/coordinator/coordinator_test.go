@@ -362,6 +362,12 @@ type fakeExecutor struct {
 	beforeWait func(request runtime.TaskExecutionRequest)
 	// cleanupErr, when set, fails every cleanup.
 	cleanupErr error
+	// finishedUnwatched holds, by attempt, the result of a workload that
+	// ended while no worker was watching, as an executor that keeps results
+	// reports it.
+	finishedUnwatched map[string]runtime.TaskExecutionResult
+	// waited lists the attempts whose result was waited for.
+	waited []string
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -423,6 +429,12 @@ func (e *fakeExecutor) Recover(_ context.Context, identity runtime.TaskAttemptId
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.recovered = append(e.recovered, identity.AttemptID)
+	if result, finished := e.finishedUnwatched[identity.AttemptID]; finished {
+		return runtime.RecoveryResult{
+			State: runtime.RecoveryCompleted, Result: &result,
+			Reference: &runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: identity},
+		}, nil
+	}
 	if _, launched := e.requests[identity.AttemptID]; !launched {
 		return runtime.RecoveryResult{State: runtime.RecoveryStopped}, nil
 	}
@@ -458,6 +470,7 @@ func (e *fakeExecutor) Wait(ctx context.Context, reference runtime.ExecutionRefe
 	request := e.requests[reference.Identity.AttemptID]
 	decide := e.behaviors[componentOf(request)]
 	hold := e.hold
+	e.waited = append(e.waited, reference.Identity.AttemptID)
 	e.mutex.Unlock()
 	defer func() {
 		e.mutex.Lock()

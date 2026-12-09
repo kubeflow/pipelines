@@ -254,16 +254,36 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 		if err != nil || recovered.State == runtime.RecoveryUnknown {
 			return attemptOutcome{reference: reference, failure: fmt.Sprintf("the executor cannot tell whether the task's workload still exists; it was not submitted again: %v", err)}
 		}
-		switch {
-		case recovered.State == runtime.RecoveryStopped:
-			reference = nil
-		case recovered.Reference != nil:
+		if recovered.Reference != nil {
 			reference = recovered.Reference
+		}
+		switch recovered.State {
+		case runtime.RecoveryCompleted:
+			if recovered.Result != nil {
+				// The workload ended while no worker was watching, and its
+				// result was kept. It is recorded as it is: nothing is
+				// submitted or waited for.
+				return r.resultOf(reference, *recovered.Result, executorInput)
+			}
+		case runtime.RecoveryStopped:
+			if started.Reference != "" {
+				// The workload was launched, and is gone without a result:
+				// removed behind the runtime's back, or lost with its host.
+				// Whatever it did, it did. Running the component again is a
+				// retry, which only the task's retry policy can allow.
+				return attemptOutcome{
+					reference: reference, resolved: true, condition: runtime.RetryableInfrastructureFailure,
+					failure: "the task's workload is gone and left no result; it disappeared while the worker was not running",
+				}
+			}
+			// No launch was recorded, and the executor confirms that nothing
+			// of the attempt exists: it was never submitted.
+			reference = nil
 		}
 	}
 	if reference == nil {
-		// Nothing was launched, or the executor confirmed that nothing is
-		// left of it. A retry that was waiting waits out what is left.
+		// Nothing was launched. A retry that was waiting waits out what is
+		// left.
 		if wait := time.Until(started.NotBefore); wait > 0 && !r.sleep(wait) {
 			return attemptOutcome{resolved: true, failure: terminatedMessage}
 		}
