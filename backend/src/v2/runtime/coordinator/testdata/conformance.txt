@@ -1,4 +1,4 @@
-# 134 of 157 compiled test pipelines accepted by the KFP runtime.
+# 135 of 157 compiled test pipelines accepted by the KFP runtime.
 # Regenerate: go test ./backend/src/v2/runtime/coordinator -run TestConformance -update-conformance
 arguments_parameters.yaml: accepted
 artifacts_complex.yaml: accepted
@@ -37,7 +37,7 @@ critical/parameters_simple.yaml: rejected: task "add-container" uses Kubernetes-
 critical/pipeline_with_artifact_custom_path.yaml: accepted
 critical/pipeline_with_artifact_upload_download.yaml: accepted
 critical/pipeline_with_env.yaml: accepted
-critical/pipeline_with_importer_workspace.yaml: rejected: task "(pipeline)" uses pipeline-level Kubernetes settings, such as a workspace; task "importer" uses an importer that downloads to a workspace; task "importer-2" uses an importer that downloads to a workspace
+critical/pipeline_with_importer_workspace.yaml: rejected: task "importer" uses an importer that downloads to a workspace; task "importer-2" uses an importer that downloads to a workspace
 critical/pipeline_with_input_status_state.yaml: accepted
 critical/pipeline_with_placeholders.yaml: accepted
 critical/pipeline_with_pod_metadata.yaml: rejected: task "validate-no-pod-metadata" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-a" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-b" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-c" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "validate-pod-metadata-task-d" uses Kubernetes-specific settings, such as a Secret, volume or node selector
@@ -45,7 +45,7 @@ critical/pipeline_with_retry.yaml: accepted
 critical/pipeline_with_secret_as_env.yaml: rejected: task "comp" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 critical/pipeline_with_submit_request.yaml: accepted
 critical/pipeline_with_volume_long_name.yaml: rejected: task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC
-critical/pipeline_with_workspace.yaml: rejected: task "(pipeline)" uses pipeline-level Kubernetes settings, such as a workspace
+critical/pipeline_with_workspace.yaml: accepted
 critical/producer_consumer_param_pipeline.yaml: accepted
 critical/pythonic_artifacts_test_pipeline.yaml: accepted
 critical/two_step_pipeline_containerized.yaml: accepted

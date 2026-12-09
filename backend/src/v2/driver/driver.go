@@ -508,6 +508,13 @@ func resolveContainerCommandAndArgs(
 	return append(userCmdArgs, resolvedArgs...), nil
 }
 
+// NeedsWorkspaceMount reports whether a task with the given executor input
+// uses the pipeline run workspace, which every runtime must then make
+// available to it.
+func NeedsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
+	return needsWorkspaceMount(executorInput)
+}
+
 // needsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
 func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	// Check if any input parameter, or element of a list parameter, refers to the workspace

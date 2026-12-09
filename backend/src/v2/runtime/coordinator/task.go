@@ -148,6 +148,15 @@ func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTa
 		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: execution.TaskID, AttemptID: attemptID}
 		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
+		if retry == 0 && driver.NeedsWorkspaceMount(execution.ExecutorInput) {
+			attachment, err := r.attachWorkspace()
+			if err != nil {
+				// Nothing was launched; the task is recorded as failed below.
+				result = attemptOutcome{resolved: true, failure: err.Error(), condition: runtime.FatalInfrastructureFailure}
+				break
+			}
+			request.Workspace = attachment
+		}
 		// Durable before submission: a crash after launch must leave a trace
 		// of the workload.
 		if err := c.options.Runs.StartAttempt(r.id, execution.TaskID, attemptID); err != nil {
@@ -205,6 +214,20 @@ func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTa
 	default:
 		return succeeded
 	}
+}
+
+// attachWorkspace returns what a task's workload needs to reach the run's
+// workspace.
+func (r *run) attachWorkspace() (*runtime.WorkspaceAttachment, error) {
+	if r.workspace == nil {
+		return nil, errors.New("the task uses the pipeline run workspace, but the pipeline does not configure one; set a workspace in the pipeline's configuration")
+	}
+	target := runtime.ExecutionTarget{Executor: r.coordinator.options.Executor.Type()}
+	attachment, err := r.workspace.provisioner.ResolveAttachment(r.ctx, r.workspace.reference, target)
+	if err != nil {
+		return nil, fmt.Errorf("failed to attach the run's workspace: %w", err)
+	}
+	return &attachment, nil
 }
 
 // release cleans up a settled attempt's backend resources and removes its

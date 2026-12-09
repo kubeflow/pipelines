@@ -25,6 +25,7 @@ package coordinator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -76,6 +77,12 @@ type RunStore interface {
 	SetAttemptReference(taskID, attemptID, reference string) error
 	// FinishAttempt removes the attempt once nothing is left to recover.
 	FinishAttempt(taskID, attemptID string) error
+	// Workspace returns the provisioner the run's pipeline requested a
+	// workspace from and that provisioner's reference to it, each "" when
+	// there is none.
+	Workspace(runID string) (provisioner, reference string, err error)
+	// SetWorkspaceReference records the reference; "" removes it.
+	SetWorkspaceReference(runID, reference string) error
 }
 
 // Options configures a Coordinator.
@@ -83,6 +90,9 @@ type Options struct {
 	API      kfpapi.API
 	Runs     RunStore
 	Executor runtime.WorkloadExecutorPlugin
+	// WorkspaceProvisioners provide pipeline run workspaces. A run can only
+	// use one that the executor also supports.
+	WorkspaceProvisioners []runtime.WorkspaceProvisionerPlugin
 	// DefaultPipelineRoot is where runs without their own pipeline root store
 	// artifacts.
 	DefaultPipelineRoot string
@@ -175,6 +185,8 @@ type run struct {
 	plan     *plan
 	base     drivercommon.Options
 	canceled atomic.Bool
+	// workspace is the run's workspace, or nil when its pipeline has none.
+	workspace *provisionedWorkspace
 
 	mutex sync.Mutex
 	// failure is the first failure, reported as the run's.
@@ -219,10 +231,14 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_RUNNING, ""); err != nil {
 		return err
 	}
+	workspace, err := c.provisionWorkspace(ctx, runID)
+	if err != nil {
+		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
+	}
 
 	active, stop := context.WithCancel(ctx)
 	defer stop()
-	execution := &run{coordinator: c, ctx: ctx, active: active, id: runID, plan: planned}
+	execution := &run{coordinator: c, ctx: ctx, active: active, id: runID, plan: planned, workspace: workspace}
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -241,12 +257,102 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	}
 	switch {
 	case execution.canceled.Load():
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
+		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
 	case rootOutcome == failed:
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, execution.failure)
+		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, execution.failure)
 	default:
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
+		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
 	}
+	if err != nil {
+		return err
+	}
+	// The run is over and none of its tasks is left to use the workspace.
+	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
+		glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
+	}
+	return nil
+}
+
+// provisionedWorkspace is a run's workspace and the plugin that provides it.
+type provisionedWorkspace struct {
+	provisioner runtime.WorkspaceProvisionerPlugin
+	reference   runtime.WorkspaceReference
+}
+
+// workspaceProvisioner returns the configured provisioner of the given type.
+// The executor must support it too: a workspace its tasks cannot reach is of
+// no use.
+func (c *Coordinator) workspaceProvisioner(provisionerType string) (runtime.WorkspaceProvisionerPlugin, error) {
+	supported := false
+	for _, candidate := range c.options.Executor.Capabilities().SupportedWorkspaceProvisioners {
+		supported = supported || candidate == provisionerType
+	}
+	if !supported {
+		return nil, fmt.Errorf("the %s executor cannot use a %q workspace", c.options.Executor.Type(), provisionerType)
+	}
+	for _, provisioner := range c.options.WorkspaceProvisioners {
+		if provisioner.Type() == provisionerType {
+			return provisioner, nil
+		}
+	}
+	return nil, fmt.Errorf("this worker has no %q workspace provisioner configured", provisionerType)
+}
+
+// provisionWorkspace returns the workspace of a run whose pipeline requests
+// one, creating it on the run's first execution, or nil. The reference is
+// recorded before any task can use the workspace, so that it is cleaned up
+// whatever happens to the run.
+func (c *Coordinator) provisionWorkspace(ctx context.Context, runID string) (*provisionedWorkspace, error) {
+	provisionerType, _, err := c.options.Runs.Workspace(runID)
+	if err != nil {
+		return nil, err
+	}
+	if provisionerType == "" {
+		return nil, nil
+	}
+	provisioner, err := c.workspaceProvisioner(provisionerType)
+	if err != nil {
+		return nil, fmt.Errorf("the pipeline requests a workspace, but %w", err)
+	}
+	reference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: runID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to provision the run's workspace: %w", err)
+	}
+	encoded, err := json.Marshal(reference)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.options.Runs.SetWorkspaceReference(runID, string(encoded)); err != nil {
+		return nil, err
+	}
+	return &provisionedWorkspace{provisioner: provisioner, reference: reference}, nil
+}
+
+// ReleaseWorkspace cleans up the workspace of a run that is over, if it has
+// one. The reference is kept when cleanup fails, so that calling this again
+// retries it.
+func (c *Coordinator) ReleaseWorkspace(ctx context.Context, runID string) error {
+	_, encoded, err := c.options.Runs.Workspace(runID)
+	if err != nil || encoded == "" {
+		return err
+	}
+	var reference runtime.WorkspaceReference
+	if err := json.Unmarshal([]byte(encoded), &reference); err != nil {
+		return fmt.Errorf("the workspace reference of run %s is unreadable: %w", runID, err)
+	}
+	var provisioner runtime.WorkspaceProvisionerPlugin
+	for _, candidate := range c.options.WorkspaceProvisioners {
+		if candidate.Type() == reference.Provisioner {
+			provisioner = candidate
+		}
+	}
+	if provisioner == nil {
+		return fmt.Errorf("this worker has no %q workspace provisioner configured to clean up the workspace of run %s", reference.Provisioner, runID)
+	}
+	if err := provisioner.Cleanup(ctx, reference); err != nil {
+		return err
+	}
+	return c.options.Runs.SetWorkspaceReference(runID, "")
 }
 
 // watchForCancel stops the run's active work once the user asks for it.

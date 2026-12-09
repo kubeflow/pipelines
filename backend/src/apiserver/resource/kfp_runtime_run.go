@@ -24,6 +24,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/executors"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -68,6 +69,17 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	run.State = model.RuntimeStatePending
 	run.Conditions = string(run.State.ToExecutionPhase())
 
+	if platform.GetPlatforms()["kubernetes"].GetPipelineConfig().GetWorkspace() != nil {
+		// Recorded before the run exists, so that no worker can execute the
+		// run without knowing that its tasks expect a workspace. The stored
+		// job does not carry the platform spec.
+		if r.runtimeStore == nil {
+			return nil, util.NewInternalServerError(fmt.Errorf("no runtime store is configured"), "Failed to create a run with a workspace")
+		}
+		if err := r.runtimeStore.RequestWorkspace(run.UUID, workspace.HostDirectoryType); err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to create a run")
+		}
+	}
 	newRun, err := r.runStore.CreateRun(run)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a run")
@@ -98,6 +110,15 @@ func (r *ResourceManager) deleteKFPRuntimeRun(run *model.Run) error {
 			return util.NewFailedPreconditionError(
 				fmt.Errorf("run %s has %d attempts awaiting cleanup", run.UUID, len(attempts)),
 				"Failed to delete run %s: %d of its tasks still have a workload to stop or clean up. Check that the executor's backend is reachable, restart the server to retry the cleanup, then delete the run", run.UUID, len(attempts))
+		}
+		_, workspaceReference, err := r.runtimeStore.Workspace(run.UUID)
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to delete run %s", run.UUID)
+		}
+		if workspaceReference != "" {
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("run %s has a workspace awaiting cleanup", run.UUID),
+				"Failed to delete run %s: its workspace has not been deleted yet. Restart the server to retry the cleanup, then delete the run", run.UUID)
 		}
 		if err := r.runtimeStore.DeleteRun(run.UUID); err != nil {
 			return util.NewInternalServerError(err, "Failed to delete run %s", run.UUID)

@@ -44,11 +44,88 @@ func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
 	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(claim).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
 	}
+	// A run that requested a workspace has its row from creation, without an
+	// executor.
+	if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID, "ExecutorType": ""}).
+		Updates(map[string]any{"ExecutorType": executorType}).Error; err != nil {
+		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
+	}
 	var stored model.RuntimeRun
 	if err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error; err != nil {
 		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
 	}
 	return stored.ExecutorType, nil
+}
+
+// RequestWorkspace records that the run's pipeline asks for a workspace from
+// the named provisioner. The pipeline's platform spec, which holds the
+// request, is not stored with the run, so this is what the worker goes by.
+func (s *RuntimeStore) RequestWorkspace(runID, provisioner string) error {
+	request := &model.RuntimeRun{RunUUID: runID, WorkspaceProvisioner: &provisioner}
+	err := s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "RunUUID"}},
+		DoUpdates: clause.AssignmentColumns([]string{"WorkspaceProvisioner"}),
+	}).Create(request).Error
+	if err != nil {
+		return fmt.Errorf("record the workspace request of run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// Workspace returns the provisioner the run requested a workspace from and
+// the provisioner's reference to it. Either is "" when there is none: a
+// request without a reference is a workspace not provisioned yet, or cleaned
+// up already.
+func (s *RuntimeStore) Workspace(runID string) (provisioner, reference string, err error) {
+	var stored model.RuntimeRun
+	err = s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the workspace of run %s: %w", runID, err)
+	}
+	if stored.WorkspaceProvisioner != nil {
+		provisioner = *stored.WorkspaceProvisioner
+	}
+	if stored.WorkspaceReference != nil {
+		reference = string(*stored.WorkspaceReference)
+	}
+	return provisioner, reference, nil
+}
+
+// SetWorkspaceReference records the provisioner's reference to the run's
+// workspace. An empty reference removes it, which is done only after the
+// workspace was cleaned up.
+func (s *RuntimeStore) SetWorkspaceReference(runID, reference string) error {
+	var stored any = gorm.Expr("NULL")
+	if reference != "" {
+		text := model.LargeText(reference)
+		stored = &text
+	}
+	result := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID}).
+		Updates(map[string]any{"WorkspaceReference": stored})
+	if result.Error != nil {
+		return fmt.Errorf("record the workspace reference of run %s: %w", runID, result.Error)
+	}
+	if result.RowsAffected == 0 && reference != "" {
+		return fmt.Errorf("run %s has no runtime record to keep a workspace reference in", runID)
+	}
+	return nil
+}
+
+// ListRunIDsWithWorkspace returns the runs whose workspace has not been
+// cleaned up.
+func (s *RuntimeStore) ListRunIDsWithWorkspace() ([]string, error) {
+	var runIDs []string
+	err := s.db.Model(&model.RuntimeRun{}).
+		Where(clause.Neq{Column: clause.Column{Name: "WorkspaceReference"}, Value: nil}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "RunUUID"}}).
+		Pluck("RunUUID", &runIDs).Error
+	if err != nil {
+		return nil, fmt.Errorf("list the runs with a workspace: %w", err)
+	}
+	return runIDs, nil
 }
 
 // StartAttempt makes attemptID the task's current attempt, in the submitting

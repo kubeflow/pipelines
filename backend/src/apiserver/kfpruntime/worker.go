@@ -34,6 +34,9 @@ const DefaultConcurrentRuns = 16
 // RunExecutor executes one run to completion and records its outcome.
 type RunExecutor interface {
 	Execute(ctx context.Context, runID string) error
+	// ReleaseWorkspace cleans up the workspace of a run that is over, if it
+	// still has one.
+	ReleaseWorkspace(ctx context.Context, runID string) error
 }
 
 // RunQueue is the worker's view of the stored runs.
@@ -42,6 +45,9 @@ type RunQueue interface {
 	ListAttempts(runID string) ([]*model.RuntimeTask, error)
 	FinishAttempt(taskID, attemptID string) error
 	SetRunState(ctx context.Context, runID string, state apiv2.RuntimeState, message string) error
+	// ListRunIDsWithWorkspace returns the runs whose workspace has not been
+	// cleaned up.
+	ListRunIDsWithWorkspace() ([]string, error)
 }
 
 // Worker executes the pending runs it finds in the database. Exactly one
@@ -77,6 +83,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err := w.failInterruptedRuns(ctx); err != nil {
 		return err
 	}
+	w.releaseWorkspaces(ctx)
 
 	capacity := make(chan struct{}, w.maxRuns)
 	var running sync.WaitGroup
@@ -185,6 +192,22 @@ func (w *Worker) failInterruptedRuns(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// releaseWorkspaces cleans up the workspaces that outlived their runs: of a
+// run that was interrupted, or whose cleanup failed when it finished. It runs
+// at start, when no run is executing, so every workspace found is unused.
+func (w *Worker) releaseWorkspaces(ctx context.Context) {
+	runIDs, err := w.runs.ListRunIDsWithWorkspace()
+	if err != nil {
+		glog.Errorf("Failed to list the workspaces to clean up; they are kept until the next start: %v", err)
+		return
+	}
+	for _, runID := range runIDs {
+		if err := w.execute.ReleaseWorkspace(ctx, runID); err != nil {
+			glog.Warningf("The workspace of run %s is kept until the next start: %v", runID, err)
+		}
+	}
 }
 
 // settle stops and releases whatever workload an attempt left behind, then
