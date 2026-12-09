@@ -207,6 +207,50 @@ func TestEngine_MountsPathsWithCommasAsTheyAre(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(intended, "file"))
 }
 
+// A component's environment is for its container. It must not change how
+// this process's Docker CLI finds its daemon, and it must arrive as it is.
+func TestEngine_AComponentsEnvironmentReachesTheContainerOnly(t *testing.T) {
+	ctx := context.Background()
+	engine, identity := newTestEngine(t)
+	shared := t.TempDir()
+	require.NoError(t, os.Chmod(shared, 0o777))
+	values := map[string]string{
+		// These would point the CLI at a daemon and a configuration that do
+		// not exist.
+		"DOCKER_HOST":   "tcp://127.0.0.1:1",
+		"DOCKER_CONFIG": "/nonexistent",
+		"GREETING":      `it's "quoted" # and no comment, with a trailing space `,
+		"EMPTY":         "",
+		"TWO_LINES":     "first\nsecond",
+	}
+	created, err := engine.Create(ctx, ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command: []string{"sh", "-c", `for name in DOCKER_HOST DOCKER_CONFIG GREETING EMPTY TWO_LINES; do
+  eval "printf '%s' \"\$$name\"" > "/shared/$name"
+done`},
+		Env:    values,
+		Mounts: []Mount{{HostPath: shared, ContainerPath: "/shared"}},
+	})
+	require.NoError(t, err, "the component's environment changed where the Docker CLI looks for its daemon")
+	require.NoError(t, engine.Start(ctx, created.ID))
+	finished, err := engine.Wait(ctx, created.ID)
+	require.NoError(t, err)
+	require.Zero(t, finished.ExitCode)
+	for name, want := range values {
+		got, err := os.ReadFile(filepath.Join(shared, name))
+		require.NoError(t, err, name)
+		assert.Equal(t, want, string(got), name)
+	}
+
+	_, err = engine.Create(ctx, ContainerSpec{Identity: identity, Image: testImage, Command: []string{"true"}, Env: map[string]string{"A=B": "x"}})
+	require.NoError(t, err, "the container of this attempt exists already and is returned")
+	other := identity
+	other.AttemptID = identity.AttemptID + "-other"
+	_, err = engine.Create(ctx, ContainerSpec{Identity: other, Image: testImage, Command: []string{"true"}, Env: map[string]string{"A=B": "x"}})
+	require.ErrorContains(t, err, "is not the name of an environment variable")
+}
+
 func TestMountOption(t *testing.T) {
 	option, err := mountOption("type=bind", "source=/plain/path", "target=/in", "readonly")
 	require.NoError(t, err)

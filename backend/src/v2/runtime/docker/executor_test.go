@@ -466,3 +466,19 @@ func TestExecutor_LocateDoesNotStartAContainerThatWasOnlyCreated(t *testing.T) {
 	assert.Nil(t, state)
 	assert.NoFileExists(t, marker)
 }
+
+// When a submission fails before anything was launched, what was staged for
+// it is removed. The retry is a new attempt with a new directory, and no
+// reference exists through which these files would be cleaned up later.
+func TestExecutor_AFailedSubmissionLeavesNoStagedFiles(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	request := fixture.request(t, identity, trainScript)
+	request.Container.Image = "registry.invalid/no-such-image:1"
+
+	_, err := fixture.executor.Submit(ctx, request)
+
+	require.Error(t, err)
+	assert.Equal(t, runtime.RetryableInfrastructureFailure, runtime.ConditionOf(err))
+	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity), "the staged files of an attempt that was never launched were left")
+}
