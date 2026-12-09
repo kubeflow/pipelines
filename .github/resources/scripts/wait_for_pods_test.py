@@ -14,13 +14,46 @@
 # limitations under the License.
 
 import importlib.util
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 SCRIPT_DIR = Path(__file__).parent / 'kfp-readiness'
+
+
+class ReadinessInterpreterTest(unittest.TestCase):
+    def test_runs_with_configured_interpreter_and_no_python_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            interpreter = Path(tmp) / 'readiness python'
+            interpreter.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
+            )
+            interpreter.chmod(0o755)
+            calls = Path(tmp) / 'calls'
+            subprocess.run(
+                [
+                    '/bin/bash',
+                    '-c',
+                    'source "$1"; wait_for_pods',
+                    'bash',
+                    str(SCRIPT_DIR.parent / 'helper-functions.sh'),
+                ],
+                env={
+                    **os.environ,
+                    'PATH': tmp,
+                    'CALLS': str(calls),
+                    'KFP_READINESS_PYTHON': str(interpreter),
+                },
+                check=True,
+            )
+            install, run = calls.read_text().splitlines()
+            self.assertTrue(install.startswith('-m pip install '))
+            self.assertEqual(run, str(SCRIPT_DIR / 'wait_for_pods.py'))
 
 
 class WaitForPodsTest(unittest.TestCase):

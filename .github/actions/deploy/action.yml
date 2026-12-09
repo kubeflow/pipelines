@@ -271,11 +271,29 @@ runs:
 
         echo "ARGS=$ARGS" >> "$GITHUB_OUTPUT"
 
+    - name: Set up Python for pod readiness
+      id: readiness-python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.12'
+        update-environment: false
+
+    - name: Create pod readiness environment
+      id: readiness-env
+      shell: bash
+      env:
+        PYTHON: ${{ steps.readiness-python.outputs.python-path }}
+      run: |
+        venv=$(mktemp -d "$RUNNER_TEMP/kfp-readiness.XXXXXX")
+        "$PYTHON" -m venv "$venv"
+        echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"
+
     - name: Deploy KFP
       id: deploy-kfp
       if: ${{ steps.configure.outcome == 'success' }}
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
       env:
+        KFP_READINESS_PYTHON: ${{ steps.readiness-env.outputs.python }}
         KFP_ARGO_MANIFESTS_DIRECTORY: ${{ steps.argo-manifests.outputs.directory }}
       with:
         max_attempts: 2
