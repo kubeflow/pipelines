@@ -389,7 +389,8 @@ func (e *Executor) Wait(ctx context.Context, reference runtime.ExecutionReferenc
 		}
 		return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: runtime.UserWorkloadFailure, Message: message}}, nil
 	}
-	return e.staging.Collect(ctx, identity)
+	// The process wrote on this host: there is nothing to fetch.
+	return e.staging.Collect(ctx, identity, nil)
 }
 
 // Cancel ends the attempt's process and everything it started, and returns

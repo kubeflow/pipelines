@@ -195,7 +195,7 @@ func TestInPlace_AHostProcessWorksInsideTheAttemptDirectory(t *testing.T) {
 	modelFile := filepath.Join(f.artifactRoot, "run", "train", "model", "weights")
 	assert.NoFileExists(t, modelFile, "nothing is published before the outputs are collected")
 
-	result, err := f.area.Collect(ctx, identity)
+	result, err := f.area.Collect(ctx, identity, nil)
 	require.NoError(t, err)
 	require.Nil(t, result.Failure, "%+v", result.Failure)
 	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
@@ -219,7 +219,7 @@ func TestCollect_ReadsWhatAMountedWorkloadWrote(t *testing.T) {
 	require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
 	require.NoError(t, os.WriteFile(f.area.HostPath(identity, modelPath), []byte("weights"), 0o644))
 
-	result, err := f.area.Collect(ctx, identity)
+	result, err := f.area.Collect(ctx, identity, nil)
 	require.NoError(t, err)
 	require.Nil(t, result.Failure, "%+v", result.Failure)
 	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
@@ -228,7 +228,7 @@ func TestCollect_ReadsWhatAMountedWorkloadWrote(t *testing.T) {
 	assert.Equal(t, "weights", string(published))
 
 	// Collecting again, as after a restart, gives the same result.
-	again, err := f.area.Collect(ctx, identity)
+	again, err := f.area.Collect(ctx, identity, nil)
 	require.NoError(t, err)
 	require.Nil(t, again.Failure)
 	assert.Equal(t, float64(3), again.OutputParameters["rows"].GetNumberValue())
@@ -241,14 +241,14 @@ func TestCollect_ReportsOutputsTheComponentDidNotWrite(t *testing.T) {
 		_, err := f.area.Prepare(ctx, f.request)
 		require.NoError(t, err)
 
-		result, err := f.area.Collect(ctx, identity)
+		result, err := f.area.Collect(ctx, identity, nil)
 		require.NoError(t, err)
 		require.NotNil(t, result.Failure)
 		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
 		assert.Contains(t, result.Failure.Message, `did not write output parameter "rows"`)
 
 		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
-		result, err = f.area.Collect(ctx, identity)
+		result, err = f.area.Collect(ctx, identity, nil)
 		require.NoError(t, err)
 		require.NotNil(t, result.Failure)
 		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
@@ -259,7 +259,7 @@ func TestCollect_ReportsOutputsTheComponentDidNotWrite(t *testing.T) {
 
 func TestCollect_WithoutAStagedRequestIsFatal(t *testing.T) {
 	f := newFixture(t, false)
-	result, err := f.area.Collect(context.Background(), identity)
+	result, err := f.area.Collect(context.Background(), identity, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result.Failure)
 	assert.Equal(t, runtime.FatalInfrastructureFailure, result.Failure.Condition)
@@ -300,4 +300,106 @@ func TestPrepare_ReplacesWhatAnInterruptedSubmissionLeft(t *testing.T) {
 	_, err := f.area.Prepare(ctx, f.request)
 	require.NoError(t, err)
 	assert.NoFileExists(t, leftover)
+}
+
+// reportCustomPath writes the executor output of a component that put its
+// model at a path of its own choosing.
+func reportCustomPath(t *testing.T, f *fixture, customPath string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+	output := `{"artifacts":{"model":{"artifacts":[{"custom_path":"` + customPath + `"}]}}}`
+	require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp_outputs/output_metadata.json"), []byte(output), 0o644))
+}
+
+func (f *fixture) publishedModel(t *testing.T) string {
+	t.Helper()
+	published, err := os.ReadFile(filepath.Join(f.artifactRoot, "run", "train", "model"))
+	require.NoError(t, err)
+	return string(published)
+}
+
+// A component may write an artifact where it wants and report the path. The
+// content is then taken from there, wherever "there" is for the workload.
+func TestCollect_TakesAnArtifactFromTheCustomPathItsComponentChose(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a host process wrote it on this host", func(t *testing.T) {
+		f := newFixture(t, true)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		written := filepath.Join(t.TempDir(), "my-model")
+		require.NoError(t, os.WriteFile(written, []byte("custom"), 0o644))
+		reportCustomPath(t, f, filepath.ToSlash(written))
+
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		assert.Equal(t, "custom", f.publishedModel(t))
+		model := result.OutputArtifacts["model"].GetArtifacts()[0]
+		assert.Equal(t, f.request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri(), model.GetUri())
+		assert.Empty(t, model.GetCustomPath(), "the published copy is the artifact from here on")
+	})
+
+	t.Run("a container wrote it outside what it shares with the host", func(t *testing.T) {
+		f := newFixture(t, false)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		reportCustomPath(t, f, "/opt/my-model")
+
+		// Without a way into the container the artifact cannot be read.
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
+		assert.Contains(t, result.Failure.Message, `custom path "/opt/my-model" is outside the directories`)
+
+		var fetched []string
+		fetch := func(_ context.Context, workloadPath, destination string) error {
+			fetched = append(fetched, workloadPath)
+			return os.WriteFile(destination, []byte("from the container"), 0o644)
+		}
+		for range 2 {
+			// Twice: collection can be repeated after a restart.
+			result, err = f.area.Collect(ctx, identity, fetch)
+			require.NoError(t, err)
+			require.Nil(t, result.Failure, "%+v", result.Failure)
+		}
+		assert.Equal(t, []string{"/opt/my-model", "/opt/my-model"}, fetched)
+		assert.Equal(t, "from the container", f.publishedModel(t))
+
+		// What the container has not written is the component's failure.
+		result, err = f.area.Collect(ctx, identity, func(context.Context, string, string) error {
+			return os.ErrNotExist
+		})
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
+	})
+
+	t.Run("a container wrote it in a directory it shares with the host", func(t *testing.T) {
+		f := newFixture(t, false)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/my-model"), []byte("shared"), 0o644))
+		reportCustomPath(t, f, "/tmp/kfp/outputs/my-model")
+
+		result, err := f.area.Collect(ctx, identity, func(context.Context, string, string) error {
+			t.Fatal("nothing needs fetching")
+			return nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		assert.Equal(t, "shared", f.publishedModel(t))
+	})
+
+	t.Run("a relative path is refused", func(t *testing.T) {
+		f := newFixture(t, true)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		reportCustomPath(t, f, "my-model")
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		assert.Contains(t, result.Failure.Message, "is not absolute")
+	})
 }

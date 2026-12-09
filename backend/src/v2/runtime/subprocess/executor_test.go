@@ -235,6 +235,31 @@ func TestExecutor_RejectsAComponentThatNeedsItsImage(t *testing.T) {
 	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(fixture.identity))
 }
 
+// A component may write an artifact to a path of its own choosing and report
+// it. A host process wrote it on this host, where it is read.
+func TestExecutor_CollectsAnArtifactFromACustomPath(t *testing.T) {
+	ctx := context.Background()
+	fixture := newExecutorFixture(t)
+	custom := filepath.Join(t.TempDir(), "weights")
+	request := fixture.request(`set -e
+echo 1 > "$1"
+echo "custom weights" > "` + custom + `"
+printf '{"artifacts":{"model":{"artifacts":[{"custom_path":"` + custom + `"}]}}}' > "$OUTPUT_FILE"`)
+	request.Container.Env = append(request.Container.Env, &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{
+		Name: "OUTPUT_FILE", Value: fixture.executor.staging.HostPath(fixture.identity, "/tmp/kfp_outputs/output_metadata.json"),
+	})
+
+	reference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v\n%s", result.Failure, fixture.log(t, fixture.executor, reference))
+
+	published, err := os.ReadFile(fixture.modelPath())
+	require.NoError(t, err)
+	assert.Equal(t, "custom weights\n", string(published))
+}
+
 func TestExecutor_UsesTheRunsWorkspaceWhereItIs(t *testing.T) {
 	ctx := context.Background()
 	fixture := newExecutorFixture(t)

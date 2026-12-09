@@ -265,6 +265,31 @@ func TestExecutor_CancelStopsTheContainerAndKeepsItsLogs(t *testing.T) {
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 }
 
+// A component may write an artifact to a path of its own choosing, anywhere
+// in its container, and report it. The content is copied out of the
+// container, which is kept until the attempt is cleaned up.
+func TestExecutor_CollectsAnArtifactFromACustomPath(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	script := `set -e
+echo 1 > "$3"
+mkdir -p /opt/models
+echo "custom weights" > /opt/models/weights
+printf '{"artifacts":{"model":{"artifacts":[{"custom_path":"/opt/models/weights"}]}}}' > /tmp/kfp_outputs/output_metadata.json`
+	request := fixture.request(t, identity, script)
+
+	reference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+
+	published, err := os.ReadFile(filepath.Join(fixture.artifactRoot, "pipeline", "run", "train-"+identity.AttemptID, "model"))
+	require.NoError(t, err)
+	assert.Equal(t, "custom weights\n", string(published))
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+}
+
 func TestExecutor_MountsTheRunsWorkspace(t *testing.T) {
 	ctx := context.Background()
 	fixture, identity := newExecutorFixture(t)
