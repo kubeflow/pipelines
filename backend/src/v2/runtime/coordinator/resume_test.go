@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -183,6 +184,80 @@ func TestResume_ContinuesTheSameAttempt(t *testing.T) {
 	assert.Equal(t, produced.GetTaskId(), finished.GetTaskId())
 	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, finished.GetState())
 	assert.Contains(t, f.executor.cleaned, inFlight[0], "the continued attempt is released like any other")
+}
+
+// A workload that was launched can be gone when the worker is back: its
+// container removed, its host rebooted. The component may have done its work
+// or part of it. Running it again is a retry, and a task whose pipeline
+// allows none is not run a second time.
+func TestResume_AWorkloadLostWhileTheWorkerWasDownIsNotRunAgain(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	require.NotEmpty(t, f.runs.references[inFlight[0]], "the launch was recorded")
+	// The container disappears while no worker runs.
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	require.Len(t, transitions, 3)
+	assert.Contains(t, transitions[2], "FAILED")
+	assert.Contains(t, transitions[2], "is gone and left no result")
+	assert.Equal(t, []string{"produce"}, f.executor.ran(), "the component ran a second time although its task has no retries")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.attemptsInFlight())
+}
+
+// With a retry policy the lost workload is an infrastructure failure like
+// any other: the task is retried, as a new attempt.
+func TestResume_AWorkloadLostWhileTheWorkerWasDownIsRetriedIfThePipelineAllowsIt(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	require.Len(t, f.executor.submitted, 3, "produce, its retry, and consume")
+	assert.Equal(t, "produce", componentOf(f.executor.submitted[1]))
+	assert.NotEqual(t, inFlight[0], f.executor.submitted[1].Identity.AttemptID, "a retry is a new attempt")
+	assert.Contains(t, f.executor.cleaned, inFlight[0], "what the lost attempt staged is released")
+}
+
+// An executor may keep the result of a workload that ended while no worker
+// was watching. It is recorded as it is.
+func TestResume_AResultKeptByTheExecutorIsRecordedWithoutRunningAnything(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	f.executor.mutex.Lock()
+	f.executor.finishedUnwatched = map[string]runtime.TaskExecutionResult{
+		inFlight[0]: {OutputParameters: map[string]*structpb.Value{"rows": structpb.NewNumberValue(9)}},
+	}
+	f.executor.waited = nil
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.NotContains(t, f.executor.waited, inFlight[0], "the result was at hand; nothing was waited for")
+	require.Len(t, f.executor.submitted, 2)
+	assert.Equal(t, float64(9), f.executor.submitted[1].ExecutorInput.GetInputs().GetParameterValues()["rows"].GetNumberValue(), "the kept result is what the next task got")
+	assert.Contains(t, f.executor.cleaned, inFlight[0])
 }
 
 // A worker can stop between recording an attempt and launching it. The

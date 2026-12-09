@@ -546,6 +546,11 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 		switch {
 		case recoverErr != nil || recovered.State == runtime.RecoveryUnknown:
 			// Still unreachable: ask again.
+		case recovered.State == runtime.RecoveryCompleted && recovered.Result != nil:
+			if recovered.Reference != nil {
+				reference = *recovered.Reference
+			}
+			return r.resultOf(&reference, *recovered.Result, executorInput)
 		case recovered.State == runtime.RecoveryStopped:
 			result.resolved = true
 			result.condition = runtime.RetryableInfrastructureFailure
@@ -556,8 +561,16 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 			result.reference = &reference
 		}
 	}
-	result.resolved = true
-	r.retainLogs(reference, executorInput)
+	return r.resultOf(&reference, executed, executorInput)
+}
+
+// resultOf turns what a workload ended with into the attempt's outcome, and
+// retains the workload's log.
+func (r *run) resultOf(reference *runtime.ExecutionReference, executed runtime.TaskExecutionResult, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+	result := attemptOutcome{reference: reference, resolved: true}
+	if reference != nil {
+		r.retainLogs(*reference, executorInput)
+	}
 	if executed.Failure != nil {
 		result.failure = executed.Failure.Message
 		result.condition = executed.Failure.Condition
