@@ -390,6 +390,24 @@ func (e *Engine) EmptyDirectory(ctx context.Context, image, directory string) er
 	return err
 }
 
+// Images returns the IDs of the images that are present locally, without
+// repeats, in the order Docker lists them.
+func (e *Engine) Images(ctx context.Context) ([]string, error) {
+	listed, err := e.output(ctx, nil, "image", "ls", "--format", "{{.ID}}")
+	if err != nil {
+		return nil, err
+	}
+	var images []string
+	seen := map[string]bool{}
+	for _, id := range strings.Fields(listed) {
+		if !seen[id] {
+			seen[id] = true
+			images = append(images, id)
+		}
+	}
+	return images, nil
+}
+
 func isNoSuchContainer(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "no such container")
 }
