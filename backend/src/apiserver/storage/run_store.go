@@ -180,6 +180,9 @@ type RunStoreInterface interface {
 	// CreateRun creates a run entry. Does not create children tasks.
 	CreateRun(run *model.Run) (*model.Run, error)
 
+	// Creates a run of the KFP runtime and its runtime record together.
+	CreateRuntimeRun(run *model.Run, workspaceProvisioner string) (*model.Run, error)
+
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task count is populated (lightweight operation).
@@ -229,6 +232,9 @@ type RunStoreInterface interface {
 
 	// DeleteRun deletes a run.
 	DeleteRun(runId string) error
+
+	// Deletes a run of the KFP runtime and its runtime record together.
+	DeleteRuntimeRun(runID string) error
 
 	// TerminateRun terminates a run.
 	TerminateRun(runId string) error
@@ -877,6 +883,39 @@ func parseResourceReferences(resourceRefString sql.NullString) ([]*model.Resourc
 }
 
 func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
+	return s.createRun(r, nil)
+}
+
+// CreateRuntimeRun stores a run of the KFP runtime (KEP-15214) together with
+// the record that makes it the runtime's, in one transaction. The record is
+// what the runtime's worker selects runs by, and what stopping and deleting
+// a run are routed by: a run without it is taken for one that Argo Workflows
+// executes. Neither may exist without the other.
+//
+// workspaceProvisioner names the provisioner the run's pipeline asks a
+// workspace from, or is "" when it asks for none.
+func (s *RunStore) CreateRuntimeRun(r *model.Run, workspaceProvisioner string) (*model.Run, error) {
+	return s.createRun(r, func(tx *sql.Tx) error {
+		q := s.dbDialect.QuoteIdentifier
+		var provisioner any
+		if workspaceProvisioner != "" {
+			provisioner = workspaceProvisioner
+		}
+		registerSQL, registerArgs, err := s.dbDialect.QueryBuilder().
+			Insert(q("runtime_runs")).
+			SetMap(sq.Eq{q("RunUUID"): r.UUID, q("ExecutorType"): "", q("WorkspaceProvisioner"): provisioner}).
+			ToSql()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(registerSQL, registerArgs...)
+		return err
+	})
+}
+
+// createRun stores a run. alongside, when set, runs in the same transaction
+// before the run is inserted, and its failure stores nothing.
+func (s *RunStore) createRun(r *model.Run, alongside func(tx *sql.Tx) error) (*model.Run, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
@@ -947,6 +986,11 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 		return nil, util.NewInternalServerError(err, "Failed to store run: could not create a transaction")
 	}
 	defer tx.Rollback()
+	if alongside != nil {
+		if err := alongside(tx); err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to store what belongs to run %v", r.DisplayName)
+		}
+	}
 	_, err = tx.Exec(runSQL, runArgs...)
 	if err != nil {
 		// A concurrent recurring-run trigger may have already created this run. Such runs
@@ -1363,6 +1407,28 @@ func (s *RunStore) UnarchiveRun(runId string) error {
 }
 
 func (s *RunStore) DeleteRun(id string) error {
+	return s.deleteRun(id, nil)
+}
+
+// DeleteRuntimeRun deletes a run of the KFP runtime together with the record
+// that makes it the runtime's, in one transaction. If the record went and
+// the run stayed, the run would be taken for one of Argo Workflows from then
+// on, and no server would delete it.
+func (s *RunStore) DeleteRuntimeRun(id string) error {
+	return s.deleteRun(id, func(tx *sql.Tx) error {
+		q := s.dbDialect.QuoteIdentifier
+		recordSQL, recordArgs, err := s.dbDialect.QueryBuilder().Delete(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): id}).ToSql()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(recordSQL, recordArgs...)
+		return err
+	})
+}
+
+// deleteRun deletes a run. alongside, when set, runs in the same transaction
+// before the run's own row is deleted.
+func (s *RunStore) deleteRun(id string, alongside func(tx *sql.Tx) error) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
@@ -1407,6 +1473,13 @@ func (s *RunStore) DeleteRun(id string) error {
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete resource references for run %s", id)
+	}
+
+	if alongside != nil {
+		if err := alongside(tx); err != nil {
+			tx.Rollback()
+			return util.NewInternalServerError(err, "Failed to delete what belongs to run %s", id)
+		}
 	}
 
 	runSQL, runArgs, err := qb.Delete(q("run_details")).Where(sq.Eq{q("UUID"): id}).ToSql()

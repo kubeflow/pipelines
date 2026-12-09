@@ -36,6 +36,17 @@ func newRuntimeStore(t *testing.T) *RuntimeStore {
 	return NewRuntimeStore(db)
 }
 
+// register records a run as the runtime's, as creating it on the runtime
+// does, with the workspace provisioner its pipeline asks for, if any.
+func register(t *testing.T, store *RuntimeStore, runID, workspaceProvisioner string) {
+	t.Helper()
+	record := &model.RuntimeRun{RunUUID: runID}
+	if workspaceProvisioner != "" {
+		record.WorkspaceProvisioner = &workspaceProvisioner
+	}
+	require.NoError(t, store.db.Create(record).Error)
+}
+
 func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
 	store := newRuntimeStore(t)
 	for _, run := range []*model.Run{
@@ -45,7 +56,7 @@ func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
 		{UUID: "done", RunDetails: model.RunDetails{State: model.RuntimeStateSucceeded, CreatedAtInSec: 5}},
 	} {
 		require.NoError(t, store.db.Create(run).Error)
-		require.NoError(t, store.RegisterRun(run.UUID))
+		register(t, store, run.UUID, "")
 	}
 	// Runs that Argo Workflows executes can be in the same database. They
 	// were never registered with the runtime, and are not its to execute.
@@ -60,14 +71,12 @@ func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, owned, runID)
 	}
-	// Registering again keeps what was recorded since.
-	executor, err := store.ClaimRun("running", "docker")
+	// A run that is not the runtime's cannot be claimed into being one.
+	_, err := store.ClaimRun("argo-running", "docker")
+	require.ErrorContains(t, err, "was not created on the KFP runtime")
+	owned, err := store.Owns("argo-running")
 	require.NoError(t, err)
-	require.Equal(t, "docker", executor)
-	require.NoError(t, store.RegisterRun("running"))
-	executor, err = store.ClaimRun("running", "subprocess")
-	require.NoError(t, err)
-	assert.Equal(t, "docker", executor)
+	assert.False(t, owned)
 
 	pending, err := store.ListRunIDsInState(model.RuntimeStatePending)
 	require.NoError(t, err)
@@ -80,6 +89,8 @@ func TestRuntimeStore_ListRunIDsInState(t *testing.T) {
 
 func TestRuntimeStore_ClaimRunKeepsTheFirstExecutor(t *testing.T) {
 	store := newRuntimeStore(t)
+	register(t, store, "run-1", "")
+	register(t, store, "run-2", "")
 
 	executor, err := store.ClaimRun("run-1", "docker")
 	require.NoError(t, err)
@@ -108,7 +119,7 @@ func TestRuntimeStore_WorkspaceOfARun(t *testing.T) {
 
 	// The request is recorded when the run is created, before any worker
 	// has claimed it, and claiming keeps it.
-	require.NoError(t, store.RequestWorkspace("run-1", "host-directory"))
+	register(t, store, "run-1", "host-directory")
 	executor, err := store.ClaimRun("run-1", "docker")
 	require.NoError(t, err)
 	assert.Equal(t, "docker", executor)
@@ -143,7 +154,7 @@ func TestRuntimeStore_WorkspaceOfARun(t *testing.T) {
 	assert.Empty(t, withWorkspace)
 	// Clearing what is already clear, or of a deleted run, is not an error.
 	require.NoError(t, store.SetWorkspaceReference("run-1", ""))
-	require.NoError(t, store.DeleteRun("run-1"))
+	require.NoError(t, store.db.Where(map[string]any{"RunUUID": "run-1"}).Delete(&model.RuntimeRun{}).Error)
 	require.NoError(t, store.SetWorkspaceReference("run-1", ""))
 }
 

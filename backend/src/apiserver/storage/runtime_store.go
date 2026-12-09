@@ -37,19 +37,10 @@ func NewRuntimeStore(db *gorm.DB) *RuntimeStore {
 	return &RuntimeStore{db: db}
 }
 
-// RegisterRun records that the run belongs to the KFP runtime. It is called
-// when the run is created: a database can also hold runs that Argo Workflows
-// executes, and only a registered run is the runtime's to execute, stop or
-// delete. Registering a run again changes nothing.
-func (s *RuntimeStore) RegisterRun(runID string) error {
-	owned := &model.RuntimeRun{RunUUID: runID}
-	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(owned).Error; err != nil {
-		return fmt.Errorf("register run %s with the KFP runtime: %w", runID, err)
-	}
-	return nil
-}
-
-// Owns reports whether the run belongs to the KFP runtime.
+// Owns reports whether the run belongs to the KFP runtime. A run is the
+// runtime's from its creation, by a record that is written with the run and
+// deleted with it (RunStore.CreateRuntimeRun and DeleteRuntimeRun). A
+// database can also hold runs that Argo Workflows executes; they have none.
 func (s *RuntimeStore) Owns(runID string) (bool, error) {
 	var count int64
 	if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID}).Count(&count).Error; err != nil {
@@ -60,37 +51,22 @@ func (s *RuntimeStore) Owns(runID string) (bool, error) {
 
 // ClaimRun records executorType as the executor of the run, unless one is
 // already recorded, and returns the recorded executor. A caller configured
-// with a different executor must not continue the run.
+// with a different executor must not continue the run. Only a run of the
+// runtime can be claimed.
 func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
-	claim := &model.RuntimeRun{RunUUID: runID, ExecutorType: executorType}
-	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(claim).Error; err != nil {
-		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
-	}
-	// A run has its row from creation, without an executor.
 	if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": runID, "ExecutorType": ""}).
 		Updates(map[string]any{"ExecutorType": executorType}).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
 	}
 	var stored model.RuntimeRun
-	if err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error; err != nil {
+	err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", fmt.Errorf("run %s was not created on the KFP runtime, or was deleted", runID)
+	}
+	if err != nil {
 		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
 	}
 	return stored.ExecutorType, nil
-}
-
-// RequestWorkspace records that the run's pipeline asks for a workspace from
-// the named provisioner. The pipeline's platform spec, which holds the
-// request, is not stored with the run, so this is what the worker goes by.
-func (s *RuntimeStore) RequestWorkspace(runID, provisioner string) error {
-	request := &model.RuntimeRun{RunUUID: runID, WorkspaceProvisioner: &provisioner}
-	err := s.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "RunUUID"}},
-		DoUpdates: clause.AssignmentColumns([]string{"WorkspaceProvisioner"}),
-	}).Create(request).Error
-	if err != nil {
-		return fmt.Errorf("record the workspace request of run %s: %w", runID, err)
-	}
-	return nil
 }
 
 // Workspace returns the provisioner the run requested a workspace from and
@@ -272,15 +248,6 @@ func (s *RuntimeStore) FailRunningTasks(runID string, finishedAtInSec int64, mes
 		}).Error
 	if err != nil {
 		return fmt.Errorf("fail the running tasks of run %s: %w", runID, err)
-	}
-	return nil
-}
-
-// DeleteRun removes the runtime's record of a run. The caller must have
-// checked that the run has no unfinished attempts.
-func (s *RuntimeStore) DeleteRun(runID string) error {
-	if err := s.db.Where(map[string]any{"RunUUID": runID}).Delete(&model.RuntimeRun{}).Error; err != nil {
-		return fmt.Errorf("delete the runtime record of run %s: %w", runID, err)
 	}
 	return nil
 }
