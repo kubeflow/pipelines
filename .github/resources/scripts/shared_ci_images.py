@@ -167,7 +167,7 @@ def queue_identity(value):
 def source_events(identity):
     if queue_identity(identity):
         return ('merge_group', 'workflow_dispatch')
-    if identity['event'] == 'workflow_dispatch':
+    if identity['event'] in ('workflow_dispatch', 'schedule'):
         return ('push', 'workflow_dispatch')
     return (identity['event'],)
 
@@ -200,7 +200,13 @@ def validate_identity(value):
     )
     require(
         value['event']
-        in ('pull_request', 'push', 'workflow_dispatch', 'merge_group'),
+        in (
+            'pull_request',
+            'push',
+            'workflow_dispatch',
+            'merge_group',
+            'schedule',
+        ),
         'Unsupported event',
     )
     require(matches('refs/.+', value['ref']), 'Invalid ref')

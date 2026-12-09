@@ -435,12 +435,15 @@ class ReadinessWorkflowTest(unittest.TestCase):
             else:
                 self.assertNotIn('if', ready)
             events = workflow.get('on', workflow.get(True))
-            self.assertIn(
-                '.github/workflows/shared-ci-images-ready.yml',
-                events['pull_request']['paths'],
-            )
-        self.assertEqual(callers, 9)
-        self.assertEqual(consumers, 16)
+            if path.name == 'frontend-deployment-qualification.yml':
+                self.assertEqual(set(events), {'schedule', 'workflow_dispatch'})
+            else:
+                self.assertIn(
+                    '.github/workflows/shared-ci-images-ready.yml',
+                    events['pull_request']['paths'],
+                )
+        self.assertEqual(callers, 10)
+        self.assertEqual(consumers, 17)
 
     def test_readiness_propagates_failure_and_consumers_keep_safe_default(self):
         workflow = yaml.safe_load(
