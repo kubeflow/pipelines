@@ -19,6 +19,7 @@ import io
 import json
 import os
 import pathlib
+import shlex
 import signal
 import socket
 import subprocess
@@ -757,8 +758,11 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
         assert ambiguous.returncode == 1
         assert ambiguous.stdout == ''
         assert '2 local installations are running' in ambiguous.stderr
-        assert f'--data-dir {launcher.data_dir}' in ambiguous.stderr
-        assert f'--data-dir {second.data_dir}' in ambiguous.stderr
+        # As they can be pasted into a shell, also with a space in them.
+        for data_dir in (launcher.data_dir, second.data_dir):
+            assert (
+                f'--data-dir {shlex.quote(str(data_dir))}' in ambiguous.stderr
+            )
         assert anywhere('gc').returncode == 1
 
         named = second.run('env')
@@ -776,7 +780,7 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
 def test_ui_opens_the_browser_once_it_is_ready(launcher, tmp_path):
     opened = tmp_path / 'opened'
     browser = tmp_path / 'tools' / 'browser'
-    browser.write_text(f'#!/bin/sh\necho "$1" > {opened}\n')
+    browser.write_text(f'#!/bin/sh\necho "$1" > {shlex.quote(str(opened))}\n')
     browser.chmod(0o755)
     # What Python's webbrowser module runs first.
     launcher.environment['BROWSER'] = str(browser)
