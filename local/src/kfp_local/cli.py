@@ -26,6 +26,10 @@ _DATA_DIR_HELP = (
     'Directory for the database, artifacts and logs. Defaults '
     'to $XDG_DATA_HOME/kfp-local, or ~/.local/share/kfp-local.'
 )
+_WHICH_HELP = (
+    'Data directory of the installation to address. Not needed when only '
+    'one is running.'
+)
 
 
 def _run(function, *args, **kwargs) -> None:
@@ -156,13 +160,7 @@ def server(
 
 
 def _env(data_dir: Optional[str]) -> int:
-    resolved = instance.resolve_data_dir(data_dir)
-    running = instance.read_instance(resolved)
-    if running is None:
-        raise instance.InstanceError(
-            f'No local installation is running over {resolved}. Start one '
-            'with "kfp local ui" or "kfp local server".'
-        )
+    running = instance.find_instance(data_dir)
     # Only the exports go to standard output, so that the output can be
     # passed to eval unchanged.
     click.echo(
@@ -177,7 +175,7 @@ def _env(data_dir: Optional[str]) -> int:
 
 
 @local.command()
-@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+@click.option('--data-dir', default=None, help=_WHICH_HELP)
 def env(data_dir: Optional[str]) -> None:
     """Print shell exports that point the KFP SDK at the running server.
 
@@ -189,14 +187,11 @@ def env(data_dir: Optional[str]) -> None:
 
 
 def _gc(data_dir: Optional[str]) -> int:
-    resolved = instance.resolve_data_dir(data_dir)
-    running = instance.read_instance(resolved)
-    if running is None:
-        raise instance.InstanceError(
-            f'No local installation is running over {resolved}. Garbage '
-            'is collected whenever one starts: start it with "kfp local ui" '
-            'or "kfp local server".'
-        )
+    running = instance.find_instance(
+        data_dir,
+        start='Garbage is collected whenever one starts: start it with '
+        '"kfp local ui" or "kfp local server".',
+    )
     report = runtime.collect_garbage(running.api_endpoint)
     click.echo(
         f'Released {report["attempts"]} task attempts of '
@@ -215,7 +210,7 @@ def _gc(data_dir: Optional[str]) -> int:
 
 
 @local.command()
-@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+@click.option('--data-dir', default=None, help=_WHICH_HELP)
 def gc(data_dir: Optional[str]) -> None:
     """Release what finished runs still hold.
 

@@ -62,8 +62,15 @@ again it continues their runs: with Docker it waits for the same containers,
 with `subprocess` the interrupted tasks fail, because a process cannot be
 picked up by another one.
 
-Each command takes `--data-dir`. The default is `$XDG_DATA_HOME/kfp-local`, or
-`~/.local/share/kfp-local`.
+`kfp local ui` and `kfp local server` take `--data-dir`. The default is
+`$XDG_DATA_HOME/kfp-local`, or `~/.local/share/kfp-local`. `kfp local env` and
+`kfp local gc` address the installation that is running, wherever its data is;
+when several are running they need `--data-dir` to say which.
+
+The servers stop with the command: on Ctrl+C, when it is terminated, and when
+its terminal closes. If the command is killed instead, the servers keep
+running; the next `kfp local ui` or `kfp local server` over the same data
+directory stops them before it starts its own.
 
 | In the data directory | Contents |
 | --- | --- |

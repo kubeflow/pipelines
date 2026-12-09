@@ -223,34 +223,61 @@ def serve(
         check_docker(payload_lib.find_docker())
 
     data_dir.mkdir(parents=True, exist_ok=True)
+    stopped = instance.stop_orphans(data_dir)
+    if stopped:
+        out.write(
+            f'Stopped {len(stopped)} server processes that an earlier '
+            '"kfp local" left running.\n'
+        )
     api_port = _choose_port(options.api_port, DEFAULT_API_PORT, 'API')
     rpc_port = _choose_port(options.rpc_port, DEFAULT_RPC_PORT, 'API (gRPC)')
     api_endpoint = f'http://{LOOPBACK}:{api_port}'
     ui_endpoint = None
-
-    processes = supervisor.Supervisor()
-    out.write('Starting Kubeflow Pipelines...\n')
-    out.flush()
-    processes.start(
-        api_server_process(
-            payload, data_dir, api_port, rpc_port, options.executor
-        )
-    )
     if node is not None:
         ui_port = _choose_port(options.ui_port, DEFAULT_UI_PORT, 'UI')
         ui_endpoint = f'http://{LOOPBACK}:{ui_port}'
-        processes.start(ui_process(payload, node, data_dir, api_port, ui_port))
 
-    instance.write_instance(
-        data_dir,
-        instance.Instance(
-            pid=os.getpid(),
-            api_endpoint=api_endpoint,
-            ui_endpoint=ui_endpoint,
-            data_dir=str(data_dir),
-        ),
+    # Recorded from the start, with each server as soon as it exists: if
+    # this launcher is killed, the next one finds what it left running.
+    record = instance.Instance(
+        pid=os.getpid(),
+        api_endpoint=api_endpoint,
+        ui_endpoint=ui_endpoint,
+        data_dir=str(data_dir),
+        started=instance.process_start_time(os.getpid()),
+        ready=False,
     )
+
+    def started(process: supervisor.Process) -> None:
+        nonlocal record
+        pid = process.handle.pid
+        record = dataclasses.replace(
+            record,
+            servers=record.servers
+            + [{'pid': pid, 'started': instance.process_start_time(pid)}],
+        )
+        instance.write_instance(data_dir, record)
+
+    processes = supervisor.Supervisor()
+    processes.handle_signals()
     try:
+        instance.write_instance(data_dir, record)
+        out.write('Starting Kubeflow Pipelines...\n')
+        out.flush()
+        processes.start(
+            api_server_process(
+                payload, data_dir, api_port, rpc_port, options.executor
+            ),
+            on_started=started,
+        )
+        if node is not None:
+            processes.start(
+                ui_process(payload, node, data_dir, api_port, ui_port),
+                on_started=started,
+            )
+        record = dataclasses.replace(record, ready=True)
+        instance.write_instance(data_dir, record)
+
         if ui_endpoint:
             out.write(f'KFP UI:  {ui_endpoint}\n')
         out.write(f'KFP API: {api_endpoint}\n')
@@ -276,6 +303,12 @@ def serve(
             out.flush()
 
         return processes.wait(on_stopping=stopping)
+    except supervisor.Interrupted:
+        # Asked to stop while the servers were still starting.
+        out.write('\nStopping...\n')
+        out.flush()
+        return 0
     finally:
         processes.stop()
         instance.remove_instance(data_dir)
+        processes.restore_signals()
