@@ -72,7 +72,7 @@ Press Ctrl+C to stop. Runs, artifacts and logs stay in the data directory, and
 | --- | --- |
 | `kfp local ui` | Starts the API server and the UI, and opens the UI in a browser |
 | `kfp local server` | Starts the API server only; needs no Node.js |
-| `kfp local env` | Prints `export` lines that point the SDK at the running server |
+| `kfp local env` | Prints shell commands that point the SDK at the running server |
 | `kfp local gc` | Releases what finished runs still hold, if releasing it failed when they ended |
 
 `kfp local ui` and `kfp local server` take these options:

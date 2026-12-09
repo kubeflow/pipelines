@@ -165,7 +165,7 @@ def server(
 
 def _env(data_dir: Optional[str]) -> int:
     running = instance.find_instance(data_dir)
-    # Only the exports go to standard output, so that the output can be
+    # Only shell commands go to standard output, so that the output can be
     # passed to eval unchanged.
     click.echo(
         f'export KF_PIPELINES_ENDPOINT={shlex.quote(running.api_endpoint)}'
@@ -175,13 +175,17 @@ def _env(data_dir: Optional[str]) -> int:
             'export KF_PIPELINES_UI_ENDPOINT='
             f'{shlex.quote(running.ui_endpoint)}'
         )
+    else:
+        # The shell may still have the UI of another installation, and the
+        # SDK would link the runs of this one to it.
+        click.echo('unset KF_PIPELINES_UI_ENDPOINT')
     return 0
 
 
 @local.command()
 @click.option('--data-dir', default=None, help=_WHICH_HELP)
 def env(data_dir: Optional[str]) -> None:
-    """Print shell exports that point the KFP SDK at the running server.
+    """Print shell commands that point the KFP SDK at the running server.
 
     \b
     Use it as:
