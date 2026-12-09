@@ -39,7 +39,7 @@ class ProfileControllerRuntimeTests(unittest.TestCase):
         base = re.findall(r'^FROM (\S+)', recipe, flags=re.MULTILINE)
         self.assertEqual(len(base), 1)
         self.assertRegex(
-            base[0], r'^python:3\.13\.\d+-slim-trixie@sha256:[0-9a-f]{64}$'
+            base[0], r'^python:3\.15\.\d+-slim-trixie@sha256:[0-9a-f]{64}$'
         )
         self.assertIn('COPY requirements.txt /tmp/requirements.txt', recipe)
         install = re.search(r'python -m pip install (.*?)&&', recipe, re.DOTALL)
