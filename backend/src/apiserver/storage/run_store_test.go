@@ -2248,6 +2248,65 @@ func TestDeleteExpiredArchivedRuns_DeletesArchivedRunsAndDependentTables(t *test
 	assert.Equal(t, 0, metricCount)
 }
 
+// Runs of the KFP runtime are deleted with their runtime record, and not
+// while the runtime still holds a workload or a workspace for them. Garbage
+// collection reaches them when retention is on in a server that was since
+// configured for Argo Workflows.
+func TestDeleteExpiredArchivedRuns_KeepsWhatTheKFPRuntimeStillHolds(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	archived := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: 100, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	_, err = runStore.CreateRun(archived("argo-run"))
+	require.NoError(t, err)
+	for _, uuid := range []string{"settled", "has-attempt", "has-workspace"} {
+		_, err = runStore.CreateRuntimeRun(archived(uuid), "")
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+
+	deleted, err := runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted, "the Argo run and the settled run of the runtime")
+
+	remaining := func(table, column string) []string {
+		rows, err := db.Query("SELECT " + column + " FROM " + table + " ORDER BY " + column)
+		require.NoError(t, err)
+		defer rows.Close()
+		var found []string
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			found = append(found, value)
+		}
+		return found
+	}
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining("run_details", "UUID"), "a run was deleted while the runtime still held something for it")
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining("runtime_runs", "RunUUID"), "the settled run's runtime record goes with it, and no other")
+
+	// Once the runtime has released them, they go like the others.
+	_, err = db.Exec("DELETE FROM runtime_tasks")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = NULL")
+	require.NoError(t, err)
+	deleted, err = runStore.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+	assert.Empty(t, remaining("runtime_runs", "RunUUID"))
+}
+
 func TestDeleteExpiredArchivedRuns_NoCandidates(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()

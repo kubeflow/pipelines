@@ -1743,6 +1743,81 @@ func (s *RunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (
 	return affected, nil
 }
 
+// releaseRuntimeRuns prepares the runs of the KFP runtime among uuids for
+// deletion in tx, and returns the runs that may be deleted.
+//
+// A run the runtime still holds something for, an attempt whose workload was
+// not stopped or cleaned up or a workspace that was not deleted, is left out:
+// deleting it would leave that behind with nothing that leads to it. The
+// runtime record of every other run of the runtime is deleted, as
+// DeleteRuntimeRun does. Runs that are not the runtime's are returned as they
+// are; in a database without any, this is one lookup by primary key.
+func (s *RunStore) releaseRuntimeRuns(tx *sql.Tx, uuids []string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	collect := func(builder sq.SelectBuilder) (map[string]bool, error) {
+		query, args, err := builder.ToSql()
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		found := map[string]bool{}
+		for rows.Next() {
+			var uuid string
+			if err := rows.Scan(&uuid); err != nil {
+				return nil, err
+			}
+			found[uuid] = true
+		}
+		return found, rows.Err()
+	}
+	owned, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): uuids}))
+	if err != nil {
+		return nil, err
+	}
+	if len(owned) == 0 {
+		return uuids, nil
+	}
+	withWorkspace, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.And{
+		sq.Eq{q("RunUUID"): uuids},
+		sq.NotEq{q("WorkspaceReference"): nil},
+		sq.NotEq{q("WorkspaceReference"): ""},
+	}))
+	if err != nil {
+		return nil, err
+	}
+	withAttempts, err := collect(qb.Select(q("RunUUID")).From(q("runtime_tasks")).Where(sq.Eq{q("RunUUID"): uuids}))
+	if err != nil {
+		return nil, err
+	}
+	var deletable, released []string
+	for _, uuid := range uuids {
+		switch {
+		case withWorkspace[uuid] || withAttempts[uuid]:
+			// Kept until the runtime has released what it holds.
+		case owned[uuid]:
+			released = append(released, uuid)
+			deletable = append(deletable, uuid)
+		default:
+			deletable = append(deletable, uuid)
+		}
+	}
+	if len(released) > 0 {
+		query, args, err := qb.Delete(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): released}).ToSql()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(query, args...); err != nil {
+			return nil, err
+		}
+	}
+	return deletable, nil
+}
+
 func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize int) (int64, error) {
 	if batchSize <= 0 {
 		batchSize = 100
@@ -1895,6 +1970,23 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 		return 0, nil
 	}
 	uuids = verifiedUUIDs
+
+	// Runs of the KFP runtime (KEP-15214) are deleted with their runtime
+	// record, and not while the runtime still holds something for them: see
+	// DeleteRuntimeRun and its guards in the resource manager. This path
+	// would otherwise delete such a run past both, when retention is on in
+	// a server that was since configured for Argo Workflows.
+	uuids, err = s.releaseRuntimeRuns(tx, uuids)
+	if err != nil {
+		tx.Rollback()
+		return 0, util.NewInternalServerError(err, "Failed to check expired archived runs of the KFP runtime")
+	}
+	if len(uuids) == 0 {
+		if err := tx.Commit(); err != nil {
+			return 0, util.NewInternalServerError(err, "Failed to commit transaction after keeping runs the KFP runtime still holds")
+		}
+		return 0, nil
+	}
 
 	// Delete from dependent tables in child-first order.
 	deleteMetricsSQL, deleteMetricsArgs, err := qb.Delete(q("run_metrics")).Where(sq.Eq{q("RunUUID"): uuids}).ToSql()
