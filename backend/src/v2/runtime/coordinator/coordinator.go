@@ -316,7 +316,13 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	// can be deleted, and whoever sees it finished does not find its
 	// workspace still there. A failure does not hold the run's outcome back:
 	// the reference stays, and the cleanup is retried at the next start.
-	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
+	if held, err := c.options.Runs.Attempts(runID); err != nil || len(held) > 0 {
+		// An attempt that is still recorded may have a workload that still
+		// runs, one that could not be confirmed stopped, and that uses the
+		// workspace. The workspace stays until the attempts are settled,
+		// which is also when it is released.
+		glog.Warningf("The workspace of run %s is kept while %d of its attempts are not released (%v)", runID, len(held), err)
+	} else if err := c.ReleaseWorkspace(ctx, runID); err != nil {
 		glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
 	}
 	switch {

@@ -380,6 +380,11 @@ type fakeExecutor struct {
 	// logFailures is how many more requests for a log fail; negative means
 	// all of them.
 	logFailures int
+	// answersLost names the components whose workload is launched without
+	// the submission saying so, as when the backend's answer is lost.
+	answersLost map[string]bool
+	// cannotLocate makes every search for a workload end without an answer.
+	cannotLocate bool
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -432,6 +437,10 @@ func (e *fakeExecutor) Submit(_ context.Context, request runtime.TaskExecutionRe
 	if e.active > e.maxActive {
 		e.maxActive = e.active
 	}
+	if e.answersLost[componentOf(request)] {
+		// The workload was launched, and the caller is not told.
+		return runtime.ExecutionReference{}, &runtime.ExecutionError{Condition: runtime.UncertainSubmission, Err: errors.New("the daemon's answer was lost")}
+	}
 	return reference, nil
 }
 
@@ -441,6 +450,9 @@ func (e *fakeExecutor) Recover(_ context.Context, identity runtime.TaskAttemptId
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.recovered = append(e.recovered, identity.AttemptID)
+	if e.cannotLocate {
+		return runtime.RecoveryResult{State: runtime.RecoveryUnknown}, nil
+	}
 	if result, finished := e.finishedUnwatched[identity.AttemptID]; finished {
 		return runtime.RecoveryResult{
 			State: runtime.RecoveryCompleted, Result: &result,
@@ -1002,6 +1014,46 @@ func TestExecute_ResolvesTheImageAndStructuredArgumentsOfAContainer(t *testing.T
 	}, produce.GetArgs())
 }
 
+// The executor's backend can launch a workload and lose the answer. The
+// executor then cannot say whether it was launched. The task is not failed
+// for that while its workload runs: the workload is looked for by the
+// attempt, which is recorded, and waited for. No second one is submitted.
+func TestExecute_AnUncertainSubmissionIsLookedForNotFailed(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.answersLost = map[string]bool{"produce": true}
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions, "the task was failed although its workload ran")
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	require.Len(t, f.executor.recovered, 1)
+	assert.Equal(t, f.executor.submitted[0].Identity.AttemptID, f.executor.recovered[0])
+	assert.Empty(t, f.runs.attempts)
+}
+
+// A task that waits for executor capacity when its run is stopped must not
+// start because a slot happened to be free at the same moment.
+func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.coordinator.slots = make(chan struct{}, 1)
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	execution := &run{coordinator: f.coordinator, ctx: context.Background(), active: stopped, id: "run-1"}
+	request := runtime.TaskExecutionRequest{
+		Identity:  runtime.TaskAttemptIdentity{RunID: "run-1", TaskID: "task", AttemptID: "attempt"},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "produce", Command: []string{"produce"}},
+	}
+
+	// Both the slot and the stop are ready each time; which one the wait
+	// ends with is not determined.
+	for range 200 {
+		outcome := execution.attempt(request, &pipelinespec.ExecutorInput{})
+		require.Equal(t, terminatedMessage, outcome.failure)
+		require.Empty(t, f.executor.submitted, "a workload was started for a stopped run")
+		require.Empty(t, f.coordinator.slots, "the slot was not returned")
+	}
+}
+
 // A workload's resources that cannot be removed when its task ends are not
 // forgotten: the attempt stays recorded until a later pass removes them.
 func TestExecute_AnAttemptThatCannotBeCleanedUpIsKeptForLater(t *testing.T) {
@@ -1175,6 +1227,13 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 	limited := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"container: {image: produce, command: [produce], resources: {accelerator: {type: nvidia.com/gpu, count: 1}}}", 1)
 	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil, fullCapabilities), `task "produce" uses an accelerator`)
+
+	// An importer imports without looking at a condition on its task.
+	conditioned := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
+		"importer: {artifactUri: {constant: \"file:///data/model\"}, typeSchema: {schemaTitle: system.Model}}", 1)
+	require.NoError(t, Validate(jobFromYAML(t, conditioned), nil, fullCapabilities), "an importer without a condition is accepted")
+	conditioned = strings.Replace(conditioned, "        taskInfo: {name: produce}", "        taskInfo: {name: produce}\n        triggerPolicy: {condition: \"false\"}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, conditioned), nil, fullCapabilities), `task "produce" uses a condition on a task that imports an artifact`)
 
 	modelcar := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"importer: {artifactUri: {constant: \"oci://registry.example/model:1\"}, typeSchema: {schemaTitle: system.Model}}", 1)

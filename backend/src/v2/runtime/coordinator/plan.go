@@ -215,6 +215,12 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 		executor := c.plan.executorOf(child)
 		switch {
 		case executor.GetImporter() != nil:
+			if task.GetTriggerPolicy().GetCondition() != "" {
+				// The importer's launcher imports without looking at the
+				// condition. The compiler for Argo Workflows refuses such a
+				// task as well.
+				c.reject(name, "a condition on a task that imports an artifact")
+			}
 			if executor.GetImporter().GetDownloadToWorkspace() {
 				c.reject(name, "an importer that downloads to a workspace")
 			}
