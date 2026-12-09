@@ -65,7 +65,9 @@ def create(
     )
 
 
-either_option_required = 'Either --pipeline-id or --pipeline-name is required.'
+either_option_required = (
+    'Specify exactly one of --pipeline-id and --pipeline-name.'
+)
 
 
 @pipeline.command()
@@ -124,7 +126,7 @@ def create_version(
     client_obj: client.Client = ctx.obj['client']
     output_format = ctx.obj['output']
     if bool(pipeline_id) == bool(pipeline_name):
-        raise ValueError(either_option_required)
+        raise click.UsageError(either_option_required)
     if pipeline_namespace is not None and not pipeline_name:
         raise click.UsageError(
             '--pipeline-namespace requires --pipeline-name; --pipeline-id '

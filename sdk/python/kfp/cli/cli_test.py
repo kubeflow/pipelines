@@ -135,6 +135,22 @@ class TestPipelineLookupScope(parameterized.TestCase):
         self.client.run_pipeline.assert_not_called()
         self.client.upload_pipeline_version.assert_not_called()
 
+    @parameterized.product(
+        selectors=[[], ['--pipeline-name', 'training', '--pipeline-id', 'id']],
+        namespace=[[], ['--pipeline-namespace', 'team-a']],
+    )
+    def test_version_requires_exactly_one_parent_selector(
+        self, selectors, namespace
+    ):
+        result = self.invoke('version', selectors + namespace)
+        self.assertEqual(result.exit_code, 2, result.exception)
+        self.assertIn(
+            'Specify exactly one of --pipeline-id and --pipeline-name.',
+            result.output,
+        )
+        self.client.get_pipeline_id.assert_not_called()
+        self.client.upload_pipeline_version.assert_not_called()
+
     @parameterized.named_parameters(
         ('without_name', []),
         (
