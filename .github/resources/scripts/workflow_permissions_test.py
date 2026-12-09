@@ -32,10 +32,11 @@ WRITE_PERMISSIONS = {
     'third-party-image-scanning.yml': {'upload': {'security-events'}},
     'release-promote-latest.yml': {'promote': {'packages'}},
     'ai-analyzer.lock.yml': {
-        'activation': {'issues'},
+        # gh-aw v1.4.0 reserves OIDC for admission and its completion callback.
+        'activation': {'id-token', 'issues'},
         'agent': {'copilot-requests'},
         'classify_title_event': {'actions'},
-        'conclusion': {'issues'},
+        'conclusion': {'id-token', 'issues'},
         'detection': {'copilot-requests'},
         'pre_activation': {'actions', 'issues'},
         'safe_outputs': {'issues'},
@@ -53,6 +54,13 @@ WRITE_PERMISSIONS = {
         'recover_merged_release': {'statuses'},
         'check_merge_group_status': {'statuses'},
         'queue_admission': {'contents', 'pull-requests', 'actions', 'statuses'},
+    },
+    'ci-publish-status.yml': {
+        'publish': {'pull-requests', 'statuses'},
+        'wake_admission': {'actions'},
+    },
+    'merge-queue-admission.yml': {
+        'reconcile': {'contents', 'pull-requests', 'actions', 'statuses'},
     },
     'merge-queue-recovery.yml': {
         'queue_recovery': {'contents', 'pull-requests', 'actions', 'statuses'},

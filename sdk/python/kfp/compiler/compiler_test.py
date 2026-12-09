@@ -1514,6 +1514,205 @@ class TestParallelForDictItemScoping(parameterized.TestCase):
             },
         )
 
+    def test_inner_loop_over_field_of_input_loop_used_inside_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [{'who': 'alice', 'words': ['hi', 'hello']}],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.words) as word:
+                    with dsl.If(item.who == 'alice'):
+                        show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = 'pipelinechannel--items-loop-item-subvar-words-loop-item'
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(word_input, self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+        # The inner loop passes its own item to the condition.
+        (inner,) = [
+            c
+            for c in self._named(spec['components'], 'comp-for-loop')
+            if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(inner['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][word_input],
+            {'componentInputParameter': word_input},
+        )
+
+    def test_inner_loop_over_field_of_task_output_loop_used_inside_condition(
+        self,
+    ):
+        @dsl.component
+        def make() -> List[dict]:
+            return [{'who': 'alice', 'words': ['hi']}]
+
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline():
+            items = make()
+            with dsl.ParallelFor(items.output) as item:
+                with dsl.ParallelFor(item.words) as word:
+                    with dsl.If(item.who == 'alice'):
+                        show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = (
+            'pipelinechannel--make-Output-loop-item-subvar-words-loop-item'
+        )
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(word_input, self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+
+    def test_outer_item_reaches_condition_below_two_field_loops(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [
+                {'who': 'alice', 'groups': [{'words': ['hi']}]}
+            ],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.groups) as group:
+                    with dsl.ParallelFor(group.words) as word:
+                        with dsl.If(item.who == 'alice'):
+                            show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        item_input = 'pipelinechannel--items-loop-item'
+        # Every loop below the outer one passes the outer item down, so the
+        # condition on item.who can select from it.
+        loops = self._named(spec['components'], 'comp-for-loop')
+        self.assertLen(loops, 3)
+        for loop in loops[1:]:
+            self.assertIn(item_input, self._input_names(loop))
+        (innermost,) = [
+            c for c in loops if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(innermost['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][f'{item_input}-subvar-who'],
+            {
+                'componentInputParameter': item_input,
+                'parameterExpressionSelector': 'parseJson(string_value)["who"]',
+            },
+        )
+
+    def test_three_level_field_loops_innermost_item_in_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [
+                {'who': 'alice', 'groups': [{'words': ['hi']}]}
+            ],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.groups) as group:
+                    with dsl.ParallelFor(group.words) as word:
+                        with dsl.If(word == 'hi'):
+                            show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = (
+            'pipelinechannel--items-loop-item-subvar-groups-loop-item'
+            '-subvar-words-loop-item'
+        )
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertEqual(self._input_names(condition), [word_input])
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+        # The innermost loop passes its own item to the condition.
+        (innermost,) = [
+            c
+            for c in self._named(spec['components'], 'comp-for-loop')
+            if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(innermost['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][word_input],
+            {'componentInputParameter': word_input},
+        )
+
+    def test_input_named_inside_loop_item_name_reaches_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(a: str = 'x', data: List[str] = ['q']):
+            with dsl.ParallelFor(data) as d:
+                with dsl.If(d == 'q'):
+                    show(msg=a)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        # "a" is a substring of the loop item's name but is not derived from it.
+        self.assertIn('pipelinechannel--a', self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': 'pipelinechannel--a'})
+
+    def test_iterated_task_output_used_inside_condition(self):
+        @dsl.component
+        def make() -> List[str]:
+            return ['a']
+
+        @dsl.component
+        def show_list(xs: List[str]) -> str:
+            return 'x'
+
+        @dsl.pipeline
+        def my_pipeline():
+            items = make()
+            with dsl.ParallelFor(items.output) as item:
+                with dsl.If(item == 'a'):
+                    show_list(xs=items.output)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(
+            'pipelinechannel--make-Output', self._input_names(condition)
+        )
+        xs = condition['dag']['tasks']['show-list']['inputs']['parameters'][
+            'xs'
+        ]
+        self.assertEqual(
+            xs, {'componentInputParameter': 'pipelinechannel--make-Output'}
+        )
+
+    def test_nested_loop_over_same_input_below_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(items: List[str] = ['a']):
+            with dsl.ParallelFor(items) as outer:
+                with dsl.If(outer == 'a'):
+                    with dsl.ParallelFor(items) as inner:
+                        show(msg=inner)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        # The inner loop iterates over the pipeline input, so the condition
+        # has to pass it down.
+        self.assertIn('pipelinechannel--items', self._input_names(condition))
+
 
 class TestCompilePipelineCaching(unittest.TestCase):
     def test_compile_pipeline_with_caching_enabled(self):
@@ -8682,6 +8881,61 @@ class TestPipelineSpecAttributeUniqueError(unittest.TestCase):
 
         # should compile without error
         self.assertTrue(my_pipeline.pipeline_spec)
+
+
+class TestConditionNonFiniteFloat(parameterized.TestCase):
+    @parameterized.parameters(
+        ('nan', float('nan')),
+        ('inf', float('inf')),
+        ('neg_inf', float('-inf')),
+    )
+    def test_non_finite_float_in_condition_raises(self, _, value):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r'Non-finite float values \(nan, inf\) are not supported',
+        ):
+
+            @dsl.pipeline(name='p')
+            def pipe(x: float = 1.0):
+                with dsl.If(x == value):
+                    echo(item='hit')
+
+    def test_non_finite_float_on_left_or_other_operators_raises(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        for make_condition in (
+            lambda x: float('nan') == x,
+            lambda x: x != float('nan'),
+            lambda x: x > float('inf'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Non-finite float values'):
+
+                @dsl.pipeline(name='p')
+                def pipe(x: float = 1.0):
+                    with dsl.If(make_condition(x)):
+                        echo(item='hit')
+
+    def test_finite_float_in_condition_still_compiles(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        @dsl.pipeline(name='p')
+        def pipe(x: float = 1.0):
+            with dsl.If(x == 1.5):
+                echo(item='hit')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
 
 
 if __name__ == '__main__':

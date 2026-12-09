@@ -1029,13 +1029,83 @@ class SharedImageTests(unittest.TestCase):
                         'images',
                         self.state_path,
                         timeout=400,
-                        poll=30,
                         clock=lambda: now[0],
                         sleep=sleep,
                     )
                 self.assertEqual(runs.call_count, 1)
                 self.assertEqual(document.call_count, 1)
-        self.assertEqual(sleeps, [30] * 13 + [10])
+        self.assertEqual(
+            sleeps, [10] * 6 + [20, 40] + [60] * 3 + [40] + [10] * 6
+        )
+
+    def assert_late_publication_is_verified(
+        self, timeout, poll, publish_at, expected
+    ):
+        now = [0]
+        run = self.api.run
+
+        def read_run(run_id):
+            # The real GitHub client refuses to start a request at the deadline.
+            if now[0] >= self.api.deadline:
+                raise shared.APIError('GitHub API wait deadline reached')
+            return run(run_id)
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] >= publish_at and len(self.api.items) == 1:
+                self.api.images('amd64', self.directory)
+
+        with mock.patch.object(self.api, 'run', side_effect=read_run):
+            state = shared.resolve(
+                self.api,
+                self.consumer,
+                'amd64',
+                'images',
+                self.state_path,
+                timeout=timeout,
+                poll=poll,
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+        self.assertEqual(now[0], expected)
+        self.assertEqual(state['identity'], self.producer)
+
+    def test_build_publishing_in_final_minute_is_verified_before_deadline(self):
+        self.assert_late_publication_is_verified(2400, 10, 2350, 2350)
+
+    def test_last_usable_poll_with_unaligned_deadline(self):
+        self.assert_late_publication_is_verified(405, 10, 399, 400)
+
+    def test_last_usable_poll_with_interval_not_dividing_backoff_cap(self):
+        self.assert_late_publication_is_verified(403, 7, 399, 399)
+
+    def test_completed_producer_rechecks_publication_without_build_backoff(
+        self,
+    ):
+        now = [0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+            if now[0] >= 120:
+                self.api.current_run.update(
+                    status='completed', conclusion='success'
+                )
+            if now[0] >= 130:
+                self.api.images('amd64', self.directory)
+
+        state = shared.resolve(
+            self.api,
+            self.consumer,
+            'amd64',
+            'images',
+            self.state_path,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+        self.assertEqual(sleeps, [10] * 6 + [20, 40, 10])
+        self.assertEqual(state['identity'], self.producer)
 
     def test_attempt_change_during_initial_wait_rejects_reselection(self):
         now = [0]

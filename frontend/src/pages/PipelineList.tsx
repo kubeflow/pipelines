@@ -149,7 +149,7 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
                 anchorEl={this.state.moreActionsAnchor}
                 open={!!this.state.moreActionsAnchor}
                 onClose={() => this.setState({ moreActionsAnchor: null })}
-                MenuListProps={{ 'aria-labelledby': 'pipeline-more-actions' }}
+                slotProps={{ list: { 'aria-labelledby': 'pipeline-more-actions' } }}
               >
                 <MenuItem
                   component={Link}

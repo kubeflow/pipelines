@@ -159,6 +159,7 @@ updates:
     # The root and SDK form the uv workspace; uv owns those manifests and lock.
     directories:
       - "/.github/scripts"
+      - "/backend/src/apiserver/migration/mlmd/fixturetools"
       - "/backend/src/tensorboard"
       - "/components/PyTorch/pytorch-kfp-components"
       - "/components/google-cloud"
@@ -264,13 +265,14 @@ updates:
           - "patch"
   - package-ecosystem: docker
     target-branch: "release-2.18"
-    # Do not copy master's MySQL 8.4-only range: this branch also retains 8.0
-    # and legacy 8.0.3. Database/MLMD migrations require explicit review.
     # Dependabot's Docker ecosystem also updates image references in Kubernetes
     # manifests. The recursive glob covers the repository root and every nested
     # directory, including custom-named Dockerfiles.
     directories:
       - "**/*"
+    # The standalone ML Metadata database and its Kustomize override stay frozen.
+    exclude-paths:
+      - "manifests/kustomize/base/metadata/overlays/db/**"
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
@@ -280,6 +282,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     ignore:
+      # Match the default branch: suggest only MySQL 8.4 LTS updates.
+      - dependency-name: "mysql"
+        versions: ["<8.4", ">=8.5"]
       # MLMD stays frozen on 2.18; image upgrades require explicit review.
       - dependency-name: "tfx-oss-public/ml_metadata_store_server"
     groups:
@@ -346,6 +351,12 @@ updates:
       - dependency-name: "ml-metadata"
       # The release SDK/platform and legacy runtime sources require protobuf <7.
       - dependency-name: "protobuf"
+        versions: [">=7"]
+      # Match the release pre-commit hook's tokenization workaround.
+      - dependency-name: "docformatter"
+        versions: ["1.7.8"]
+      # The release SDK isort presubmit runs on Python 3.9.
+      - dependency-name: "isort"
         versions: [">=7"]
     groups:
       # Align shared constraints within this job; review cross-job compatibility.
