@@ -127,13 +127,17 @@ func TestRuntimeStore_WorkspaceOfARun(t *testing.T) {
 func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 	store := newRuntimeStore(t)
 
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1"))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 2, `{"executorInput":{}}`))
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
 	assert.Equal(t, model.RuntimeTaskSubmitting, attempts[0].State)
 	assert.Equal(t, "attempt-1", *attempts[0].AttemptUUID)
 	assert.Nil(t, attempts[0].ExecutionReference, "no workload is known before submission returns")
+	// What a restarted worker needs to finish the attempt is durable before
+	// anything is launched.
+	assert.Equal(t, int32(2), attempts[0].RetryCount)
+	assert.Equal(t, `{"executorInput":{}}`, string(*attempts[0].ExecutionRequest))
 
 	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
 	attempts, err = store.ListAttempts("run-1")
@@ -150,11 +154,11 @@ func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 
 func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 	store := newRuntimeStore(t)
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1"))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}"))
 	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"first"}`))
 
 	// A retry replaces the task's attempt and clears the previous reference.
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2"))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 0, "{}"))
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
@@ -176,9 +180,9 @@ func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 
 func TestRuntimeStore_ListAttemptsIsPerRun(t *testing.T) {
 	store := newRuntimeStore(t)
-	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b"))
-	require.NoError(t, store.StartAttempt("run-1", "task-a", "attempt-a"))
-	require.NoError(t, store.StartAttempt("run-2", "task-c", "attempt-c"))
+	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-a", "attempt-a", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-2", "task-c", "attempt-c", 0, "{}"))
 
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)

@@ -26,6 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -52,6 +53,30 @@ func (r *Runs) PipelineJob(_ context.Context, runID string) (*pipelinespec.Pipel
 		return nil, fmt.Errorf("run %s has no readable pipeline job; it was not created for the KFP runtime: %w", runID, err)
 	}
 	return job, nil
+}
+
+// Attempts returns the run's attempts in flight, as the coordinator reads
+// them when it continues a run.
+func (r *Runs) Attempts(runID string) ([]coordinator.Attempt, error) {
+	stored, err := r.ListAttempts(runID)
+	if err != nil {
+		return nil, err
+	}
+	attempts := make([]coordinator.Attempt, 0, len(stored))
+	for _, row := range stored {
+		if row.AttemptUUID == nil {
+			continue
+		}
+		attempt := coordinator.Attempt{TaskID: row.TaskUUID, AttemptID: *row.AttemptUUID, Retry: int(row.RetryCount)}
+		if row.ExecutionRequest != nil {
+			attempt.Request = string(*row.ExecutionRequest)
+		}
+		if row.ExecutionReference != nil {
+			attempt.Reference = string(*row.ExecutionReference)
+		}
+		attempts = append(attempts, attempt)
+	}
+	return attempts, nil
 }
 
 // runStates maps the states the coordinator reports to stored run states.

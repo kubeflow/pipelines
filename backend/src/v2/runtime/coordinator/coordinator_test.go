@@ -229,6 +229,8 @@ type fakeRuns struct {
 	transitions     []string
 	attempts        map[string]string
 	references      map[string]string
+	// started holds the attempts in flight by task ID, as a database would.
+	started map[string]Attempt
 	// workspaceProvisioner is what the run's pipeline requested a workspace
 	// from, and workspaceReference what that provisioner returned.
 	workspaceProvisioner string
@@ -276,11 +278,27 @@ func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
 	return r.claimedBy, nil
 }
 
-func (r *fakeRuns) StartAttempt(_, taskID, attemptID string) error {
+func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request string) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.attempts[taskID] = attemptID
+	if r.started == nil {
+		r.started = map[string]Attempt{}
+	}
+	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request}
 	return nil
+}
+
+// Attempts returns the attempts that were started and not finished.
+func (r *fakeRuns) Attempts(string) ([]Attempt, error) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	attempts := make([]Attempt, 0, len(r.started))
+	for _, attempt := range r.started {
+		attempt.Reference = r.references[attempt.AttemptID]
+		attempts = append(attempts, attempt)
+	}
+	return attempts, nil
 }
 
 func (r *fakeRuns) SetAttemptReference(taskID, attemptID, reference string) error {
@@ -297,6 +315,7 @@ func (r *fakeRuns) FinishAttempt(taskID, attemptID string) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	if r.attempts[taskID] == attemptID {
+		delete(r.started, taskID)
 		delete(r.attempts, taskID)
 	}
 	return nil
@@ -324,6 +343,12 @@ type fakeExecutor struct {
 	hold chan struct{}
 	// capabilities, when set, replaces fullCapabilities.
 	capabilities *runtime.ExecutorCapabilities
+	// recovered lists the attempts the coordinator asked to locate, and
+	// completed those whose workload ran to its end, once per completion.
+	recovered []string
+	completed []string
+	// beforeWait, when set, is called as each wait begins.
+	beforeWait func(request runtime.TaskExecutionRequest)
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -365,13 +390,30 @@ func (e *fakeExecutor) Submit(_ context.Context, request runtime.TaskExecutionRe
 	}
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
+	reference := runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: request.Identity}
+	if _, launched := e.requests[request.Identity.AttemptID]; launched {
+		// Idempotent per attempt, as the contract requires.
+		return reference, nil
+	}
 	e.submitted = append(e.submitted, request)
 	e.requests[request.Identity.AttemptID] = request
 	e.active++
 	if e.active > e.maxActive {
 		e.maxActive = e.active
 	}
-	return runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: request.Identity}, nil
+	return reference, nil
+}
+
+// Recover finds an attempt's workload the way Docker does: by identity,
+// whether or not a reference was recorded.
+func (e *fakeExecutor) Recover(_ context.Context, identity runtime.TaskAttemptIdentity, _ *runtime.ExecutionReference) (runtime.RecoveryResult, error) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	e.recovered = append(e.recovered, identity.AttemptID)
+	if _, launched := e.requests[identity.AttemptID]; !launched {
+		return runtime.RecoveryResult{State: runtime.RecoveryStopped}, nil
+	}
+	return runtime.RecoveryResult{State: runtime.RecoveryRunning, Reference: &runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: identity}}, nil
 }
 
 // defaultOutputs returns a value of the declared type for each output
@@ -409,6 +451,9 @@ func (e *fakeExecutor) Wait(ctx context.Context, reference runtime.ExecutionRefe
 		e.active--
 		e.mutex.Unlock()
 	}()
+	if e.beforeWait != nil {
+		e.beforeWait(request)
+	}
 	if hold != nil {
 		select {
 		case <-hold:
@@ -416,6 +461,13 @@ func (e *fakeExecutor) Wait(ctx context.Context, reference runtime.ExecutionRefe
 			return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: ctx.Err()}
 		}
 	}
+	if ctx.Err() != nil {
+		// Observation stopped; the workload goes on.
+		return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: ctx.Err()}
+	}
+	e.mutex.Lock()
+	e.completed = append(e.completed, reference.Identity.AttemptID)
+	e.mutex.Unlock()
 	if decide == nil {
 		return defaultOutputs(request), nil
 	}

@@ -71,8 +71,12 @@ type RunStore interface {
 	CancelRequested(ctx context.Context, runID string) (bool, error)
 	// ClaimRun records the run's executor once and returns the recorded one.
 	ClaimRun(runID, executorType string) (string, error)
-	// StartAttempt records an attempt before its workload is launched.
-	StartAttempt(runID, taskID, attemptID string) error
+	// StartAttempt records an attempt before its workload is launched, with
+	// the number of retries the task has used and what is needed to finish
+	// the attempt after a restart. It replaces the task's earlier attempt.
+	StartAttempt(runID, taskID, attemptID string, retry int, request string) error
+	// Attempts returns the attempts of the run that are not finished.
+	Attempts(runID string) ([]Attempt, error)
 	// SetAttemptReference records the executor's handle of the workload.
 	SetAttemptReference(taskID, attemptID, reference string) error
 	// FinishAttempt removes the attempt once nothing is left to recover.
@@ -83,6 +87,20 @@ type RunStore interface {
 	Workspace(runID string) (provisioner, reference string, err error)
 	// SetWorkspaceReference records the reference; "" removes it.
 	SetWorkspaceReference(runID, reference string) error
+}
+
+// Attempt is the durable record of an attempt in flight.
+type Attempt struct {
+	TaskID    string
+	AttemptID string
+	// Retry is the number of retries the task had used when the attempt
+	// started.
+	Retry int
+	// Request is what StartAttempt stored.
+	Request string
+	// Reference is the executor's handle of the workload, or "" when none
+	// was recorded.
+	Reference string
 }
 
 // Options configures a Coordinator.
@@ -187,6 +205,9 @@ type run struct {
 	canceled atomic.Bool
 	// workspace is the run's workspace, or nil when its pipeline has none.
 	workspace *provisionedWorkspace
+	// before is what an earlier execution of the run recorded, or nil when
+	// this is the run's first.
+	before *progress
 
 	mutex sync.Mutex
 	// failure is the first failure, reported as the run's.
@@ -239,6 +260,27 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	active, stop := context.WithCancel(ctx)
 	defer stop()
 	execution := &run{coordinator: c, ctx: ctx, active: active, id: runID, plan: planned, workspace: workspace}
+	if err := execution.loadProgress(); err != nil {
+		return err
+	}
+	// A stop request may predate this execution: the run was stopped while
+	// no worker was executing it. Nothing new may start then.
+	if requested, err := c.options.Runs.CancelRequested(ctx, runID); err != nil {
+		return err
+	} else if requested {
+		execution.canceled.Store(true)
+		stop()
+		if execution.before == nil {
+			// It never started, so there is nothing to stop either.
+			if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage); err != nil {
+				return err
+			}
+			if err := c.ReleaseWorkspace(ctx, runID); err != nil {
+				glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
+			}
+			return nil
+		}
+	}
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -255,6 +297,7 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	if execution.unrecorded != nil {
 		return execution.unrecorded
 	}
+	execution.settleLeftAttempts()
 	switch {
 	case execution.canceled.Load():
 		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
@@ -469,12 +512,24 @@ func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 	// so inputs the run left unset need their defaults there.
 	compiler.FillRootParameterDefaults(job, r.plan.spec)
 	options.RuntimeConfig = job.GetRuntimeConfig()
-	root, err := driver.RootDAG(r.ctx, options, c.clients)
-	if err != nil {
-		return r.fail("failed to start the pipeline: %v", err)
+	rootTaskID := ""
+	if recorded := r.before.rootTask(); recorded != nil {
+		// The run was started before: its root DAG has its task and its
+		// resolved inputs already.
+		// Only a success means every task is over: see resumeTask.
+		if result, over := recordedOutcome(recorded); over && result != failed {
+			return result
+		}
+		rootTaskID = recorded.GetTaskId()
+	} else {
+		root, err := driver.RootDAG(r.ctx, options, c.clients)
+		if err != nil {
+			return r.fail("failed to start the pipeline: %v", err)
+		}
+		rootTaskID = root.TaskID
 	}
-	result := r.executeDAG(dag{component: r.plan.spec.GetRoot(), taskID: root.TaskID, scope: rootScope, iteration: -1})
-	r.finishDAGTask(root.TaskID, result)
+	result := r.executeDAG(dag{component: r.plan.spec.GetRoot(), taskID: rootTaskID, scope: rootScope, iteration: -1})
+	r.finishDAGTask(rootTaskID, result)
 	return result
 }
 
@@ -500,7 +555,9 @@ func (r *run) executeDAG(d dag) outcome {
 	done := map[string]outcome{}
 	started := map[string]bool{}
 	running := 0
-	anyFailed := false
+	// A failure an earlier execution recorded holds back new tasks from the
+	// first pass on, as it did then.
+	anyFailed := r.before.failedIn(d, tasks)
 
 	for {
 		for name, task := range tasks {
@@ -508,6 +565,16 @@ func (r *run) executeDAG(d dag) outcome {
 				continue
 			}
 			if _, isDone := done[name]; isDone {
+				continue
+			}
+			if r.before.task(d, name) != nil {
+				// It had started before the earlier worker stopped. It keeps
+				// its outcome, or is continued, whatever happened around it.
+				started[name] = true
+				running++
+				go func() {
+					results <- finished{name: name, result: r.executeTask(d, name, task)}
+				}()
 				continue
 			}
 			ready, allSucceeded := true, true
@@ -584,6 +651,9 @@ func (r *run) executeTask(d dag, name string, task *pipelinespec.PipelineTaskSpe
 	scope, err := r.scopePath(d.scope, name)
 	if err != nil {
 		return r.fail("task %q: %v", name, err)
+	}
+	if recorded := r.before.task(d, name); recorded != nil {
+		return r.resumeTask(d, name, task, component, scope, recorded)
 	}
 	if component.GetDag() != nil {
 		return r.executeDAGTask(d, name, task, component, scope)
@@ -690,6 +760,11 @@ func (r *run) executeIterations(body dag, count, limit int) outcome {
 // task of the parent has a record. A task that was omitted has none, so a DAG
 // that contains one would stay running forever.
 func (r *run) finishDAGTask(taskID string, result outcome) {
+	if r.ctx.Err() != nil {
+		// The worker is stopping: the DAG is not over, only this execution
+		// of it. The next worker continues it.
+		return
+	}
 	api := r.coordinator.options.API
 	current, err := r.task(taskID)
 	if err != nil {

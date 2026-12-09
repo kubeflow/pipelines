@@ -131,11 +131,19 @@ func (s *RuntimeStore) ListRunIDsWithWorkspace() ([]string, error) {
 // StartAttempt makes attemptID the task's current attempt, in the submitting
 // state, before its workload is launched. It replaces the row of an earlier
 // attempt of the same task.
-func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string) error {
-	attempt := &model.RuntimeTask{TaskUUID: taskID, RunUUID: runID, AttemptUUID: &attemptID, State: model.RuntimeTaskSubmitting}
+//
+// retry is the number of retries the task has used, and request what a
+// worker needs to finish the attempt after a restart: neither can be derived
+// again once the task's inputs were resolved.
+func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, request string) error {
+	stored := model.LargeText(request)
+	attempt := &model.RuntimeTask{
+		TaskUUID: taskID, RunUUID: runID, AttemptUUID: &attemptID, State: model.RuntimeTaskSubmitting,
+		RetryCount: int32(retry), ExecutionRequest: &stored,
+	}
 	err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "TaskUUID"}},
-		DoUpdates: clause.AssignmentColumns([]string{"RunUUID", "AttemptUUID", "State", "ExecutionReference"}),
+		DoUpdates: clause.AssignmentColumns([]string{"RunUUID", "AttemptUUID", "State", "RetryCount", "ExecutionRequest", "ExecutionReference"}),
 	}).Create(attempt).Error
 	if err != nil {
 		return fmt.Errorf("record attempt %s of task %s: %w", attemptID, taskID, err)
