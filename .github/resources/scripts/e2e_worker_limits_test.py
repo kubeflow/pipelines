@@ -27,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class E2EWorkerLimitsTest(unittest.TestCase):
-    def configure(self, cpus, label, dispatch=False):
+    def configure(
+        self, cpus: int, label: str, dispatch: bool = False
+    ) -> dict[str, str]:
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/e2e-test.yml').read_text()
         )
@@ -68,7 +70,7 @@ class E2EWorkerLimitsTest(unittest.TestCase):
                 line.split('=', 1) for line in output.read_text().splitlines()
             )
 
-    def test_automatic_runner_and_lane_limits(self):
+    def test_automatic_runner_and_lane_limits(self) -> None:
         for cpus, label, expected in [
             (4, 'E2ECritical', 2),
             (4, 'E2ECriticalShardA', 2),
@@ -89,7 +91,7 @@ class E2EWorkerLimitsTest(unittest.TestCase):
                 )
                 self.assertEqual(actual['TEST_LABEL'], expected_label)
 
-    def test_dispatch_override_is_preserved(self):
+    def test_dispatch_override_is_preserved(self) -> None:
         self.assertEqual(
             self.configure(4, 'E2ECritical', dispatch=True),
             {

@@ -32,7 +32,7 @@ from kfp.dsl import pipeline_context
 
 
 class TestPipelineLookupScope(parameterized.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.runner = testing.CliRunner()
         self.client = self.enterContext(
@@ -43,7 +43,7 @@ class TestPipelineLookupScope(parameterized.TestCase):
             tempfile.NamedTemporaryFile(suffix='.yaml')
         ).name
 
-    def invoke(self, command, options):
+    def invoke(self, command: str, options: list[str]) -> testing.Result:
         args = ['--namespace', 'run-ns']
         if command == 'version':
             args += [
@@ -67,7 +67,9 @@ class TestPipelineLookupScope(parameterized.TestCase):
     @parameterized.product(
         command=['version', 'run'], namespace=[None, 'team-a', '']
     )
-    def test_explicit_scope_and_shared_default(self, command, namespace):
+    def test_explicit_scope_and_shared_default(
+        self, command: str, namespace: str | None
+    ) -> None:
         self.client.get_pipeline_id.return_value = 'pipeline-id'
         options = ['--pipeline-name', 'training']
         if namespace is not None:
@@ -95,8 +97,8 @@ class TestPipelineLookupScope(parameterized.TestCase):
         command=['version', 'run'], namespace=[None, 'team-a']
     )
     def test_missing_name_has_actionable_error_without_mutation(
-        self, command, namespace
-    ):
+        self, command: str, namespace: str | None
+    ) -> None:
         self.client.get_pipeline_id.return_value = None
         options = ['--pipeline-name', 'training']
         if namespace is not None:
@@ -117,13 +119,13 @@ class TestPipelineLookupScope(parameterized.TestCase):
         self.client.upload_pipeline_version.assert_not_called()
 
     @parameterized.parameters('version', 'run')
-    def test_id_bypasses_name_lookup(self, command):
+    def test_id_bypasses_name_lookup(self, command: str) -> None:
         result = self.invoke(command, ['--pipeline-id', 'pipeline-id'])
         self.assertEqual(result.exit_code, 0, result.exception)
         self.client.get_pipeline_id.assert_not_called()
 
     @parameterized.parameters('version', 'run')
-    def test_scope_with_id_is_rejected(self, command):
+    def test_scope_with_id_is_rejected(self, command: str) -> None:
         result = self.invoke(
             command,
             ['--pipeline-id', 'pipeline-id', '--pipeline-namespace', 'team-a'],
@@ -140,8 +142,8 @@ class TestPipelineLookupScope(parameterized.TestCase):
         namespace=[[], ['--pipeline-namespace', 'team-a']],
     )
     def test_version_requires_exactly_one_parent_selector(
-        self, selectors, namespace
-    ):
+        self, selectors: list[str], namespace: list[str]
+    ) -> None:
         result = self.invoke('version', selectors + namespace)
         self.assertEqual(result.exit_code, 2, result.exception)
         self.assertIn(
@@ -158,7 +160,9 @@ class TestPipelineLookupScope(parameterized.TestCase):
             ['--pipeline-name', 'training', '--pipeline-id', 'pipeline-id'],
         ),
     )
-    def test_run_scope_requires_name_without_id(self, options):
+    def test_run_scope_requires_name_without_id(
+        self, options: list[str]
+    ) -> None:
         result = self.invoke(
             'run', options + ['--pipeline-namespace', 'team-a']
         )
