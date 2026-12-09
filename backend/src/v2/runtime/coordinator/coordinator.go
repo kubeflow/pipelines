@@ -760,11 +760,26 @@ func (r *run) executeIterations(body dag, count, limit int) outcome {
 		anyFailed atomic.Bool
 		admission = make(chan struct{}, limit)
 	)
+	// What an earlier execution of the run recorded decides first. An
+	// iteration that failed then stops new ones from the start, as it did
+	// then, whichever iteration reports first now. And an iteration that had
+	// started is continued whatever happened around it: its workload may be
+	// running, and has to be found again.
+	started := make([]bool, count)
+	for index := range started {
+		var failedBefore bool
+		started[index], failedBefore = r.before.iteration(body, index)
+		if failedBefore {
+			anyFailed.Store(true)
+		}
+	}
 	for index := 0; index < count; index++ {
 		admission <- struct{}{}
-		if anyFailed.Load() || r.stopping() {
+		if !started[index] && (anyFailed.Load() || r.stopping()) {
+			// Not started, here or before, and not to be. Later
+			// iterations that had started still follow.
 			<-admission
-			break
+			continue
 		}
 		iteration := body
 		iteration.iteration = index

@@ -124,6 +124,23 @@ func (p *progress) failedIn(d dag, tasks map[string]*pipelinespec.PipelineTaskSp
 	return false
 }
 
+// iteration reports what an earlier execution recorded for one iteration of
+// the loop d: whether any of its tasks had started, and whether one of them
+// failed.
+func (p *progress) iteration(d dag, index int) (started, failed bool) {
+	if p == nil {
+		return false, false
+	}
+	for key, task := range p.tasks {
+		if key.parent != d.taskID || key.iteration != index {
+			continue
+		}
+		started = true
+		failed = failed || task.GetState() == apiv2.PipelineTask_FAILED
+	}
+	return started, failed
+}
+
 // takeAttempt returns the attempt that was in flight for the task and marks
 // it as continued.
 func (p *progress) takeAttempt(taskID string) (Attempt, bool) {
