@@ -54,6 +54,14 @@ held.truncate(0)
 held.write(str(os.getpid()) + '\\n' + os.environ.get('KFP_RUNTIME_LAUNCH_ID', '') + '\\n')
 held.flush()
 port = next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--httpPortFlag='))
+# The real server has a second listener, for gRPC. Nothing is served on this
+# one. It takes the port, so that a launcher which gives both listeners the
+# same port fails here as it does there.
+import socket
+grpc = socket.socket()
+grpc.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+grpc.bind(('127.0.0.1', next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--rpcPortFlag='))))
+grpc.listen()
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/apis/v2/healthz' else 404)

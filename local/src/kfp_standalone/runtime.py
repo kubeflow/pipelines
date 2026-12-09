@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
-from typing import Callable, Dict, Optional, TextIO
+from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from kfp_standalone import instance, supervisor
 from kfp_standalone import payload as payload_lib
@@ -58,21 +58,49 @@ class Options:
     executor: str = DEFAULT_EXECUTOR
 
 
-def _choose_port(requested: Optional[int], default: int, name: str) -> int:
-    """Returns the requested port, or the default or a free one.
+def choose_ports(
+    listeners: Sequence[Tuple[str, Optional[int], int]],
+) -> List[int]:
+    """Returns a port for each listener, no two of them the same.
 
     A port the user named must be available: silently moving it would break
-    whatever they configured to use it.
+    whatever they configured to use it. A listener without one gets its
+    default, or a free port when the default is taken, be it by another
+    program or by a port the user named for another listener.
+
+    Args:
+      listeners: For each listener its name, the port the user named for
+        it, if any, and its default port.
+
+    Returns:
+      The ports, in the order of the listeners.
+
+    Raises:
+      InstanceError: If a named port is in use, or named twice.
     """
-    if requested is None:
-        return instance.free_port(default)
-    if not instance.port_is_free(requested):
-        raise instance.InstanceError(
-            f'Port {requested} for the {name} is already in use on '
-            f'{LOOPBACK}. Choose another one, or omit the option to let one '
-            'be picked.'
-        )
-    return requested
+    chosen: Dict[str, int] = {}
+    for name, requested, _ in listeners:
+        if requested is None:
+            continue
+        for other, port in chosen.items():
+            if port == requested:
+                raise instance.InstanceError(
+                    f'Port {requested} was given for both the {other} and '
+                    f'the {name}. Each needs a port of its own.'
+                )
+        if not instance.port_is_free(requested):
+            raise instance.InstanceError(
+                f'Port {requested} for the {name} is already in use on '
+                f'{LOOPBACK}. Choose another one, or omit the option to let '
+                'one be picked.'
+            )
+        chosen[name] = requested
+    for name, requested, default in listeners:
+        if requested is None:
+            chosen[name] = instance.free_port(
+                default, taken=list(chosen.values())
+            )
+    return [chosen[name] for name, _, _ in listeners]
 
 
 def check_docker(docker: Optional[str]) -> None:
@@ -260,12 +288,17 @@ def _serve(
             f'Stopped {len(stopped)} server processes that an earlier '
             '"kfp local" left running.\n'
         )
-    api_port = _choose_port(options.api_port, DEFAULT_API_PORT, 'API')
-    rpc_port = _choose_port(options.rpc_port, DEFAULT_RPC_PORT, 'API (gRPC)')
+    listeners = [
+        ('API', options.api_port, DEFAULT_API_PORT),
+        ('API (gRPC)', options.rpc_port, DEFAULT_RPC_PORT),
+    ]
+    if node is not None:
+        listeners.append(('UI', options.ui_port, DEFAULT_UI_PORT))
+    api_port, rpc_port, *ui_ports = choose_ports(listeners)
     api_endpoint = f'http://{LOOPBACK}:{api_port}'
     ui_endpoint = None
     if node is not None:
-        ui_port = _choose_port(options.ui_port, DEFAULT_UI_PORT, 'UI')
+        ui_port = ui_ports[0]
         ui_endpoint = f'http://{LOOPBACK}:{ui_port}'
 
     # Recorded from the start, with each server as soon as it exists: if

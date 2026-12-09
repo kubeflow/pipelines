@@ -382,6 +382,48 @@ def test_a_requested_port_that_is_taken_is_an_error(launcher):
     assert f'Port {port} for the API is already in use' in result.stderr
 
 
+# Each probe for a free port ends before the next one, so a port that is
+# free passes for every listener it is tried for. The API server cannot
+# listen twice on it.
+def test_one_port_named_for_two_listeners_is_an_error(launcher):
+    port = str(_free_port())
+    result = launcher.run('server', '--api-port', port, '--rpc-port', port)
+    assert result.returncode == 1
+    assert (
+        f'Port {port} was given for both the API and the API (gRPC)'
+        in result.stderr
+    )
+    assert launcher.servers() == []
+
+
+# On a machine where 3003 is free, "kfp local server --api-port 3003" gave it
+# to the API and then, as its default, to gRPC as well.
+def test_a_port_named_for_one_listener_is_not_the_default_of_another(
+    tmp_path, fake_payload, fake_tools, monkeypatch
+):
+    from kfp_standalone import runtime
+
+    monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
+    monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')
+    port = _free_port()
+    monkeypatch.setattr(runtime, 'DEFAULT_RPC_PORT', port)
+
+    def stop(url: str) -> bool:
+        # It started; this ends the test.
+        os.kill(os.getpid(), signal.SIGINT)
+        return True
+
+    out = io.StringIO()
+    code = runtime.serve(
+        runtime.Options(data_dir=str(tmp_path / 'data'), api_port=port),
+        out=out,
+        browser=stop,
+    )
+
+    assert code == 0
+    assert f'KFP API: http://127.0.0.1:{port}' in out.getvalue()
+
+
 # 65536 and -1 ended in a traceback from the socket probe. 0 started a server
 # on a port of its own choosing while the launcher waited for port 0 to answer.
 @pytest.mark.parametrize('port', ['65536', '-1', '0'])

@@ -26,7 +26,7 @@ import signal
 import socket
 import subprocess
 import time
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Collection, Dict, Iterator, List, Optional
 
 # Names within the data directory.
 DATABASE = 'metadata.sqlite'
@@ -437,11 +437,24 @@ def _bind(port: int) -> Optional[int]:
         return probe.getsockname()[1]
 
 
-def free_port(preferred: int) -> int:
-    """Returns the preferred loopback port, or a free one if it is taken."""
-    for candidate in (preferred, 0):
-        port = _bind(candidate)
+def free_port(preferred: int, taken: Collection[int] = ()) -> int:
+    """Returns the preferred loopback port, or a free one if it is taken.
+
+    Args:
+      preferred: The port to return when nothing listens on it.
+      taken: Ports that nothing listens on yet and that are not to be
+        returned, because another listener of the installation has been
+        given them.
+    """
+    if preferred not in taken:
+        port = _bind(preferred)
         if port is not None:
+            return port
+    # The system picks a port nothing listens on. That can be one it
+    # picked a moment ago, since nothing listens on that either.
+    for _ in range(16):
+        port = _bind(0)
+        if port is not None and port not in taken:
             return port
     raise InstanceError('No free port is available on 127.0.0.1.')
 
