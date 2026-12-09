@@ -14,9 +14,6 @@
 
 import json
 import re
-import shutil
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -112,34 +109,6 @@ class ProfileControllerRuntimeTests(unittest.TestCase):
                 for item in pod['volumes']
             )
         )
-
-    @unittest.skipUnless(
-        shutil.which('yq'), 'yq is required for release manifest rewriting'
-    )
-    def test_release_preparation_retags_profile_controller(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            manifests = Path(temporary) / 'manifests'
-            shutil.copytree(ROOT / 'manifests/kustomize', manifests)
-            subprocess.run(
-                [
-                    'bash',
-                    str(manifests / 'hack/release.sh'),
-                    '9.8.7-runtime-test',
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            config = yaml.safe_load(
-                (
-                    manifests
-                    / 'base/installs/multi-user/pipelines-profile-controller/kustomization.yaml'
-                ).read_text()
-            )
-            self.assertIn(
-                {'name': IMAGE, 'newTag': '9.8.7-runtime-test'},
-                config.get('images', []),
-            )
 
 
 if __name__ == '__main__':

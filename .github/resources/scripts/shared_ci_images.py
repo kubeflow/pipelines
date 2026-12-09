@@ -26,6 +26,11 @@ IMAGES = (
     'driver',
     'launcher',
 )
+IMAGE_SETS = {
+    'images': IMAGES,
+    'runtime': ('runtime-base-images',),
+    'tensorboard': ('tensorboard',),
+}
 ARCHITECTURES = ('amd64', 'arm64')
 
 
@@ -632,7 +637,10 @@ def validate_record_ids(records, identity, architecture):
 
 def filenames(image, architecture):
     require(architecture in ARCHITECTURES, 'Unsupported architecture')
-    require(image in IMAGES or image == 'runtime-base-images', 'Unknown image')
+    require(
+        image in (*IMAGES, 'tensorboard', 'runtime-base-images'),
+        'Unknown image',
+    )
     if image == 'runtime-base-images':
         require(architecture == 'amd64', 'Runtime artifact is AMD64 only')
         return ('runtime-base-images.tar', 'modelcar.tar')
@@ -899,11 +907,9 @@ def import_ready_state(value, consumer, architecture, kind):
         all(selected in state['sets'] for selected in selected_kinds(kind)),
         'Readiness is missing the selected set',
     )
-    require(
-        set(state['sets']) <= {'runtime', 'images'}, 'Unknown readiness set'
-    )
+    require(set(state['sets']) <= set(IMAGE_SETS), 'Unknown readiness set')
     for selected, records in state['sets'].items():
-        images = IMAGES if selected == 'images' else ('runtime-base-images',)
+        images = IMAGE_SETS[selected]
         require(isinstance(records, list), 'Malformed readiness records')
         require(
             len(records) == len(images)
@@ -926,7 +932,15 @@ def import_ready_state(value, consumer, architecture, kind):
 
 
 def resolve_once(
-    api, consumer, architecture, kind, state, pin=None, require_bundle=False
+    api,
+    consumer,
+    architecture,
+    kind,
+    state,
+    pin=None,
+    require_bundle=False,
+    unrelated_attempts=None,
+    select_attempt=None,
 ):
     run = None
     artifacts = None
@@ -942,12 +956,12 @@ def resolve_once(
                 else consumer['source_sha']
             )
             runs = candidate_runs(api.runs(sha), consumer)
-            if not runs:
-                raise NotReady(
-                    'No matching producer; run ci-images.yml for this revision'
-                )
-            mismatch = None
+            if unrelated_attempts is None:
+                unrelated_attempts = set()
             for run in runs:
+                attempt = (run['id'], run['run_attempt'])
+                if attempt in unrelated_attempts:
+                    continue
                 identity = dict(
                     consumer,
                     run_id=run['id'],
@@ -957,6 +971,8 @@ def resolve_once(
                 # A head SHA can belong to multiple PRs or merge revisions.
                 # Validate provenance before judging an unrelated run's result.
                 validate_run(run, identity, check_conclusion=False)
+                if select_attempt is not None:
+                    select_attempt(attempt)
                 artifacts = api.artifacts(run['id'])
                 source = named_artifact(
                     artifacts,
@@ -967,15 +983,21 @@ def resolve_once(
                 validate_run(run, identity, check_conclusion=False)
                 try:
                     same_source(identity, consumer)
-                except InvalidEvidence as error:
+                except InvalidEvidence:
                     # Only a valid, API-bound source proves this run unrelated.
                     # Missing or malformed provenance above must fail closed.
-                    mismatch = error
+                    unrelated_attempts.add(attempt)
                     continue
                 validate_run(run, identity)
                 break
             else:
-                raise mismatch
+                # A completed run for another merge revision cannot start
+                # the publication grace for the producer we are waiting for.
+                run = None
+                raise NotReady(
+                    f'No matching producer for checkout {consumer["source_sha"]}; '
+                    'run ci-images.yml for this revision'
+                )
             state = {
                 'consumer': consumer,
                 'identity': identity,
@@ -992,9 +1014,7 @@ def resolve_once(
         images = (
             (*IMAGES, 'runtime-base-images')
             if kind == 'all'
-            else IMAGES
-            if kind == 'images'
-            else ('runtime-base-images',)
+            else IMAGE_SETS[kind]
         )
         records = []
         for image in images:
@@ -1051,12 +1071,25 @@ def resolve(
 ):
     require(timeout > 0 and poll > 0, 'Wait bounds must be positive')
     state = load_state(path, consumer, architecture)
-    deadline = clock() + timeout
+    started = clock()
+    deadline = started + timeout
+    poll_delay = poll
+    unrelated_attempts = set()
     publication_deadline = None
     completed_producer = None
     previous_deadline = getattr(api, 'deadline', None)
     previous_polling = getattr(api, 'polling', False)
     api.polling = True
+
+    def select_attempt(attempt):
+        nonlocal completed_producer, publication_deadline
+        if completed_producer is not None and attempt != completed_producer:
+            # The old attempt's publication budget cannot bound API calls or
+            # retries for a newly discovered producer.
+            completed_producer = None
+            publication_deadline = None
+            api.deadline = deadline
+
     try:
         while True:
             api.deadline = min(deadline, publication_deadline or deadline)
@@ -1068,20 +1101,27 @@ def resolve(
                     kind,
                     state,
                     pin=lambda pinned: write_json(path, pinned),
+                    unrelated_attempts=unrelated_attempts,
+                    select_attempt=select_attempt,
                     require_bundle=require_bundle,
                 )
                 write_json(path, state)
                 return state
             except (NotReady, APIError) as error:
                 state = load_state(path, consumer, architecture)
-                completed = getattr(error, 'completed_producer', None)
-                if completed is not None and completed != completed_producer:
-                    completed_producer = completed
-                    publication_deadline = clock() + 60
+                if (
+                    isinstance(error, NotReady)
+                    and error.completed_producer != completed_producer
+                ):
+                    completed_producer = error.completed_producer
+                    publication_deadline = (
+                        clock() + 60 if completed_producer is not None else None
+                    )
                 effective_deadline = min(
                     deadline, publication_deadline or deadline
                 )
-                remaining = effective_deadline - clock()
+                now = clock()
+                remaining = effective_deadline - now
                 if remaining <= 0:
                     if (
                         publication_deadline is not None
@@ -1095,8 +1135,25 @@ def resolve(
                         f'Timed out waiting for shared CI images: {error}'
                     ) from error
                 print(f'Waiting for shared CI images: {error}', file=sys.stderr)
+                # Allow fast publication in the first minute. Once the producer
+                # is pinned, spend fewer reads waiting for long-running builds.
+                if (
+                    state
+                    and isinstance(error, NotReady)
+                    and completed_producer is None
+                    and now - started >= 60
+                ):
+                    # Back off in whole polling intervals and resume the base
+                    # sleep interval in the final minute.
+                    max_delay = min(poll_delay * 2, 60, remaining - 60)
+                    poll_delay = poll * max(1, max_delay // poll)
+                else:
+                    poll_delay = poll
                 sleep(
-                    min(max(poll, getattr(error, 'retry_after', 0)), remaining)
+                    min(
+                        max(poll_delay, getattr(error, 'retry_after', 0)),
+                        remaining,
+                    )
                 )
     finally:
         api.deadline = previous_deadline
@@ -1107,7 +1164,7 @@ def resolve(
 
 
 def selected_kinds(kind):
-    require(kind in ('runtime', 'images', 'all'), 'Unknown image selection')
+    require(kind in (*IMAGE_SETS, 'all'), 'Unknown image selection')
     return ('runtime', 'images') if kind == 'all' else (kind,)
 
 
@@ -1154,7 +1211,7 @@ def verify(api, state, consumer, directory, layout, kind=None):
         require(
             isinstance(selected_records, list), 'Malformed selected records'
         )
-        expected = IMAGES if selected == 'images' else ('runtime-base-images',)
+        expected = IMAGE_SETS[selected]
         require(
             len(selected_records) == len(expected)
             and all(isinstance(record, dict) for record in selected_records)
@@ -1221,6 +1278,11 @@ def verify(api, state, consumer, directory, layout, kind=None):
         validate_record(
             runtime, identity, architecture, 'runtime-base-images', indexed
         )
+    if 'tensorboard' in kinds:
+        viewer = next(
+            record for record in records if record['image'] == 'tensorboard'
+        )
+        validate_record(viewer, identity, architecture, 'tensorboard', indexed)
     validate_run(api.run(identity['run_id']), identity)
     if layout == 'nested' and kind in ('images', 'all'):
         for record in records:
@@ -1238,8 +1300,7 @@ def verify(api, state, consumer, directory, layout, kind=None):
         state['sets'][selected] = [
             record
             for record in records
-            if (record['image'] == 'runtime-base-images')
-            == (selected == 'runtime')
+            if record['image'] in IMAGE_SETS[selected]
         ]
 
 
@@ -1283,7 +1344,9 @@ def main():
     record = commands.add_parser('record')
     record.add_argument('--architecture', required=True, choices=ARCHITECTURES)
     record.add_argument(
-        '--image', required=True, choices=(*IMAGES, 'runtime-base-images')
+        '--image',
+        required=True,
+        choices=(*IMAGES, 'tensorboard', 'runtime-base-images'),
     )
     record.add_argument('--directory', required=True, type=Path)
     record.add_argument('--output', required=True, type=Path)
@@ -1294,9 +1357,7 @@ def main():
     resolver.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
-    resolver.add_argument(
-        '--kind', required=True, choices=('runtime', 'images', 'all')
-    )
+    resolver.add_argument('--kind', required=True, choices=(*IMAGE_SETS, 'all'))
     resolver.add_argument('--state', required=True, type=Path)
     resolver.add_argument('--output', required=True, type=Path)
     resolver.add_argument('--timeout-seconds', type=int, default=2400)
@@ -1305,22 +1366,21 @@ def main():
     readiness.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
+    readiness.add_argument('--include-tensorboard', action='store_true')
     readiness.add_argument('--state', required=True, type=Path)
     readiness.add_argument('--output', required=True, type=Path)
     imported = commands.add_parser('import-ready')
     imported.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
-    imported.add_argument(
-        '--kind', required=True, choices=('runtime', 'images', 'all')
-    )
+    imported.add_argument('--kind', required=True, choices=(*IMAGE_SETS, 'all'))
     imported.add_argument('--state', required=True, type=Path)
     imported.add_argument('--output', required=True, type=Path)
     verifier = commands.add_parser('verify')
     verifier.add_argument('--state', required=True, type=Path)
     verifier.add_argument('--directory', required=True, type=Path)
     verifier.add_argument('--layout', required=True, choices=('nested', 'flat'))
-    verifier.add_argument('--kind', choices=('runtime', 'images', 'all'))
+    verifier.add_argument('--kind', choices=(*IMAGE_SETS, 'all'))
     args = parser.parse_args()
     accounting = RequestAccounting()
     try:
@@ -1350,6 +1410,10 @@ def main():
                 args.state,
                 require_bundle=True,
             )
+            if args.include_tensorboard:
+                state = resolve(
+                    api, identity, args.architecture, 'tensorboard', args.state
+                )
             with args.output.open('a') as output:
                 output.write(
                     'state=' + json.dumps(state, separators=(',', ':')) + '\n'

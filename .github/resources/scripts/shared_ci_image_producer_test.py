@@ -18,6 +18,7 @@ CONSUMERS = (
     'kfp-webhooks.yml',
     'arm64-presubmit.yml',
     'upgrade-test.yml',
+    'tensorboard-acceptance.yml',
 )
 IMAGES = {
     'apiserver',
@@ -28,11 +29,15 @@ IMAGES = {
     'frontend',
     'viewer-crd-controller',
     'profile-controller',
+    'tensorboard',
 }
 
 
 def workflow(name):
-    return yaml.safe_load((WORKFLOWS / name).read_text())
+    result = yaml.safe_load((WORKFLOWS / name).read_text())
+    if 'on' in result:
+        result[True] = result['on']
+    return result
 
 
 class SharedImageProducerTest(unittest.TestCase):
@@ -93,6 +98,35 @@ assert.throws(() => architectures({}, 'merge_group',
         self.assertNotIn('kfp-profile-controller', CONTROL_IMAGES)
         self.assertTrue(
             is_first_party('ghcr.io/kubeflow/kfp-profile-controller:2.18.1')
+        )
+
+    def test_tensorboard_filters_match_producer_for_docs_and_runtime(
+        self,
+    ) -> None:
+        triggers = {
+            name: workflow(name)[True]['pull_request']
+            for name in ('ci-images.yml', 'tensorboard-acceptance.yml')
+        }
+        script = """
+const {applicable} = require('./.github/resources/scripts/ci_expected_workflows');
+const assert = require('node:assert/strict');
+const triggers = JSON.parse(process.argv[1]);
+for (const file of ['backend/src/tensorboard/README.md',
+                    'backend/src/tensorboard/OWNERS', 'test/tensorboard/README.md']) {
+  for (const [name, trigger] of Object.entries(triggers)) {
+    assert.equal(applicable(trigger, 'main', [file]), false, name + ':' + file);
+  }
+}
+for (const files of [['backend/src/tensorboard/tensorboard.sh'],
+                     ['test/tensorboard/deployed.py'],
+                     ['backend/src/tensorboard/README.md', 'test/tensorboard/deployed.py']]) {
+  for (const [name, trigger] of Object.entries(triggers)) {
+    assert.equal(applicable(trigger, 'main', files), true, name + ':' + files);
+  }
+}
+"""
+        subprocess.run(
+            ['node', '-e', script, json.dumps(triggers)], cwd=ROOT, check=True
         )
 
     def test_only_shared_producer_calls_image_builder(self) -> None:

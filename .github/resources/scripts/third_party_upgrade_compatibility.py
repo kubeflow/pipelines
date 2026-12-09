@@ -213,28 +213,36 @@ def verify_payload(s3, key):
 def verify_state(s3):
     verify_payload(s3, 'shared/before-upgrade')
     rules = s3.get_bucket_lifecycle_configuration(Bucket=BUCKET)['Rules']
-    if not any(
-        rule['Status'] == 'Enabled' and rule['Expiration']['Days'] == 30
-        for rule in rules
+    if (
+        len(rules) != 1
+        or rules[0].get('ID') != 'private-artifacts'
+        or rules[0].get('Status') != 'Enabled'
+        or rules[0].get('Filter') != {'Prefix': 'private-artifacts'}
+        or rules[0].get('Expiration') != {'Days': 30}
     ):
-        raise AssertionError('Lifecycle configuration did not survive upgrade')
+        raise AssertionError(
+            'Lifecycle configuration changed; inspect the private-artifacts rule scope and retention'
+        )
 
 
 def seed_old_store(storage, baseline_image, evidence):
     """Seed retained objects and lifecycle configuration on the baseline
     image."""
     credentials = [
-        obj
-        for obj in storage
-        if obj.get('kind') == 'Secret'
-        and obj.get('metadata', {}).get('name') == 'mlpipeline-minio-artifact'
+        resource
+        for resource in storage
+        if resource.get('kind') == 'Secret'
+        and resource.get('metadata', {}).get('name')
+        == 'mlpipeline-minio-artifact'
     ]
     if len(credentials) != 1:
         raise ValueError(
             'Expected exactly one rendered mlpipeline-minio-artifact Secret'
         )
-    admin_credentials = secret_credentials(credentials[0])
-    deployment = next(obj for obj in storage if obj['kind'] == 'Deployment')
+    administrator_credentials = secret_credentials(credentials[0])
+    deployment = next(
+        resource for resource in storage if resource['kind'] == 'Deployment'
+    )
     deployment['spec']['template']['spec']['containers'][0]['image'] = (
         baseline_image
     )
@@ -265,7 +273,7 @@ def seed_old_store(storage, baseline_image, evidence):
         'metadata'
     ]['uid']
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        s3 = client(endpoint, *admin_credentials)
+        s3 = client(endpoint, *administrator_credentials)
         s3.put_object(Bucket=BUCKET, Key='shared/before-upgrade', Body=PAYLOAD)
         s3.put_bucket_lifecycle_configuration(
             Bucket=BUCKET,
@@ -281,7 +289,7 @@ def seed_old_store(storage, baseline_image, evidence):
             },
         )
         verify_state(s3)
-    return admin_credentials, pvc_uid
+    return administrator_credentials, pvc_uid
 
 
 def upgrade_store(target):
@@ -291,7 +299,7 @@ def upgrade_store(target):
 
 
 PROFILE_DEPLOYMENT = 'kubeflow-pipelines-profile-controller'
-PROFILE_ROLLBACK_IMAGE = 'docker.io/alpine/k8s:1.37.2'
+PROFILE_ROLLBACK_IMAGE = 'docker.io/alpine/k8s:1.37.3'
 
 
 def profile_running_image(expected: str) -> dict:
@@ -335,7 +343,7 @@ def profile_running_image(expected: str) -> dict:
 def exercise_profile_rollback(
     candidate: str,
     secret: dict,
-    admin_credentials: tuple[str, str],
+    administrator_credentials: tuple[str, str],
     evidence: Path,
 ) -> None:
     """Change only the runtime image and prove data/credential continuity both
@@ -379,8 +387,10 @@ def exercise_profile_rollback(
                         f'Profile {phase} replaced existing credentials'
                     )
         with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-            with closing(client(endpoint, *admin_credentials)) as admin:
-                verify_state(admin)
+            with closing(
+                client(endpoint, *administrator_credentials)
+            ) as administrator:
+                verify_state(administrator)
             with closing(client(endpoint, *secret_credentials(secret))) as user:
                 for key in keys:
                     verify_payload(user, key)
@@ -394,23 +404,25 @@ def exercise_profile_rollback(
     )
 
 
-def exercise_profile(admin_credentials, evidence):
+def exercise_profile(administrator_credentials, evidence):
     """Check retained data and issue reusable credentials through the
     webhook."""
     # The webhook is invoked directly; installing Metacontroller is unnecessary for this contract test.
     profile = [
-        obj for obj in rendered(PROFILE) if obj['kind'] != 'DecoratorController'
+        resource
+        for resource in rendered(PROFILE)
+        if resource['kind'] != 'DecoratorController'
     ]
     reference = image_reference(ROOT, 'profile-controller')
-    sha = run('git', '-C', str(ROOT), 'rev-parse', 'HEAD').strip()
-    build = build_profile_image(ROOT, reference, sha)
+    source_commit = run('git', '-C', str(ROOT), 'rev-parse', 'HEAD').strip()
+    build = build_profile_image(ROOT, reference, source_commit)
     if build:
         run('kind', 'load', 'docker-image', '--name', CLUSTER, build['image'])
         deployment = next(
-            obj
-            for obj in profile
-            if obj['kind'] == 'Deployment'
-            and obj['metadata']['name']
+            resource
+            for resource in profile
+            if resource['kind'] == 'Deployment'
+            and resource['metadata']['name']
             == 'kubeflow-pipelines-profile-controller'
         )
         container = next(
@@ -428,7 +440,7 @@ def exercise_profile(admin_credentials, evidence):
     apply(profile)
     wait_ready('kubeflow-pipelines-profile-controller')
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        s3 = client(endpoint, *admin_credentials)
+        s3 = client(endpoint, *administrator_credentials)
         verify_state(s3)
         with forward(
             'kubeflow-pipelines-profile-controller',
@@ -473,19 +485,19 @@ def exercise_profile(admin_credentials, evidence):
     exercise_profile_rollback(
         build['image'] if build else reference,
         secret,
-        admin_credentials,
+        administrator_credentials,
         evidence,
     )
     return secret
 
 
-def verify_after_restart(admin_credentials, secret, pvc_uid, evidence):
+def verify_after_restart(administrator_credentials, secret, pvc_uid, evidence):
     """Require both credentials and data to survive a restart on the same
     PVC."""
     kubectl('rollout', 'restart', 'deployment/seaweedfs')
     wait_ready('seaweedfs')
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        verify_state(client(endpoint, *admin_credentials))
+        verify_state(client(endpoint, *administrator_credentials))
         user = client(
             endpoint,
             *secret_credentials(secret),
@@ -538,10 +550,10 @@ def storage_image(storage):
     """Select exactly one SeaweedFS container from rendered manifests."""
     images = [
         container['image']
-        for obj in storage
-        if obj.get('kind') == 'Deployment'
-        and obj.get('metadata', {}).get('name') == 'seaweedfs'
-        for container in obj['spec']['template']['spec']['containers']
+        for resource in storage
+        if resource.get('kind') == 'Deployment'
+        and resource.get('metadata', {}).get('name') == 'seaweedfs'
+        for container in resource['spec']['template']['spec']['containers']
         if container.get('name') == 'seaweedfs'
     ]
     if len(images) != 1:

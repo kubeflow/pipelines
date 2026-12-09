@@ -32,14 +32,16 @@ WRITE_PERMISSIONS = {
     'third-party-image-scanning.yml': {'upload': {'security-events'}},
     'release-promote-latest.yml': {'promote': {'packages'}},
     'ai-analyzer.lock.yml': {
-        'activation': {'issues'},
+        # gh-aw v1.4.0 reserves OIDC for admission and its completion callback.
+        'activation': {'id-token', 'issues'},
         'agent': {'copilot-requests'},
         'classify_title_event': {'actions'},
-        'conclusion': {'issues'},
+        'conclusion': {'id-token', 'issues'},
         'detection': {'copilot-requests'},
         'pre_activation': {'actions', 'issues'},
         'safe_outputs': {'issues'},
     },
+    'bot-branch-cleanup.yml': {'delete-branch': {'contents'}},
     'build-and-push.yml': {
         'build-and-push-images': {'packages', 'attestations', 'id-token'},
     },
@@ -52,6 +54,13 @@ WRITE_PERMISSIONS = {
         'recover_merged_release': {'statuses'},
         'check_merge_group_status': {'statuses'},
         'queue_admission': {'contents', 'pull-requests', 'actions', 'statuses'},
+    },
+    'ci-publish-status.yml': {
+        'publish': {'pull-requests', 'statuses'},
+        'wake_admission': {'actions'},
+    },
+    'merge-queue-admission.yml': {
+        'reconcile': {'contents', 'pull-requests', 'actions', 'statuses'},
     },
     'merge-queue-recovery.yml': {
         'queue_recovery': {'contents', 'pull-requests', 'actions', 'statuses'},
@@ -133,6 +142,30 @@ class WorkflowPermissionsTest(unittest.TestCase):
     def permissions(self, workflow_name, job_name):
         workflow = self.workflows[workflow_name]
         return effective_permissions(workflow, workflow['jobs'][job_name])
+
+    def test_landed_release_verifier_executes_only_trusted_tooling(self):
+        workflow = self.workflows['release-landed-ci.yml']
+        self.assertEqual(
+            set(workflow.get('on', workflow.get(True))), {'workflow_dispatch'}
+        )
+        self.assertEqual(workflow['cache-mode'], 'none')
+        job = workflow['jobs']['ci-passed']
+        self.assertEqual(
+            job['if'],
+            "github.repository == 'kubeflow/pipelines' && github.ref == 'refs/heads/main'",
+        )
+        checkouts = [
+            step
+            for step in job['steps']
+            if step.get('uses', '').startswith('actions/checkout@')
+        ]
+        self.assertEqual(len(checkouts), 1)
+        self.assertEqual(
+            checkouts[0]['with'],
+            {'ref': '${{ github.workflow_sha }}', 'persist-credentials': False},
+        )
+        for step in job['steps']:
+            self.assertNotIn('${{ inputs.', step.get('run', ''))
 
     def test_every_job_has_explicit_permissions_and_only_expected_writes(self):
         actual_writers = {}

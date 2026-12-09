@@ -196,7 +196,7 @@ class ImageUpgradeScanTest(unittest.TestCase):
             build.assert_not_called()
             self.assertIsNone(
                 scan.build_profile_image(
-                    Path(temporary), 'docker.io/alpine/k8s:1.37.2', 'c' * 40
+                    Path(temporary), 'docker.io/alpine/k8s:1.37.3', 'c' * 40
                 )
             )
 

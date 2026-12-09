@@ -76,6 +76,10 @@ type DBDialect interface {
 	// SelectForUpdate appends a row-locking clause to query for dialects
 	// that support it. Dialects with no concurrent-writer story are a no-op.
 	SelectForUpdate(query string) string
+	// SelectForShare appends a shared row-locking clause to query. It reads
+	// the latest committed row without blocking other shared lockers, such as
+	// foreign-key checks. Dialects with no concurrent-writer story are a no-op.
+	SelectForShare(query string) string
 }
 
 // NewDBDialect constructs a DBDialect for the given backend name.

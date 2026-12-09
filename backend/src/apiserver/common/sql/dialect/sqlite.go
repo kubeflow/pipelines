@@ -106,3 +106,8 @@ func (sqliteDialect) FinalizeSelect(builder sq.SelectBuilder) (string, []interfa
 func (sqliteDialect) SelectForUpdate(query string) string {
 	return query
 }
+
+// SelectForShare is a no-op for the same reason as SelectForUpdate.
+func (sqliteDialect) SelectForShare(query string) string {
+	return query
+}

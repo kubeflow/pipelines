@@ -14,8 +14,8 @@
 // client's request implementation, retry policy, redirects or error handlers.
 const diagnostics = require('node:diagnostics_channel');
 const fs = require('node:fs');
-const scopes = new Set(['artifact_primary', 'artifact_retry', 'all_checks', 'merged_all_checks',
-  'prepare', 'finalize', 'recovery', 'merged_prepare', 'merged_finalize', 'revoke', 'merge_group', 'queue_admission']);
+const scopes = new Set(['sarif_upload', 'artifact_primary', 'artifact_retry', 'all_checks', 'merged_all_checks',
+  'prepare', 'finalize', 'recovery', 'merged_prepare', 'merged_finalize', 'revoke', 'merge_group', 'wake_admission', 'queue_admission']);
 const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 const resources = new Set(['core', 'graphql', 'search', 'code_search', 'integration_manifest',
   'scim', 'actions_runner_registration', 'source_import']);
@@ -23,6 +23,8 @@ const states = new WeakMap();
 const counts = new Map();
 const rates = {};
 let requests = 0;
+const quotaSamples = [];
+let omittedSamples = 0;
 
 function origin(value) {
   try { return new URL(value).origin; } catch { return ''; }
@@ -34,6 +36,8 @@ function category(url) {
   if (url.origin === apiOrigin) {
     if (/^\/repos\/[^/]+\/[^/]+\/?$/.test(url.pathname)) return 'repository_metadata';
     const path = url.pathname.replace(/^\/repos\/[^/]+\/[^/]+/, '');
+    if (path === '/code-scanning/analysis/status') return 'code_scanning_status';
+    if (path === '/code-scanning/analysis' || /^\/code-scanning\/sarifs(?:\/[^/]+)?$/.test(path)) return 'sarif_uploads';
     if (path === '/graphql') return 'graphql';
     if (/^\/actions\/(runs(?:\/[^/]+)?\/artifacts|artifacts)(?:\/|$)/.test(path)) return 'artifacts';
     if (/^\/actions\/runs\/[^/]+(?:\/attempts\/[^/]+)?\/jobs(?:\/|$)/.test(path)) return 'run_jobs';
@@ -71,7 +75,7 @@ function start(request, url, method) {
   increment(state, 'incomplete', 1);
 }
 
-function rateLimit(headers) {
+function rateLimit(headers, state, status) {
   const values = {};
   // Undici supplies alternating header-name/value Buffers; native HTTP uses an
   // object. Read only the allowlisted rate-limit headers in either form.
@@ -88,6 +92,15 @@ function rateLimit(headers) {
   if (!Object.keys(values).length) return;
   const raw = String(get('x-ratelimit-resource') ?? '');
   const resource = resources.has(raw) ? raw : 'other';
+  if (scope === 'sarif_upload') {
+    // Individual response times allow attribution when other jobs share the same quota.
+    if (quotaSamples.length < 64) {
+      quotaSamples.push({at: new Date().toISOString(), method: state.method,
+        category: state.category, status, resource, ...values});
+    } else {
+      omittedSamples++;
+    }
+  }
   const previous = rates[resource];
   rates[resource] = {observations: (previous?.observations || 0) + 1,
     first: previous?.first || values, last: values};
@@ -100,7 +113,7 @@ function finish(request, code, headers) {
   increment(state, 'incomplete', -1);
   const status = Number.isInteger(code) && code >= 100 && code <= 599 ? String(code) : 'transport_error';
   increment(state, status, 1);
-  if (state.api) rateLimit(headers);
+  if (state.api) rateLimit(headers, state, status);
 }
 
 function subscribe(name, observer) {
@@ -135,6 +148,10 @@ if (scopes.has(scope)) {
           const [method, category, status] = key.split(' ');
           return {method, category, status, count};
         }), rate_limits: rates};
+      if (scope === 'sarif_upload') {
+        summary.quota_samples = quotaSamples;
+        summary.quota_samples_omitted = omittedSamples;
+      }
       // Synchronous output also survives an action calling process.exit().
       fs.writeSync(1, `${JSON.stringify(summary)}\n`);
     } catch { /* Preserve the action exit status even if output is unavailable. */ }

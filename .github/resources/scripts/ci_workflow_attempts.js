@@ -13,6 +13,14 @@
 
 const {createHash} = require('node:crypto');
 
+const COMPLETED_CONCLUSIONS = new Set([
+  'success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure',
+]);
+
+function isCompletedRun(run) {
+  return run.status === 'completed' && COMPLETED_CONCLUSIONS.has(run.conclusion);
+}
+
 // Bind the publisher's exact API snapshot, including attempt transitions. This
 // must be called on evidence already read for validation, never a later lookup.
 function workflowAttempts(runs, head) {
@@ -22,12 +30,10 @@ function workflowAttempts(runs, head) {
   const ids = new Set();
   for (const run of runs) {
     const active = ['queued', 'requested', 'waiting', 'in_progress', 'pending'].includes(run.status);
-    const completed = run.status === 'completed' &&
-      ['success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure'].includes(run.conclusion);
     if (!Number.isSafeInteger(run.id) || run.id <= 0 || ids.has(run.id) ||
         !Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0 ||
         run.event !== 'pull_request' || run.head_sha !== head ||
-        !(completed || (active && run.conclusion === null))) {
+        !(isCompletedRun(run) || (active && run.conclusion === null))) {
       throw new Error('Invalid admission workflow attempt');
     }
     ids.add(run.id);
@@ -41,4 +47,4 @@ function publishedAttempts(status, repository) {
   return match?.[1] || null;
 }
 
-module.exports = {workflowAttempts, publishedAttempts};
+module.exports = {workflowAttempts, publishedAttempts, isCompletedRun};
