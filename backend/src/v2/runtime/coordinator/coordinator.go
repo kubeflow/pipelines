@@ -293,14 +293,13 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		execution.canceled.Store(true)
 		stop()
 		if execution.before == nil {
-			// It never started, so there is nothing to stop either.
-			if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage); err != nil {
-				return err
-			}
+			// It never started, so there is nothing to stop either. Its
+			// workspace, provisioned above, goes before the run is recorded
+			// as over, as at the end of every run.
 			if err := c.ReleaseWorkspace(ctx, runID); err != nil {
 				glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
 			}
-			return nil
+			return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
 		}
 	}
 	watched := make(chan struct{})

@@ -145,6 +145,24 @@ func TestWorkspace_IsGoneBeforeTheRunIsRecordedAsOver(t *testing.T) {
 	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
 }
 
+// The same holds for a run that was stopped before its first task: its
+// workspace was provisioned, and goes before the run is recorded as canceled.
+func TestWorkspace_IsGoneBeforeARunStoppedEarlyIsRecordedAsCanceled(t *testing.T) {
+	f, provisioner := newWorkspaceFixture(t, true)
+	f.runs.cancelRequested.Store(true)
+	var recordedAtCleanup []string
+	provisioner.onCleanup = func() { recordedAtCleanup = f.transitions() }
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING"}, recordedAtCleanup, "the run was recorded as canceled while its workspace still existed")
+	transitions := f.transitions()
+	require.Len(t, transitions, 2)
+	assert.True(t, strings.HasPrefix(transitions[1], "CANCELED"))
+	assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
+	assert.Empty(t, f.executor.submitted)
+}
+
 func TestWorkspace_IsCleanedUpAfterAFailedRun(t *testing.T) {
 	f, provisioner := newWorkspaceFixture(t, true)
 	f.executor.behaviors["produce"] = fails("exit 1")
