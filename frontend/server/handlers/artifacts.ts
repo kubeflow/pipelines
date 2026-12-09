@@ -17,6 +17,7 @@ import {
   findFileOnPodVolume,
   parseJSONString,
   isAllowedResourceName,
+  openEntryOfDirectoryHandle,
   openFileWithinRoot,
   readDirectoryOfHandle,
 } from '../utils.js';
@@ -40,6 +41,7 @@ import { parseGoBoolean } from '../helpers/provider-options.js';
 import * as path from 'path';
 import * as tar from 'tar-stream';
 import * as zlib from 'zlib';
+import type { FileHandle } from 'fs/promises';
 import type { IncomingMessage } from 'http';
 import { Readable } from 'stream';
 import { pipeline as pipelinePromise } from 'stream/promises';
@@ -1007,10 +1009,10 @@ export function getArtifactsHandler({
         )(req, res);
         break;
       case 'file':
-        await getLocalArtifactsHandler({ root: options.artifacts.localRoot, bucket, key }, peek)(
-          req,
-          res,
-        );
+        await getLocalArtifactsHandler(
+          { root: options.artifacts.localRoot, bucket, key, download: useParameter || download },
+          peek,
+        )(req, res);
         break;
       default:
         sendArtifactError(res, 500, 'Unknown storage source');
@@ -2063,16 +2065,110 @@ function getVolumeArtifactsHandler(options: { bucket: string; key: string }, pee
 }
 
 /**
+ * Presents the files under an open local directory as an artifact store, so
+ * that the directory downloads as the same archive as a directory in an object
+ * store.
+ *
+ * Every file and subdirectory is opened as an entry of a directory that was
+ * opened this way itself, starting from the handle that passed the containment
+ * check, and symbolic links are left out rather than followed. The archive
+ * therefore holds only what is inside that directory, whatever happens to the
+ * paths meanwhile.
+ */
+function createLocalDirectoryStore(
+  directory: FileHandle,
+): ArtifactStore & { close(): Promise<void> } {
+  // Handles that this store still has to close: the subdirectories it is
+  // walking and the listed files that have not been read.
+  const unreleased = new Set<FileHandle>();
+  const listedFiles = new Map<string, { file: FileHandle; size: number }>();
+  const release = async (handle: FileHandle) => {
+    unreleased.delete(handle);
+    await handle.close().catch(() => undefined);
+  };
+
+  async function* walk(
+    parent: FileHandle,
+    prefix: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<{ key: string; size: number }> {
+    const entries = await readDirectoryOfHandle(parent);
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      // A link may name anything, and devices, sockets and pipes are not content.
+      if (!entry.isFile() && !entry.isDirectory()) {
+        continue;
+      }
+      let handle: FileHandle;
+      try {
+        handle = await openEntryOfDirectoryHandle(parent, entry.name);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ELOOP') {
+          // Removed, or replaced by a link, since the directory was listed.
+          continue;
+        }
+        throw error;
+      }
+      unreleased.add(handle);
+      const key = `${prefix}${entry.name}`;
+      try {
+        const stat = await handle.stat();
+        if (stat.isDirectory()) {
+          yield* walk(handle, `${key}/`, signal);
+        } else if (stat.isFile()) {
+          listedFiles.set(key, { file: handle, size: stat.size });
+          yield { key, size: stat.size };
+        }
+      } finally {
+        listedFiles.delete(key);
+        // A file that was read belongs to its stream by now.
+        if (unreleased.has(handle)) {
+          await release(handle);
+        }
+      }
+    }
+  }
+
+  return {
+    list: (prefix, options) => walk(directory, prefix, options?.signal),
+    async openRead(key) {
+      const listed = listedFiles.get(key);
+      if (!listed) {
+        throw new Error(`${key} is not the file that was just listed`);
+      }
+      listedFiles.delete(key);
+      unreleased.delete(listed.file);
+      if (listed.size === 0) {
+        await listed.file.close();
+        return Readable.from([]);
+      }
+      // The size in the archive's header is the size at listing. Reading that
+      // many bytes keeps a file that grows meanwhile from corrupting the archive.
+      return listed.file.createReadStream({ start: 0, end: listed.size - 1, autoClose: true });
+    },
+    async close() {
+      listedFiles.clear();
+      await Promise.all([...unreleased].map(release));
+    },
+  };
+}
+
+/**
  * Serves a file:// artifact of an installation that stores artifacts in a local
  * directory. Only files inside the configured root are readable, whatever the
  * request names and wherever symbolic links lead.
+ *
+ * A directory is answered with a listing of its entries, or, when the request
+ * is a download, with an archive of its files.
  */
 function getLocalArtifactsHandler(
-  options: { root: string | undefined; bucket: string; key: string },
+  options: { root: string | undefined; bucket: string; key: string; download?: boolean },
   peek: number = 0,
 ) {
-  const { root, bucket, key } = options;
-  return async (_: Request, res: Response) => {
+  const { root, bucket, key, download = false } = options;
+  return async (req: Request, res: Response) => {
     if (!root) {
       sendArtifactError(
         res,
@@ -2097,6 +2193,23 @@ function getLocalArtifactsHandler(
     }
     try {
       const stat = await fileHandle.stat();
+      if (stat.isDirectory() && download) {
+        const store = createLocalDirectoryStore(fileHandle);
+        try {
+          await streamDirectoryAsTarGz({ bucket, key, store }, res);
+        } catch (error) {
+          if (
+            !(error instanceof ArtifactResponseClosedError) &&
+            !isArtifactRequestCancelled(req, res, error)
+          ) {
+            throw error;
+          }
+        } finally {
+          await store.close();
+        }
+        await fileHandle.close();
+        return;
+      }
       if (stat.isDirectory()) {
         // List the directory that passed the containment check. Its path may
         // lead somewhere else by now.
