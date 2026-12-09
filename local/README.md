@@ -120,9 +120,11 @@ be picked up by another server.
 | Containers of running tasks | `docker ps --filter name=kfp-` |
 
 `make -C local gc` releases what finished runs still hold. `make -C local
-clean-data` deletes the runs, artifacts and logs; `make -C local clean`
-removes the virtual environment, the payload and built wheels and keeps the
-data.
+clean-data` deletes the runs, artifacts and logs. It refuses while the
+installation runs, and while a task that was running when it stopped has not
+been released: the database is what says which containers are that task's.
+`make -C local clean` removes the virtual environment, the payload and built
+wheels and keeps the data.
 
 ### Test
 

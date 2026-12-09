@@ -154,7 +154,18 @@ test-e2e: ## Run pipelines on a real server, end to end, on both executors (abou
 clean: ## Remove the virtual environment, the payload and built wheels; keeps the data
 	rm -rf $(VENV) $(PAYLOAD) $(LOCAL)/dist
 
+# Stopping the server leaves running tasks running, for the next start to pick
+# up. What says which containers and processes are theirs is the database:
+# deleting it while a task has not been released leaves them with nothing that
+# will ever stop or remove them. A task's directory under runtime/staging is
+# there from its start until it is released.
 .PHONY: clean-data
 clean-data: ## Delete the installation's runs, artifacts and logs
-	@if [ -f $(DATA_DIR)/instance.json ]; then echo "An installation may be running over $(DATA_DIR); stop it first."; exit 1; fi
-	rm -rf $(DATA_DIR)
+	@if [ -f "$(DATA_DIR)/instance.json" ]; then echo "An installation may be running over $(DATA_DIR); stop it first."; exit 1; fi
+	@if [ -n "$$(ls -A "$(DATA_DIR)/runtime/staging" 2>/dev/null)" ]; then \
+		echo "Tasks of the installation over $(DATA_DIR) have not been released, and may still be running:"; \
+		ls -A "$(DATA_DIR)/runtime/staging" | sed 's/^/  /'; \
+		echo "Start it again, wait for its runs to end or terminate them, run 'make -C local gc' and stop it. Then clean."; \
+		exit 1; \
+	fi
+	rm -rf "$(DATA_DIR)"
