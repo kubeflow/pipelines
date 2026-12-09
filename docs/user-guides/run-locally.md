@@ -10,9 +10,9 @@ Use it to try Kubeflow Pipelines, to develop a pipeline, or to debug one before
 it goes to a cluster.
 
 ```{note}
-This is not `kfp.local`, the SDK module that runs components inside your own
-Python process with no server, UI or run history. See
-{py:mod}`kfp.local` for that.
+This is not `kfp.local`, the SDK module that runs components from your own
+Python program, as subprocesses or Docker containers, with no server, UI or
+run history. See {py:mod}`kfp.local` for that.
 ```
 
 ## Install

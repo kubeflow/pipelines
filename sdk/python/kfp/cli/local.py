@@ -16,7 +16,8 @@
 The server and UI that run Kubeflow Pipelines without Kubernetes are a
 distribution of their own, which only the SDK's ``local`` extra installs
 (``pip install "kfp[local]"``), so that the SDK stays small. This module
-is unrelated to ``kfp.local``, which runs components in-process.
+is unrelated to ``kfp.local``, which runs components from the caller's
+program, as subprocesses or Docker containers, without a server.
 """
 
 import importlib
