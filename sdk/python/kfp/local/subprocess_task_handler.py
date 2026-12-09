@@ -161,27 +161,24 @@ def replace_python_executable(
     new_full_command = []
 
     for i, el in enumerate(full_command):
-        is_shell_command = all(
-            marker in el
-            for marker in ('"$program_path/ephemeral_component.py"', '"$@"')
-        )
-        next_is_python_command = i + 1 < len(full_command) and full_command[
-            i + 1
-        ].startswith('python3 ')
-
         if (
             user_code_index is None
-            and is_shell_command
-            and not next_is_python_command
+            and '"$program_path/ephemeral_component.py"' in el
+            and '"$@"' in el
+            and not (
+                i + 1 < len(full_command)
+                and full_command[i + 1].startswith('python3 ')
+            )
         ):
             user_code_index = i + 1
 
         is_command_string = (
-            el.startswith(
+            i == 0
+            and el.startswith(
                 ('python3 ', 'bash -c ', 'bash -ec ', 'sh -c ', 'sh -ec ')
             )
-            if i == 0
-            else full_command[i - 1] in ('-c', '-ec')
+        ) or (
+            i > 0 and full_command[i - 1] in ('-c', '-ec')
         )
 
         if i != user_code_index and is_command_string:
