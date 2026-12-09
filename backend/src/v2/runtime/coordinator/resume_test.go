@@ -1,0 +1,309 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package coordinator
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// restart returns a coordinator like the fixture's, as a worker that starts
+// after the first one stopped would create: nothing in memory, the same
+// database, API and executor backend.
+func (f *fixture) restart(t *testing.T) *Coordinator {
+	t.Helper()
+	restarted, err := New(f.coordinator.options)
+	require.NoError(t, err)
+	return restarted
+}
+
+// executeWithAStop executes the run and stops the worker as it begins to wait
+// for its nth workload. It reports whether the run was still unfinished when
+// the worker stopped.
+func (f *fixture) executeWithAStop(t *testing.T, n int32) bool {
+	t.Helper()
+	ctx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
+	var waits atomic.Int32
+	f.executor.mutex.Lock()
+	f.executor.beforeWait = func(runtime.TaskExecutionRequest) {
+		if waits.Add(1) == n {
+			stopWorker()
+		}
+	}
+	f.executor.mutex.Unlock()
+	err := f.coordinator.Execute(ctx, "run-1")
+	f.executor.mutex.Lock()
+	f.executor.beforeWait = nil
+	f.executor.mutex.Unlock()
+	if ctx.Err() == nil {
+		require.NoError(t, err)
+		return false
+	}
+	require.ErrorIs(t, err, context.Canceled)
+	return true
+}
+
+// launches returns how often each component's workload was launched.
+func (e *fakeExecutor) launches() map[string]int {
+	counts := map[string]int{}
+	for _, name := range e.ran() {
+		counts[name]++
+	}
+	return counts
+}
+
+func (f *fixture) attemptsInFlight() []string {
+	attempts, _ := f.runs.Attempts("run-1")
+	ids := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		ids = append(ids, attempt.AttemptID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// Whenever the worker stops, the next one must bring the run to the same end
+// as if nothing had happened: the same tasks in the same states, and every
+// workload launched exactly once.
+func TestResume_AStoppedWorkerChangesNothingAboutTheRun(t *testing.T) {
+	loopItems, err := structpb.NewList([]any{
+		map[string]any{"A_a": "1", "B_b": "2"},
+		map[string]any{"A_a": "10", "B_b": "20"},
+	})
+	require.NoError(t, err)
+	for name, scenario := range map[string]struct {
+		job       func(t *testing.T) *pipelinespec.PipelineJob
+		configure func(executor *fakeExecutor)
+	}{
+		"two tasks in sequence": {
+			job: func(t *testing.T) *pipelinespec.PipelineJob { return jobFromYAML(t, twoStepPipeline) },
+			configure: func(executor *fakeExecutor) {
+				executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+				executor.behaviors["consume"] = succeedWith(nil)
+			},
+		},
+		"a condition": {
+			job: func(t *testing.T) *pipelinespec.PipelineJob {
+				return compiledJob(t, "essential/pipeline_with_condition.yaml")
+			},
+			configure: func(executor *fakeExecutor) {
+				executor.behaviors["flip_coin_op"] = returns(structpb.NewStringValue("heads"))
+			},
+		},
+		"nested and parallel loops": {
+			job: func(t *testing.T) *pipelinespec.PipelineJob {
+				return compiledJob(t, "parallel_and_nested/pipeline_with_loops.yaml")
+			},
+			configure: func(executor *fakeExecutor) {
+				executor.behaviors["args_generator_op"] = returns(structpb.NewListValue(loopItems))
+			},
+		},
+		"a pipeline in a pipeline": {
+			job: func(t *testing.T) *pipelinespec.PipelineJob {
+				return compiledJob(t, "parallel_and_nested/pipeline_in_pipeline.yaml")
+			},
+			configure: func(*fakeExecutor) {},
+		},
+		"a failure with an exit handler": {
+			job: func(t *testing.T) *pipelinespec.PipelineJob {
+				return compiledJob(t, "failing/pipeline_with_exit_handler.yaml")
+			},
+			configure: func(executor *fakeExecutor) {
+				executor.behaviors["fail_op"] = fails("the component exited with code 1")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			undisturbed := newFixtureForJob(t, scenario.job(t), nil)
+			scenario.configure(undisturbed.executor)
+			require.NoError(t, undisturbed.coordinator.Execute(context.Background(), "run-1"))
+			wantTasks, wantLaunches := undisturbed.taskStates(t), undisturbed.executor.launches()
+			wantEnd := undisturbed.transitions()[len(undisturbed.transitions())-1]
+			require.NotEmpty(t, wantLaunches)
+
+			// Stop the worker at each point where it waits for a workload.
+			for n := int32(1); n <= int32(len(undisturbed.executor.submitted)); n++ {
+				f := newFixtureForJob(t, scenario.job(t), nil)
+				scenario.configure(f.executor)
+				if !f.executeWithAStop(t, n) {
+					continue
+				}
+				at := fmt.Sprintf("worker stopped at wait %d", n)
+				assert.NotContains(t, f.transitions(), wantEnd, "%s: the run must be left unfinished", at)
+
+				require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"), at)
+				assert.Equal(t, wantEnd, f.transitions()[len(f.transitions())-1], at)
+				assert.Equal(t, wantTasks, f.taskStates(t), at)
+				assert.Equal(t, wantLaunches, f.executor.launches(), "%s: a workload was launched again or not at all", at)
+				assert.Empty(t, f.attemptsInFlight(), "%s: every attempt must be released in the end", at)
+			}
+		})
+	}
+}
+
+// The attempt that was in flight keeps its identity: the executor is asked to
+// find that workload, not given a new one.
+func TestResume_ContinuesTheSameAttempt(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1, "the attempt the worker was waiting for")
+	produced := f.tasks(t)["produce"]
+	require.Equal(t, apiv2.PipelineTask_RUNNING, produced.GetState())
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	assert.Equal(t, inFlight, f.executor.recovered, "the workload is located by its attempt")
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "nothing ran twice")
+	// The task that was running is the one that finished.
+	finished := f.tasks(t)["produce"]
+	assert.Equal(t, produced.GetTaskId(), finished.GetTaskId())
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, finished.GetState())
+	assert.Contains(t, f.executor.cleaned, inFlight[0], "the continued attempt is released like any other")
+}
+
+// A worker can stop between recording an attempt and launching it. The
+// executor confirms that nothing runs, and the same attempt is launched.
+func TestResume_LaunchesAnAttemptThatWasOnlyRecorded(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	// As if the worker had stopped just before the executor was called.
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.submitted = nil
+	f.executor.mutex.Unlock()
+	f.runs.mutex.Lock()
+	delete(f.runs.references, inFlight[0])
+	f.runs.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	require.Len(t, f.executor.submitted, 2)
+	assert.Equal(t, inFlight[0], f.executor.submitted[0].Identity.AttemptID, "the recorded attempt, not a new one")
+	assert.Equal(t, float64(3), f.executor.submitted[1].ExecutorInput.GetInputs().GetParameterValues()["rows"].GetNumberValue())
+}
+
+// A stop request that arrives while no worker runs is honored by the next
+// one: the workloads that were left running are stopped, not waited for.
+func TestResume_AStoppedRunStopsWhatWasLeftRunning(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	f.runs.cancelRequested.Store(true)
+	f.executor.hold = make(chan struct{})
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	transitions := f.transitions()
+	assert.Contains(t, transitions[len(transitions)-1], "CANCELED")
+	assert.Equal(t, inFlight, f.executor.canceled)
+	assert.Equal(t, []string{"produce"}, f.executor.ran(), "nothing new starts in a stopped run")
+	assert.Empty(t, f.attemptsInFlight())
+}
+
+// processExecutor is an executor without recovery, as subprocess is: it
+// cannot wait for a workload another worker started.
+type processExecutor struct {
+	backend *fakeExecutor
+	// known holds the attempts this instance launched itself.
+	known map[string]bool
+}
+
+func (e *processExecutor) Type() string                               { return "process" }
+func (e *processExecutor) Capabilities() runtime.ExecutorCapabilities { return fullCapabilities }
+func (e *processExecutor) Capacity() runtime.ExecutorCapacity         { return e.backend.Capacity() }
+func (e *processExecutor) CheckRequirements(context.Context) error    { return nil }
+func (e *processExecutor) Start(context.Context) error                { return nil }
+func (e *processExecutor) Shutdown(context.Context) error             { return nil }
+
+func (e *processExecutor) Submit(ctx context.Context, request runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
+	e.known[request.Identity.AttemptID] = true
+	return e.backend.Submit(ctx, request)
+}
+
+func (e *processExecutor) Wait(ctx context.Context, reference runtime.ExecutionReference) (runtime.TaskExecutionResult, error) {
+	if !e.known[reference.Identity.AttemptID] {
+		return runtime.TaskExecutionResult{}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: fmt.Errorf("the outcome of attempt %q is unknown", reference.Identity.AttemptID)}
+	}
+	return e.backend.Wait(ctx, reference)
+}
+
+func (e *processExecutor) Cancel(ctx context.Context, reference runtime.ExecutionReference) (runtime.CancellationResult, error) {
+	return e.backend.Cancel(ctx, reference)
+}
+
+func (e *processExecutor) Logs(ctx context.Context, reference runtime.ExecutionReference) (runtime.ExecutionLogSource, error) {
+	return e.backend.Logs(ctx, reference)
+}
+
+func (e *processExecutor) Cleanup(ctx context.Context, reference runtime.ExecutionReference) error {
+	return e.backend.Cleanup(ctx, reference)
+}
+
+// Without recovery the task cannot be continued. What is left of its
+// workload is ended and the task fails with the reason, rather than being
+// run a second time behind the user's back.
+func TestResume_WithoutRecoveryTheInterruptedTaskFailsAndIsNotReplayed(t *testing.T) {
+	var first *processExecutor
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, options *Options) {
+		first = &processExecutor{backend: executor, known: map[string]bool{}}
+		options.Executor = first
+	})
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+
+	// The restarted worker's executor did not launch the attempt.
+	options := f.coordinator.options
+	options.Executor = &processExecutor{backend: f.executor, known: map[string]bool{}}
+	restarted, err := New(options)
+	require.NoError(t, err)
+	require.NoError(t, restarted.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	last := transitions[len(transitions)-1]
+	assert.Contains(t, last, "FAILED")
+	assert.Contains(t, last, "cannot continue a task another worker started")
+	assert.Empty(t, f.executor.recovered, "an executor without recovery is not asked to recover")
+	assert.Equal(t, inFlight, f.executor.canceled, "what is left of the workload is ended")
+	assert.Equal(t, []string{"produce"}, f.executor.ran(), "the task is not run again")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.attemptsInFlight())
+}
+
+// A task whose attempt was never recorded cannot be picked up: its resolved
+// inputs are gone with the worker. The run fails with that reason.
+func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.NoError(t, f.runs.FinishAttempt(f.tasks(t)["produce"].GetTaskId(), inFlight[0]))
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	transitions := f.transitions()
+	assert.Contains(t, transitions[len(transitions)-1], "had been prepared but not started when the worker stopped")
+	assert.Equal(t, []string{"produce"}, f.executor.ran())
+}

@@ -130,67 +130,128 @@ func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTa
 	if err != nil {
 		return r.lost(err)
 	}
+	return r.runContainer(containerExecution{
+		dag: d, name: name, task: task, component: containerComponent, container: container, scope: scope,
+		run: options.Run, parent: options.ParentTask, recorded: recorded, executorInput: execution.ExecutorInput,
+	}, 0, nil)
+}
 
+// containerExecution is a container task whose inputs are resolved and whose
+// task is recorded: everything that running it and recording its result
+// needs.
+type containerExecution struct {
+	dag       dag
+	name      string
+	task      *pipelinespec.PipelineTaskSpec
+	component *pipelinespec.ComponentSpec
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec
+	scope     util.ScopePath
+	run       *apiv2.Run
+	parent    *apiv2.PipelineTask
+	recorded  *apiv2.PipelineTask
+	// executorInput is the driver's, before anything specific to an attempt.
+	executorInput *pipelinespec.ExecutorInput
+}
+
+// runContainer runs the task's attempts and records its result.
+//
+// retry is the number of retries already used. started, when not nil, is the
+// attempt an earlier execution of the run left in flight: it is continued
+// instead of a new one being launched.
+func (r *run) runContainer(e containerExecution, retry int, started *Attempt) outcome {
+	c := r.coordinator
+	taskID := e.recorded.GetTaskId()
 	request := runtime.TaskExecutionRequest{
-		Container:            container,
+		Container:            e.container,
 		OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{},
 	}
-	for parameter, definition := range containerComponent.GetOutputDefinitions().GetParameters() {
+	for parameter, definition := range e.component.GetOutputDefinitions().GetParameters() {
 		request.OutputParameterTypes[parameter] = definition.GetParameterType()
+	}
+	if driver.NeedsWorkspaceMount(e.executorInput) {
+		attachment, err := r.attachWorkspace()
+		if err != nil {
+			// Nothing is launched; the task is recorded as failed.
+			return r.record(e, uuid.NewString(), e.executorInput, attemptOutcome{resolved: true, failure: err.Error(), condition: runtime.FatalInfrastructureFailure})
+		}
+		request.Workspace = attachment
+	}
+	stored, err := encodeAttemptRequest(e.executorInput)
+	if err != nil {
+		return r.lost(err)
+	}
+
+	attemptID := uuid.NewString()
+	if started != nil {
+		attemptID = started.AttemptID
+	} else if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored); err != nil {
+		// Durable before submission: a crash after launch must leave a trace
+		// of the workload.
+		return r.lost(err)
 	}
 
 	var result attemptOutcome
 	var executorInput *pipelinespec.ExecutorInput
-	var attemptID string
-	for retry := 0; ; retry++ {
-		attemptID = uuid.NewString()
-		executorInput = forAttempt(execution.ExecutorInput, retry)
-		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: execution.TaskID, AttemptID: attemptID}
-		request.Container = withRetryIndex(container, retry)
+	for ; ; retry++ {
+		executorInput = forAttempt(e.executorInput, retry)
+		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: attemptID}
+		request.Container = withRetryIndex(e.container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
-		if retry == 0 && driver.NeedsWorkspaceMount(execution.ExecutorInput) {
-			attachment, err := r.attachWorkspace()
-			if err != nil {
-				// Nothing was launched; the task is recorded as failed below.
-				result = attemptOutcome{resolved: true, failure: err.Error(), condition: runtime.FatalInfrastructureFailure}
-				break
-			}
-			request.Workspace = attachment
+		if started != nil {
+			result = r.adopt(request, executorInput, *started)
+			started = nil
+		} else {
+			result = r.attempt(request, executorInput)
 		}
-		// Durable before submission: a crash after launch must leave a trace
-		// of the workload.
-		if err := c.options.Runs.StartAttempt(r.id, execution.TaskID, attemptID); err != nil {
-			return r.lost(err)
-		}
-		result = r.attempt(request, executorInput)
-		wait, again := retryAfter(task.GetRetryPolicy(), retry, result)
+		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result)
 		if !again || r.stopping() {
 			break
 		}
 		if scale := c.options.RetryBackoffScale; scale > 0 {
 			wait = time.Duration(float64(wait) * scale)
 		}
-		// The attempt is over and will be replaced: release it now. Its log
-		// was retained under its own name.
-		if !r.release(request.Identity, result) {
+		// The attempt is over and will be replaced: release what it holds.
+		// Its log was retained under its own name.
+		if !r.cleanUp(request.Identity, result) {
 			break
 		}
-		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, name, result.failure, retry+1, task.GetRetryPolicy().GetMaxRetryCount(), wait)
+		// The next attempt is recorded before the wait, in place of this
+		// one, so that a worker that takes over during the wait finds the
+		// retry to continue with.
+		attemptID = uuid.NewString()
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored); err != nil {
+			return r.lost(err)
+		}
+		request.Identity.AttemptID = attemptID
+		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, e.name, result.failure, retry+1, e.task.GetRetryPolicy().GetMaxRetryCount(), wait)
 		if !r.sleep(wait) {
+			// Stopped during the wait: the new attempt launched nothing.
 			result = attemptOutcome{resolved: true, failure: terminatedMessage}
 			break
 		}
 	}
+	return r.record(e, request.Identity.AttemptID, executorInput, result)
+}
 
+// record writes a container task's result to the API and releases its last
+// attempt.
+func (r *run) record(e containerExecution, attemptID string, executorInput *pipelinespec.ExecutorInput, result attemptOutcome) outcome {
+	c := r.coordinator
+	if r.ctx.Err() != nil {
+		// The worker is stopping, and nothing can be recorded any more. The
+		// task stays running, with its attempt, for the next worker, which
+		// finds the workload or its result through the executor.
+		return failed
+	}
 	encoded, err := protojson.Marshal(executorInput)
 	if err != nil {
 		return r.lost(err)
 	}
-	launcherOptions := r.launcherOptions(d, driverOptionsView{
-		component: containerComponent, task: task, scope: scope, run: options.Run, parent: options.ParentTask,
+	launcherOptions := r.launcherOptions(e.dag, driverOptionsView{
+		component: e.component, task: e.task, scope: e.scope, run: e.run, parent: e.parent,
 	}, attemptID)
-	launcherOptions.Task = recorded
-	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, container.GetCommand()...), container.GetArgs()...), launcherOptions, c.clients)
+	launcherOptions.Task = e.recorded
+	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, e.container.GetCommand()...), e.container.GetArgs()...), launcherOptions, c.clients)
 	if err != nil {
 		return r.lost(err)
 	}
@@ -204,16 +265,29 @@ func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTa
 	// An attempt whose workload may still exist keeps its row and resources,
 	// so that it can be found and stopped.
 	if result.resolved {
-		r.release(request.Identity, result)
+		r.release(runtime.TaskAttemptIdentity{RunID: r.id, TaskID: e.recorded.GetTaskId(), AttemptID: attemptID}, result)
 	}
 	switch {
 	case failure != nil:
-		return r.fail("task %q failed: %s", name, result.failure)
+		return r.fail("task %q failed: %s", e.name, result.failure)
 	case recordErr != nil:
-		return r.fail("task %q succeeded but its result could not be recorded: %v", name, recordErr)
+		return r.fail("task %q succeeded but its result could not be recorded: %v", e.name, recordErr)
 	default:
 		return succeeded
 	}
+}
+
+// cleanUp releases the backend resources of a settled attempt. It reports
+// false, and keeps the attempt's row, when that failed.
+func (r *run) cleanUp(identity runtime.TaskAttemptIdentity, result attemptOutcome) bool {
+	if result.reference == nil {
+		return true
+	}
+	if err := r.coordinator.options.Executor.Cleanup(r.ctx, *result.reference); err != nil {
+		glog.Warningf("Attempt %s could not be cleaned up and is kept for a later retry: %v", identity.AttemptID, err)
+		return false
+	}
+	return true
 }
 
 // attachWorkspace returns what a task's workload needs to reach the run's
@@ -235,11 +309,8 @@ func (r *run) attachWorkspace() (*runtime.WorkspaceAttachment, error) {
 // cleanup can be retried.
 func (r *run) release(identity runtime.TaskAttemptIdentity, result attemptOutcome) bool {
 	c := r.coordinator
-	if result.reference != nil {
-		if err := c.options.Executor.Cleanup(r.ctx, *result.reference); err != nil {
-			glog.Warningf("Attempt %s could not be cleaned up and is kept for a later retry: %v", identity.AttemptID, err)
-			return false
-		}
+	if !r.cleanUp(identity, result) {
+		return false
 	}
 	if err := c.options.Runs.FinishAttempt(identity.TaskID, identity.AttemptID); err != nil {
 		glog.Warningf("The record of attempt %s could not be removed: %v", identity.AttemptID, err)
@@ -359,6 +430,13 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 		// A terminal condition means nothing was launched.
 		return attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
 	}
+	return r.observe(identity, reference, executorInput)
+}
+
+// observe records the workload's reference, waits for its result and retains
+// its log.
+func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+	c := r.coordinator
 	result := attemptOutcome{reference: &reference}
 	encoded, err := json.Marshal(reference)
 	if err == nil {

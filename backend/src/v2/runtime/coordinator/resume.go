@@ -1,0 +1,354 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package coordinator
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/golang/glog"
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+// A run can be executed more than once: the worker that was executing it may
+// stop, and the next one continues it. What the earlier execution recorded is
+// the tasks it created and the attempts it had in flight. The later one walks
+// the pipeline again and, wherever a task is already recorded, takes it from
+// there instead of creating it:
+//
+//   - a finished task keeps its outcome and is not run again;
+//   - a DAG that had started continues with the tasks inside it;
+//   - a container task that was running is found through its attempt, whose
+//     workload the executor locates, and waited for.
+
+// taskKey is where a task is in a run: the DAG it belongs to, its name there
+// and the loop iteration it is part of.
+type taskKey struct {
+	parent    string
+	name      string
+	iteration int
+}
+
+// progress is what an earlier execution of a run recorded.
+type progress struct {
+	root  *apiv2.PipelineTask
+	tasks map[taskKey]*apiv2.PipelineTask
+
+	mutex sync.Mutex
+	// attempts holds the attempts in flight by task ID. One is removed when
+	// its task is continued; what is left at the end belongs to no task this
+	// execution reached.
+	attempts map[string]Attempt
+}
+
+func iterationOf(task *apiv2.PipelineTask) int {
+	if attributes := task.GetTypeAttributes(); attributes != nil && attributes.IterationIndex != nil {
+		return int(*attributes.IterationIndex)
+	}
+	return -1
+}
+
+// loadProgress reads what an earlier execution of the run recorded. A run
+// that was never executed has nothing.
+func (r *run) loadProgress() error {
+	current, err := r.freshRun()
+	if err != nil {
+		return err
+	}
+	attempts, err := r.coordinator.options.Runs.Attempts(r.id)
+	if err != nil {
+		return err
+	}
+	if len(current.GetTasks()) == 0 && len(attempts) == 0 {
+		return nil
+	}
+	before := &progress{tasks: map[taskKey]*apiv2.PipelineTask{}, attempts: map[string]Attempt{}}
+	for _, task := range current.GetTasks() {
+		if task.GetType() == apiv2.PipelineTask_ROOT {
+			before.root = task
+			continue
+		}
+		before.tasks[taskKey{parent: task.GetParentTaskId(), name: task.GetName(), iteration: iterationOf(task)}] = task
+	}
+	for _, attempt := range attempts {
+		before.attempts[attempt.TaskID] = attempt
+	}
+	glog.Infof("Run %s continues from %d recorded tasks and %d attempts in flight", r.id, len(current.GetTasks()), len(attempts))
+	r.before = before
+	return nil
+}
+
+func (p *progress) rootTask() *apiv2.PipelineTask {
+	if p == nil {
+		return nil
+	}
+	return p.root
+}
+
+// task returns the task recorded for name in the DAG execution d, or nil.
+func (p *progress) task(d dag, name string) *apiv2.PipelineTask {
+	if p == nil {
+		return nil
+	}
+	return p.tasks[taskKey{parent: d.taskID, name: name, iteration: d.iteration}]
+}
+
+// failedIn reports whether a task of the DAG execution d is recorded as
+// failed.
+func (p *progress) failedIn(d dag, tasks map[string]*pipelinespec.PipelineTaskSpec) bool {
+	for name := range tasks {
+		if p.task(d, name).GetState() == apiv2.PipelineTask_FAILED {
+			return true
+		}
+	}
+	return false
+}
+
+// takeAttempt returns the attempt that was in flight for the task and marks
+// it as continued.
+func (p *progress) takeAttempt(taskID string) (Attempt, bool) {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	attempt, found := p.attempts[taskID]
+	delete(p.attempts, taskID)
+	return attempt, found
+}
+
+// recordedOutcome returns the outcome of a recorded task that is over.
+func recordedOutcome(task *apiv2.PipelineTask) (outcome, bool) {
+	switch task.GetState() {
+	case apiv2.PipelineTask_SUCCEEDED, apiv2.PipelineTask_CACHED:
+		return succeeded, true
+	case apiv2.PipelineTask_SKIPPED:
+		return skipped, true
+	case apiv2.PipelineTask_FAILED:
+		return failed, true
+	default:
+		return 0, false
+	}
+}
+
+// resumeTask continues a task that an earlier execution recorded.
+func (r *run) resumeTask(d dag, name string, task *pipelinespec.PipelineTaskSpec, component *pipelinespec.ComponentSpec, scope util.ScopePath, recorded *apiv2.PipelineTask) outcome {
+	result, over := recordedOutcome(recorded)
+	// A DAG is recorded as failed as soon as one of its tasks fails, while
+	// others in it may still be running and its exit tasks still be due. So
+	// a failed DAG is walked again: what finished keeps its outcome, and the
+	// rest is continued as it would have been.
+	if over && (component.GetDag() == nil || result != failed) {
+		if result == failed {
+			return r.fail("task %q failed: %s", name, recorded.GetStatusMetadata().GetMessage())
+		}
+		return result
+	}
+	if component.GetDag() != nil {
+		nested := dag{component: component, taskID: recorded.GetTaskId(), scope: scope.DotNotation(), iteration: d.iteration}
+		var result outcome
+		if task.GetParameterIterator() == nil {
+			result = r.executeDAG(nested)
+		} else {
+			// The loop's items were resolved when its task was created.
+			count := int(recorded.GetTypeAttributes().GetIterationCount())
+			result = r.executeIterations(nested, count, int(task.GetIteratorPolicy().GetParallelismLimit()))
+		}
+		r.finishDAGTask(recorded.GetTaskId(), result)
+		return result
+	}
+	executor := r.plan.executorOf(component)
+	if executor.GetImporter() != nil {
+		// An importer has no workload to find: its work is done by the
+		// worker that stopped, and how far it got is not recorded.
+		return r.fail("task %q was importing an artifact when the worker stopped; the import was not repeated. Create a new run", name)
+	}
+
+	attempt, found := r.before.takeAttempt(recorded.GetTaskId())
+	if !found {
+		// An attempt is recorded before anything is launched, so none means
+		// the task did not run. Its resolved inputs were not kept either.
+		return r.fail("task %q had been prepared but not started when the worker stopped; it cannot be started from where it was. Create a new run", name)
+	}
+	stored, err := decodeAttemptRequest(attempt.Request)
+	if err != nil {
+		return r.fail("task %q cannot be continued: %v", name, err)
+	}
+	current, err := r.freshRun()
+	if err != nil {
+		return r.lost(err)
+	}
+	parent, err := r.task(d.taskID)
+	if err != nil {
+		return r.lost(err)
+	}
+	return r.runContainer(containerExecution{
+		dag: d, name: name, task: task, component: component, container: executor.GetContainer(), scope: scope,
+		run: current, parent: parent, recorded: recorded, executorInput: stored,
+	}, attempt.Retry, &attempt)
+}
+
+// attemptRequest is what is stored with an attempt for a later execution of
+// the run to finish it. Everything else that recording a result needs comes
+// from the pipeline and the recorded tasks.
+type attemptRequest struct {
+	// ExecutorInput is the task's executor input as its driver resolved it,
+	// before anything specific to one attempt.
+	ExecutorInput json.RawMessage `json:"executorInput"`
+}
+
+func encodeAttemptRequest(executorInput *pipelinespec.ExecutorInput) (string, error) {
+	encoded, err := protojson.Marshal(executorInput)
+	if err != nil {
+		return "", err
+	}
+	request, err := json.Marshal(attemptRequest{ExecutorInput: encoded})
+	return string(request), err
+}
+
+func decodeAttemptRequest(request string) (*pipelinespec.ExecutorInput, error) {
+	var stored attemptRequest
+	if err := json.Unmarshal([]byte(request), &stored); err != nil || len(stored.ExecutorInput) == 0 {
+		return nil, fmt.Errorf("its attempt has no readable request, as one started by an older version of the runtime: %v", err)
+	}
+	executorInput := &pipelinespec.ExecutorInput{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(stored.ExecutorInput, executorInput); err != nil {
+		return nil, fmt.Errorf("its attempt's request is unreadable: %w", err)
+	}
+	return executorInput, nil
+}
+
+// adopt continues an attempt that an earlier execution of the run started.
+// The attempt keeps its identity: its workload is located, not replaced.
+func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, started Attempt) attemptOutcome {
+	c := r.coordinator
+	var reference *runtime.ExecutionReference
+	if started.Reference != "" {
+		reference = &runtime.ExecutionReference{}
+		if err := json.Unmarshal([]byte(started.Reference), reference); err != nil {
+			return attemptOutcome{failure: fmt.Sprintf("the task's execution reference is unreadable, so its workload cannot be located: %v", err)}
+		}
+	}
+	recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)
+	if recovers {
+		// The executor finds the workload by the attempt's identity, also
+		// when the worker stopped before recording a reference.
+		recovered, err := recoverer.Recover(r.ctx, request.Identity, reference)
+		if err != nil || recovered.State == runtime.RecoveryUnknown {
+			return attemptOutcome{reference: reference, failure: fmt.Sprintf("the executor cannot tell whether the task's workload still exists; it was not submitted again: %v", err)}
+		}
+		switch {
+		case recovered.State == runtime.RecoveryStopped:
+			reference = nil
+		case recovered.Reference != nil:
+			reference = recovered.Reference
+		}
+	}
+	if reference == nil {
+		// Nothing was launched, or the executor confirmed that nothing is
+		// left of it. Submitting is idempotent per attempt, and an executor
+		// that cannot tell refuses.
+		return r.attempt(request, executorInput)
+	}
+
+	// A workload that already runs occupies capacity like any other. When
+	// the run is being stopped there is none to wait for: observing then
+	// ends at once and the workload is stopped.
+	if r.acquire() {
+		defer r.releaseSlot()
+	}
+	result := r.observe(request.Identity, *reference, executorInput)
+	if result.resolved || recovers || r.stopping() {
+		return result
+	}
+	// An executor without recovery cannot wait for what another worker
+	// started. What is left of the workload is ended, which the executor
+	// only confirms for a workload it can identify, and the task's retry
+	// policy decides whether it runs again.
+	cancellation, err := c.options.Executor.Cancel(r.ctx, *reference)
+	if err != nil || cancellation.State != runtime.TerminationConfirmed {
+		return result
+	}
+	r.retainLogs(*reference, executorInput)
+	result.resolved = true
+	result.condition = runtime.RetryableInfrastructureFailure
+	result.failure = fmt.Sprintf("the worker stopped while the task was running, and the %s executor cannot continue a task another worker started; the task was ended", c.options.Executor.Type())
+	return result
+}
+
+// settleLeftAttempts stops and releases the attempts of an earlier execution
+// that this one did not continue, because the DAG they belong to was already
+// over. Without this their workloads would keep running for a finished run.
+func (r *run) settleLeftAttempts() {
+	if r.before == nil {
+		return
+	}
+	c := r.coordinator
+	r.before.mutex.Lock()
+	left := r.before.attempts
+	r.before.attempts = map[string]Attempt{}
+	r.before.mutex.Unlock()
+	for _, attempt := range left {
+		identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: attempt.TaskID, AttemptID: attempt.AttemptID}
+		if err := r.settle(identity, attempt.Reference); err != nil {
+			glog.Warningf("Attempt %s of run %s is kept for a later start: %v", attempt.AttemptID, r.id, err)
+			continue
+		}
+		if err := c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID); err != nil {
+			glog.Warningf("The record of attempt %s could not be removed: %v", attempt.AttemptID, err)
+		}
+	}
+}
+
+// settle stops whatever workload an attempt has and releases its resources.
+func (r *run) settle(identity runtime.TaskAttemptIdentity, storedReference string) error {
+	c := r.coordinator
+	var reference *runtime.ExecutionReference
+	if storedReference != "" {
+		reference = &runtime.ExecutionReference{}
+		if err := json.Unmarshal([]byte(storedReference), reference); err != nil {
+			return fmt.Errorf("its execution reference is unreadable: %w", err)
+		}
+	}
+	if recoverer, ok := c.options.Executor.(runtime.LostTaskRecoverer); ok {
+		recovered, err := recoverer.Recover(r.ctx, identity, reference)
+		if err != nil {
+			return err
+		}
+		switch recovered.State {
+		case runtime.RecoveryStopped:
+			reference = nil
+		case runtime.RecoveryUnknown:
+			return fmt.Errorf("the executor cannot tell whether its workload still exists")
+		default:
+			if recovered.Reference != nil {
+				reference = recovered.Reference
+			}
+		}
+	}
+	if reference == nil {
+		return nil
+	}
+	cancellation, err := c.options.Executor.Cancel(r.ctx, *reference)
+	if err != nil {
+		return err
+	}
+	if cancellation.State != runtime.TerminationConfirmed {
+		return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
+	}
+	return c.options.Executor.Cleanup(r.ctx, *reference)
+}

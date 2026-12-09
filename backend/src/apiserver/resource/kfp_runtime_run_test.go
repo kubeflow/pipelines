@@ -217,7 +217,7 @@ func TestDeleteRun_KFPRuntimeWaitsForTheRunToBeSettled(t *testing.T) {
 	runtimeStore := store.RuntimeStore()
 	_, err = runtimeStore.ClaimRun(created.UUID, "docker")
 	require.NoError(t, err)
-	require.NoError(t, runtimeStore.StartAttempt(created.UUID, "task-1", "attempt-1"))
+	require.NoError(t, runtimeStore.StartAttempt(created.UUID, "task-1", "attempt-1", 0, "{}"))
 	err = manager.DeleteRun(ctx, created.UUID)
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
