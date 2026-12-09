@@ -1191,7 +1191,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 	// Optional fields are set, so a nil value below means a missing getter and
 	// not just an empty field.
 	listables := []Listable{
-		&model.Run{UUID: "run"},
+		&model.Run{UUID: "run", RunDetails: model.RunDetails{StateHistoryString: `[{"state":"SUCCEEDED"}]`}},
 		&model.Job{UUID: "job"},
 		&model.Experiment{UUID: "experiment"},
 		&model.Pipeline{UUID: "pipeline"},
@@ -1211,8 +1211,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 
 	// JSON columns with no getter. They could not carry a page cursor anyway.
 	noGetter := map[string]bool{
-		"Run.StateHistory": true,
-		"Task.pods":        true,
+		"Task.pods": true,
 	}
 
 	for _, listable := range listables {
