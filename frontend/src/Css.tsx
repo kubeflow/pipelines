@@ -116,14 +116,18 @@ export const theme = createTheme({
     MuiButton: {
       styleOverrides: {
         text: {
-          '&.MuiButton-colorPrimary': {
+          // :where() keeps these rules at the weight of one class, which is
+          // what they had as textPrimary and textSecondary before MUI 9.
+          // Components restyle their buttons with a single class of their
+          // own, and a second class here would outrank every one of them.
+          '&:where(.MuiButton-colorPrimary)': {
             border: '1px solid #ddd',
             cursor: 'pointer',
             fontSize: fontsize.base,
             marginRight: 10,
             textTransform: 'none',
           },
-          '&.MuiButton-colorSecondary': {
+          '&:where(.MuiButton-colorSecondary)': {
             color: color.theme,
           },
           fontSize: fontsize.base,
@@ -265,11 +269,6 @@ export const commonCss = stylesheet({
       },
       '&:hover': {
         backgroundColor: theme.palette.primary.dark,
-      },
-      // The theme colors a secondary button's label with a two-class selector, which would
-      // otherwise outrank this class and paint the label in the background's color.
-      '&&:not(:disabled)': {
-        color: 'white',
       },
     },
     backgroundColor: palette.primary.main,

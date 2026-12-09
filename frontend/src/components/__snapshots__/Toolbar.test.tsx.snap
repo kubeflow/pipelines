@@ -195,7 +195,7 @@ exports[`Toolbar > renders primary action buttons 1`] = `
         data-mui-internal-clone-element="true"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
           id="test primary id"
           tabindex="0"
           type="button"
@@ -300,7 +300,7 @@ exports[`Toolbar > renders primary action buttons without outline, even if outli
         data-mui-internal-clone-element="true"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
           id="test id"
           tabindex="0"
           type="button"
