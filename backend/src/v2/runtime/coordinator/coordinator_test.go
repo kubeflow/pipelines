@@ -1147,9 +1147,15 @@ func TestValidate_DependsOnWhatTheExecutorCanDo(t *testing.T) {
 
 	// A lightweight Python component carries its code in its command and
 	// needs no image.
-	lightweight := strings.Replace(twoStepPipeline, "command: [produce]", `command: [sh, -c, "python3 -m kfp.dsl.executor_main"]`, 1)
-	lightweight = strings.Replace(lightweight, "command: [consume,", `command: [sh, -c, "python3 -m kfp.dsl.executor_main",`, 1)
+	launcher := `'printf "%s" "$0" > "$program_path/ephemeral_component.py"; python3 -m kfp.dsl.executor_main --component_module_path "$program_path/ephemeral_component.py" "$@"', "def component(): ..."`
+	lightweight := strings.Replace(twoStepPipeline, "command: [produce]", `command: [sh, -ec, `+launcher+`]`, 1)
+	lightweight = strings.Replace(lightweight, "command: [consume,", `command: [sh, -ec, `+launcher+`,`, 1)
 	require.NoError(t, Validate(jobFromYAML(t, lightweight), nil, processes))
+
+	// A component that only starts the SDK's executor module, with its code
+	// in its image, is not one that can run without the image.
+	containerized := strings.Replace(twoStepPipeline, "command: [produce]", `command: [sh, -c, "python3 -m kfp.dsl.executor_main --component_module_path /app/component.py"]`, 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, containerized), nil, processes), `task "produce" uses a component that needs its container image`)
 
 	// A limit nothing would enforce is not accepted as if it were.
 	limited := strings.Replace(lightweight, "container: {image: produce,", "container: {resources: {resourceMemoryLimit: 1Gi}, image: produce,", 1)

@@ -44,7 +44,7 @@ const requirePythonEnv = "KFP_REQUIRE_PYTHON"
 // generates for a lightweight Python component, which is all this executor
 // accepts. The tests use shell scripts so that they need no network to
 // install the SDK.
-const lightweightMarker = "\n# stands in for: python3 -m kfp.dsl.executor_main"
+const lightweightMarker = "\n" + `# stands in for: printf "%s" "$0" > "$program_path/ephemeral_component.py"; python3 -m kfp.dsl.executor_main --component_module_path "$program_path/ephemeral_component.py"`
 
 type executorFixture struct {
 	executor     *Executor
@@ -95,10 +95,11 @@ func (f *executorFixture) request(script string) runtime.TaskExecutionRequest {
 	return runtime.TaskExecutionRequest{
 		Identity: f.identity,
 		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
-			Image:   "python:3.11",
-			Command: []string{"sh", "-c", script + lightweightMarker},
+			Image: "python:3.11",
+			// The last element is where the SDK's command carries the
+			// component's source; the scripts here see it as $0.
+			Command: []string{"sh", "-c", script + lightweightMarker, "task"},
 			Args: []string{
-				"task",
 				"{{$.outputs.parameters['rows'].output_file}}",
 				"{{$.outputs.artifacts['model'].path}}",
 				"{{$.inputs.parameters['rate']}}",
@@ -318,7 +319,7 @@ mkdir -p "$location"
 echo shared > "$location/file"
 printf '{"parameterValues":{"written":"%s/file"}}' "$location" > "$OUTPUT_FILE"
 echo 1 > "$1"; echo model > "$2"`)
-	request.Container.Args[3] = "{{$.inputs.parameters['location']}}"
+	request.Container.Args[2] = "{{$.inputs.parameters['location']}}"
 	request.ExecutorInput.Inputs.ParameterValues["location"] = structpb.NewStringValue("/kfp-workspace/data")
 	request.ExecutorInput.Outputs.Parameters["written"] = &pipelinespec.ExecutorInput_OutputParameter{OutputFile: "/tmp/kfp/outputs/written"}
 	request.OutputParameterTypes["written"] = pipelinespec.ParameterType_STRING
