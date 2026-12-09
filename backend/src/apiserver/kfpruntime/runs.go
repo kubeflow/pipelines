@@ -79,6 +79,10 @@ func (r *Runs) Attempts(runID string) ([]coordinator.Attempt, error) {
 	return attempts, nil
 }
 
+// stateWriteAttempts bounds how often a state is written again because the
+// run changed between reading and writing it.
+const stateWriteAttempts = 5
+
 // runStates maps the states the coordinator reports to stored run states.
 var runStates = map[apiv2.RuntimeState]model.RuntimeState{
 	apiv2.RuntimeState_RUNNING:   model.RuntimeStateRunning,
@@ -104,31 +108,44 @@ func (r *Runs) SetRunState(_ context.Context, runID string, state apiv2.RuntimeS
 	if !ok {
 		return fmt.Errorf("the KFP runtime does not record run state %s", state)
 	}
-	run, err := r.runs.GetRun(runID, false)
-	if err != nil {
-		return err
-	}
-	if stored == model.RuntimeStateRunning && run.State == model.RuntimeStateCancelling {
-		// A stop request that arrived before the run started must survive
-		// until the coordinator sees it.
-		return nil
-	}
-	run.State = stored
-	run.Conditions = string(stored.ToExecutionPhase())
-	if stored != model.RuntimeStateRunning {
-		run.FinishedAtInSec = r.time.Now().Unix()
-	}
-	if stored == model.RuntimeStateFailed || stored == model.RuntimeStateCanceled {
-		// A task the coordinator finished is already recorded. Whatever is
-		// still running has nothing left to finish it.
-		if err := r.FailRunningTasks(runID, run.FinishedAtInSec, message); err != nil {
+	// The API can change the run at any moment, to record a stop request for
+	// example. The write therefore only applies to the run as it was read,
+	// and the decision is made again when the run changed in between.
+	for range stateWriteAttempts {
+		run, err := r.runs.GetRun(runID, false)
+		if err != nil {
 			return err
 		}
+		if stored == model.RuntimeStateRunning && run.State == model.RuntimeStateCancelling {
+			// A stop request that arrived before the run started must survive
+			// until the coordinator sees it.
+			return nil
+		}
+		asRead := run.State
+		run.State = stored
+		run.Conditions = string(stored.ToExecutionPhase())
+		if stored != model.RuntimeStateRunning {
+			run.FinishedAtInSec = r.time.Now().Unix()
+		}
+		if stored == model.RuntimeStateFailed || stored == model.RuntimeStateCanceled {
+			// A task the coordinator finished is already recorded. Whatever
+			// is still running has nothing left to finish it.
+			if err := r.FailRunningTasks(runID, run.FinishedAtInSec, message); err != nil {
+				return err
+			}
+		}
+		written, err := r.runs.UpdateRunFromWorkflow(run, asRead, run.WorkflowRuntimeManifest, run.PipelineRuntimeManifest)
+		if err != nil {
+			return err
+		}
+		if written {
+			if message != "" {
+				// Runs have no stored failure message. Task failures are
+				// recorded on the task; this keeps the rest in the server log.
+				glog.Warningf("Run %s is %s: %s", runID, stored, message)
+			}
+			return nil
+		}
 	}
-	if message != "" {
-		// Runs have no stored failure message. Task failures are recorded on
-		// the task; this keeps the rest in the server log.
-		glog.Warningf("Run %s is %s: %s", runID, stored, message)
-	}
-	return r.runs.UpdateRun(run)
+	return fmt.Errorf("run %s changed %d times while its state %s was being recorded", runID, stateWriteAttempts, stored)
 }
