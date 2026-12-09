@@ -3,7 +3,7 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "kfp-local"
+name = "kfp-standalone"
 dynamic = ["version"]
 description = "Run Kubeflow Pipelines on one machine, without Kubernetes."
 readme = "README.md"
@@ -15,31 +15,22 @@ classifiers = [
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
 ]
-# kfp-local is released with the SDK, under the same version. "kfp local" is
-# the SDK's command, so the SDK must be at least as new as this package:
-# tests/packaging_test.py fails when the two numbers drift apart.
-#
-# This bound cannot yet say what it means. The SDK in this repository still
-# carries the version of its last release, 2.17.0, which was published
-# without the "kfp local" command, so the released SDK satisfies the bound
-# and lacks the command. Before this package is published, the bound must
-# name the first SDK release that has it. Until then the README has both
-# installed from one checkout, and the package's own "kfp-local" command
-# works with any SDK.
-dependencies = ["click>=8.1,<9", "kfp>=2.17.0"]
+# kfp-standalone is what the SDK's "local" extra installs: users run
+# pip install "kfp[local]" and never name this package. It is released with
+# the SDK under the same version, and each pins the other exactly, so that
+# the "kfp local" command and the server it starts always come from the same
+# sources. tests/packaging_test.py fails when the numbers drift apart.
+dependencies = ["click>=8.1,<9", "kfp==2.17.0"]
 
 [project.urls]
 Documentation = "https://www.kubeflow.org/docs/components/pipelines/"
 Source = "https://github.com/kubeflow/pipelines"
 
-[project.scripts]
-kfp-local = "kfp_local.cli:main"
-
 [tool.hatch.version]
-path = "src/kfp_local/__init__.py"
+path = "src/kfp_standalone/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/kfp_local"]
+packages = ["src/kfp_standalone"]
 
 # Adds the native server and the UI to the wheel and tags it for the platform
 # they were built for. See hatch_build.py.

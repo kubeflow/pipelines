@@ -52,6 +52,12 @@ notebooks = [
   "ipykernel>=6",
   "jupyter_client>=7,<9",
 ]
+# Runs Kubeflow Pipelines on one machine, without Kubernetes: "kfp local ui".
+# The server and the UI are a platform-specific download of tens of
+# megabytes, so they are a package of their own that only this extra pulls
+# in. It is released with the SDK and pinned to the SDK's version; "all" does
+# not include it.
+local = ["kfp-standalone==2.17.0"]
 
 [project.scripts]
 kfp = "kfp.cli.__main__:main"

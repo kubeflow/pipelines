@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Development tasks for kfp-local. Everything they create stays in this
+# Development tasks for kfp-standalone. Everything they create stays in this
 # directory and is ignored by git:
 #
-#   .venv/     a virtual environment with kfp-local and the SDK, both editable
+#   .venv/     a virtual environment with kfp-standalone and the SDK, both editable
 #   .payload/  the compiled API server and the built UI
 #   .data/     the installation's database, artifacts and logs
 #

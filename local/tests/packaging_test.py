@@ -15,9 +15,16 @@
 import pathlib
 import re
 
-import kfp_local
+import kfp_standalone
+import pytest
 
 _PYPROJECT = pathlib.Path(__file__).parent.parent / 'pyproject.toml'
+_SDK_PYPROJECT = (
+    pathlib.Path(__file__).parent.parent.parent
+    / 'sdk'
+    / 'python'
+    / 'pyproject.toml'
+)
 _SDK_VERSION = (
     pathlib.Path(__file__).parent.parent.parent
     / 'sdk'
@@ -27,13 +34,31 @@ _SDK_VERSION = (
 )
 
 
-def test_requires_the_sdk_release_that_has_the_local_command():
-    # "pip install kfp-local" must bring an SDK whose "kfp local" command
-    # knows this package. The two are released together under one version,
-    # so the SDK this package asks for is at least its own version.
-    requirement = re.search(r'"kfp>=([0-9.]+)"', _PYPROJECT.read_text())
-    assert requirement, 'kfp-local must depend on a minimum kfp version'
-    assert requirement.group(1) == kfp_local.__version__
+def test_requires_the_sdk_of_its_own_version():
+    # The SDK's "kfp local" command and this package are released together
+    # and must come from the same sources, so this package asks for exactly
+    # the SDK of its own version.
+    requirement = re.search(r'"kfp==([0-9.]+)"', _PYPROJECT.read_text())
+    assert requirement, 'kfp-standalone must pin the kfp version'
+    assert requirement.group(1) == kfp_standalone.__version__
+
+
+def test_is_what_the_sdk_extra_installs():
+    # pip install "kfp[local]" is how users get this package: the extra
+    # names it, at the SDK's own version.
+    if not _SDK_PYPROJECT.is_file():
+        pytest.skip('not in a checkout of the repository')
+    extra = re.search(
+        r'^local = \["kfp-standalone==([0-9.]+)"\]$',
+        _SDK_PYPROJECT.read_text(),
+        re.MULTILINE,
+    )
+    assert extra, 'the SDK has no "local" extra that installs kfp-standalone'
+    assert extra.group(1) == kfp_standalone.__version__
+    name = re.search(
+        r'^name = "([^"]+)"$', _PYPROJECT.read_text(), re.MULTILINE
+    )
+    assert name.group(1) == 'kfp-standalone'
 
 
 def test_is_versioned_with_the_sdk():
@@ -41,4 +66,4 @@ def test_is_versioned_with_the_sdk():
         # An installation outside the repository has no SDK source to compare.
         return
     sdk = re.search(r"__version__ = '([0-9.]+)'", _SDK_VERSION.read_text())
-    assert sdk and sdk.group(1) == kfp_local.__version__
+    assert sdk and sdk.group(1) == kfp_standalone.__version__

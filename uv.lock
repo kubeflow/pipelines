@@ -13,6 +13,7 @@ resolution-markers = [
 [manifest]
 members = [
     "kfp",
+    "kfp-standalone",
     "kfp-workspace",
 ]
 constraints = [
@@ -1899,6 +1900,9 @@ all = [
     { name = "jupyter-client" },
     { name = "nbclient" },
 ]
+local = [
+    { name = "kfp-standalone" },
+]
 notebooks = [
     { name = "ipykernel" },
     { name = "jupyter-client" },
@@ -1918,6 +1922,7 @@ requires-dist = [
     { name = "ipykernel", marker = "extra == 'notebooks'", specifier = ">=6" },
     { name = "jupyter-client", marker = "extra == 'all'", specifier = ">=7,<9" },
     { name = "jupyter-client", marker = "extra == 'notebooks'", specifier = ">=7,<9" },
+    { name = "kfp-standalone", marker = "extra == 'local'", editable = "local" },
     { name = "kubernetes", specifier = ">=37.0.3" },
     { name = "nbclient", marker = "extra == 'all'", specifier = ">=0.11.0,<1" },
     { name = "nbclient", marker = "extra == 'notebooks'", specifier = ">=0.11.0,<1" },
@@ -1929,7 +1934,21 @@ requires-dist = [
     { name = "tabulate", specifier = ">=0.10.0,<1" },
     { name = "urllib3", specifier = "!=2.6.0" },
 ]
-provides-extras = ["all", "kubernetes", "notebooks"]
+provides-extras = ["all", "kubernetes", "local", "notebooks"]
+
+[[package]]
+name = "kfp-standalone"
+source = { editable = "local" }
+dependencies = [
+    { name = "click" },
+    { name = "kfp" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "click", specifier = ">=8.1,<9" },
+    { name = "kfp", editable = "sdk/python" },
+]
 
 [[package]]
 name = "kfp-workspace"
