@@ -24,6 +24,7 @@ import * as Utils from 'src/lib/Utils';
 import { logger } from 'src/lib/Utils';
 import { V2RunStorageState, V2RuntimeState } from 'src/apisv2/run';
 import { Apis } from 'src/lib/Apis';
+import { PaginationRestartRequired } from 'src/lib/Pagination';
 import { ExpandState } from 'src/components/CustomTable';
 import { PageProps } from './Page';
 import { RoutePage, QUERY_PARAMS, RouteParams } from 'src/components/Router';
@@ -378,6 +379,31 @@ describe('ExperimentList', () => {
     await mountWithNExperiments(1, 1);
     const toolbarCall = updateToolbarSpy.mock.calls[0][0];
     expect(toolbarCall.actions[ButtonKeys.NEW_EXPERIMENT]).not.toHaveProperty('disabled');
+  });
+
+  it('clears nested run actions when the outer experiment list restarts', async () => {
+    listExperimentsSpy.mockResolvedValue({
+      experiments: [{ experiment_id: 'experiment', display_name: 'Experiment' }],
+      next_page_token: 'old-token',
+    });
+    listRunsSpy.mockResolvedValue({ runs: [{ run_id: 'run', display_name: 'Selected run' }] });
+    await renderExperimentList();
+    const next = screen.getByTestId('next-page-btn');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    const row = (await screen.findByText('Selected run')).closest('[data-testid="table-row"]')!;
+    await userEvent.click(row);
+    expect(getInstance().state.selectedIds).toEqual(['run']);
+    listExperimentsSpy.mockImplementation(async (token) => {
+      if (token) throw new PaginationRestartRequired();
+      return { experiments: [] };
+    });
+    await userEvent.click(next);
+    await waitFor(() => expect(screen.queryByText('Selected run')).not.toBeInTheDocument());
+    expect(getInstance().state.selectedIds).toEqual([]);
+    const actions = updateToolbarSpy.mock.calls.at(-1)?.[0].actions;
+    for (const key of [ButtonKeys.COMPARE, ButtonKeys.CLONE_RUN, ButtonKeys.ARCHIVE]) {
+      expect(actions[key].disabled).toBe(true);
+    }
   });
 
   it('enables clone button when one run is selected', async () => {

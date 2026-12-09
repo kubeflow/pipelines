@@ -129,6 +129,7 @@ export class ExperimentList extends Page<{ namespace?: string }, ExperimentListS
           rows={rows}
           ref={this._tableRef}
           disableSelection={true}
+          onPaginationRestart={() => this._selectionChanged([])}
           initialSortColumn={ExperimentSortKeys.CREATED_AT}
           reload={this._reload.bind(this)}
           toggleExpansion={this._toggleRowExpand.bind(this)}

@@ -935,11 +935,18 @@ describe('pagination restart recovery', () => {
       expect(wrapper.state('tokenList')).toEqual(['']);
       expect(screen.queryByText('cell1')).not.toBeInTheDocument();
       expect(screen.getByRole('status')).toHaveTextContent('first page could not be loaded');
-      reload.mockResolvedValue('');
+      reload.mockResolvedValueOnce('fresh-token').mockResolvedValue('');
       await act(async () => {
         await wrapper.instance().reload();
       });
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getByTestId('next-page-btn')).toBeEnabled();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('next-page-btn'));
+      });
+      expect(reload).toHaveBeenLastCalledWith(
+        expect.objectContaining({ pageToken: 'fresh-token' }),
+      );
       wrapper.unmount();
     },
   );

@@ -564,8 +564,12 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
       };
       try {
         result = await attempt(request.pageToken);
-        if (isCurrent() && !requestFailed)
+        if (isCurrent() && !requestFailed) {
+          if (this.state.paginationRestartFailed && !request.pageToken) {
+            this._resetToFirstPage(result);
+          }
           this.setStateSafe({ paginationRestartFailed: false, paginationNotice: undefined });
+        }
       } catch (error) {
         if (!(error instanceof PaginationRestartRequired)) throw error;
         if (!isCurrent()) return '';
