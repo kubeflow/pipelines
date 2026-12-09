@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { constants as fsConstants, promises as fsPromises, readFileSync } from 'fs';
+import type { Dirent } from 'fs';
 import type { FileHandle } from 'fs/promises';
 import { Transform, TransformOptions } from 'stream';
 import { posix as path } from 'path';
@@ -278,6 +279,47 @@ async function resolveOpenedFilePath(
     throw new Error(`File ${requestedFilePath} changed while it was being opened`);
   }
   return currentRealFilePath;
+}
+
+/**
+ * Returns a path that names the directory an open handle refers to.
+ *
+ * Node.js reads a directory by path only. Reading the path that a handle was
+ * opened from resolves that path a second time, and whoever can write under it
+ * can make it lead somewhere else in between. The paths returned here name the
+ * open directory itself, so they lead to it whatever its original path has
+ * become: Linux resolves /proc/self/fd/<fd> to the open file, and macOS
+ * resolves /.vol/<device>/<inode> to the inode, which cannot be reused while
+ * the handle is open.
+ */
+async function getPathOfOpenDirectory(directory: FileHandle): Promise<string> {
+  const opened = await directory.stat({ bigint: true });
+  if (!opened.isDirectory()) {
+    throw new Error('The open handle does not refer to a directory');
+  }
+  let directoryPath: string;
+  if (process.platform === 'linux') {
+    directoryPath = `/proc/self/fd/${directory.fd}`;
+  } else if (process.platform === 'darwin') {
+    directoryPath = `/.vol/${opened.dev}/${opened.ino}`;
+  } else {
+    throw new Error(`Cannot read a directory through its open handle on ${process.platform}`);
+  }
+  // Refuse rather than read something else where the path does not resolve as
+  // expected, such as a filesystem that macOS cannot address by inode.
+  const named = await fsPromises.stat(directoryPath, { bigint: true });
+  if (named.dev !== opened.dev || named.ino !== opened.ino) {
+    throw new Error(`${directoryPath} does not lead to the open directory`);
+  }
+  return directoryPath;
+}
+
+/**
+ * Lists the directory that an open handle refers to. Use it for a handle that
+ * passed a containment check, instead of listing the path it was opened from.
+ */
+export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dirent[]> {
+  return fsPromises.readdir(await getPathOfOpenDirectory(directory), { withFileTypes: true });
 }
 
 function isPathWithinRoot(filePath: string, rootPath: string): boolean {

@@ -18,6 +18,7 @@ import {
   parseJSONString,
   isAllowedResourceName,
   openFileWithinRoot,
+  readDirectoryOfHandle,
 } from '../utils.js';
 import {
   createArtifactStoreClient,
@@ -36,7 +37,6 @@ import type {
 } from '../artifact-store.js';
 import { isAWSS3Endpoint, isOfficialAWSS3ServiceEndpoint } from '../aws-helper.js';
 import { parseGoBoolean } from '../helpers/provider-options.js';
-import { promises as fsPromises } from 'fs';
 import * as path from 'path';
 import * as tar from 'tar-stream';
 import * as zlib from 'zlib';
@@ -2098,8 +2098,10 @@ function getLocalArtifactsHandler(
     try {
       const stat = await fileHandle.stat();
       if (stat.isDirectory()) {
+        // List the directory that passed the containment check. Its path may
+        // lead somewhere else by now.
+        const entries = await readDirectoryOfHandle(fileHandle);
         await fileHandle.close();
-        const entries = await fsPromises.readdir(filePath, { withFileTypes: true });
         const listing = entries
           .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
           .sort()
