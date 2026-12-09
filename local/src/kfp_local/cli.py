@@ -1,0 +1,174 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The ``kfp local`` commands."""
+
+import shlex
+import sys
+from typing import Optional, Sequence
+
+import click
+
+import kfp_local
+from kfp_local import instance, runtime
+
+_DATA_DIR_HELP = (
+    'Directory for the database, artifacts and logs. Defaults '
+    'to $XDG_DATA_HOME/kfp-local, or ~/.local/share/kfp-local.'
+)
+
+
+def _run(function, *args, **kwargs) -> None:
+    """Runs a command body, reporting user-facing errors without a trace."""
+    try:
+        sys.exit(function(*args, **kwargs))
+    except instance.InstanceError as error:
+        click.echo(f'Error: {error}', err=True)
+        sys.exit(1)
+
+
+@click.group(name='local')
+@click.version_option(version=kfp_local.__version__, prog_name='kfp-local')
+def local() -> None:
+    """Run Kubeflow Pipelines on this machine, without Kubernetes.
+
+    Pipelines run as Docker containers. Runs, artifacts and logs are
+    kept in a local directory and survive restarts.
+    """
+
+
+@local.command()
+@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+@click.option(
+    '--ui-port',
+    type=int,
+    default=None,
+    help=f'Port for the UI. [default: {runtime.DEFAULT_UI_PORT}, or '
+    'a free port if it is taken]',
+)
+@click.option(
+    '--api-port',
+    type=int,
+    default=None,
+    help=f'Port for the API. [default: {runtime.DEFAULT_API_PORT}, '
+    'or a free port if it is taken]',
+)
+@click.option(
+    '--rpc-port',
+    type=int,
+    default=None,
+    help='Port for the gRPC API. [default: '
+    f'{runtime.DEFAULT_RPC_PORT}, or a free port if it is taken]',
+)
+@click.option(
+    '--no-browser', is_flag=True, help='Do not open the UI in a browser.'
+)
+def ui(
+    data_dir: Optional[str],
+    ui_port: Optional[int],
+    api_port: Optional[int],
+    rpc_port: Optional[int],
+    no_browser: bool,
+) -> None:
+    """Start the API server and the UI, and open the UI in a browser.
+
+    Runs in the foreground; press Ctrl+C to stop. Needs Docker and
+    Node.js.
+    """
+    _run(
+        runtime.serve,
+        runtime.Options(
+            data_dir=data_dir,
+            api_port=api_port,
+            rpc_port=rpc_port,
+            ui_port=ui_port,
+            with_ui=True,
+            open_browser=not no_browser,
+        ),
+    )
+
+
+@local.command()
+@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+@click.option(
+    '--api-port',
+    type=int,
+    default=None,
+    help=f'Port for the API. [default: {runtime.DEFAULT_API_PORT}, '
+    'or a free port if it is taken]',
+)
+@click.option(
+    '--rpc-port',
+    type=int,
+    default=None,
+    help='Port for the gRPC API. [default: '
+    f'{runtime.DEFAULT_RPC_PORT}, or a free port if it is taken]',
+)
+def server(
+    data_dir: Optional[str], api_port: Optional[int], rpc_port: Optional[int]
+) -> None:
+    """Start the API server without the UI.
+
+    Runs in the foreground; press Ctrl+C to stop. Needs Docker, but not
+    Node.js.
+    """
+    _run(
+        runtime.serve,
+        runtime.Options(
+            data_dir=data_dir,
+            api_port=api_port,
+            rpc_port=rpc_port,
+            with_ui=False,
+            open_browser=False,
+        ),
+    )
+
+
+def _env(data_dir: Optional[str]) -> int:
+    resolved = instance.resolve_data_dir(data_dir)
+    running = instance.read_instance(resolved)
+    if running is None:
+        raise instance.InstanceError(
+            f'No local installation is running over {resolved}. Start one '
+            'with "kfp local ui" or "kfp local server".'
+        )
+    # Only the exports go to standard output, so that the output can be
+    # passed to eval unchanged.
+    click.echo(
+        f'export KF_PIPELINES_ENDPOINT={shlex.quote(running.api_endpoint)}'
+    )
+    if running.ui_endpoint:
+        click.echo(
+            'export KF_PIPELINES_UI_ENDPOINT='
+            f'{shlex.quote(running.ui_endpoint)}'
+        )
+    return 0
+
+
+@local.command()
+@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+def env(data_dir: Optional[str]) -> None:
+    """Print shell exports that point the KFP SDK at the running server.
+
+    \b
+    Use it as:
+      eval "$(kfp local env)"
+    """
+    _run(_env, data_dir)
+
+
+def main(
+    args: Optional[Sequence[str]] = None, prog_name: str = 'kfp-local'
+) -> None:
+    """Entry point of the ``kfp-local`` command and of ``kfp local``."""
+    local.main(args=None if args is None else list(args), prog_name=prog_name)

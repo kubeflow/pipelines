@@ -1,0 +1,101 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""A stand-in payload, so the launcher is tested without Go, Node.js or
+Docker."""
+
+import json
+import pathlib
+import stat
+import sys
+import textwrap
+
+import pytest
+from kfp_local import payload as payload_lib
+
+# Serves the readiness URL on the port given the way the real server takes
+# it. FAKE_API_SERVER=fail makes it exit during startup instead.
+_API_SERVER = """\
+#!{python}
+import http.server, os, sys
+if os.environ.get('FAKE_API_SERVER') == 'fail':
+    print('cannot open the database')
+    sys.exit(3)
+port = next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--httpPortFlag='))
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == '/apis/v2/healthz' else 404)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+print('fake API server on', port, flush=True)
+http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+"""
+
+# Run by the fake node below: <script> <static directory> <port>.
+_UI_SERVER = """\
+import http.server, os, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(os.environ.get('ARTIFACTS_LOCAL_ROOT', '').encode())
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer((os.environ['FRONTEND_SERVER_LISTEN_HOST'], int(sys.argv[2])), Handler).serve_forever()
+"""
+
+
+def _executable(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+@pytest.fixture
+def fake_payload(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A payload directory whose servers are small Python programs."""
+    root = tmp_path / 'payload'
+    _executable(
+        root / 'bin' / 'apiserver', _API_SERVER.format(python=sys.executable)
+    )
+    (root / 'config').mkdir()
+    (root / 'config' / 'config.json').write_text('{}')
+    (root / 'ui' / 'client').mkdir(parents=True)
+    (root / 'ui' / 'server' / 'dist').mkdir(parents=True)
+    (root / 'ui' / 'server' / 'dist' / 'server.js').write_text(_UI_SERVER)
+    (root / 'manifest.json').write_text(
+        json.dumps(
+            {
+                'platform': payload_lib.current_platform(),
+                'node_major': 24,
+            }
+        )
+    )
+    return root
+
+
+@pytest.fixture
+def fake_tools(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A directory for PATH with a docker that is running and a recent node."""
+    tools = tmp_path / 'tools'
+    _executable(tools / 'docker', '#!/bin/sh\necho 27.0.0\n')
+    _executable(
+        tools / 'node',
+        textwrap.dedent(f"""\
+            #!/bin/sh
+            if [ "$1" = "--version" ]; then echo "${{FAKE_NODE_VERSION:-v24.1.0}}"; exit 0; fi
+            exec {sys.executable} "$@"
+            """),
+    )
+    return tools
