@@ -37,12 +37,29 @@ function hostOf(authority: string | undefined): string | undefined {
   return authority.split(':')[0];
 }
 
+/** Returns the host of an Origin header, or undefined when it names none. */
+function originHost(origin: string): string | undefined {
+  try {
+    const host = new URL(origin).hostname;
+    return host.startsWith('[') ? host.slice(1, -1) : host;
+  } catch {
+    // "null", which a sandboxed page sends, and anything else that is not a URL.
+    return undefined;
+  }
+}
+
 /**
- * Rejects requests that are not addressed to this machine by a loopback name.
+ * Rejects requests that are not addressed to this machine by a loopback name, and requests
+ * that a page from another site makes.
  *
  * A server that listens on a loopback address is still reachable from a web page on
  * another site whose domain is made to resolve to 127.0.0.1 (DNS rebinding). Such a
  * request carries that site's name in its Host header, which this refuses.
+ *
+ * A page on another site can also simply address http://127.0.0.1 from the browser of
+ * someone who runs this server. The browser then names the page's site in the Origin
+ * header, which is refused unless it is this machine too. Requests without an Origin, as
+ * a navigation or a command-line client sends them, are not affected.
  */
 export const loopbackHostOnly: Handler = (req, res, next) => {
   if (!isLoopbackHost(hostOf(req.headers.host))) {
@@ -50,6 +67,14 @@ export const loopbackHostOnly: Handler = (req, res, next) => {
       .status(403)
       .type('text/plain')
       .send('This server only answers requests addressed to localhost.');
+    return;
+  }
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && !isLoopbackHost(originHost(origin))) {
+    res
+      .status(403)
+      .type('text/plain')
+      .send('This server only answers requests made from pages it serves itself.');
     return;
   }
   next();

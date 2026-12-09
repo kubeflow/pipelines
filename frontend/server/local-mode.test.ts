@@ -139,10 +139,37 @@ describe('UI server without Kubernetes', () => {
       }
     });
 
+    it('refuses requests made by a page from another site', async () => {
+      const server = start({ FRONTEND_SERVER_LISTEN_HOST: '127.0.0.1' }).app;
+      const get = (origin?: string) => {
+        const request = requests(server).get('/').set('Host', '127.0.0.1:3000');
+        return origin === undefined ? request : request.set('Origin', origin);
+      };
+      // The UI's own pages, a navigation and a command-line client.
+      for (const origin of [
+        undefined,
+        'http://127.0.0.1:3000',
+        'http://localhost:8080',
+        'http://[::1]:3000',
+      ]) {
+        expect((await get(origin)).status, String(origin)).toBe(200);
+      }
+      // A page elsewhere that addresses this machine from the user's browser.
+      for (const origin of [
+        'https://attacker.example',
+        'http://localhost.attacker.example:3000',
+        'http://192.168.1.10:3000',
+        'null',
+      ]) {
+        expect((await get(origin)).status, origin).toBe(403);
+      }
+    });
+
     it('leaves a server that listens everywhere unrestricted', async () => {
       const response = await requests(start({}).app)
         .get('/')
-        .set('Host', 'ml-pipeline-ui.kubeflow');
+        .set('Host', 'ml-pipeline-ui.kubeflow')
+        .set('Origin', 'https://dashboard.example');
       expect(response.status).toBe(200);
     });
 
