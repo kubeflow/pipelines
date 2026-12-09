@@ -1,3 +1,7 @@
 dist/
 *.egg-info/
 __pycache__/
+# Created by the Makefile.
+.venv/
+.payload/
+.data/
