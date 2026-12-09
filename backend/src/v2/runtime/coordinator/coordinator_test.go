@@ -950,6 +950,58 @@ func TestExecute_NoOutcomeIsRecordedOverATaskThatIsStillStoredAsRunning(t *testi
 	assert.Empty(t, f.runs.attempts)
 }
 
+// parameterizedPipeline is the two-step pipeline with a first task whose
+// image is a pipeline parameter, as set_container_image() with a parameter
+// compiles it, and whose arguments are structured.
+var parameterizedPipeline = strings.NewReplacer(
+	"container: {image: produce, command: [produce]}",
+	`container:
+        image: "{{$.inputs.parameters['pipelinechannel--image']}}"
+        command: [produce]
+        args:
+        - '{"Concat": ["--rate=", "{{$.inputs.parameters[''rate'']}}"]}'
+        - '{"IfPresent": {"InputName": "rate", "Then": ["--has-rate"], "Else": ["--no-rate"]}}'
+        - '{"IfPresent": {"InputName": "absent", "Then": ["--has-absent"]}}'
+        - "{{$.outputs.parameters['rows'].output_file}}"`,
+	"    executorLabel: exec-produce\n    outputDefinitions:",
+	`    executorLabel: exec-produce
+    inputDefinitions:
+      parameters:
+        pipelinechannel--image: {parameterType: STRING}
+        rate: {parameterType: NUMBER_DOUBLE, defaultValue: 0.5, isOptional: true}
+        absent: {parameterType: STRING, isOptional: true}
+    outputDefinitions:`,
+	"        componentRef: {name: comp-produce}\n        taskInfo: {name: produce}",
+	`        componentRef: {name: comp-produce}
+        inputs:
+          parameters:
+            pipelinechannel--image: {runtimeValue: {constant: "registry.example/train:1.2"}}
+        taskInfo: {name: produce}`,
+).Replace(twoStepPipeline)
+
+// A container's image and arguments are resolved before the executor gets
+// them, as the driver resolves them for a pod. Unresolved, the placeholder
+// of the image is no image name, and a structured argument reaches the
+// component as the JSON it was written in.
+func TestExecute_ResolvesTheImageAndStructuredArgumentsOfAContainer(t *testing.T) {
+	require.Contains(t, parameterizedPipeline, "pipelinechannel--image: {runtimeValue", "the test pipeline was not derived")
+	f := newFixture(t, parameterizedPipeline)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	require.Len(t, f.executor.submitted, 2)
+	produce := f.executor.submitted[0].Container
+	assert.Equal(t, "registry.example/train:1.2", produce.GetImage())
+	assert.Equal(t, []string{"produce"}, produce.GetCommand())
+	assert.Equal(t, []string{
+		"--rate=0.5", // concatenated, with the component's default
+		"--has-rate",
+		// The absent optional input contributes nothing.
+		"{{$.outputs.parameters['rows'].output_file}}", // left for the executor, which knows the path
+	}, produce.GetArgs())
+}
+
 // A workload's resources that cannot be removed when its task ends are not
 // forgotten: the attempt stays recorded until a later pass removes them.
 func TestExecute_AnAttemptThatCannotBeCleanedUpIsKeptForLater(t *testing.T) {

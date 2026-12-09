@@ -162,8 +162,16 @@ type containerExecution struct {
 func (r *run) runContainer(e containerExecution, retry int, started *Attempt) outcome {
 	c := r.coordinator
 	taskID := e.recorded.GetTaskId()
+	// As the driver does when it builds a pod: the image may be a pipeline
+	// parameter, and arguments may be structured or name input parameters.
+	// What is left for the executor are the placeholders of outputs.
+	container, err := driver.ResolveContainer(e.container, e.component, e.executorInput)
+	if err != nil {
+		// Nothing is launched; the task is recorded as failed.
+		return r.record(e, uuid.NewString(), e.executorInput, attemptOutcome{resolved: true, failure: err.Error(), condition: runtime.FatalInfrastructureFailure})
+	}
 	request := runtime.TaskExecutionRequest{
-		Container:            e.container,
+		Container:            container,
 		OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{},
 	}
 	for parameter, definition := range e.component.GetOutputDefinitions().GetParameters() {
@@ -196,7 +204,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	for ; ; retry++ {
 		executorInput = forAttempt(e.executorInput, retry)
 		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: attemptID}
-		request.Container = withRetryIndex(e.container, retry)
+		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
 		if started != nil {
 			result = r.adopt(request, executorInput, *started)
