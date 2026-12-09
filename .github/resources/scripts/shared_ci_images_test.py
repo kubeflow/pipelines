@@ -333,7 +333,8 @@ class SharedImageTests(unittest.TestCase):
             all(f'repos/upstream/pipelines/{suffix}' in c for c in commands)
         )
         self.assertEqual(
-            json.loads(path.read_text()), {suffix: ['W/"two"', changed]}
+            json.loads(path.read_text()),
+            {suffix: shared.revalidation_entry('W/"two"', changed)},
         )
 
     def test_run_revalidation_misses_never_fail_or_reuse_a_response(self):
@@ -341,15 +342,26 @@ class SharedImageTests(unittest.TestCase):
         suffix = 'actions/runs/10'
         run = run_for(self.producer)
         other = self.directory / 'other.json'
-        other.write_text(json.dumps({suffix: ['W/"link"', run]}))
+        stored = {suffix: shared.revalidation_entry('W/"link"', run)}
+        other.write_text(json.dumps(stored))
+        # Valid JSON whose response no longer matches its digest.
+        altered = shared.revalidation_entry('W/"one"', run)
+        altered[1] = dict(run, run_attempt=2)
+        retagged = shared.revalidation_entry('W/"one"', run)
+        retagged[0] = 'W/"two"'
         entries = [
             None,
             '{',
             '[]',
-            json.dumps({'actions/runs/11': ['W/"other"', run]}),
-            json.dumps({suffix: ['', run]}),
-            json.dumps({suffix: ['W/"one"', [run]]}),
-            json.dumps({suffix: ['W/"one"']}),
+            json.dumps(
+                {'actions/runs/11': shared.revalidation_entry('W/"other"', run)}
+            ),
+            json.dumps({suffix: shared.revalidation_entry('', run)}),
+            json.dumps({suffix: shared.revalidation_entry('W/"one"', [run])}),
+            json.dumps({suffix: ['W/"one"', run]}),
+            json.dumps({suffix: ['W/"one"', run, 'not-a-digest']}),
+            json.dumps({suffix: altered}),
+            json.dumps({suffix: retagged}),
             other,
         ]
         for entry in entries:
@@ -373,9 +385,7 @@ class SharedImageTests(unittest.TestCase):
                     )
                 )
         # A response without a validator leaves nothing to revalidate.
-        self.assertEqual(
-            json.loads(other.read_text()), {suffix: ['W/"link"', run]}
-        )
+        self.assertEqual(json.loads(other.read_text()), stored)
         path.unlink()
         with mock.patch.object(
             shared.subprocess, 'run', return_value=self.response(document=run)

@@ -47,7 +47,12 @@ def run_with_disabled_policy(argv):
         )
 
 
-def exercise(options=None, *, policy_root=None, env=None):
+def exercise(
+    options: dict | None = None,
+    *,
+    policy_root: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> dict:
     script = r"""
 const gate = require(process.argv[1]);
 const options = JSON.parse(process.argv[2]);

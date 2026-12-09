@@ -361,7 +361,10 @@ class ArgoArtifactTest(unittest.TestCase):
         revalidation = argo.shared.revalidation_path(self.output / 'state.json')
         run = self.completed_run()
         suffix = f'actions/runs/{self.producer["run_id"]}'
-        argo.shared.write_json(revalidation, {suffix: ['W/"image"', run]})
+        argo.shared.write_json(
+            revalidation,
+            {suffix: argo.shared.revalidation_entry('W/"image"', run)},
+        )
         command = self.verify_live(revalidation, self.gh(304))
         self.assertIn('If-None-Match: W/"image"', command)
         self.assertIn(f'repos/{self.consumer["repository"]}/{suffix}', command)
@@ -371,7 +374,12 @@ class ArgoArtifactTest(unittest.TestCase):
         suffix = f'actions/runs/{self.producer["run_id"]}'
         # A changed producer is a new response, never the stored one.
         argo.shared.write_json(
-            revalidation, {suffix: ['W/"image"', self.completed_run()]}
+            revalidation,
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', self.completed_run()
+                )
+            },
         )
         with self.assertRaises(argo.shared.InvalidEvidence):
             self.verify_live(
@@ -381,7 +389,11 @@ class ArgoArtifactTest(unittest.TestCase):
         # A stored response for another attempt cannot pass as this one.
         argo.shared.write_json(
             revalidation,
-            {suffix: ['W/"image"', dict(self.completed_run(), run_attempt=2)]},
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', dict(self.completed_run(), run_attempt=2)
+                )
+            },
         )
         with self.assertRaises(argo.shared.InvalidEvidence):
             self.verify_live(revalidation, self.gh(304))
@@ -399,7 +411,11 @@ class ArgoArtifactTest(unittest.TestCase):
         suffix = f'actions/runs/{self.producer["run_id"]}'
         argo.shared.write_json(
             argo.shared.revalidation_path(state),
-            {suffix: ['W/"image"', self.completed_run()]},
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', self.completed_run()
+                )
+            },
         )
         stderr = io.StringIO()
         with (

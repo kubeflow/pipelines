@@ -400,7 +400,7 @@ def validate_run(run, identity, *, check_conclusion=True):
 
 
 class GitHub:
-    def __init__(self, repository, revalidation=None):
+    def __init__(self, repository, revalidation: Path | None = None):
         require(
             matches(r'[\w.-]+/[\w.-]+', repository), 'Invalid API repository'
         )
@@ -566,7 +566,7 @@ class GitHub:
             return self.request(f'actions/runs/{run_id}')
         return self.revalidated(f'actions/runs/{run_id}')
 
-    def revalidated(self, suffix):
+    def revalidated(self, suffix: str) -> dict:
         """Read with the ETag an earlier step of this job stored for the URL.
 
         GitHub answers every call. A 304 confirms the response that step
@@ -577,9 +577,12 @@ class GitHub:
         path = self.revalidation
         try:
             require(not path.is_symlink(), 'Unsafe revalidation path')
-            etag, document = json.loads(path.read_text())[suffix]
+            etag, document, digest = json.loads(path.read_text())[suffix]
             require(
-                isinstance(etag, str) and etag and isinstance(document, dict),
+                isinstance(etag, str)
+                and etag
+                and isinstance(document, dict)
+                and revalidation_entry(etag, document)[2] == digest,
                 'Malformed revalidation entry',
             )
             self.pages[suffix] = (etag, document, None)
@@ -590,7 +593,7 @@ class GitHub:
         etag = self.pages.pop(suffix)[0]
         if etag:
             try:
-                write_json(path, {suffix: [etag, document]})
+                write_json(path, {suffix: revalidation_entry(etag, document)})
             except OSError:
                 pass  # The next read is simply unconditional.
         return document
@@ -856,9 +859,15 @@ def make_manifest(identity, architecture, records, api, artifacts=None):
     }
 
 
-def revalidation_path(state):
+def revalidation_path(state: Path) -> Path:
     """Sidecar of the resolver state, in the same job-local directory."""
     return state.with_name(state.name + '.revalidation.json')
+
+
+def revalidation_entry(etag: str, document: dict) -> list:
+    """Bind a stored response to its ETag so damage is a miss, not a 304."""
+    content = json.dumps([etag, document], sort_keys=True).encode()
+    return [etag, document, hashlib.sha256(content).hexdigest()]
 
 
 def write_json(path, value):
