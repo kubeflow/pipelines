@@ -320,6 +320,14 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return execution.unrecorded
 	}
 	execution.settleLeftAttempts()
+	// None of the run's tasks is left to use the workspace. It is deleted
+	// before the run is recorded as over, so that a finished run is one that
+	// can be deleted, and whoever sees it finished does not find its
+	// workspace still there. A failure does not hold the run's outcome back:
+	// the reference stays, and the cleanup is retried at the next start.
+	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
+		glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
+	}
 	switch {
 	case execution.canceled.Load():
 		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, terminatedMessage)
@@ -335,10 +343,6 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	// a result that could not be recorded has no use any more.
 	for _, held := range execution.unreleased {
 		execution.release(held.identity, held.result)
-	}
-	// The run is over and none of its tasks is left to use the workspace.
-	if err := c.ReleaseWorkspace(ctx, runID); err != nil {
-		glog.Warningf("The workspace of run %s is kept and its cleanup retried at the next start: %v", runID, err)
 	}
 	return nil
 }

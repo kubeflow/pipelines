@@ -38,6 +38,8 @@ type fakeProvisioner struct {
 	attached    []string
 	cleaned     []string
 	cleanupErr  error
+	// onCleanup, when set, is called as each cleanup begins.
+	onCleanup func()
 }
 
 func (p *fakeProvisioner) Type() string { return "fake-directory" }
@@ -57,6 +59,9 @@ func (p *fakeProvisioner) ResolveAttachment(_ context.Context, reference runtime
 }
 
 func (p *fakeProvisioner) Cleanup(_ context.Context, reference runtime.WorkspaceReference) error {
+	if p.onCleanup != nil {
+		p.onCleanup()
+	}
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	if p.cleanupErr != nil {
@@ -124,6 +129,20 @@ func TestWorkspace_IsProvisionedAttachedWhereUsedAndCleanedUp(t *testing.T) {
 	// The run is over: the workspace is gone and nothing refers to it.
 	assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
 	assert.Empty(t, f.runs.workspaceReference)
+}
+
+// A run that is recorded as over can be deleted, and has nothing left on
+// disk. The workspace therefore goes first: deleting one can take a moment,
+// and a run seen as finished meanwhile would refuse its deletion.
+func TestWorkspace_IsGoneBeforeTheRunIsRecordedAsOver(t *testing.T) {
+	f, provisioner := newWorkspaceFixture(t, true)
+	var recordedAtCleanup []string
+	provisioner.onCleanup = func() { recordedAtCleanup = f.transitions() }
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING"}, recordedAtCleanup, "the run was recorded as over while its workspace still existed")
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
 }
 
 func TestWorkspace_IsCleanedUpAfterAFailedRun(t *testing.T) {
