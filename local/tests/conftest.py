@@ -24,13 +24,20 @@ import pytest
 from kfp_local import payload as payload_lib
 
 # Serves the readiness URL on the port given the way the real server takes
-# it. FAKE_API_SERVER=fail makes it exit during startup instead.
+# it. FAKE_API_SERVER=fail makes it exit during startup instead, slow makes
+# it take a minute to start, and stubborn makes it ignore a request to stop.
 _API_SERVER = """\
 #!{python}
 import http.server, json, os, sys
+import signal, time
 if os.environ.get('FAKE_API_SERVER') == 'fail':
     print('cannot open the database')
     sys.exit(3)
+if os.environ.get('FAKE_API_SERVER') == 'slow':
+    # Still migrating its database, say.
+    time.sleep(60)
+if os.environ.get('FAKE_API_SERVER') == 'stubborn':
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 port = next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--httpPortFlag='))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -66,6 +73,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 http.server.HTTPServer((os.environ['FRONTEND_SERVER_LISTEN_HOST'], int(sys.argv[2])), Handler).serve_forever()
 """
+
+
+@pytest.fixture(autouse=True)
+def own_state(tmp_path_factory, monkeypatch) -> pathlib.Path:
+    """Keeps the list of running installations out of the home directory, and
+    one test's installations out of another's."""
+    state = tmp_path_factory.mktemp('state')
+    monkeypatch.setenv('XDG_STATE_HOME', str(state))
+    return state
 
 
 def _executable(path: pathlib.Path, content: str) -> None:

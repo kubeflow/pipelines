@@ -14,6 +14,7 @@
 
 import os
 import pathlib
+import signal
 import socket
 import subprocess
 import sys
@@ -80,6 +81,153 @@ def test_instance_file_of_a_dead_process_is_ignored(tmp_path):
         ),
     )
     assert instance.read_instance(tmp_path) is None
+
+
+def _record(data_dir, pid, **fields) -> instance.Instance:
+    return instance.Instance(
+        pid=pid,
+        api_endpoint=fields.pop('api_endpoint', 'http://127.0.0.1:3002'),
+        ui_endpoint=None,
+        data_dir=str(data_dir),
+        **fields,
+    )
+
+
+# The operating system hands a process ID out again. A record names its
+# launcher by ID and start time, so that another process which happens to
+# have the ID is not taken for it.
+def test_another_process_with_the_recorded_id_is_not_the_launcher(tmp_path):
+    started = instance.process_start_time(os.getpid())
+    assert started, 'ps is needed to tell processes with the same ID apart'
+
+    instance.write_instance(
+        tmp_path, _record(tmp_path, os.getpid(), started=started)
+    )
+    assert instance.read_instance(tmp_path) is not None
+
+    instance.write_instance(
+        tmp_path,
+        _record(tmp_path, os.getpid(), started='Mon Jan  1 00:00:00 2001'),
+    )
+    assert instance.read_instance(tmp_path) is None
+    assert instance.read_record(tmp_path) is not None
+
+
+def test_find_instance_needs_to_be_told_which_of_several(tmp_path):
+    with pytest.raises(instance.InstanceError, match='No local installation'):
+        instance.find_instance(None)
+
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    for data_dir, port in ((first, 3002), (second, 3003)):
+        data_dir.mkdir()
+        instance.write_instance(
+            data_dir,
+            _record(
+                data_dir, os.getpid(), api_endpoint=f'http://127.0.0.1:{port}'
+            ),
+        )
+
+    with pytest.raises(instance.InstanceError) as ambiguous:
+        instance.find_instance(None)
+    assert '2 local installations are running' in str(ambiguous.value)
+    assert f'--data-dir {first}' in str(ambiguous.value)
+    assert f'--data-dir {second}' in str(ambiguous.value)
+    assert (
+        instance.find_instance(str(second)).api_endpoint
+        == 'http://127.0.0.1:3003'
+    )
+
+    # The only one left needs no naming, wherever its data is.
+    instance.remove_instance(first)
+    assert instance.find_instance(None).data_dir == str(second)
+
+    with pytest.raises(instance.InstanceError, match='is running over'):
+        instance.find_instance(str(first))
+
+
+def test_an_installation_that_is_still_starting_is_not_handed_out(tmp_path):
+    instance.write_instance(
+        tmp_path, _record(tmp_path, os.getpid(), ready=False)
+    )
+    with pytest.raises(instance.InstanceError, match='still starting'):
+        instance.find_instance(None)
+
+
+def test_a_launcher_that_is_gone_is_no_longer_listed(tmp_path, own_state):
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    instance.write_instance(tmp_path, _record(tmp_path, finished.pid))
+    assert list((own_state / 'kfp-local' / 'instances').iterdir())
+
+    assert instance.running_instances() == []
+    assert not list((own_state / 'kfp-local' / 'instances').iterdir())
+
+
+def _sleeper() -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, '-c', 'import time; time.sleep(120)']
+    )
+
+
+def test_stop_orphans_stops_what_a_dead_launcher_left(tmp_path):
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    orphan, bystander = _sleeper(), _sleeper()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {
+                        'pid': orphan.pid,
+                        'started': instance.process_start_time(orphan.pid),
+                    },
+                    # Its ID was recorded for a server that has ended since:
+                    # the start time does not match, and it is left alone.
+                    {
+                        'pid': bystander.pid,
+                        'started': 'Mon Jan  1 00:00:00 2001',
+                    },
+                ],
+            ),
+        )
+
+        assert instance.stop_orphans(tmp_path) == [orphan.pid]
+
+        assert orphan.wait(timeout=10) == -signal.SIGTERM
+        assert bystander.poll() is None
+        assert instance.read_record(tmp_path) is None
+    finally:
+        for process in (orphan, bystander):
+            process.kill()
+            process.wait()
+
+
+def test_stop_orphans_leaves_a_running_installation_alone(tmp_path):
+    server = _sleeper()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                os.getpid(),
+                started=instance.process_start_time(os.getpid()),
+                servers=[
+                    {
+                        'pid': server.pid,
+                        'started': instance.process_start_time(server.pid),
+                    }
+                ],
+            ),
+        )
+        assert instance.stop_orphans(tmp_path) == []
+        assert server.poll() is None
+    finally:
+        server.kill()
+        server.wait()
 
 
 def test_unreadable_instance_file_is_ignored(tmp_path):

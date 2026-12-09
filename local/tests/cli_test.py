@@ -13,6 +13,7 @@
 # limitations under the License.
 """Runs the command as a user would, against a stand-in payload."""
 
+import io
 import os
 import pathlib
 import signal
@@ -92,6 +93,21 @@ class Launcher:
             assert time.monotonic() < deadline, self.text()
             time.sleep(0.05)
 
+    def begin(self, *arguments: str) -> None:
+        """Starts a serving command without waiting for it."""
+        with open(self.output, 'w') as output:
+            self.process = subprocess.Popen(
+                self.command(*arguments),
+                env=self.environment,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+
+    def servers(self) -> List[int]:
+        """Returns the IDs of the server processes started so far."""
+        record = instance.read_record(self.data_dir)
+        return [] if record is None else [s['pid'] for s in record.servers]
+
     def text(self) -> str:
         return self.output.read_text() if self.output.exists() else ''
 
@@ -101,13 +117,41 @@ class Launcher:
         return self.process.wait(timeout=30)
 
 
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _gone(pid: int, timeout: float = 10) -> bool:
+    """Waits for a process that is not this one's child to end."""
+    deadline = time.monotonic() + timeout
+    while _exists(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 @pytest.fixture
 def launcher(tmp_path, fake_payload, fake_tools):
     launcher = Launcher(tmp_path, fake_payload, fake_tools)
+    servers: List[int] = []
+    launcher.started_servers = servers
     yield launcher
+    servers.extend(launcher.servers())
     if launcher.process is not None and launcher.process.poll() is None:
         launcher.process.kill()
         launcher.process.wait()
+    # A test that leaves servers behind, as some do on purpose, does not
+    # leave them to the next one.
+    for pid in servers:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def _get(url: str) -> str:
@@ -310,3 +354,180 @@ def test_a_server_that_dies_stops_the_rest(launcher):
     with pytest.raises(OSError):
         _get(f'http://127.0.0.1:{ui_port}/')
     assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
+
+
+# Closing the terminal ends the launcher with SIGHUP. Its servers run in
+# sessions of their own and would stay behind.
+def test_closing_the_terminal_stops_the_servers(launcher):
+    api_port = _free_port()
+    launcher.start('ui', '--no-browser', '--api-port', str(api_port))
+    servers = launcher.servers()
+    assert len(servers) == 2
+
+    launcher.process.send_signal(signal.SIGHUP)
+
+    assert launcher.process.wait(timeout=30) == 0
+    assert all(_gone(pid) for pid in servers)
+    assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
+
+
+def test_a_stop_request_during_startup_stops_what_has_started(launcher):
+    launcher.environment['FAKE_API_SERVER'] = 'slow'
+    launcher.begin('server')
+    deadline = time.monotonic() + 30
+    while not launcher.servers():
+        assert launcher.process.poll() is None, launcher.text()
+        assert time.monotonic() < deadline, launcher.text()
+        time.sleep(0.05)
+    (server,) = launcher.servers()
+    launcher.started_servers.append(server)
+
+    # "kfp local env" does not hand out an endpoint nothing answers on yet.
+    env = launcher.run('env')
+    assert env.returncode == 1
+    assert env.stdout == ''
+    assert 'still starting' in env.stderr
+
+    launcher.process.send_signal(signal.SIGTERM)
+
+    assert launcher.process.wait(timeout=30) == 0
+    assert _gone(server), 'the API server outlived its launcher'
+    assert 'Stopping...' in launcher.text()
+    assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
+
+
+# A launcher that is killed cannot stop its servers. The next one over the
+# same data must not start a second API server next to the first: they
+# would share the database.
+def test_servers_of_a_killed_launcher_are_stopped_by_the_next(launcher):
+    api_port = _free_port()
+    launcher.start('server', '--api-port', str(api_port))
+    (orphan,) = launcher.servers()
+    launcher.started_servers.append(orphan)
+    launcher.process.kill()
+    launcher.process.wait()
+    assert _exists(orphan)
+    assert launcher.run('env').returncode == 1
+
+    launcher.start('server', '--api-port', str(api_port))
+
+    assert 'Stopped 1 server processes' in launcher.text()
+    assert _gone(orphan)
+    (replacement,) = launcher.servers()
+    assert replacement != orphan
+    assert launcher.run('env').returncode == 0
+    assert launcher.interrupt() == 0
+
+
+def test_a_server_that_ignores_the_stop_request_is_killed(launcher):
+    launcher.environment['FAKE_API_SERVER'] = 'stubborn'
+    launcher.environment['KFP_LOCAL_STOP_TIMEOUT_SECONDS'] = '1'
+    launcher.start('server')
+    (server,) = launcher.servers()
+
+    assert launcher.interrupt() == 0
+    assert _gone(server)
+
+
+def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
+    launcher, tmp_path, fake_payload, fake_tools
+):
+
+    def anywhere(command: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, '-m', 'kfp_local', command],
+            env=launcher.environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    first_port, second_port = _free_port(), _free_port()
+    # Not over the default data directory, and not named to env.
+    launcher.start('server', '--api-port', str(first_port))
+    found = anywhere('env')
+    assert found.returncode == 0, found.stderr
+    assert _exports(found.stdout) == {
+        'KF_PIPELINES_ENDPOINT': f'http://127.0.0.1:{first_port}',
+    }
+    assert anywhere('gc').returncode == 0
+
+    other = tmp_path / 'other'
+    other.mkdir()
+    second = Launcher(other, fake_payload, fake_tools)
+    try:
+        second.start('server', '--api-port', str(second_port))
+
+        ambiguous = anywhere('env')
+        assert ambiguous.returncode == 1
+        assert ambiguous.stdout == ''
+        assert '2 local installations are running' in ambiguous.stderr
+        assert f'--data-dir {launcher.data_dir}' in ambiguous.stderr
+        assert f'--data-dir {second.data_dir}' in ambiguous.stderr
+        assert anywhere('gc').returncode == 1
+
+        named = second.run('env')
+        assert _exports(named.stdout) == {
+            'KF_PIPELINES_ENDPOINT': f'http://127.0.0.1:{second_port}',
+        }
+        assert second.interrupt() == 0
+    finally:
+        if second.process.poll() is None:
+            second.process.kill()
+            second.process.wait()
+
+    assert anywhere('env').returncode == 0
+    assert launcher.interrupt() == 0
+
+
+def test_ui_opens_the_browser_once_it_is_ready(launcher, tmp_path):
+    opened = tmp_path / 'opened'
+    browser = tmp_path / 'tools' / 'browser'
+    browser.write_text(f'#!/bin/sh\necho "$1" > {opened}\n')
+    browser.chmod(0o755)
+    # What Python's webbrowser module runs first.
+    launcher.environment['BROWSER'] = str(browser)
+    ui_port = _free_port()
+
+    launcher.start('ui', '--ui-port', str(ui_port))
+
+    deadline = time.monotonic() + 10
+    while not opened.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert opened.read_text().strip() == f'http://127.0.0.1:{ui_port}'
+    assert launcher.interrupt() == 0
+
+
+def test_a_browser_that_cannot_be_opened_is_a_warning(
+    tmp_path, fake_payload, fake_tools, monkeypatch, capsys
+):
+    from kfp_local import runtime
+
+    monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
+    monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')
+    asked = []
+
+    def no_browser(url: str) -> bool:
+        asked.append(url)
+        # The server goes on; this ends the test.
+        os.kill(os.getpid(), signal.SIGINT)
+        raise RuntimeError('no display')
+
+    out = io.StringIO()
+    code = runtime.serve(
+        runtime.Options(
+            data_dir=str(tmp_path / 'data'),
+            with_ui=True,
+            open_browser=True,
+            executor=runtime.DOCKER,
+        ),
+        out=out,
+        browser=no_browser,
+    )
+
+    assert code == 0
+    assert len(asked) == 1 and asked[0] in out.getvalue()
+    assert (
+        f'could not open a browser; open {asked[0]}' in capsys.readouterr().err
+    )

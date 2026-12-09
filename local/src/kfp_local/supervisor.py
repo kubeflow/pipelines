@@ -21,13 +21,20 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from kfp_local import instance
 
 # How long a process may take to become ready, and to exit when asked.
 READY_TIMEOUT_SECONDS = 120.0
-STOP_TIMEOUT_SECONDS = 15.0
+# The tests shorten the second one through the environment.
+STOP_TIMEOUT_SECONDS = float(
+    os.environ.get('KFP_LOCAL_STOP_TIMEOUT_SECONDS', '15')
+)
+
+
+class Interrupted(Exception):
+    """A signal asked the launcher to stop before its servers were ready."""
 
 
 @dataclasses.dataclass
@@ -67,14 +74,21 @@ class Process:
             return ''
         return '\n'.join(content.rstrip('\n').split('\n')[-lines:])
 
-    def wait_until_ready(self, timeout: float = READY_TIMEOUT_SECONDS) -> None:
+    def wait_until_ready(
+        self,
+        timeout: float = READY_TIMEOUT_SECONDS,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> None:
         """Blocks until the process answers its readiness URL.
 
         Raises:
           InstanceError: If the process exits first or does not become ready.
+          Interrupted: If should_stop says so meanwhile.
         """
         deadline = time.monotonic() + timeout
         while True:
+            if should_stop():
+                raise Interrupted()
             code = self.exit_code()
             if code is not None:
                 raise instance.InstanceError(
@@ -111,19 +125,47 @@ class Process:
 class Supervisor:
     """Runs a set of processes until one exits or a signal arrives."""
 
+    # Ctrl+C, a service manager's stop, and the terminal closing. Without
+    # the last one, closing the terminal would end the launcher and leave
+    # its servers running.
+    _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
     def __init__(self) -> None:
         self._processes: List[Process] = []
         self._stop_requested = False
+        self._previous_handlers: Dict[int, Any] = {}
 
-    def start(self, process: Process) -> None:
+    def handle_signals(self) -> None:
+        """Turns stop signals into an orderly stop, from now on.
+
+        Called before the first process starts: a signal that arrives
+        while the servers are starting must stop the ones already started.
+        """
+        for signum in self._SIGNALS:
+            self._previous_handlers[signum] = signal.signal(
+                signum, self._request_stop
+            )
+
+    def restore_signals(self) -> None:
+        for signum, handler in self._previous_handlers.items():
+            signal.signal(signum, handler)
+        self._previous_handlers = {}
+
+    def start(
+        self,
+        process: Process,
+        on_started: Callable[[Process], None] = lambda process: None,
+    ) -> None:
         """Starts a process and waits for it to become ready.
 
-        A failure stops every process started so far.
+        on_started is called as soon as the process exists, before it is
+        ready. A failure stops every process started so far.
         """
         try:
             process.start()
             self._processes.append(process)
-            process.wait_until_ready()
+            on_started(process)
+            process.wait_until_ready(should_stop=lambda: self._stop_requested)
         except BaseException:
             self.stop()
             raise
@@ -143,10 +185,6 @@ class Supervisor:
         Returns:
           0 after a requested stop, 1 if a process exited by itself.
         """
-        previous = {
-            signum: signal.signal(signum, self._request_stop)
-            for signum in (signal.SIGINT, signal.SIGTERM)
-        }
         failed: Optional[Process] = None
         try:
             while not self._stop_requested and failed is None:
@@ -159,8 +197,6 @@ class Supervisor:
             on_stopping()
             code = failed.exit_code() if failed else None
             self.stop()
-            for signum, handler in previous.items():
-                signal.signal(signum, handler)
         if failed is not None:
             raise instance.InstanceError(
                 f'The {failed.name} exited unexpectedly with code {code}. '

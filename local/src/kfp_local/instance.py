@@ -15,11 +15,16 @@
 found."""
 
 import dataclasses
+import hashlib
 import json
 import os
 import pathlib
+import shlex
+import signal
 import socket
-from typing import Optional
+import subprocess
+import time
+from typing import Any, Dict, List, Optional
 
 # Names within the data directory.
 DATABASE = 'metadata.sqlite'
@@ -64,20 +69,26 @@ def resolve_data_dir(data_dir: Optional[str]) -> pathlib.Path:
     return path
 
 
-@dataclasses.dataclass(frozen=True)
-class Instance:
-    """A running local installation."""
+def process_start_time(pid: int) -> str:
+    """Returns when a process started, as ``ps`` prints it.
 
-    pid: int
-    api_endpoint: str
-    ui_endpoint: Optional[str]
-    data_dir: str
+    A process ID is reused by the operating system; together with its
+    start time it names one process. Returns '' when the process does
+    not exist or cannot be inspected.
+    """
+    try:
+        return subprocess.run(
+            ['ps', '-o', 'lstart=', '-p', str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        return ''
 
-    def to_json(self) -> str:
-        return json.dumps(dataclasses.asdict(self), indent=2)
 
-
-def _is_running(pid: int) -> bool:
+def _is_process(pid: int, started: str) -> bool:
+    """Reports whether the process that was recorded still exists."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -85,35 +96,201 @@ def _is_running(pid: int) -> bool:
     except PermissionError:
         # Exists, but belongs to another user.
         return True
-    return True
+    # A record without a start time is from an older version: the ID alone
+    # has to do.
+    return not started or process_start_time(pid) == started
+
+
+@dataclasses.dataclass(frozen=True)
+class Instance:
+    """A local installation, as its launcher recorded it."""
+
+    pid: int
+    api_endpoint: str
+    ui_endpoint: Optional[str]
+    data_dir: str
+    # When the launcher started; see process_start_time.
+    started: str = ''
+    # The server processes the launcher started, each as
+    # {'pid': ..., 'started': ...}. They outlive a launcher that is killed.
+    servers: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+    # False while the servers are still starting.
+    ready: bool = True
+
+    def to_json(self) -> str:
+        return json.dumps(dataclasses.asdict(self), indent=2)
+
+
+def state_dir() -> pathlib.Path:
+    """Returns where this user's running installations are listed."""
+    base = os.environ.get('XDG_STATE_HOME')
+    if base and os.path.isabs(base):
+        return pathlib.Path(base) / 'kfp-local'
+    return pathlib.Path.home() / '.local' / 'state' / 'kfp-local'
+
+
+def _registration(data_dir: pathlib.Path) -> pathlib.Path:
+    name = hashlib.sha256(str(data_dir).encode()).hexdigest()[:16]
+    return state_dir() / 'instances' / name
 
 
 def write_instance(data_dir: pathlib.Path, instance: Instance) -> None:
-    """Records the running instance for ``kfp local env`` to find."""
+    """Records the installation for other commands to find."""
     target = data_dir / INSTANCE_FILE
     temporary = data_dir / (INSTANCE_FILE + '.tmp')
     temporary.write_text(instance.to_json())
     os.replace(temporary, target)
+    # Lets "kfp local env" find an installation whose data directory it
+    # was not told.
+    registration = _registration(data_dir)
+    registration.parent.mkdir(parents=True, exist_ok=True)
+    registration.write_text(str(data_dir))
 
 
 def remove_instance(data_dir: pathlib.Path) -> None:
+    for record in (data_dir / INSTANCE_FILE, _registration(data_dir)):
+        try:
+            record.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def read_record(data_dir: pathlib.Path) -> Optional[Instance]:
+    """Returns what a launcher recorded, whether or not it still runs."""
     try:
-        (data_dir / INSTANCE_FILE).unlink()
-    except FileNotFoundError:
-        pass
+        content = json.loads((data_dir / INSTANCE_FILE).read_text())
+        return Instance(**content)
+    except (FileNotFoundError, ValueError, TypeError):
+        return None
 
 
 def read_instance(data_dir: pathlib.Path) -> Optional[Instance]:
-    """Returns the instance running over the data directory, if any.
+    """Returns the installation running over the data directory, if any.
 
-    A file left behind by a process that no longer exists is ignored.
+    A record left behind by a launcher that no longer exists is ignored.
     """
-    try:
-        content = json.loads((data_dir / INSTANCE_FILE).read_text())
-        instance = Instance(**content)
-    except (FileNotFoundError, ValueError, TypeError):
+    record = read_record(data_dir)
+    if record is None or not _is_process(record.pid, record.started):
         return None
-    return instance if _is_running(instance.pid) else None
+    return record
+
+
+def running_instances() -> List[Instance]:
+    """Returns this user's running installations, wherever their data is."""
+    found = []
+    try:
+        registrations = sorted((state_dir() / 'instances').iterdir())
+    except FileNotFoundError:
+        return found
+    for registration in registrations:
+        try:
+            data_dir = pathlib.Path(registration.read_text())
+        except OSError:
+            continue
+        running = read_instance(data_dir)
+        if running is None:
+            # Left by a launcher that could not clean up.
+            try:
+                registration.unlink()
+            except OSError:
+                pass
+            continue
+        found.append(running)
+    return found
+
+
+def find_instance(
+    data_dir: Optional[str],
+    start: str = 'Start one with "kfp local ui" or "kfp local server".',
+) -> Instance:
+    """Returns the running installation a command is meant for.
+
+    With a data directory, the one over it. Without, the only one running.
+
+    Args:
+      data_dir: The data directory the command names, if it names one.
+      start: What to tell the user when none is running.
+
+    Raises:
+      InstanceError: If none is running, if it is still starting, or if
+        several are and the command does not say which.
+    """
+    if data_dir:
+        resolved = resolve_data_dir(data_dir)
+        candidates = [read_instance(resolved)]
+        if candidates[0] is None:
+            raise InstanceError(
+                f'No local installation is running over {resolved}. {start}'
+            )
+    else:
+        candidates = running_instances()
+        if not candidates:
+            raise InstanceError(f'No local installation is running. {start}')
+        if len(candidates) > 1:
+            listed = '\n'.join(
+                f'  --data-dir {shlex.quote(candidate.data_dir)}'
+                f'  ({candidate.api_endpoint})'
+                for candidate in candidates
+            )
+            raise InstanceError(
+                f'{len(candidates)} local installations are running. Say '
+                f'which one:\n{listed}'
+            )
+    if not candidates[0].ready:
+        raise InstanceError(
+            f'The local installation over {candidates[0].data_dir} is still '
+            'starting. Try again in a moment.'
+        )
+    return candidates[0]
+
+
+def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
+    """Stops servers that a launcher which no longer exists left running.
+
+    A launcher that is killed cannot stop its servers. They would keep the
+    ports and, worse, the database, which a second set of servers must not
+    share. Only a process whose recorded start time matches is touched.
+
+    Returns:
+      The IDs of the processes that were stopped.
+    """
+    record = read_record(data_dir)
+    if record is None or _is_process(record.pid, record.started):
+        return []
+    orphans = [
+        server['pid']
+        for server in record.servers
+        if server.get('started')
+        and _is_process(server['pid'], server['started'])
+    ]
+    for pid in orphans:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + timeout
+    remaining = list(orphans)
+    while remaining and time.monotonic() < deadline:
+        remaining = [pid for pid in remaining if _exists(pid)]
+        if remaining:
+            time.sleep(0.1)
+    for pid in remaining:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    remove_instance(data_dir)
+    return orphans
+
+
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _bind(port: int) -> Optional[int]:
