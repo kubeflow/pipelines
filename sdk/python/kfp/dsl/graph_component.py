@@ -167,6 +167,15 @@ class GraphComponent(base_component.BaseComponent):
                     if _refers_to_workspace(input_value):
                         return True
 
+            # An input that the task doesn't set takes its default value.
+            for input_name, input_spec in (
+                task.component_spec.inputs or {}
+            ).items():
+                if input_name not in task.inputs and _refers_to_workspace(
+                    input_spec.default
+                ):
+                    return True
+
         return False
 
     def _detect_workspace_usage_in_groups(

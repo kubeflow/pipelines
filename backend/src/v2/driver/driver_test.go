@@ -1169,9 +1169,9 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			expected:      true,
 		},
 		{
-			name:          "workspace path placeholder in a list parameter",
+			name:          "unresolved workspace path placeholder in a list parameter",
 			executorInput: listParameterInput(t, []interface{}{"{{$.workspace_path}}/data/model"}),
-			expected:      true,
+			expected:      false,
 		},
 		{
 			name:          "workspace path in a nested list parameter",

@@ -187,18 +187,20 @@ func resolveParameterInput(
 }
 
 // componentDefaultParameter returns input key set to the destination
-// component's default value.
+// component's default value, with the workspace path placeholder replaced as
+// it is in a constant argument.
 func componentDefaultParameter(
 	opts common.Options,
 	key string,
 	paramSpec *pipelinespec.TaskInputsSpec_InputParameterSpec,
 	defaultValue *structpb.Value,
 ) ParameterMetadata {
+	value, _ := substituteWorkspacePath(defaultValue)
 	pm := ParameterMetadata{
 		Key:                key,
 		InputParameterSpec: paramSpec,
 		ParameterIO: &apiv2.PipelineTask_InputOutputs_IOParameter{
-			Value:        defaultValue,
+			Value:        value,
 			Type:         apiv2.IOType_COMPONENT_DEFAULT_INPUT,
 			ParameterKey: key,
 			Producer: &apiv2.IOProducer{

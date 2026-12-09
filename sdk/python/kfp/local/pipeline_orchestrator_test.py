@@ -1062,6 +1062,46 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             self.assertEqual(task.output, 'Test workspace functionality!')
             self.assert_output_dir_contents(1, 2)
 
+    def test_lists_replace_workspace_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as workspace_root:
+            local.init(
+                local.SubprocessRunner(),
+                pipeline_root=ROOT_FOR_TESTING,
+                workspace_root=workspace_root,
+            )
+
+            @dsl.component
+            def first_path(
+                paths: List[str] = [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'],
+            ) -> str:
+                return paths[0]
+
+            @dsl.pipeline(
+                pipeline_config=dsl.PipelineConfig(
+                    workspace=dsl.WorkspaceConfig(size='1Gi')
+                )
+            )
+            def omitted_default() -> str:
+                return first_path().output
+
+            @dsl.pipeline(
+                pipeline_config=dsl.PipelineConfig(
+                    workspace=dsl.WorkspaceConfig(size='1Gi')
+                )
+            )
+            def static_list(name: str = 'other') -> str:
+                return first_path(
+                    paths=[dsl.WORKSPACE_PATH_PLACEHOLDER + '/model', name]
+                ).output
+
+            for pipeline in [omitted_default, static_list]:
+                with self.subTest(pipeline=pipeline.name):
+                    self.assertEqual(
+                        pipeline().output, os.path.join(workspace_root, 'model')
+                    )
+
     def test_docker_runner_workspace_functionality(self):
         import tempfile
 

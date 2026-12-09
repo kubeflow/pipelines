@@ -991,3 +991,40 @@ func TestResolveParameters_StaticListRejectsNullTaskOutput(t *testing.T) {
 	_, err := resolveParameters(opts)
 	require.ErrorContains(t, err, "list item 1: static list items must not be null")
 }
+
+func TestResolveParameters_DefaultReplacesWorkspacePath(t *testing.T) {
+	for name, test := range map[string]struct {
+		parameterType pipelinespec.ParameterType_ParameterTypeEnum
+		defaultValue  interface{}
+		expected      interface{}
+	}{
+		"list": {
+			parameterType: pipelinespec.ParameterType_LIST,
+			defaultValue:  []interface{}{"{{$.workspace_path}}/model", "other"},
+			expected:      []interface{}{"/kfp-workspace/model", "other"},
+		},
+		"string": {
+			parameterType: pipelinespec.ParameterType_STRING,
+			defaultValue:  "{{$.workspace_path}}/model",
+			expected:      "/kfp-workspace/model",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defaultValue, err := structpb.NewValue(test.defaultValue)
+			require.NoError(t, err)
+			opts := staticParameterListOptions(t, nil)
+			opts.Task.Inputs.Parameters = nil
+			opts.Component.InputDefinitions.Parameters["values"] = &pipelinespec.ComponentInputsSpec_ParameterSpec{
+				ParameterType: test.parameterType,
+				DefaultValue:  defaultValue,
+				IsOptional:    true,
+			}
+
+			parameters, err := resolveParameters(opts)
+			require.NoError(t, err)
+			require.Len(t, parameters, 1)
+			assert.Equal(t, test.expected, parameters[0].ParameterIO.GetValue().AsInterface())
+			assert.Equal(t, test.defaultValue, defaultValue.AsInterface(), "the pipeline spec must not change")
+		})
+	}
+}

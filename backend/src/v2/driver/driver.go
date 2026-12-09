@@ -512,7 +512,7 @@ func resolveContainerCommandAndArgs(
 func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	// Check if any input parameter, or element of a list parameter, refers to the workspace
 	for _, param := range executorInput.GetInputs().GetParameterValues() {
-		if refersToWorkspace(param) {
+		if strings.Contains(param.GetStringValue(), component.WorkspacePathPlaceholder) || refersToWorkspace(param) {
 			return true
 		}
 	}
@@ -532,13 +532,15 @@ func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 }
 
 // refersToWorkspace reports whether a string value, or a string in a list or
-// struct value at any depth, contains the workspace path placeholder or a path
-// under the workspace mount path (see mentionsWorkspacePath).
+// struct value at any depth, contains a path under the workspace mount path
+// (see mentionsWorkspacePath). The resolver has already replaced the workspace
+// path placeholder in constants and component defaults. A placeholder left in a
+// list or struct, such as one from a pipeline input, is passed on as plain text,
+// so it needs no mount, and the run may have no workspace.
 func refersToWorkspace(value *structpb.Value) bool {
 	switch kind := value.GetKind().(type) {
 	case *structpb.Value_StringValue:
-		return strings.Contains(kind.StringValue, component.WorkspacePathPlaceholder) ||
-			mentionsWorkspacePath(kind.StringValue)
+		return mentionsWorkspacePath(kind.StringValue)
 	case *structpb.Value_ListValue:
 		for _, element := range kind.ListValue.GetValues() {
 			if refersToWorkspace(element) {

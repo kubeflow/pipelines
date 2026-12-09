@@ -124,7 +124,46 @@ def resolve_self_references_in_executor_input(
                     pipeline_task_id=pipeline_task_id,
                 )
             )
+        elif isinstance(v, (list, dict)):
+            executor_input_dict['inputs']['parameterValues'][k] = (
+                _replace_nested_workspace_placeholders(v)
+            )
     return executor_input_dict
+
+
+def _replace_nested_workspace_placeholders(value: Any) -> Any:
+    """Returns value with the workspace path placeholder replaced in every
+    string, including the strings of lists and dicts at any depth."""
+    if isinstance(value, str) and dsl.WORKSPACE_PATH_PLACEHOLDER in value:
+        return value.replace(
+            dsl.WORKSPACE_PATH_PLACEHOLDER, _get_workspace_path()
+        )
+    if isinstance(value, list):
+        return [_replace_nested_workspace_placeholders(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _replace_nested_workspace_placeholders(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _get_workspace_path() -> str:
+    """Returns the workspace path that a task sees with the current runner."""
+    # Ensure local config and workspace are available
+    if not (
+        config.LocalExecutionConfig.instance
+        and config.LocalExecutionConfig.instance.workspace_root
+    ):
+        _raise_workspace_not_configured()
+
+    # For DockerRunner, use the standardized in-container mount path.
+    # For SubprocessRunner (or others), use the host workspace path.
+    if isinstance(
+        config.LocalExecutionConfig.instance.runner, config.DockerRunner
+    ):
+        return dsl_constants.WORKSPACE_MOUNT_PATH
+    return config.LocalExecutionConfig.instance.workspace_root
 
 
 def recursively_resolve_json_dict_placeholders(
@@ -353,23 +392,7 @@ def resolve_individual_placeholder(
         dsl.WORKSPACE_PATH_PLACEHOLDER in element
         or dsl_constants.WORKSPACE_MOUNT_PATH in element
     ):
-        # Ensure local config and workspace are available
-        if not (
-            config.LocalExecutionConfig.instance
-            and config.LocalExecutionConfig.instance.workspace_root
-        ):
-            _raise_workspace_not_configured()
-
-        runner = config.LocalExecutionConfig.instance.runner
-        # For DockerRunner, use the standardized in-container mount path.
-        # For SubprocessRunner (or others), use the host workspace path.
-        if isinstance(runner, config.DockerRunner):
-            workspace_value = dsl_constants.WORKSPACE_MOUNT_PATH
-        else:
-            workspace_value = (
-                config.LocalExecutionConfig.instance.workspace_root
-            )
-
+        workspace_value = _get_workspace_path()
         element = element.replace(
             dsl_constants.WORKSPACE_MOUNT_PATH, workspace_value
         )

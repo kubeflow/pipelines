@@ -6723,6 +6723,47 @@ class TestPlatformConfig(unittest.TestCase):
                 ):
                     dsl.pipeline(pipeline_func)
 
+    def test_omitted_workspace_default_requires_workspace_config(self):
+
+        @dsl.component
+        def list_default(
+            paths: List[str] = [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'],
+        ):
+            print(paths)
+
+        @dsl.component
+        def string_default(
+            path: str = dsl.WORKSPACE_PATH_PLACEHOLDER + '/model',
+        ):
+            print(path)
+
+        def omitted_list():
+            list_default()
+
+        def omitted_string():
+            string_default()
+
+        def omitted_in_loop():
+            with dsl.ParallelFor([1, 2]):
+                list_default()
+
+        workspace = dsl.PipelineConfig(
+            workspace=dsl.WorkspaceConfig(size='1Gi')
+        )
+        for pipeline_func in [omitted_list, omitted_string, omitted_in_loop]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                with self.assertRaisesRegex(
+                    ValueError, r'PipelineConfig\.workspace\.size is not set'
+                ):
+                    dsl.pipeline(pipeline_func)
+                dsl.pipeline(pipeline_func, pipeline_config=workspace)
+
+        # A default that the task overrides isn't used.
+        @dsl.pipeline
+        def overridden():
+            list_default(paths=['/data/model'])
+            string_default(path='/data/model')
+
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,
     ):
