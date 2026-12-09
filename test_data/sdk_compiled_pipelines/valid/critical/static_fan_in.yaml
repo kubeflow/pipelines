@@ -1,0 +1,431 @@
+# PIPELINE DEFINITION
+# Name: static-fan-in
+# Inputs:
+#    threshold: float [Default: 0.8]
+components:
+  comp-check-selection:
+    executorLabel: exec-check-selection
+    inputDefinitions:
+      parameters:
+        best_by_model:
+          parameterType: STRING
+        best_by_score:
+          parameterType: STRING
+  comp-compare-scores:
+    executorLabel: exec-compare-scores
+    inputDefinitions:
+      parameters:
+        scores:
+          parameterType: LIST
+        threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-evaluate-models:
+    executorLabel: exec-evaluate-models
+    inputDefinitions:
+      artifacts:
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-evaluate-together:
+    dag:
+      outputs:
+        parameters:
+          Output:
+            valueFromParameter:
+              outputParameterKey: Output
+              producerSubtask: compare-scores
+      tasks:
+        check-selection:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-check-selection
+          dependentTasks:
+          - compare-scores
+          - evaluate-models
+          inputs:
+            parameters:
+              best_by_model:
+                taskOutputParameter:
+                  outputParameterKey: Output
+                  producerTask: evaluate-models
+              best_by_score:
+                taskOutputParameter:
+                  outputParameterKey: Output
+                  producerTask: compare-scores
+          taskInfo:
+            name: check-selection
+        compare-scores:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-compare-scores
+          inputs:
+            parameters:
+              scores:
+                componentInputParameter: scores
+              threshold:
+                componentInputParameter: threshold
+          taskInfo:
+            name: compare-scores
+        evaluate-models:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-evaluate-models
+          inputs:
+            artifacts:
+              models:
+                componentInputArtifact: models
+          taskInfo:
+            name: evaluate-models
+    inputDefinitions:
+      artifacts:
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+      parameters:
+        scores:
+          parameterType: LIST
+        threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-train:
+    executorLabel: exec-train
+    inputDefinitions:
+      parameters:
+        name:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: NUMBER_DOUBLE
+  comp-train-2:
+    executorLabel: exec-train-2
+    inputDefinitions:
+      parameters:
+        name:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: NUMBER_DOUBLE
+  comp-train-3:
+    executorLabel: exec-train-3
+    inputDefinitions:
+      parameters:
+        name:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+      parameters:
+        Output:
+          parameterType: NUMBER_DOUBLE
+deploymentSpec:
+  executors:
+    exec-check-selection:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_selection
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_selection(best_by_model: str, best_by_score: str):\n  \
+          \  assert best_by_model == best_by_score == 'xgb', (\n        best_by_model,\n\
+          \        best_by_score,\n    )\n\n"
+        image: python:3.11
+    exec-compare-scores:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - compare_scores
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef compare_scores(scores: List[float], threshold: float) -> str:\n\
+          \    assert scores == [0.81, 0.86, 0.79, 0.8], scores\n    assert all(isinstance(score,\
+          \ float) for score in scores), scores\n    best = max(range(3), key=lambda\
+          \ index: scores[index])\n    assert scores[best] > threshold\n    return\
+          \ ['svc', 'xgb', 'lr'][best]\n\n"
+        image: python:3.11
+    exec-evaluate-models:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_models
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_models(models: Input[List[Model]]) -> str:\n    names\
+          \ = []\n    for model in models:\n        with open(model.path) as f:\n\
+          \            names.append(f.read())\n    assert names == ['svc', 'xgb',\
+          \ 'lr', 'svc'], names\n    assert [model.metadata['name'] for model in models]\
+          \ == names\n    return names[1]\n\n"
+        image: python:3.11
+    exec-train:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train(name: str, model: Output[Model]) -> float:\n    with open(model.path,\
+          \ 'w') as f:\n        f.write(name)\n    model.metadata['name'] = name\n\
+          \    return {'svc': 0.81, 'xgb': 0.86, 'lr': 0.79}[name]\n\n"
+        image: python:3.11
+    exec-train-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train(name: str, model: Output[Model]) -> float:\n    with open(model.path,\
+          \ 'w') as f:\n        f.write(name)\n    model.metadata['name'] = name\n\
+          \    return {'svc': 0.81, 'xgb': 0.86, 'lr': 0.79}[name]\n\n"
+        image: python:3.11
+    exec-train-3:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train(name: str, model: Output[Model]) -> float:\n    with open(model.path,\
+          \ 'w') as f:\n        f.write(name)\n    model.metadata['name'] = name\n\
+          \    return {'svc': 0.81, 'xgb': 0.86, 'lr': 0.79}[name]\n\n"
+        image: python:3.11
+pipelineInfo:
+  name: static-fan-in
+root:
+  dag:
+    tasks:
+      evaluate-together:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-together
+        dependentTasks:
+        - train
+        - train-2
+        - train-3
+        inputs:
+          artifacts:
+            models:
+              artifactList:
+                items:
+                - taskOutputArtifact:
+                    outputArtifactKey: model
+                    producerTask: train
+                - taskOutputArtifact:
+                    outputArtifactKey: model
+                    producerTask: train-2
+                - taskOutputArtifact:
+                    outputArtifactKey: model
+                    producerTask: train-3
+                - taskOutputArtifact:
+                    outputArtifactKey: model
+                    producerTask: train
+          parameters:
+            scores:
+              parameterList:
+                items:
+                - taskOutputParameter:
+                    outputParameterKey: Output
+                    producerTask: train
+                - taskOutputParameter:
+                    outputParameterKey: Output
+                    producerTask: train-2
+                - taskOutputParameter:
+                    outputParameterKey: Output
+                    producerTask: train-3
+                - constant: 0.8
+            threshold:
+              componentInputParameter: threshold
+        taskInfo:
+          name: evaluate-together
+      train:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train
+        inputs:
+          parameters:
+            name:
+              runtimeValue:
+                constant: svc
+        taskInfo:
+          name: train
+      train-2:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-2
+        inputs:
+          parameters:
+            name:
+              runtimeValue:
+                constant: xgb
+        taskInfo:
+          name: train-2
+      train-3:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-3
+        inputs:
+          parameters:
+            name:
+              runtimeValue:
+                constant: lr
+        taskInfo:
+          name: train-3
+  inputDefinitions:
+    parameters:
+      threshold:
+        defaultValue: 0.8
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
