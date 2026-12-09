@@ -29,6 +29,7 @@ on:
       - 'uv.lock'
       - 'api/**'
       - 'sdk/**'
+      - 'local/**'
       - 'kubernetes_platform/**'
       - 'backend/api/**'
       - '.github/actions/protobuf/**'
@@ -92,6 +93,13 @@ jobs:
 
     - name: Run generated API client tests
       run: uv run pytest backend/api/v2/python_http_client_smoke backend/api/hack/generate_python_compat_test.py
+
+    # The launcher behind "kfp local" (KEP-15214). Its tests start stand-in
+    # servers, so they need neither Go, Node.js nor Docker.
+    - name: Run kfp-local launcher tests
+      run: |
+        uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" --no-deps -e local
+        python -m pytest local
 
     - name: Check unified wheel and standalone sdist
       run: |

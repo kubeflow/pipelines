@@ -882,13 +882,14 @@
     {
       "path": ".github/workflows/kfp-sdk-unit-tests.yml",
       "name": "KFP SDK Unit Tests",
-      "header_sha256": "4f3dd6a7a80f0c4018157e5b688002f0c6858210a16b144cda28a09abe23cff5",
+      "header_sha256": "140f13f3ae7b12e86923348365796627ac51901224146c5eca000f222a973b93",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
           "uv.lock",
           "api/**",
           "sdk/**",
+          "local/**",
           "kubernetes_platform/**",
           "backend/api/**",
           ".github/actions/protobuf/**",
