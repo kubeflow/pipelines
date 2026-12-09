@@ -271,21 +271,17 @@ runs:
 
         echo "ARGS=$ARGS" >> "$GITHUB_OUTPUT"
 
-    - name: Set up Python for pod readiness
-      id: readiness-python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+    - name: Set up uv for pod readiness
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        python-version: '3.12'
-        update-environment: false
+        enable-cache: false
 
     - name: Create pod readiness environment
       id: readiness-env
       shell: bash
-      env:
-        PYTHON: ${{ steps.readiness-python.outputs.python-path }}
       run: |
         venv=$(mktemp -d "$RUNNER_TEMP/kfp-readiness.XXXXXX")
-        "$PYTHON" -m venv "$venv"
+        uv venv --managed-python --python 3.12 --seed "$venv"
         echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"
 
     - name: Deploy KFP
