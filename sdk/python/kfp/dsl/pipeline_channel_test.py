@@ -54,6 +54,45 @@ class PipelineChannelTest(parameterized.TestCase):
                 value=123,
             )
 
+    @parameterized.parameters(
+        ('Integer', 0),
+        ('Boolean', False),
+        ('String', ''),
+    )
+    def test_task_name_and_falsey_value_both_set(self, channel_type, value):
+        with self.assertRaisesRegex(
+            ValueError, 'task_name and value cannot be both set.'
+        ):
+            pipeline_channel.PipelineParameterChannel(
+                name='channel',
+                channel_type=channel_type,
+                task_name='task',
+                value=value,
+            )
+
+    @parameterized.parameters(
+        ('Integer', 0),
+        ('Boolean', False),
+        ('String', ''),
+    )
+    def test_falsey_value_without_task_name_is_valid(self, channel_type, value):
+        channel = pipeline_channel.PipelineParameterChannel(
+            name='channel',
+            channel_type=channel_type,
+            value=value,
+        )
+        self.assertEqual(channel.value, value)
+        self.assertIsNone(channel.task_name)
+
+    def test_task_name_without_value_is_valid(self):
+        channel = pipeline_channel.PipelineParameterChannel(
+            name='channel',
+            channel_type='String',
+            task_name='task',
+        )
+        self.assertEqual(channel.task_name, 'task')
+        self.assertIsNone(channel.value)
+
     def test_invalid_type(self):
         with self.assertRaisesRegex(
             TypeError, 'Artifact is not a parameter type.'
