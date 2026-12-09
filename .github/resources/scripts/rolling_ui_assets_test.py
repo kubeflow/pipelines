@@ -38,8 +38,11 @@ class RollingUIAssetsTest(unittest.TestCase):
                 (pod / 'index.html').write_text(
                     '<script src="/dashboard_lib.bundle.js"></script>'
                     '<script src="app.js"></script>'
+                    '<link rel="stylesheet" href="app.css">'
+                    '<link rel="modulepreload" href="module.js">'
                 )
-                (pod / 'app.js').write_bytes(b'same build asset')
+                for name in ('app.js', 'app.css', 'module.js'):
+                    (pod / name).write_bytes(b'same build asset')
             handler = functools.partial(SimpleHTTPRequestHandler, directory=tmp)
             with HTTPServer(('127.0.0.1', 0), handler) as server:
                 worker = threading.Thread(target=server.serve_forever)
@@ -56,12 +59,14 @@ class RollingUIAssetsTest(unittest.TestCase):
                         command, capture_output=True, text=True
                     )
                     self.assertEqual(matched.returncode, 0, matched.stderr)
-                    asset = root / 'new' / 'app.js'
-                    for contents, diagnostic in [
-                        (b'different', 'content differs'),
-                        (None, '404'),
+                    for name, contents, diagnostic in [
+                        ('app.js', b'different', 'content differs'),
+                        ('app.js', None, '404'),
+                        ('app.css', b'different', 'content differs'),
+                        ('module.js', b'different', 'content differs'),
                     ]:
-                        with self.subTest(diagnostic=diagnostic):
+                        with self.subTest(asset=name, diagnostic=diagnostic):
+                            asset = root / 'new' / name
                             if contents is None:
                                 asset.unlink()
                             else:
@@ -70,8 +75,9 @@ class RollingUIAssetsTest(unittest.TestCase):
                                 command, capture_output=True, text=True
                             )
                             self.assertNotEqual(failed.returncode, 0)
-                            self.assertIn('/new/app.js', failed.stderr)
+                            self.assertIn(f'/new/{name}', failed.stderr)
                             self.assertIn(diagnostic, failed.stderr)
+                            asset.write_bytes(b'same build asset')
                 finally:
                     server.shutdown()
                     worker.join()
