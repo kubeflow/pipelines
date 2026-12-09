@@ -332,6 +332,13 @@ func processEnvironment(inherited []string, environment string, request runtime.
 	set("VIRTUAL_ENV", environment)
 	set("PIP_DISABLE_PIP_VERSION_CHECK", "1")
 	for _, variable := range request.Container.GetEnv() {
+		if variable.GetName() == "PATH" {
+			// The component's PATH is where its own programs are looked up,
+			// after the environment's: python3 and pip must stay the
+			// attempt's, or its packages are installed somewhere else.
+			set("PATH", binaries+string(os.PathListSeparator)+variable.GetValue())
+			continue
+		}
 		set(variable.GetName(), variable.GetValue())
 	}
 	result := make([]string, 0, len(order))
