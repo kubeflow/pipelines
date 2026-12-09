@@ -382,6 +382,18 @@ def test_a_requested_port_that_is_taken_is_an_error(launcher):
     assert f'Port {port} for the API is already in use' in result.stderr
 
 
+# 65536 and -1 ended in a traceback from the socket probe. 0 started a server
+# on a port of its own choosing while the launcher waited for port 0 to answer.
+@pytest.mark.parametrize('port', ['65536', '-1', '0'])
+def test_a_number_that_is_not_a_port_is_refused(launcher, port):
+    result = launcher.run('server', f'--api-port={port}')
+    assert result.returncode == 2
+    assert "Invalid value for '--api-port'" in result.stderr
+    assert '1<=x<=65535' in result.stderr
+    assert 'Traceback' not in result.stderr
+    assert launcher.servers() == []
+
+
 def test_a_server_that_fails_to_start_shows_its_log(launcher):
     result = launcher.run('server', environment={'FAKE_API_SERVER': 'fail'})
     assert result.returncode == 1
