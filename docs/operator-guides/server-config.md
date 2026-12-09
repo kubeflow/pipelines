@@ -381,14 +381,14 @@ before enabling multiple replicas or rolling updates in custom deployments.
 
 #### Enabling rolling UI updates
 
-Rolling updates are the default on master after the required 2.18 upgrade.
+Rolling updates are the default on `main` after the required 2.18 upgrade.
 During first adoption, old and new UI Pods can use different keys and reject
 each other's TensorBoard URLs. The 2.18 manifests retain `Recreate` to avoid that
 mixed-key window; this interrupts all Pipelines pages because the TensorBoard
 proxy runs in the same Deployment. The separate Kubeflow central dashboard is
 not restarted by that change.
 
-Complete the 2.18 rollout before applying master manifests. For the default
+Complete the 2.18 rollout before applying the `main` manifests. For the default
 namespace and Deployment:
 
 ```bash
@@ -399,10 +399,29 @@ Verify that every UI Pod uses the shared signing Secret and preserve that Secret
 through the upgrade. Fresh installations initialize the same key for all UI Pods
 and do not need an intermediate 2.18 installation.
 
-Remove any custom `Recreate` override when adopting the master default. The
+Remove any custom `Recreate` override when adopting the `main` default. The
 manifest sets `maxUnavailable: 0` and `maxSurge: 1`, so provide capacity for one
 additional UI Pod. Keep the key unchanged during rolling updates; replacing it
 requires a coordinated restart and invalidates existing TensorBoard URLs.
+
+While old and new Pods overlap, a browser can load the page HTML from one
+version and request its JavaScript or CSS from the other. Each image serves
+its own build. If the asset names changed, the page can fail to load even
+when both Pods are ready. Wait for the rollout to finish, then reload the page.
+The shared signing key preserves TensorBoard signatures across replicas.
+
+To check a specific pair of images before upgrading, forward a separate local
+port to one UI Pod of each version. With the old UI on port 3000 and the new
+UI on port 3001, run this from the repository root:
+
+```bash
+python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
+```
+
+The check reads each page and requests its entry scripts and styles from both
+versions. It exits nonzero for missing or different entry assets. It does not
+exercise lazy-loaded chunks or API compatibility.
+
 Operators remaining on 2.18 can optionally enable rolling updates after adoption
 using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).
 
