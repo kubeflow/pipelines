@@ -430,6 +430,31 @@ def test_servers_of_a_killed_launcher_are_stopped_by_the_next(launcher):
     assert launcher.interrupt() == 0
 
 
+# Two launchers started at the same moment both found no installation
+# recorded, since each records its own only after looking, and both started
+# a worker over the same database.
+def test_a_second_launcher_over_the_same_data_starts_nothing(launcher):
+    launcher.data_dir.mkdir(parents=True)
+    # The first launcher, at any point between looking at the directory and
+    # recording itself.
+    with instance.exclusive(launcher.data_dir):
+        second = launcher.run('server')
+        assert second.returncode == 1
+        assert 'already running over' in second.stderr
+        assert 'just starting or stopping' in second.stderr
+        assert launcher.servers() == []
+        assert not (launcher.data_dir / instance.LOGS).exists()
+
+    # Once the first is gone, the directory is free again.
+    launcher.start('server')
+    blocked = launcher.run('server')
+    assert blocked.returncode == 1
+    assert f'process {launcher.process.pid}' in blocked.stderr
+    assert launcher.interrupt() == 0
+    launcher.start('server')
+    assert launcher.interrupt() == 0
+
+
 def test_a_server_that_ignores_the_stop_request_is_killed(launcher):
     launcher.environment['FAKE_API_SERVER'] = 'stubborn'
     launcher.environment['KFP_LOCAL_STOP_TIMEOUT_SECONDS'] = '1'

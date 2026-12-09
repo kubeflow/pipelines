@@ -14,7 +14,9 @@
 """Where a local installation keeps its data, and how a running one is
 found."""
 
+import contextlib
 import dataclasses
+import fcntl
 import hashlib
 import json
 import os
@@ -24,13 +26,14 @@ import signal
 import socket
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 # Names within the data directory.
 DATABASE = 'metadata.sqlite'
 ARTIFACTS = 'artifacts'
 LOGS = 'logs'
 INSTANCE_FILE = 'instance.json'
+LOCK_FILE = 'lock'
 
 # Characters the API server cannot carry in a file:// artifact URI.
 _UNSUPPORTED_PATH_CHARACTERS = '%#?'
@@ -67,6 +70,40 @@ def resolve_data_dir(data_dir: Optional[str]) -> pathlib.Path:
             'contain. Choose another one with --data-dir.'
         )
     return path
+
+
+@contextlib.contextmanager
+def exclusive(data_dir: pathlib.Path) -> Iterator[None]:
+    """Holds the data directory for one launcher, from before it looks at what
+    is there until its servers have stopped.
+
+    Two launchers started together over one directory would otherwise
+    both find no installation recorded, and both start a worker over the
+    same database. The operating system releases the lock when the
+    launcher ends, however it ends.
+
+    Raises:
+      InstanceError: If another launcher holds the directory.
+    """
+    handle = open(data_dir / LOCK_FILE, 'a+')
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            running = read_instance(data_dir)
+            which = (
+                f'process {running.pid}, API at {running.api_endpoint}'
+                if running is not None
+                else 'it is just starting or stopping'
+            )
+            raise InstanceError(
+                f'A local installation is already running over {data_dir} '
+                f'({which}). Stop it first, or use another --data-dir.'
+            ) from None
+        yield
+    finally:
+        # Closing the file releases the lock.
+        handle.close()
 
 
 def process_start_time(pid: int) -> str:
