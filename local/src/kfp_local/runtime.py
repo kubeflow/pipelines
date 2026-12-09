@@ -211,6 +211,22 @@ def serve(
     """
     payload = payload_lib.locate()
     data_dir = instance.resolve_data_dir(options.data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # Held for as long as this launcher lives: no second one may look at
+    # the directory, stop what it takes for orphans, or start servers over
+    # the same database meanwhile.
+    with instance.exclusive(data_dir):
+        return _serve(options, payload, data_dir, out, browser)
+
+
+def _serve(
+    options: Options,
+    payload: payload_lib.Payload,
+    data_dir: pathlib.Path,
+    out: TextIO,
+    browser: Callable[[str], bool],
+) -> int:
+    """Runs the installation over a data directory this launcher holds."""
     running = instance.read_instance(data_dir)
     if running is not None:
         raise instance.InstanceError(
@@ -222,7 +238,6 @@ def serve(
     if options.executor == DOCKER:
         check_docker(payload_lib.find_docker())
 
-    data_dir.mkdir(parents=True, exist_ok=True)
     stopped = instance.stop_orphans(data_dir)
     if stopped:
         out.write(
