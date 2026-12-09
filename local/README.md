@@ -102,7 +102,11 @@ reload the browser tab too.
 | `local/pyproject.toml` or the SDK's | `make -C local venv` | Seconds |
 
 Runs that were executing when you stopped the server continue when it starts
-again, so a backend change can be tried on a run that is under way.
+again. With the Docker executor a task that was running goes on in its
+container and the new server waits for it, so a backend change can be tried on
+a run that is under way. With `EXECUTOR=subprocess` a task that was running is
+ended and fails, unless its retry policy lets it run again: a process cannot
+be picked up by another server.
 
 ### Look at what happened
 
