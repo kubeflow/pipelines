@@ -89,6 +89,10 @@ def _python_function_name_to_component_name(name):
     return name_with_spaces[0].upper() + name_with_spaces[1:]
 
 
+class TrustedHostTypeError(TypeError):
+    """A pip trusted-host entry cannot be used to construct pip arguments."""
+
+
 def make_index_url_options(
     pip_index_urls: Optional[List[str]], pip_trusted_hosts: Optional[List[str]]
 ) -> str:
@@ -114,6 +118,12 @@ def make_index_url_options(
     """
     if not pip_index_urls:
         return ''
+
+    for index, trusted_host in enumerate(pip_trusted_hosts or []):
+        if not isinstance(trusted_host, str):
+            raise TrustedHostTypeError(
+                f'pip_trusted_hosts[{index}] must be a host string.'
+            )
 
     index_url = pip_index_urls[0]
     extra_index_urls = pip_index_urls[1:]
