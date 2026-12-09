@@ -29,6 +29,13 @@ DEFAULT_API_PORT = 3002
 DEFAULT_RPC_PORT = 3003
 LOOPBACK = '127.0.0.1'
 
+# How tasks run: each in its container image, or as a Python process on this
+# machine.
+DOCKER = 'docker'
+SUBPROCESS = 'subprocess'
+EXECUTORS = (DOCKER, SUBPROCESS)
+DEFAULT_EXECUTOR = DOCKER
+
 # The namespace recorded on runs. A local installation has a single user and
 # no namespaces; the API server only needs the value to be set.
 NAMESPACE = 'local'
@@ -44,6 +51,7 @@ class Options:
     ui_port: Optional[int] = None
     with_ui: bool = True
     open_browser: bool = True
+    executor: str = DEFAULT_EXECUTOR
 
 
 def _choose_port(requested: Optional[int], default: int, name: str) -> int:
@@ -90,6 +98,7 @@ def api_server_process(
     data_dir: pathlib.Path,
     api_port: int,
     rpc_port: int,
+    executor: str = DEFAULT_EXECUTOR,
 ) -> supervisor.Process:
     environment = supervisor.base_environment()
     environment.update(
@@ -97,11 +106,15 @@ def api_server_process(
             'DBDRIVERNAME': 'sqlite',
             'DBCONFIG_SQLITECONFIG_PATH': str(data_dir / instance.DATABASE),
             'OBJECTSTORECONFIG_LOCALROOT': str(data_dir / instance.ARTIFACTS),
-            'RUNTIME_EXECUTOR': 'docker',
+            'RUNTIME_EXECUTOR': executor,
             'POD_NAMESPACE': NAMESPACE,
             'MULTIUSER': 'false',
         }
     )
+    if executor == SUBPROCESS:
+        # Each task gets a virtual environment of the Python that runs this
+        # command, which is the one the user's pipelines were written for.
+        environment['RUNTIME_SUBPROCESS_PYTHON'] = sys.executable
     return supervisor.Process(
         name='API server',
         command=[
@@ -177,7 +190,8 @@ def serve(
             'it first, or use another --data-dir.'
         )
     node = payload_lib.find_node(payload) if options.with_ui else None
-    check_docker(payload_lib.find_docker())
+    if options.executor == DOCKER:
+        check_docker(payload_lib.find_docker())
 
     data_dir.mkdir(parents=True, exist_ok=True)
     api_port = _choose_port(options.api_port, DEFAULT_API_PORT, 'API')
@@ -188,7 +202,11 @@ def serve(
     processes = supervisor.Supervisor()
     out.write('Starting Kubeflow Pipelines...\n')
     out.flush()
-    processes.start(api_server_process(payload, data_dir, api_port, rpc_port))
+    processes.start(
+        api_server_process(
+            payload, data_dir, api_port, rpc_port, options.executor
+        )
+    )
     if node is not None:
         ui_port = _choose_port(options.ui_port, DEFAULT_UI_PORT, 'UI')
         ui_endpoint = f'http://{LOOPBACK}:{ui_port}'

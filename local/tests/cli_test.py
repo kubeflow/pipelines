@@ -195,6 +195,26 @@ def test_server_needs_no_node(launcher, tmp_path):
     assert launcher.interrupt() == 0
 
 
+def test_subprocess_executor_needs_no_docker(launcher, tmp_path):
+    (tmp_path / 'tools' / 'docker').unlink()
+    launcher.start('server', '--executor', 'subprocess')
+    log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
+    # Tasks get virtual environments of the Python that runs the command.
+    assert f'executor subprocess {sys.executable}' in log
+    assert launcher.interrupt() == 0
+
+
+def test_docker_is_the_default_executor(launcher):
+    launcher.start('server')
+    log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
+    assert 'executor docker None' in log
+    assert launcher.interrupt() == 0
+
+    unknown = launcher.run('server', '--executor', 'kubernetes')
+    assert unknown.returncode == 2
+    assert "'kubernetes' is not one of 'docker', 'subprocess'" in unknown.stderr
+
+
 def test_ui_without_node_starts_nothing(launcher, tmp_path):
     (tmp_path / 'tools' / 'node').unlink()
     result = launcher.run('ui', '--no-browser')
