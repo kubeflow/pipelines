@@ -27,19 +27,20 @@ SCRIPT_DIR = Path(__file__).parent / 'kfp-readiness'
 
 
 class ReadinessInterpreterTest(unittest.TestCase):
-    def test_runs_with_configured_interpreter_and_no_python_on_path(self):
+    def run_readiness(self, pip_status: int) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             interpreter = Path(tmp) / 'readiness python'
             interpreter.write_text(
                 '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
+                'if [ "$1" = "-m" ]; then exit "$PIP_STATUS"; fi\n'
             )
             interpreter.chmod(0o755)
             calls = Path(tmp) / 'calls'
-            subprocess.run(
+            result = subprocess.run(
                 [
                     '/bin/bash',
                     '-c',
-                    'source "$1"; wait_for_pods',
+                    'source "$1"; wait_for_pods || exit $?',
                     'bash',
                     str(SCRIPT_DIR.parent / 'helper-functions.sh'),
                 ],
@@ -47,13 +48,27 @@ class ReadinessInterpreterTest(unittest.TestCase):
                     **os.environ,
                     'PATH': tmp,
                     'CALLS': str(calls),
+                    'PIP_STATUS': str(pip_status),
                     'KFP_READINESS_PYTHON': str(interpreter),
                 },
-                check=True,
+                check=False,
             )
-            install, run = calls.read_text().splitlines()
-            self.assertTrue(install.startswith('-m pip install '))
-            self.assertEqual(run, str(SCRIPT_DIR / 'wait_for_pods.py'))
+            return result.returncode, calls.read_text().splitlines()
+
+    def test_runs_with_configured_interpreter_and_no_python_on_path(
+        self,
+    ) -> None:
+        status, calls = self.run_readiness(pip_status=0)
+        self.assertEqual(status, 0)
+        install, run = calls
+        self.assertTrue(install.startswith('-m pip install '))
+        self.assertEqual(run, str(SCRIPT_DIR / 'wait_for_pods.py'))
+
+    def test_install_failure_stops_before_pod_readiness(self) -> None:
+        status, calls = self.run_readiness(pip_status=37)
+        self.assertEqual(status, 37)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith('-m pip install '))
 
 
 class WaitForPodsTest(unittest.TestCase):
