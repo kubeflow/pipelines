@@ -151,7 +151,9 @@ jobs:
       actions: read
       contents: read
     # Playwright 1.56.1 does not support Ubuntu 26.04 browser installation.
-    runs-on: ubuntu-24.04
+    runs-on:
+      group: gpus
+      labels: ubuntu-24.04
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
