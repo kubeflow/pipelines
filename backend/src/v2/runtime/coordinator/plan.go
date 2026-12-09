@@ -21,6 +21,7 @@ import (
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/compiler"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -114,6 +115,14 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec,
 			checker.reject("(pipeline)", "pipeline-level settings of the Argo Workflow, such as a time to live or a deadline")
 		}
 	}
+	// The structure of the spec is checked the way the compiler for Argo
+	// Workflows checks it, with the same errors. That includes a component
+	// that contains itself, directly or through others: the walk below sees
+	// each component once and would take it for one that is merely used
+	// twice, and executing it would create nested tasks without end.
+	if err := compiler.Accept(job, checker.kubernetes, structureOnly{}); err != nil {
+		return nil, err
+	}
 	if err := checker.checkDAG(spec.GetRoot()); err != nil {
 		return nil, err
 	}
@@ -136,6 +145,28 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec,
 	}
 	return planned, nil
 }
+
+// structureOnly is a compiler visitor that builds nothing: walking a spec
+// with it only applies the compiler's checks of the spec's structure.
+type structureOnly struct{}
+
+func (structureOnly) Container(string, *pipelinespec.ComponentSpec, *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec) error {
+	return nil
+}
+
+func (structureOnly) Importer(string, *pipelinespec.ComponentSpec, *pipelinespec.PipelineDeploymentConfig_ImporterSpec) error {
+	return nil
+}
+
+func (structureOnly) Resolver(string, *pipelinespec.ComponentSpec, *pipelinespec.PipelineDeploymentConfig_ResolverSpec) error {
+	return nil
+}
+
+func (structureOnly) DAG(string, *pipelinespec.ComponentSpec, *pipelinespec.DagSpec) error {
+	return nil
+}
+
+func (structureOnly) AddKubernetesSpec(string, *structpb.Struct) error { return nil }
 
 // checker walks every DAG of a pipeline and collects what cannot run.
 type checker struct {
