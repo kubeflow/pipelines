@@ -260,9 +260,13 @@ function NewRunV2(props: NewRunV2Props) {
   const [isStartingNewRun, setIsStartingNewRun] = useState(false);
   const [openNewExperiment, setOpenNewExperiment] = useState(false);
   const recurringRuns = getCapability(useContext(BuildInfoContext), Capabilities.RECURRING_RUNS);
-  const [isRecurringRun, setIsRecurringRun] = useState(
+  const [isRecurringRunRequested, setIsRecurringRun] = useState(
     urlParser.get(QUERY_PARAMS.isRecurring) === '1' || cloneOrigin.isRecurring,
   );
+  // A deployment without recurring runs starts one-off runs only. The request for a recurring
+  // run can come from a link or a clone, or be made before the capability has loaded, so the
+  // form follows this value, not the request: what it shows is what Start submits.
+  const isRecurringRun = isRecurringRunRequested && recurringRuns.supported;
   const initialTrigger = cloneOrigin.recurringRun?.trigger
     ? cloneOrigin.recurringRun.trigger
     : undefined;
@@ -699,13 +703,14 @@ function NewRunV2(props: NewRunV2Props) {
               checked={isRecurringRun}
               disabled={!recurringRuns.supported}
             />
-            {!recurringRuns.supported && (
-              <div id='recurringUnsupported'>
-                Recurring runs are not available on this deployment.
-                {recurringRuns.reason ? ` ${recurringRuns.reason}` : ''}
-              </div>
-            )}
           </>
+        )}
+        {/* Also for a clone of a recurring run, which has no toggle to explain the run type. */}
+        {!recurringRuns.supported && (cloneOrigin.isClone === false || cloneOrigin.isRecurring) && (
+          <div id='recurringUnsupported'>
+            Recurring runs are not available on this deployment.
+            {recurringRuns.reason ? ` ${recurringRuns.reason}` : ''}
+          </div>
         )}
 
         {/* Recurring run controls */}

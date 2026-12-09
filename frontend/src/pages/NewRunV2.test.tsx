@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { type ComponentProps } from 'react';
+import { type ComponentProps, type ReactElement } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import fs from 'node:fs';
 import * as JsYaml from 'js-yaml';
@@ -35,7 +35,8 @@ import {
 import { V2Run, V2RuntimeState } from 'src/apisv2/run';
 import { V2RecurringRun, RecurringRunMode } from 'src/apisv2/recurringrun';
 import { QUERY_PARAMS, RoutePage } from 'src/components/Router';
-import { Apis } from 'src/lib/Apis';
+import { Apis, BuildInfo } from 'src/lib/Apis';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { convertYamlToV2PipelineSpec } from 'src/lib/v2/WorkflowUtils';
 import NewRunV2 from 'src/pages/NewRunV2';
 import { PageProps } from 'src/pages/Page';
@@ -884,6 +885,115 @@ describe('NewRunV2', () => {
       await waitFor(() => {
         expect(startButton.closest('button')?.disabled).toEqual(true);
       });
+    });
+  });
+
+  describe('on a deployment without recurring runs', () => {
+    const WITHOUT_RECURRING_RUNS: BuildInfo = {
+      capabilities: {
+        recurring_runs: { supported: false, reason: 'Nothing schedules runs here.' },
+      },
+    };
+
+    function withBuildInfo(buildInfo: BuildInfo | undefined, element: ReactElement) {
+      return <BuildInfoContext.Provider value={buildInfo}>{element}</BuildInfoContext.Provider>;
+    }
+
+    async function expectStartCreatesOneOffRun() {
+      const createRunSpy = vi.spyOn(Apis.runServiceApiV2, 'createRun');
+      createRunSpy.mockResolvedValue(API_UI_CREATED_NEW_RUN_DETAILS);
+      const createRecurringRunSpy = vi.spyOn(Apis.recurringRunServiceApi, 'createRecurringRun');
+
+      expect(screen.queryByText('Run trigger')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('One-off')).toBeChecked();
+      expect(screen.getByLabelText('Recurring')).not.toBeChecked();
+      expect(screen.getByLabelText('Recurring')).toBeDisabled();
+      screen.getByText(
+        'Recurring runs are not available on this deployment. Nothing schedules runs here.',
+      );
+      screen.getByLabelText(/^Run name/);
+      expect(updateToolbarSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ pageTitle: 'Start a new run' }),
+      );
+
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')?.disabled).toEqual(false);
+      });
+      fireEvent.click(startButton);
+
+      await waitFor(() => {
+        expect(createRunSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ trigger: undefined, mode: undefined }),
+        );
+      });
+      expect(createRecurringRunSpy).not.toHaveBeenCalled();
+    }
+
+    it('starts a one-off run from a link that asks for a recurring run', async () => {
+      const props = generatePropsNewRun();
+      render(
+        withBuildInfo(
+          WITHOUT_RECURRING_RUNS,
+          buildNewRunV2Element({
+            location: {
+              ...props.location,
+              search: `${props.location.search}&${QUERY_PARAMS.isRecurring}=1`,
+            },
+          }),
+        ),
+      );
+
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run when Recurring was chosen before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      screen.getByText('Run trigger');
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run from a clone of a recurring run, and says why', async () => {
+      const createRunSpy = vi.spyOn(Apis.runServiceApiV2, 'createRun');
+      createRunSpy.mockResolvedValue(API_UI_CREATED_NEW_RUN_DETAILS);
+      const createRecurringRunSpy = vi.spyOn(Apis.recurringRunServiceApi, 'createRecurringRun');
+
+      render(
+        withBuildInfo(
+          WITHOUT_RECURRING_RUNS,
+          buildClonedRunV2Element({
+            existingRecurringRunId: TEST_RECURRING_RUN_ID,
+            existingRecurringRun: API_UI_CREATED_NEW_RECURRING_RUN_DETAILS,
+          }),
+        ),
+      );
+
+      screen.getByText('One-off');
+      screen.getByText(/Recurring runs are not available on this deployment\./);
+      expect(screen.queryByText('Run trigger')).not.toBeInTheDocument();
+
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')?.disabled).toEqual(false);
+      });
+      fireEvent.click(startButton);
+
+      await waitFor(() => {
+        expect(createRunSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runtime_config: {
+              parameters: { intParam: 123 },
+              pipeline_root: 'gs://dummy_pipeline_root',
+            },
+            trigger: undefined,
+          }),
+        );
+      });
+      expect(createRecurringRunSpy).not.toHaveBeenCalled();
     });
   });
 
