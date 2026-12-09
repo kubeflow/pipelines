@@ -1,100 +1,33 @@
-# kfp-local
+# kfp-standalone
 
-Run Kubeflow Pipelines on one machine, without Kubernetes.
+The package behind `kfp local`: the Kubeflow Pipelines API server and UI for
+one machine, without Kubernetes, and the launcher that starts them. It
+implements [KEP-15214](../proposals/15214-kfp-local/README.md).
 
-`kfp-local` bundles the KFP API server and UI. Pipelines run as local Docker
-containers; runs, artifacts and logs are kept in a local directory and survive
-restarts. It implements
-[KEP-15214](../proposals/15214-kfp-local/README.md).
-
-This package is separate from `kfp.local` in the SDK, which runs components
-inside your Python process without a server.
-
-## Requirements
-
-| To | You need |
-| --- | --- |
-| Run pipelines | Docker, running on this machine, or `--executor subprocess` |
-| Use the UI | Node.js 24 or newer |
-| Submit pipelines from Python | The `kfp` SDK |
-
-## Use
-
-`kfp-local` is not published yet. The project named `kfp-local` on PyPI today
-is an unrelated one, and the released `kfp` SDK (2.17.0) has no `kfp local`
-command. Until a release of both is out, install the two from the same
-checkout:
+Users install it through the SDK's `local` extra and never by name:
 
 ```shell
-python local/build.py                                   # needs Go, a C compiler and Node.js
-pip install local/dist/kfp_local-*.whl ./sdk/python
+pip install "kfp[local]"
 kfp local ui
 ```
 
-`kfp local` is the SDK's command, and `kfp-local` provides what it runs. The
-package also installs a `kfp-local` command of its own, which does the same
-and does not depend on the SDK's version: `kfp-local ui`.
+**How to use it is documented with the rest of Kubeflow Pipelines, in
+[Run pipelines locally](../docs/user-guides/run-locally.md).** This file is
+for working on the package.
 
-`kfp local ui` starts the API server and the UI, prints their addresses and
-opens the UI in a browser. It runs in the foreground; press Ctrl+C to stop.
+## How it fits together
 
-Submit a pipeline from another terminal with the regular SDK:
-
-```shell
-eval "$(kfp local env)"
-```
-
-```python
-from kfp import client
-
-client.Client().create_run_from_pipeline_package('pipeline.yaml')
-```
-
-| Command | What it does |
-| --- | --- |
-| `kfp local ui` | Starts the API server and the UI |
-| `kfp local server` | Starts the API server only; needs no Node.js |
-| `kfp local env` | Prints `export` lines pointing the SDK at the running server |
-| `kfp local gc` | Releases what finished runs still hold, if releasing it failed when they ended |
-
-`kfp local ui` and `kfp local server` take `--executor`:
-
-| Executor | How a task runs | Runs |
+| Piece | Where | What it is |
 | --- | --- | --- |
-| `docker` (default) | As a container of the component's image | Every component |
-| `subprocess` | As a process on this machine, in a new virtual environment of the Python that runs `kfp local` | Lightweight Python components only; the image is ignored |
+| `kfp local` | `sdk/python/kfp/cli/local.py` | The SDK's command. It forwards to this package and says how to install it when it is missing |
+| `local` extra | `sdk/python/pyproject.toml` | `kfp-standalone==<SDK version>`; nothing else installs this package |
+| Launcher | `local/src/kfp_standalone` | Starts and supervises the API server and the UI server |
+| Payload | built into the wheel | The compiled API server and the built UI |
 
-Stopping the server does not stop the tasks that are running. When it starts
-again it continues their runs: with Docker it waits for the same containers,
-with `subprocess` the interrupted tasks fail, because a process cannot be
-picked up by another one.
-
-`kfp local ui` and `kfp local server` take `--data-dir`. The default is
-`$XDG_DATA_HOME/kfp-local`, or `~/.local/share/kfp-local`. `kfp local env` and
-`kfp local gc` address the installation that is running, wherever its data is;
-when several are running they need `--data-dir` to say which.
-
-The servers stop with the command: on Ctrl+C, when it is terminated, and when
-its terminal closes. If the command is killed instead, the servers keep
-running; the next `kfp local ui` or `kfp local server` over the same data
-directory stops them before it starts its own.
-
-| In the data directory | Contents |
-| --- | --- |
-| `metadata.sqlite` | Pipelines, runs, tasks and artifact records |
-| `artifacts/` | Artifacts and task logs |
-| `runtime/` | Files of tasks that are running, and the workspaces of running runs |
-| `logs/` | Logs of the API server and the UI server |
-
-## Limits
-
-- The server listens on `127.0.0.1` only and has no authentication. It runs
-  the pipelines you submit with your own privileges.
-- Recurring runs are not available.
-- Settings that only mean something on Kubernetes, such as node selectors,
-  Secrets and persistent volume claims, are rejected when a run is created.
-  A pipeline workspace is provided as a directory; its size is not enforced.
-- A failed run cannot be retried; create a new run.
+The SDK and this package are released together under one version and pin each
+other exactly; `tests/packaging_test.py` fails when the numbers drift apart.
+The package is a member of the repository's uv workspace, which is how the
+extra resolves in a checkout before anything is published.
 
 ## Build from source
 
@@ -103,9 +36,13 @@ to an operating system and CPU architecture. Building needs Go, a C compiler
 and Node.js at the versions the repository pins.
 
 ```shell
-python local/build.py            # writes local/dist/kfp_local-*.whl
-pip install local/dist/kfp_local-*.whl ./sdk/python
+python local/build.py            # writes local/dist/kfp_standalone-*.whl
+pip install local/dist/kfp_standalone-*.whl ./sdk/python
 ```
+
+A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
+build for another version. A Linux wheel needs the glibc of the machine that
+built it, or a newer one.
 
 ## Develop
 
@@ -130,14 +67,10 @@ Without the Makefile, build only the payload and point an editable install at
 it:
 
 ```shell
-python local/build.py --payload-only /tmp/kfp-local-payload
+python local/build.py --payload-only /tmp/kfp-standalone-payload
 pip install -e local -e sdk/python
-KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-local-payload kfp local ui
+KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-standalone-payload kfp local ui
 ```
-
-A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
-build for another version. A Linux wheel needs the glibc of the machine that
-built it, or a newer one.
 
 A data directory made by an earlier commit of this work can hold pending or
 running runs that the worker no longer picks up: runs are now registered with

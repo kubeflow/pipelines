@@ -33,7 +33,7 @@ compiler.Compiler().compile(hello_pipeline, 'pipeline.yaml')
 
 The {py:func}`dsl.component <kfp.dsl.component>` and {py:func}`dsl.pipeline <kfp.dsl.pipeline>` decorators turn your type-annotated Python functions into components and pipelines, respectively. The KFP SDK compiler compiles the domain-specific language (DSL) objects to a self-contained pipeline [YAML file][ir-yaml].
 
-You can submit the YAML file to a KFP-conformant backend for execution. If you have already deployed a [KFP open source backend instance][installation] and obtained the endpoint for your deployment, you can submit the pipeline for execution using the KFP SDK {py:class}`Client <kfp.client.Client>`. The following submits the pipeline for execution with the argument `recipient='World'`:
+You can submit the YAML file to a KFP-conformant backend for execution. Without a deployment, you can [run Kubeflow Pipelines on your own machine][run-locally] with `pip install "kfp[local]"` and `kfp local ui`. If you have already deployed a [KFP open source backend instance][installation] and obtained the endpoint for your deployment, you can submit the pipeline for execution using the KFP SDK {py:class}`Client <kfp.client.Client>`. The following submits the pipeline for execution with the argument `recipient='World'`:
 
 ```python
 from kfp.client import Client
@@ -56,5 +56,6 @@ In the next few sections, you'll learn more about the core concepts of authoring
 * Learn more about [Connecting the Pipelines SDK to Kubeflow Pipelines](user-guides/core-functions/connect-api.md).
 
 [installation]: operator-guides/installation.md
+[run-locally]: user-guides/run-locally.md
 [ir-yaml]: concepts/ir-yaml.md
 [compile-a-pipeline]: user-guides/core-functions/compile-a-pipeline.md
