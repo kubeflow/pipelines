@@ -69,3 +69,23 @@ def test_the_servers_are_stopped_when_the_stop_cannot_be_announced(
             if process.handle is not None and process.handle.poll() is None:
                 process.handle.kill()
                 process.handle.wait()
+
+
+def test_only_the_end_of_a_log_is_read_to_show_its_last_lines(
+    tmp_path: pathlib.Path,
+) -> None:
+    log = tmp_path / 'server.log'
+    process = supervisor.Process(
+        name='server', command=[], environment={}, log_path=log, ready_url=''
+    )
+    assert process.log_tail() == ''
+
+    log.write_text(''.join(f'line {number}\n' for number in range(100)))
+    assert process.log_tail(lines=3) == 'line 97\nline 98\nline 99'
+
+    # Megabytes without a line break cost no more than the end that is shown.
+    megabyte = 1024 * 1024
+    log.write_text('x' * 5 * megabyte + '\nthe server gave up\n')
+    tail = process.log_tail(lines=2)
+    assert tail.endswith('x\nthe server gave up')
+    assert len(tail) < megabyte

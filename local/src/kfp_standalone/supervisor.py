@@ -31,6 +31,8 @@ READY_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = float(
     os.environ.get('KFP_LOCAL_STOP_TIMEOUT_SECONDS', '15')
 )
+# How much of the end of a log is read to show its last lines.
+_LOG_TAIL_BYTES = 64 * 1024
 
 # The servers listen on this machine. A proxy configured in the user's shell
 # cannot reach them, or answers in their place, so requests to them never go
@@ -83,8 +85,16 @@ class Process:
         return None if self.handle is None else self.handle.poll()
 
     def log_tail(self, lines: int = 15) -> str:
+        """Returns the last lines of the log, reading only its end.
+
+        The log is appended to on every start and can be large by the
+        time a server fails.
+        """
         try:
-            content = self.log_path.read_text(errors='replace')
+            with open(self.log_path, 'rb') as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - _LOG_TAIL_BYTES))
+                content = log.read().decode(errors='replace')
         except OSError:
             return ''
         return '\n'.join(content.rstrip('\n').split('\n')[-lines:])
