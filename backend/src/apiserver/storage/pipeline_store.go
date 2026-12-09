@@ -107,6 +107,13 @@ type PipelineStoreInterface interface {
 	DeletePipelineVersionTags(pipelineVersionID string) error
 }
 
+// PipelineVersionReadyCreator creates a pipeline version directly in READY state.
+type PipelineVersionReadyCreator interface {
+	CreatePipelineVersionReady(pv *model.PipelineVersion) (*model.PipelineVersion, error)
+}
+
+var _ PipelineVersionReadyCreator = (*PipelineStore)(nil)
+
 type PipelineStore struct {
 	db        *sql.DB
 	time      util.TimeInterface
@@ -884,6 +891,13 @@ func (s *PipelineStore) CreatePipelineVersion(pv *model.PipelineVersion) (*model
 	}
 	newPipelineVersion.Tags = pv.Tags
 	return &newPipelineVersion, nil
+}
+
+// CreatePipelineVersionReady creates a pipeline version and its tags atomically in READY state.
+func (s *PipelineStore) CreatePipelineVersionReady(pv *model.PipelineVersion) (*model.PipelineVersion, error) {
+	readyVersion := *pv
+	readyVersion.Status = model.PipelineVersionReady
+	return s.CreatePipelineVersion(&readyVersion)
 }
 
 // GetDefaultPipelineVersion returns the version used when a run does not name one: the newest with
