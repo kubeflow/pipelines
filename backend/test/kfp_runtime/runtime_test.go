@@ -110,6 +110,27 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.Contains(t, string(log), "asked to fail")
 	})
 
+	t.Run("a task that fails once is retried, and its result reused afterwards", func(t *testing.T) {
+		flaky := s.waitFor(s.createRun("greet flaky", pipelineID, versionID, "flaky").RunID, "SUCCEEDED", "FAILED")
+		require.Equal(t, "SUCCEEDED", flaky.State)
+
+		tasks := s.tasks(flaky.RunID)
+		assert.Equal(t, "SUCCEEDED", tasks["produce"].State)
+		assert.Equal(t, "SUCCEEDED", tasks["consume"].State)
+		// The task's log is the one of the attempt that succeeded.
+		log, err := os.ReadFile(tasks["produce"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Contains(t, string(log), "producing for flaky")
+		assert.NotContains(t, string(log), "the first attempt fails")
+
+		// What the retry produced is a result like any other.
+		before := len(attemptContainers(t))
+		again := s.waitFor(s.createRun("greet flaky again", pipelineID, versionID, "flaky").RunID, "SUCCEEDED", "FAILED")
+		require.Equal(t, "SUCCEEDED", again.State)
+		assert.Equal(t, "CACHED", s.tasks(again.RunID)["produce"].State)
+		assert.Len(t, attemptContainers(t), before, "a cache hit launches nothing")
+	})
+
 	t.Run("finished runs leave nothing behind", func(t *testing.T) {
 		assert.Empty(t, attemptContainers(t))
 		assert.Empty(t, stagingEntries(t, s))
