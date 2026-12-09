@@ -90,12 +90,32 @@ python local/build.py            # writes local/dist/kfp_local-*.whl
 pip install local/dist/kfp_local-*.whl
 ```
 
-For development, build only the payload and point an editable install at it:
+## Develop
+
+The Makefile runs an installation from the working tree. It keeps a virtual
+environment, the built server and UI, and the installation's data in this
+directory, all ignored by git.
+
+```shell
+make -C local ui          # builds what is missing, then starts the server and the UI
+make -C local run         # from another terminal: submits a sample pipeline and waits for it
+make -C local apiserver   # after a backend change; then restart
+make -C local client      # after a frontend change; then restart and reload the tab
+make -C local             # lists every task and variable
+```
+
+Useful variables: `EXECUTOR=subprocess`, `ARGS="--no-browser"`,
+`PIPELINE=path/to/pipeline.yaml`. Building the UI needs the Node.js version in
+`frontend/.nvmrc`; the Makefile takes it from [mise](https://mise.jdx.dev) when
+another version is on `PATH`.
+
+Without the Makefile, build only the payload and point an editable install at
+it:
 
 ```shell
 python local/build.py --payload-only /tmp/kfp-local-payload
-pip install -e local
-KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-local-payload kfp-local ui
+pip install -e local -e sdk/python
+KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-local-payload kfp local ui
 ```
 
 A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
@@ -108,6 +128,5 @@ The tests run the launcher against stand-in servers, so they need neither a
 payload nor Docker:
 
 ```shell
-pip install -e local pytest
-pytest local
+make -C local test
 ```
