@@ -19,6 +19,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,9 +172,13 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		env = append(env, name+"="+spec.Env[name])
 	}
 	for _, mount := range spec.Mounts {
-		option := "type=bind,source=" + mount.HostPath + ",target=" + mount.ContainerPath
+		fields := []string{"type=bind", "source=" + mount.HostPath, "target=" + mount.ContainerPath}
 		if mount.ReadOnly {
-			option += ",readonly"
+			fields = append(fields, "readonly")
+		}
+		option, err := mountOption(fields...)
+		if err != nil {
+			return ContainerState{}, err
 		}
 		args = append(args, "--mount", option)
 	}
@@ -384,10 +389,41 @@ func (e *Engine) Remove(ctx context.Context, id string) error {
 // a container created as a user this process cannot act as, typically root on
 // a Linux host.
 func (e *Engine) EmptyDirectory(ctx context.Context, image, directory string) error {
-	_, err := e.output(ctx, nil, "run", "--rm", "--network", "none", "--user", "0",
-		"--mount", "type=bind,source="+directory+",target=/staging",
+	mount, err := mountOption("type=bind", "source="+directory, "target=/staging")
+	if err != nil {
+		return err
+	}
+	_, err = e.output(ctx, nil, "run", "--rm", "--network", "none", "--user", "0",
+		"--mount", mount,
 		"--entrypoint", "sh", image, "-c", "rm -rf /staging/* /staging/.[!.]* /staging/..?*")
 	return err
+}
+
+// mountOption returns the value of a --mount option made of the given
+// key=value fields.
+//
+// The Docker CLI reads the value as one line of CSV. A path is put into it
+// as it is, and paths here come from artifact URIs, which a pipeline
+// chooses: a comma in one would end its field and start another, so that
+// "a,source=/etc" as part of a path replaced the directory that is mounted.
+// Each field is therefore written as CSV, quoted where it has to be. A line
+// break cannot be quoted for the CLI and is refused.
+func mountOption(fields ...string) (string, error) {
+	for _, field := range fields {
+		if strings.ContainsAny(field, "\r\n") {
+			return "", fmt.Errorf("cannot mount a path that contains a line break: %q", field)
+		}
+	}
+	var line bytes.Buffer
+	writer := csv.NewWriter(&line)
+	if err := writer.Write(fields); err != nil {
+		return "", err
+	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line.String(), "\n"), nil
 }
 
 // Images returns the IDs of the images that are present locally, without
