@@ -86,8 +86,8 @@ func (r *ResourceManager) PrepareRecurringRun(ctx context.Context, run *model.Ru
 			"Recreate the recurring run through the KFP API")
 	}
 	if !job.Enabled || !swf.Spec.Enabled {
-		return util.NewPermissionDeniedError(fmt.Errorf("recurring run is disabled"),
-			"Enable the recurring run through the KFP API before triggering runs")
+		return r.disabledRecurringRunError(job, util.NewPermissionDeniedError(fmt.Errorf("recurring run is disabled"),
+			"Enable the recurring run through the KFP API before triggering runs"))
 	}
 	run.Namespace = namespace
 	run.ExperimentId = job.ExperimentId
@@ -95,6 +95,16 @@ func (r *ResourceManager) PrepareRecurringRun(ctx context.Context, run *model.Ru
 	run.ServiceAccount = job.ServiceAccount
 	run.PluginsInputString = job.PluginsInputString
 	return nil
+}
+
+// disabledRecurringRunError refuses requests from a disabled recurring run,
+// retries included. When archiving the experiment disabled it, the error asks
+// to unarchive the experiment, since enabling the recurring run is refused.
+func (r *ResourceManager) disabledRecurringRunError(job *model.Job, disabledErr error) error {
+	if err := r.checkExperimentNotArchived(job.ExperimentId, "create a run"); err != nil {
+		return err
+	}
+	return disabledErr
 }
 
 // GetRecurringRunReplay returns an account-authorized acknowledgement without

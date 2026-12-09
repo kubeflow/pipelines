@@ -444,6 +444,103 @@ func (r *ResourceManager) UnarchiveExperiment(experimentId string) error {
 	return r.experimentStore.UnarchiveExperiment(experimentId)
 }
 
+// isExperimentArchived reports whether an experiment is archived. An empty
+// ID or a deleted experiment is not archived: neither can be unarchived.
+func (r *ResourceManager) isExperimentArchived(experimentID string) (bool, error) {
+	if experimentID == "" {
+		return false, nil
+	}
+	experiment, err := r.GetExperiment(experimentID)
+	if util.IsUserErrorCodeMatch(err, codes.NotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return experiment.StorageState.ToV2() == model.StorageStateArchived, nil
+}
+
+// checkExperimentNotArchived returns a FailedPrecondition error if the
+// experiment is archived, matching UnarchiveRun, which refuses to restore a run
+// into an archived experiment.
+func (r *ResourceManager) checkExperimentNotArchived(experimentID string, action string) error {
+	archived, err := r.isExperimentArchived(experimentID)
+	if err != nil {
+		return util.Wrapf(err, "Failed to %s due to experiment fetching error", action)
+	}
+	if archived {
+		return util.NewFailedPreconditionError(
+			errors.New("Unarchive the experiment first to allow new runs or recurring runs in it"),
+			"Failed to %s as experiment %v is archived", action, experimentID,
+		)
+	}
+	return nil
+}
+
+// checkRunExperimentsNotArchived checks the run's experiment and, for a
+// scheduled run, its recurring run's experiment, which a request may not repeat.
+func (r *ResourceManager) checkRunExperimentsNotArchived(run *model.Run, jobExperimentID string) error {
+	if err := r.checkExperimentNotArchived(run.ExperimentId, "create a run"); err != nil {
+		return err
+	}
+	if jobExperimentID == run.ExperimentId {
+		return nil
+	}
+	return r.checkExperimentNotArchived(jobExperimentID, "create a run")
+}
+
+// recurringRunExecutionExists reports whether the workflow named for this
+// scheduled run exists, so the request may be a retry of a started tick.
+func (r *ResourceManager) recurringRunExecutionExists(ctx context.Context, run *model.Run) (bool, error) {
+	namespace := run.Namespace
+	if namespace == "" {
+		namespace = common.GetPodNamespace()
+	}
+	_, err := r.getWorkflowClient(namespace).Get(ctx, recurringRunExecutionName(run.UUID), v1.GetOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if util.IsNotFound(err) {
+		return false, nil
+	}
+	return false, util.NewInternalServerError(err, "Failed to check for an existing workflow of scheduled run %s", run.UUID)
+}
+
+// reuseRecurringRunExecution acknowledges a retried scheduled run in an archived
+// experiment without creating a workflow. If the run's own workflow is gone or
+// is not this run's, the request is a new tick and gets archivedErr.
+func (r *ResourceManager) reuseRecurringRunExecution(ctx context.Context, run *model.Run, execution util.ExecutionSpec, namespace string, archivedErr error) (*model.Run, error) {
+	if err := prepareRecurringRunExecution(run, execution); err != nil {
+		return nil, err
+	}
+	existing, err := r.getWorkflowClient(namespace).Get(ctx, execution.ExecutionName(), v1.GetOptions{})
+	if err != nil && !util.IsNotFound(err) {
+		return nil, util.NewInternalServerError(err, "Failed to read the existing workflow of scheduled run %s", run.UUID)
+	}
+	if err != nil || !sameRecurringRunExecution(run, execution, existing) {
+		return nil, archivedErr
+	}
+	return r.getPersistedRecurringRun(run, namespace)
+}
+
+// getPersistedRecurringRun returns the stored run of a recurring-run execution
+// that already exists. Only its creator or the persistence agent stores it.
+func (r *ResourceManager) getPersistedRecurringRun(run *model.Run, namespace string) (*model.Run, error) {
+	existing, err := r.runStore.GetRun(run.UUID, true)
+	if err != nil {
+		return nil, util.NewUnavailableServerError(err, "Retry after the scheduled run creator or persistence agent finishes persistence")
+	}
+	// The execution is this recurring run's, but the run ID alone does not
+	// prove that the record persisted under it is. Namespaces are a tenant
+	// boundary only in multi-user mode.
+	if existing.RecurringRunId != run.RecurringRunId ||
+		(common.IsMultiUserMode() && existing.Namespace != namespace) {
+		return nil, util.NewAlreadyExistError(
+			"Failed to create a new run. Run %v already exists and does not belong to recurring run %v", run.UUID, run.RecurringRunId)
+	}
+	return existing, nil
+}
+
 // ListPipelines returns a list of pipelines.
 func (r *ResourceManager) ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error) {
 	var resolvedTagFilters map[string]string
@@ -799,11 +896,13 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	var owner *scheduledworkflow.ScheduledWorkflow
 	var tick *recurringRunTick
+	var jobExperimentID string
 	if run.RecurringRunId != "" {
 		job, err := r.jobStore.GetJob(run.RecurringRunId)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to retrieve recurring run")
 		}
+		jobExperimentID = job.ExperimentId
 		if run.EnableCaching == nil {
 			// ScheduledWorkflows without a workflow resource do not carry the
 			// override, so take it from the stored recurring run.
@@ -843,6 +942,22 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		// runs without a stored account. The server checks pipeline and namespace access.
 		return r.authorizeRecurringRunReplay(ctx, run, tick.replay)
 	}
+	// Retried scheduled runs with a stored run were returned above. Check before
+	// claiming a tick or creating a workflow, so a rejected request changes
+	// nothing. A retry whose workflow exists may continue, only to reuse it.
+	archivedErr := r.checkRunExperimentsNotArchived(run, jobExperimentID)
+	if archivedErr != nil {
+		if run.RecurringRunId == "" || !util.IsUserErrorCodeMatch(archivedErr, codes.FailedPrecondition) {
+			return nil, archivedErr
+		}
+		exists, err := r.recurringRunExecutionExists(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, archivedErr
+		}
+	}
 	// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 	// Update the run.PipelineSpec if an existing pipeline version is used.
 	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec)
@@ -880,6 +995,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	allowCompilerPodSpecPatch := tmpl.GetTemplateType() == template.V2
 	if err := r.authorizeExecutionServiceAccounts(ctx, executionSpec, allowCompilerPodSpecPatch, k8sNamespace, "create_run"); err != nil {
 		return nil, util.Wrap(err, "Failed to create a run due to service account authorization error")
+	}
+	if archivedErr != nil {
+		return r.reuseRecurringRunExecution(ctx, run, executionSpec, k8sNamespace, archivedErr)
 	}
 
 	if tick != nil {
@@ -961,20 +1079,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			glog.Warningf("Failed to clean up discarded creation for run %q: %v", run.UUID, err)
 		}
 		// The absence of local plugin output does not mean the creator had none.
-		// Only the creator or persistence agent may persist the existing execution.
-		existing, err := r.runStore.GetRun(run.UUID, true)
-		if err != nil {
-			return nil, util.NewUnavailableServerError(err, "Retry after the scheduled run creator or persistence agent finishes persistence")
-		}
-		// The execution is this recurring run's, but the run ID alone does not
-		// prove that the record persisted under it is. Namespaces are a tenant
-		// boundary only in multi-user mode.
-		if existing.RecurringRunId != run.RecurringRunId ||
-			(common.IsMultiUserMode() && existing.Namespace != k8sNamespace) {
-			return nil, util.NewAlreadyExistError(
-				"Failed to create a new run. Run %v already exists and does not belong to recurring run %v", run.UUID, run.RecurringRunId)
-		}
-		return existing, nil
+		return r.getPersistedRecurringRun(run, k8sNamespace)
 	}
 	workflowCreated = true
 	// Update the run with the new scheduled workflow
@@ -1981,6 +2086,9 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
 		}
 	}
+	if err := r.checkExperimentNotArchived(job.ExperimentId, "create a recurring run"); err != nil {
+		return nil, err
+	}
 	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
 	if err != nil {
 		return nil, err
@@ -2168,6 +2276,11 @@ func (r *ResourceManager) ChangeJobMode(ctx context.Context, jobId string, enabl
 	job, err := r.GetJob(jobId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to change recurring run's mode to enable:%v. Check if recurring run %v exists", enable, jobId)
+	}
+	if enable {
+		if err := r.checkExperimentNotArchived(job.ExperimentId, "enable a recurring run"); err != nil {
+			return err
+		}
 	}
 	if common.IsMultiUserMode() {
 		if r.options != nil && r.options.ScheduleWritersReady != nil {
