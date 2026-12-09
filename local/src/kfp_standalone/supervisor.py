@@ -207,9 +207,13 @@ class Supervisor:
                         break
                 time.sleep(0.2)
         finally:
-            on_stopping()
-            code = failed.exit_code() if failed else None
-            self.stop()
+            try:
+                on_stopping()
+            finally:
+                # Also when the caller could not announce the stop, for
+                # example because its output is closed.
+                code = failed.exit_code() if failed else None
+                self.stop()
         if failed is not None:
             raise instance.InstanceError(
                 f'The {failed.name} exited unexpectedly with code {code}. '
