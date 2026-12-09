@@ -238,7 +238,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			}
 			result.logUnretained = false
 		}
-		if !r.cleanUp(request.Identity, result) {
+		if !r.cleanUpEventually(request.Identity, result) {
 			break
 		}
 		// The next attempt is recorded before the wait, in place of this
@@ -720,6 +720,25 @@ func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pi
 	}
 	glog.Warningf("The log of attempt %s could not be retained and stays with the %s executor until it can: %v", reference.Identity.AttemptID, c.options.Executor.Type(), err)
 	return false
+}
+
+// cleanUpEventually releases the backend resources of an attempt that is to
+// be replaced by a retry, again and again with growing pauses, until that
+// worked. A cleanup that fails for a moment, because the backend is busy,
+// postpones the retry; it does not cost the task the retry its policy
+// allows. It reports false if the run was stopped or the worker is stopping
+// first; the attempt then still holds its resources.
+func (r *run) cleanUpEventually(identity runtime.TaskAttemptIdentity, result attemptOutcome) bool {
+	pause := r.coordinator.options.ReconcileInterval
+	for !r.cleanUp(identity, result) {
+		if !r.sleep(pause) || r.ctx.Err() != nil {
+			return false
+		}
+		if pause *= 2; pause > maxReconcileInterval {
+			pause = maxReconcileInterval
+		}
+	}
+	return true
 }
 
 // retainLogsEventually copies an attempt's log, again and again with growing

@@ -281,6 +281,25 @@ func TestResume_AStoppedRunsWorkloadIsLookedForNotResumed(t *testing.T) {
 	assert.True(t, strings.HasPrefix(transitions[len(transitions)-1], "CANCELED"), transitions)
 }
 
+// When the worker starts, the executor's backend may not answer yet: a
+// daemon that is still coming up after a reboot. That says nothing about
+// the workload. The task is not failed for it; the workload is looked for
+// again until the backend answers.
+func TestResume_ABackendThatIsNotUpYetIsAskedAgain(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	require.Len(t, f.attemptsInFlight(), 1)
+	f.executor.mutex.Lock()
+	f.executor.locateFailures = 2
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions(), "the task was failed because the backend did not answer at once")
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "nothing was submitted while the workload could not be looked for")
+	assert.Len(t, f.executor.recovered, 3)
+}
+
 // A worker can stop between recording an attempt and launching it. The
 // executor confirms that nothing runs, and the same attempt is launched.
 func TestResume_LaunchesAnAttemptThatWasOnlyRecorded(t *testing.T) {

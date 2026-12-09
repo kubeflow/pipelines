@@ -388,6 +388,10 @@ type fakeExecutor struct {
 	// located lists the attempts that were looked for without being
 	// resumed; recovered lists those whose launch could be completed.
 	located []string
+	// cleanupFailures and locateFailures are how many more cleanups and
+	// searches for a workload fail before they work again.
+	cleanupFailures int
+	locateFailures  int
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -468,6 +472,10 @@ func (e *fakeExecutor) Recover(_ context.Context, identity runtime.TaskAttemptId
 	e.recovered = append(e.recovered, identity.AttemptID)
 	if e.cannotLocate {
 		return runtime.RecoveryResult{State: runtime.RecoveryUnknown}, nil
+	}
+	if e.locateFailures > 0 {
+		e.locateFailures--
+		return runtime.RecoveryResult{State: runtime.RecoveryUnknown}, &runtime.ExecutionError{Condition: runtime.ObservationError, Err: errors.New("the daemon is not up yet")}
 	}
 	if result, finished := e.finishedUnwatched[identity.AttemptID]; finished {
 		return runtime.RecoveryResult{
@@ -572,6 +580,10 @@ func (e *fakeExecutor) Cleanup(_ context.Context, reference runtime.ExecutionRef
 	defer e.mutex.Unlock()
 	if e.cleanupErr != nil {
 		return e.cleanupErr
+	}
+	if e.cleanupFailures > 0 {
+		e.cleanupFailures--
+		return errors.New("the daemon is busy")
 	}
 	e.cleaned = append(e.cleaned, reference.Identity.AttemptID)
 	return nil
@@ -1068,6 +1080,32 @@ func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.
 		require.Empty(t, f.executor.submitted, "a workload was started for a stopped run")
 		require.Empty(t, f.coordinator.slots, "the slot was not returned")
 	}
+}
+
+// A retry replaces the task's attempt, whose resources are released first.
+// When that release fails for a moment, the retry waits for it. It is not
+// given up: the task would be recorded as failed although its pipeline
+// allows another attempt.
+func TestExecute_ARetryWaitsForTheCleanupOfTheAttemptBeforeIt(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	var calls atomic.Int32
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if calls.Add(1) == 1 {
+			return fails("exit 1")(request)
+		}
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	f.executor.cleanupFailures = 2
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions(), "the retry was given up because a cleanup failed once")
+	assert.Equal(t, []string{"produce", "produce", "consume"}, f.executor.ran())
+	assert.Len(t, f.executor.cleaned, 3)
+	assert.Empty(t, f.runs.attempts)
 }
 
 // A workload's resources that cannot be removed when its task ends are not
