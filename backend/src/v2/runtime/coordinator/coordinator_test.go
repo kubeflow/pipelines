@@ -904,6 +904,50 @@ func TestNewPlan_ReportsDependencyProblems(t *testing.T) {
 	_, err := newPlan(jobFromYAML(t, cyclic), nil, fullCapabilities)
 	require.ErrorContains(t, err, "tasks consume, produce depend on each other in a cycle")
 
+	// A component that contains itself is not one that is used twice: it
+	// would be executed without end. Sharing a component is fine.
+	recursive := `
+components:
+  comp-outer:
+    dag:
+      tasks:
+        inner:
+          componentRef: {name: comp-inner}
+          taskInfo: {name: inner}
+        work:
+          componentRef: {name: comp-work}
+          taskInfo: {name: work}
+  comp-inner:
+    dag:
+      tasks:
+        again:
+          componentRef: {name: comp-outer}
+          taskInfo: {name: again}
+  comp-work:
+    executorLabel: exec-work
+deploymentSpec:
+  executors:
+    exec-work:
+      container: {image: work, command: [work]}
+pipelineInfo: {name: recursive}
+root:
+  dag:
+    tasks:
+      outer:
+        componentRef: {name: comp-outer}
+        taskInfo: {name: outer}
+      shared:
+        componentRef: {name: comp-work}
+        taskInfo: {name: shared}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6
+`
+	_, err = newPlan(jobFromYAML(t, recursive), nil, fullCapabilities)
+	require.ErrorContains(t, err, "circular component reference detected: root -> comp-outer -> comp-inner -> comp-outer")
+	reused := strings.Replace(recursive, "componentRef: {name: comp-outer}\n          taskInfo: {name: again}", "componentRef: {name: comp-work}\n          taskInfo: {name: again}", 1)
+	_, err = newPlan(jobFromYAML(t, reused), nil, fullCapabilities)
+	require.NoError(t, err, "a component used by several tasks is not a cycle")
+
 	missing := strings.Replace(twoStepPipeline, "dependentTasks: [produce]", "dependentTasks: [produce, absent]", 1)
 	_, err = newPlan(jobFromYAML(t, missing), nil, fullCapabilities)
 	require.ErrorContains(t, err, `task "consume" depends on task "absent"`)
