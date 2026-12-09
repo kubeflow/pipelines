@@ -129,7 +129,12 @@ maintainer investigation. If the shared source document expired before
 readiness first pinned the checkout, verify the source before manually
 rerunning the producer. For manual recovery, rerun all jobs in the producer,
 then refresh consumer readiness. A full producer attempt creates a complete
-new image set and invalidates consumer pins to the previous attempt. Manual consumers can reuse
+new image set and invalidates consumer pins to the previous attempt. If a retry
+reports `Producer run run_attempt mismatch` after another consumer rebuilt the
+producer, use **Re-run all jobs** on the consumer to refresh its readiness outputs.
+If the controller reserved a rerun but skipped dispatch after a final eligibility
+read failed, verify the current head, attempt, and artifact evidence before
+manually rerunning all jobs. The reservation prevents duplicate dispatch. Manual consumers can reuse
 a push/manual producer only at the exact same source/ref; dispatch
 `ci-images.yml` at that ref first when no eligible producer exists. Discovery is
 bounded to 40 minutes; a completed producer missing artifacts gets a 60-second

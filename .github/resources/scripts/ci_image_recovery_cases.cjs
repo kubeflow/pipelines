@@ -420,3 +420,28 @@ test('Python client diagnostic failure is recoverable only after deployment fail
     assert.equal(f.mutations.some(([action]) => action === 'post'), eligible);
   }
 });
+
+test('fail-fast cancellation permits recovery only alongside a verified image failure', async () => {
+  for (const scenario of ['fail-fast', 'failed step', 'only cancelled', 'wrong attempt', 'missing steps']) {
+    const f = fixture();
+    f.runs.pop();
+    const jobs = f.jobs.get(20);
+    const sibling = {
+      ...jobs[0],
+      id: 99,
+      conclusion: 'cancelled',
+      steps: [{ name: 'Deploy', conclusion: 'cancelled' }],
+    };
+    if (scenario === 'failed step') sibling.steps[0].conclusion = 'failure';
+    if (scenario === 'only cancelled') jobs.pop();
+    if (scenario === 'wrong attempt') sibling.run_attempt++;
+    if (scenario === 'missing steps') delete sibling.steps;
+    jobs.push(sibling);
+    await f.go();
+    if (scenario === 'fail-fast') {
+      assert.deepEqual(f.mutations.filter(([kind]) => kind === 'post'), [['post', 10]]);
+    } else {
+      assert.deepEqual(f.mutations, [], scenario);
+    }
+  }
+});

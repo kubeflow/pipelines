@@ -324,21 +324,22 @@ async function signalsFor({ github, context, consumer, producer, pr, release }) 
     { ...context.repo, run_id: consumer.id, attempt_number: consumer.run_attempt },
     'jobs',
   );
-  const failed = jobs.filter((job) => !['success', 'skipped', 'neutral'].includes(job.conclusion));
-  if (
-    !failed.length ||
-    failed.some(
-      (job) =>
-        !integer(job.id) ||
-        job.head_sha !== pr.head.sha ||
-        job.run_id !== consumer.id ||
-        job.run_attempt !== consumer.run_attempt ||
-        job.status !== 'completed' ||
-        job.conclusion !== 'failure' ||
-        !imageFailureSteps(job.steps, consumer.path),
-    )
-  )
-    return [];
+  const failed = [];
+  for (const job of jobs) {
+    if (['success', 'skipped', 'neutral'].includes(job.conclusion)) continue;
+    if (
+      !integer(job.id) ||
+      job.head_sha !== pr.head.sha ||
+      job.run_id !== consumer.id ||
+      job.run_attempt !== consumer.run_attempt ||
+      job.status !== 'completed' ||
+      !Array.isArray(job.steps)
+    ) return [];
+    // A fail-fast sibling may be cancelled before it can report a result.
+    if (job.conclusion === 'cancelled' && job.steps.every((step) => step.conclusion !== 'failure')) continue;
+    if (job.conclusion !== 'failure' || !imageFailureSteps(job.steps, consumer.path)) return [];
+    failed.push(job);
+  }
   const signals = [];
   for (const job of failed) {
     const annotations = await page(github, annotationRoute, { ...context.repo, check_run_id: job.id });

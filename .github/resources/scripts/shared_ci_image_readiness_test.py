@@ -7,6 +7,7 @@ import io
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -254,7 +255,7 @@ class ReadinessStateTest(unittest.TestCase):
         record = state['sets']['runtime'][0]
         original = self.api.items[record['artifact_id']]
         original['created_at'] = '2026-12-01T00:01:00Z'
-        observed = shared.datetime.fromisoformat(
+        observed = datetime.fromisoformat(
             '2026-12-01T00:10:00+00:00'
         ).timestamp()
         for reason in ('missing', 'expired'):
