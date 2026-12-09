@@ -21,6 +21,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from contextlib import closing, contextmanager
@@ -353,14 +354,19 @@ def exercise_profile_rollback(
         str(ROOT / '.github/resources/scripts/docker-pull-with-retry.sh'),
         PROFILE_ROLLBACK_IMAGE,
     )
-    run(
-        'kind',
-        'load',
-        'docker-image',
-        '--name',
-        CLUSTER,
-        PROFILE_ROLLBACK_IMAGE,
-    )
+    # The AMD64 runner pulls one platform of the multi-arch rollback image.
+    # Kind's default import follows the index and can request absent digests.
+    with tempfile.TemporaryDirectory() as directory:
+        archive = str(Path(directory) / 'profile-rollback.tar')
+        run(
+            'docker',
+            'save',
+            '--platform=linux/amd64',
+            '-o',
+            archive,
+            PROFILE_ROLLBACK_IMAGE,
+        )
+        run('kind', 'load', 'image-archive', '--name', CLUSTER, archive)
     receipts = []
     keys = ['private-artifacts/compat-user/after-upgrade']
     for phase, image in [

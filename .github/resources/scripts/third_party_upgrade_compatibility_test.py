@@ -359,15 +359,20 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(
             run.call_args_list[0].args[-1], compatibility.PROFILE_ROLLBACK_IMAGE
         )
+        save = run.call_args_list[1].args
         self.assertEqual(
-            run.call_args_list[1].args,
+            save[:4], ('docker', 'save', '--platform=linux/amd64', '-o')
+        )
+        self.assertEqual(save[5], compatibility.PROFILE_ROLLBACK_IMAGE)
+        self.assertEqual(
+            run.call_args_list[2].args,
             (
                 'kind',
                 'load',
-                'docker-image',
+                'image-archive',
                 '--name',
                 compatibility.CLUSTER,
-                compatibility.PROFILE_ROLLBACK_IMAGE,
+                save[4],
             ),
         )
 
