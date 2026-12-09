@@ -382,6 +382,10 @@ func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
 	transitions := f.transitions()
 	assert.Contains(t, transitions[len(transitions)-1], "had been prepared but not started when the worker stopped")
 	assert.Equal(t, []string{"produce"}, f.executor.ran())
+	// The root is recorded as failed and stays that: its one task is still
+	// stored as running at that moment, and working the root's state out
+	// again from its tasks would make it succeeded.
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["ROOT"].GetState(), "the root DAG of a failed run was recorded as succeeded")
 }
 
 // Settle releases what a run that is over still holds, and can be repeated
