@@ -30,6 +30,7 @@ import (
 	apiservercommon "github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/server"
@@ -42,9 +43,12 @@ import (
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	authzv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Counts and success-first IDs from the combined 2.18 release capture.
@@ -70,121 +74,14 @@ func releasedRunID(t *testing.T, fixture migrationFixture, name string) string {
 
 func pinnedReleaseClient(t *testing.T, fixture migrationFixture) fixtureClient {
 	t.Helper()
-	source := fixture.Source["mlmd"]
-	id := func(value any) int64 {
-		number, _ := value.(float64)
-		return int64(number)
-	}
-	str := func(value any) string {
-		text, _ := value.(string)
-		return text
-	}
-	properties := func(table, fk string, owner int64) map[string]*pb.Value {
-		result := map[string]*pb.Value{}
-		for _, row := range source[table] {
-			if id(row[fk]) != owner || id(row["is_custom_property"]) == 0 {
-				continue
-			}
-			value := &pb.Value{}
-			switch {
-			case row["string_value"] != nil:
-				value.Value = &pb.Value_StringValue{StringValue: str(row["string_value"])}
-			case row["int_value"] != nil:
-				value.Value = &pb.Value_IntValue{IntValue: id(row["int_value"])}
-			case row["double_value"] != nil:
-				value.Value = &pb.Value_DoubleValue{DoubleValue: row["double_value"].(float64)}
-			case row["bool_value"] != nil:
-				value.Value = &pb.Value_BoolValue{BoolValue: id(row["bool_value"]) != 0}
-			default:
-				t.Fatalf("unsupported captured property %s.%s", table, row["name"])
-			}
-			result[str(row["name"])] = value
-		}
-		return result
-	}
-	typeNames := map[int64]string{}
-	for _, row := range source["types"] {
-		typeNames[id(row["id"])] = str(row["name"])
-	}
-	client := fixtureClient{
-		executions: &pb.GetExecutionsResponse{}, artifacts: &pb.GetArtifactsResponse{},
-		events: &pb.GetEventsByExecutionIDsResponse{}, contexts: map[int64]*pb.GetContextsByExecutionResponse{},
-		attributions: map[int64][]*pb.Context{},
-	}
-	contexts := map[int64]*pb.Context{}
-	for _, row := range source["contexts"] {
-		contextID := id(row["id"])
-		contexts[contextID] = &pb.Context{
-			Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			CustomProperties: properties("context_properties", "context_id", contextID),
-		}
-	}
-	for _, row := range source["attributions"] {
-		artifactID := id(row["artifact_id"])
-		client.attributions[artifactID] = append(client.attributions[artifactID], contexts[id(row["context_id"])])
-	}
-	for _, row := range source["executions"] {
-		executionID := id(row["id"])
-		client.executions.Executions = append(client.executions.Executions, &pb.Execution{
-			Id: proto.Int64(executionID), Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			LastKnownState:       pb.Execution_State(id(row["last_known_state"])).Enum(),
-			CreateTimeSinceEpoch: proto.Int64(id(row["create_time_since_epoch"])),
-			CustomProperties:     properties("execution_properties", "execution_id", executionID),
-		})
-		client.contexts[executionID] = &pb.GetContextsByExecutionResponse{}
-	}
-	for _, row := range source["associations"] {
-		response := client.contexts[id(row["execution_id"])]
-		response.Contexts = append(response.Contexts, contexts[id(row["context_id"])])
-	}
-	for _, row := range source["artifacts"] {
-		artifactID := id(row["id"])
-		client.artifacts.Artifacts = append(client.artifacts.Artifacts, &pb.Artifact{
-			Id: proto.Int64(artifactID), Name: proto.String(str(row["name"])), Type: proto.String(typeNames[id(row["type_id"])]),
-			Uri: proto.String(str(row["uri"])), CreateTimeSinceEpoch: proto.Int64(id(row["create_time_since_epoch"])),
-			LastUpdateTimeSinceEpoch: proto.Int64(id(row["last_update_time_since_epoch"])),
-			CustomProperties:         properties("artifact_properties", "artifact_id", artifactID),
-		})
-	}
-	paths := map[int64][]*pb.Event_Path_Step{}
-	for _, row := range source["event_paths"] {
-		eventID := id(row["event_id"])
-		step := &pb.Event_Path_Step{Value: &pb.Event_Path_Step_Key{Key: str(row["step_key"])}}
-		if id(row["is_index_step"]) != 0 {
-			step.Value = &pb.Event_Path_Step_Index{Index: id(row["step_index"])}
-		}
-		paths[eventID] = append(paths[eventID], step)
-	}
-	for _, row := range source["events"] {
-		client.events.Events = append(client.events.Events, &pb.Event{
-			ExecutionId: proto.Int64(id(row["execution_id"])), ArtifactId: proto.Int64(id(row["artifact_id"])),
-			Type: pb.Event_Type(id(row["type"])).Enum(), Path: &pb.Event_Path{Steps: paths[id(row["id"])]},
-			MillisecondsSinceEpoch: proto.Int64(id(row["milliseconds_since_epoch"])),
-		})
-	}
-	return client
+	captured := mlmdfixture.ReadCapturedGraph(t, fixture.Source["mlmd"])
+	return fixtureClient{executions: captured.Executions, artifacts: captured.Artifacts,
+		events: captured.Events, contexts: captured.Contexts, attributions: captured.Attributions}
 }
 
 func restorePinnedReleaseDatabase(t *testing.T, db *sql.DB) {
 	t.Helper()
-	restoreReleasedKFPDatabase(t, db, string(releaseFixtureFile(t, "source.sql")))
-}
-
-func restoreReleasedKFPDatabase(t *testing.T, db *sql.DB, dump string) {
-	t.Helper()
-	prelude, remainder, found := strings.Cut(dump, "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `mlpipeline`")
-	require.True(t, found)
-	_, source, found := strings.Cut(remainder, "USE `mlpipeline`;")
-	require.True(t, found)
-	source, remainder, found = strings.Cut(source, "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `metadb`")
-	require.True(t, found)
-	// Restore the session settings from the dump footer even though the MLMD
-	// tables are served through a fixture client.
-	const footerStart = "/*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;"
-	_, footer, found := strings.Cut(remainder, footerStart)
-	require.True(t, found)
-	_, err := db.Exec(prelude + source + footerStart + footer)
-	require.NoError(t, err)
+	mlmdfixture.RestoreReleasedKFPDatabase(t, db, string(releaseFixtureFile(t, "source.sql")))
 }
 
 func loadPinnedReleaseDatabase(t *testing.T, db *sql.DB, fixture migrationFixture) {
@@ -1017,6 +914,91 @@ func TestMySQLPinned218ExactArtifactURI(t *testing.T) {
 	}
 }
 
+type migrationTenantAccess map[string]string
+
+func (access migrationTenantAccess) Create(_ context.Context, review *authzv1.SubjectAccessReview, _ metav1.CreateOptions) (*authzv1.SubjectAccessReview, error) {
+	namespace, known := access[review.Spec.User]
+	allowed := known && review.Spec.ResourceAttributes != nil && review.Spec.ResourceAttributes.Namespace == namespace
+	return &authzv1.SubjectAccessReview{Status: authzv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
+}
+
+func TestMySQLPinned218TenantIsolation(t *testing.T) {
+	previousMode := viper.Get(apiservercommon.MultiUserMode)
+	t.Cleanup(func() { viper.Set(apiservercommon.MultiUserMode, previousMode) })
+	viper.Set(apiservercommon.MultiUserMode, true)
+	db, _, _, _ := scratchMySQLDatabase(t)
+	fixture := readMigrationFixture(t)
+	loadPinnedReleaseDatabase(t, db, fixture)
+	source := pinnedReleaseClient(t, fixture)
+	tenants := []struct {
+		user, namespace, run, artifact string
+	}{
+		{"first@example.com", "kubeflow", releasedRunID(t, fixture, "success-first"), mlmd.ArtifactUUID(releasedDatasetID)},
+		{"second@example.com", "profile-two", releasedRunID(t, fixture, "success-optional"), mlmd.ArtifactUUID(9)},
+	}
+
+	// The release capture has one namespace. Move the optional-output run
+	// and its MLMD ownership records to a second namespace before migration.
+	second := tenants[1]
+	const secondExperimentID = "97c3501f-2b4f-4117-a2e6-6350db399d61"
+	_, err := db.Exec(`INSERT INTO experiments (UUID, Name, Description, CreatedAtInSec, LastRunCreatedAtInSec, Namespace, StorageState)
+		SELECT ?, Name, Description, CreatedAtInSec, LastRunCreatedAtInSec, ?, StorageState
+		FROM experiments WHERE UUID = (SELECT ExperimentUUID FROM run_details WHERE UUID = ?)`, secondExperimentID, second.namespace, second.run)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE run_details SET Namespace = ?, ExperimentUUID = ? WHERE UUID = ?", second.namespace, secondExperimentID, second.run)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE tasks SET Namespace = ? WHERE RunUUID = ?", second.namespace, second.run)
+	require.NoError(t, err)
+	namespace := &pb.Value{Value: &pb.Value_StringValue{StringValue: second.namespace}}
+	for _, execution := range source.executions.GetExecutions() {
+		for _, owner := range source.contexts[execution.GetId()].GetContexts() {
+			if owner.GetType() == "system.PipelineRun" && owner.GetName() == second.run {
+				execution.GetCustomProperties()["namespace"] = namespace
+			}
+		}
+	}
+	for _, attribution := range source.attributions {
+		for _, owner := range attribution {
+			if owner.GetType() == "system.PipelineRun" && owner.GetName() == second.run {
+				owner.GetCustomProperties()["namespace"] = namespace
+			}
+		}
+	}
+	options := fixtureMigrationOptions
+	options.MultiUser = true
+	_, err = mlmd.Migrate(context.Background(), source, db, options)
+	require.NoError(t, err)
+
+	ensureMigratedRunReadSchema(t, db)
+	clients := migrationReadClients(t, db)
+	clients.SubjectAccessReviewClientFake = migrationTenantAccess{tenants[0].user: tenants[0].namespace, second.user: second.namespace}
+	manager := resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	runs := server.NewRunServer(manager, &server.RunServerOptions{})
+	artifacts := server.NewArtifactServer(manager)
+
+	for _, caller := range tenants {
+		t.Run(caller.namespace, func(t *testing.T) {
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(
+				apiservercommon.GetKubeflowUserIDHeader(), apiservercommon.GetKubeflowUserIDPrefix()+caller.user,
+			))
+			for _, owner := range tenants {
+				run, runErr := runs.GetRun(ctx, &apiv2.GetRunRequest{RunId: owner.run})
+				artifact, artifactErr := artifacts.GetArtifact(ctx, &apiv2.GetArtifactRequest{ArtifactId: owner.artifact})
+				if caller == owner {
+					require.NoError(t, runErr)
+					require.Equal(t, owner.run, run.GetRunId())
+					require.NoError(t, artifactErr)
+					require.Equal(t, owner.artifact, artifact.GetArtifactId())
+					require.Equal(t, owner.namespace, artifact.GetNamespace())
+				} else {
+					require.True(t, util.IsUserErrorCodeMatch(runErr, codes.PermissionDenied), "foreign run: %v", runErr)
+					require.True(t, util.IsUserErrorCodeMatch(artifactErr, codes.PermissionDenied), "foreign artifact: %v", artifactErr)
+				}
+			}
+		})
+	}
+}
+
 func TestMySQLPinned218RejectsNonFiniteMetricBeforeCutover(t *testing.T) {
 	fixture := readMigrationFixture(t)
 	for _, test := range []struct {
@@ -1270,15 +1252,25 @@ func (c migratedReadClients) ArtifactTaskStore() storage.ArtifactTaskStoreInterf
 
 func migratedReadServers(t *testing.T, db *sql.DB) (*server.RunServer, *server.ArtifactServer) {
 	t.Helper()
-	// The surrounding KFP schema is reconciled by startup in PR 3.
-	// This nullable column is required to read runs with the current API.
-	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
-	require.NoError(t, err)
+	ensureMigratedRunReadSchema(t, db)
 	manager := migrationReadManager(t, db)
 	return server.NewRunServer(manager, &server.RunServerOptions{}), server.NewArtifactServer(manager)
 }
 
+func ensureMigratedRunReadSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	// The surrounding KFP schema is reconciled by startup in PR 3.
+	// This nullable column is required to read runs with the current API.
+	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
+	require.NoError(t, err)
+}
+
 func migrationReadManager(t *testing.T, db *sql.DB) *resource.ResourceManager {
+	t.Helper()
+	return resource.NewResourceManager(migrationReadClients(t, db), &resource.ResourceManagerOptions{})
+}
+
+func migrationReadClients(t *testing.T, db *sql.DB) migratedReadClients {
 	t.Helper()
 	clock, uuid := util.NewFakeTimeForEpoch(), util.NewUUIDGenerator()
 	d := dialect.NewDBDialect("mysql")
@@ -1290,7 +1282,7 @@ func migrationReadManager(t *testing.T, db *sql.DB) *resource.ResourceManager {
 	experiments, err := storage.NewExperimentStore(db, clock, uuid, d)
 	require.NoError(t, err)
 	clients.SetExperimentStore(experiments)
-	return resource.NewResourceManager(clients, &resource.ResourceManagerOptions{})
+	return clients
 }
 
 func assertMigratedAPI(t *testing.T, db *sql.DB, fixture migrationFixture, experimentID, fingerprint string, linkByID map[string]map[string]any) {

@@ -28,15 +28,13 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/stretchr/testify/require"
 )
 
-func TestHelpLabelsMigrationExpertPreview(t *testing.T) {
+func TestHelpDescribesMigrationPrerequisites(t *testing.T) {
 	var output bytes.Buffer
-
-	if err := runTestCLI(t, &output, "--help"); !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("run() = %v, want flag.ErrHelp", err)
-	}
-	for _, want := range []string{"Expert preview", "Do not use for production migration", "-mysql-dsn"} {
+	require.NoError(t, runTestCLI(t, &output, "--help"))
+	for _, want := range []string{"planned maintenance window", "back up the KFP database", "-mysql-dsn"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("help does not contain %q", want)
 		}
@@ -55,26 +53,26 @@ func TestRunRejectsUnsafeConnections(t *testing.T) {
 	}{
 		{
 			name: "remote MySQL without TLS",
-			args: []string{"--mysql-dsn=operator@tcp(192.0.2.1:3306)/kfp",
+			args: []string{"validate", "--mysql-dsn=operator@tcp(192.0.2.1:3306)/kfp",
 				"--mlmd-address=127.0.0.1:1", "--mlmd-tls", "--mlmd-header=invalid"},
 			want: "remote MySQL requires verified TLS",
 		},
 		{
 			name: "MLMD headers without TLS",
-			args: []string{"--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-header=authorization:synthetic-token", "--mlmd-header=invalid"},
 			want: "require --mlmd-tls",
 			hide: "synthetic-token",
 		},
 		{
 			name: "DSN file reaches header validation",
-			args: []string{"--mysql-dsn-file=" + dsnFile, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn-file=" + dsnFile, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-tls", "--mlmd-header=invalid"},
 			want: "invalid --mlmd-header",
 		},
 		{
 			name: "header flags are mutually exclusive",
-			args: []string{"--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
+			args: []string{"validate", "--mysql-dsn=" + localDSN, "--mlmd-address=127.0.0.1:1",
 				"--mlmd-header=invalid", "--mlmd-header-file=" + headerFile},
 			want: "mutually exclusive",
 			hide: "synthetic-token",
@@ -115,6 +113,11 @@ func TestRunValidatesCapacityOptions(t *testing.T) {
 		{"skip and read-only check", []string{"--skip-capacity-check", "--check-capacity"}, "cannot be combined"},
 		{"skip and supplied budget", []string{"--skip-capacity-check", "--available-disk-bytes=0"}, "cannot be combined"},
 		{"skip and supplied legacy size", []string{"--skip-capacity-check", "--legacy-tasks-bytes=1"}, "cannot be combined"},
+		{"cutover without measurements", []string{"check-cutover-capacity"}, "pass --skip-capacity-check"},
+		{"cutover without measurements or waiver", []string{"check-cutover-capacity", "--skip-capacity-check=false"}, "pass --skip-capacity-check"},
+		{"cutover with partial measurements", []string{"check-cutover-capacity", "--available-disk-bytes=1"}, "supply positive values for both"},
+		{"cutover with a waiver and measurements", []string{"check-cutover-capacity", "--skip-capacity-check", "--available-disk-bytes=1"}, "cannot be combined"},
+		{"cutover with another check mode", []string{"check-cutover-capacity", "--skip-capacity-check", "--gate-only"}, "cannot be combined with another check mode"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := runTestCLI(t, io.Discard, tt.args...)
@@ -123,6 +126,11 @@ func TestRunValidatesCapacityOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCutoverCapacityAcceptsExplicitWaiver(t *testing.T) {
+	require.NoError(t, runTestCLI(t, io.Discard, "check-cutover-capacity", "--skip-capacity-check",
+		"--mysql-dsn=operator@tcp(127.0.0.1:1)/kfp"))
 }
 
 func TestCapacityCheckRequiresVerifiedMySQLTLS(t *testing.T) {
@@ -285,4 +293,33 @@ func writeCredentialTestFile(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestReleaseCLIRefusesCutover(t *testing.T) {
+	t.Setenv("KFP_MLMD_MYSQL_DSN", "")
+	require.ErrorContains(t, runTestCLI(t, io.Discard, "--check-release-eligibility"), "production MLMD migration is disabled")
+	require.ErrorContains(t, runTestCLI(t, io.Discard), "production MLMD migration is disabled")
+	for _, args := range [][]string{
+		{"validate"},
+		{"validate", "--source-only"},
+		{"--drain-check"},
+		{"--gate-only"},
+		{"--schedule-inventory"},
+		{"check-cutover-capacity", "--skip-capacity-check"},
+		{"--check-capacity", "--available-disk-bytes=1", "--mlmd-database-bytes=1"},
+	} {
+		require.ErrorContains(t, runTestCLI(t, io.Discard, args...), "KFP_MLMD_MYSQL_DSN is required", args)
+	}
+}
+
+func TestSourceOnlyRequiresValidate(t *testing.T) {
+	for _, args := range [][]string{
+		{"--source-only"},
+		{"--source-only", "--mlmd-address=127.0.0.1:1"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			err := runTestCLI(t, io.Discard, args...)
+			require.ErrorContains(t, err, "--source-only requires validate")
+		})
+	}
 }

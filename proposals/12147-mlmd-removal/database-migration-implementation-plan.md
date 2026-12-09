@@ -25,7 +25,7 @@ defines initial migration expectations and cutover checks.
     cache lineage, and event links.
   - **Legacy rows.** The 359 Workflow reports add no task rows. Saved manifests
     preserve Workflow history at snapshot granularity. The 20 cache rows resolve
-    to existing execution identities.
+    to existing execution identities.readme.md
   - **Expected counts.** 66 tasks, 35 artifacts after metric splits, and 45 links,
     including five dataset inputs.
   - **Cache fingerprints.** Preserve the captured hashes for `COMPLETE` and
@@ -155,7 +155,13 @@ approved lookup rules. Production CLI and startup migration wait for PR 3.
   Verify that both entry points refuse migration until the old process is
   confirmed stopped, even if the Deployment reports zero replicas.
   Both entry points must use the same advisory lock for each destination MySQL database.
-- **Maintenance response.** Implement the [offline API response](database-migration-design.md#maintenance-mode) for both entry points. Update the cutover probe to require HTTP `503` and the agreed message. Verify `ListRuns` returns that response with the API replicas stopped and succeeds after traffic is restored.
+- **Maintenance response.** Document how to configure the existing gateway
+  for the [public response](database-migration-design.md#maintenance-mode)
+  during either migration path.
+  Verify that the old API serves its regular responses during drain. After
+  final reports are stored, stop the legacy API and verify the offline response
+  on every REST operation, including retired KFP 2.18 routes. Verify `ListRuns`
+  succeeds after reopening and check public gRPC where exposed.
 - **Preflight CLI.** Add the read-only `validate` command for administrators to
   run before scaling down the old API. Reuse the PR 2 connectivity and schema
   checks. Test active-run and Workflow output and nonzero exits.
@@ -186,18 +192,8 @@ approved lookup rules. Production CLI and startup migration wait for PR 3.
 **Exit gate.** Both paths pass upgrade and API checks, rollback works, and a
 completed installation restarts without MLMD.
 
-### Additional work for production cutover
+### Production cutover qualification
 
-PR 3 includes the qualification required to lift the production legacy cutover
-hold. Keep the hold in place until qualification covers the complete API startup
-sequence and writes to tables related by foreign keys at increasing history sizes.
+PR 3 qualifies the complete API startup sequence and writes to tables related
+by foreign keys.
 [PR review comment 58](https://github.com/kubeflow/pipelines/pull/15418#pullrequestreview-6116310517)
-
-## Design feasibility checks before implementation
-
-| Check | Required proof |
-|---|---|
-| Resume and idempotency | Verify which event IDs the MLMD read path exposes and how equivalent links replay. Prove ordered commits leave a complete prefix for binary search, including atomic metric splits. |
-| Schema | Qualify copy and rename under the [nonblocking database policy](../../docs/agents/database-migrations.md) or agree on a nonblocking design before production use. |
-| Drain | Prove both entry points reject active KFP runs, matching Workflows, missing final reports, and reachable old writers. The capture includes `RUNNING` MLMD DAG executions in completed runs. |
-| Cache | Reproduce the 2.18 hash from captured inputs and verify the backfilled key matches native lookup. |

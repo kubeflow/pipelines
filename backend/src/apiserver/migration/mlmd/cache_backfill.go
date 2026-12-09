@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,18 +39,16 @@ import (
 )
 
 const cacheBackfillWindowSeconds int64 = 90 * 24 * 60 * 60
+const cacheRunBatchSize = 100
 
 type cacheRun struct {
-	spec          string
-	runtime       string
-	workflow      string
-	importedFrom  string
-	publishLogs   *bool
-	driverConfigs map[int64][]*string
-	parsed        *pipelinespec.PipelineSpec
-	deployment    *pipelinespec.PipelineDeploymentConfig
-	parseErr      error
-	prepared      bool
+	spec         string
+	runtime      string
+	importedFrom string
+	parsed       *pipelinespec.PipelineSpec
+	deployment   *pipelinespec.PipelineDeploymentConfig
+	parseErr     error
+	prepared     bool
 }
 
 func loadCacheRuns(ctx context.Context, db *gorm.DB, runIDs []string) (map[string]*cacheRun, error) {
@@ -66,8 +65,8 @@ func loadCacheRuns(ctx context.Context, db *gorm.DB, runIDs []string) (map[strin
 		importedFrom = "ImportedFrom"
 	}
 	db = db.WithContext(ctx)
-	query := "SELECT UUID, PipelineSpecManifest, RuntimeParameters, WorkflowRuntimeManifest, " + importedFrom + " FROM run_details WHERE UUID IN ?"
-	for batch := range slices.Chunk(runIDs, 100) {
+	query := "SELECT UUID, PipelineSpecManifest, RuntimeParameters, " + importedFrom + " FROM run_details WHERE UUID IN ?"
+	for batch := range slices.Chunk(runIDs, cacheRunBatchSize) {
 		if err := loadCacheRunBatch(db, query, batch, runs); err != nil {
 			return nil, err
 		}
@@ -83,11 +82,31 @@ func loadCacheRunBatch(db *gorm.DB, query string, runIDs []string, runs map[stri
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var spec, runtime, workflow, imported sql.NullString
-		if err := rows.Scan(&id, &spec, &runtime, &workflow, &imported); err != nil {
+		var spec, runtime, imported sql.NullString
+		if err := rows.Scan(&id, &spec, &runtime, &imported); err != nil {
 			return err
 		}
-		runs[id] = &cacheRun{spec: spec.String, runtime: runtime.String, workflow: workflow.String, importedFrom: imported.String}
+		runs[id] = &cacheRun{spec: spec.String, runtime: runtime.String, importedFrom: imported.String}
+	}
+	return rows.Err()
+}
+
+type workflowManifestLoader func(runIDs []string, visit func(runID, manifest string)) error
+
+// visit consumes one manifest before the next SQL row is read.
+func loadWorkflowManifests(ctx context.Context, db *gorm.DB, runIDs []string, visit func(string, string)) error {
+	rows, err := db.WithContext(ctx).Raw("SELECT UUID, WorkflowRuntimeManifest FROM run_details WHERE UUID IN ?", runIDs).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var manifest sql.NullString
+		if err := rows.Scan(&id, &manifest); err != nil {
+			return err
+		}
+		visit(id, manifest.String)
 	}
 	return rows.Err()
 }
@@ -165,31 +184,39 @@ func (run *cacheRun) prepare() {
 	}
 }
 
+type driverEvidence struct {
+	publishLogs   *bool
+	driverConfigs map[int64][]*string
+}
+
 // Cache-key inputs must come from the driver that launched this execution.
-func (run *cacheRun) readDriverEvidence() {
-	if run.driverConfigs != nil {
-		return
+func readDriverEvidence(manifest string) driverEvidence {
+	if manifest == "" {
+		return driverEvidence{}
 	}
-	run.driverConfigs = map[int64][]*string{}
 	var workflow workflowapi.Workflow
-	if yaml.Unmarshal([]byte(run.workflow), &workflow) != nil {
-		return
+	if yaml.Unmarshal([]byte(manifest), &workflow) != nil {
+		return driverEvidence{}
 	}
+	evidence := driverEvidence{}
 	for _, template := range workflow.Spec.Templates {
 		if template.Name != "system-container-driver" || template.Container == nil {
 			continue
 		}
-		if run.publishLogs != nil {
-			run.publishLogs = nil
-			return
+		if evidence.publishLogs != nil {
+			return driverEvidence{}
 		}
 		value, ok := uniqueFlagValue(template.Container.Args, "--publish_logs")
 		if !ok || (value != "true" && value != "false") {
-			return
+			return driverEvidence{}
 		}
 		publish := value == "true"
-		run.publishLogs = &publish
+		evidence.publishLogs = &publish
 	}
+	if evidence.publishLogs == nil {
+		return driverEvidence{}
+	}
+	evidence.driverConfigs = map[int64][]*string{}
 	for _, node := range workflow.Status.Nodes {
 		if node.TemplateName != "system-container-driver" || node.Type != workflowapi.NodeTypePod ||
 			node.Phase != workflowapi.NodeSucceeded || node.Inputs == nil || node.Outputs == nil {
@@ -239,8 +266,9 @@ func (run *cacheRun) readDriverEvidence() {
 				config = &value
 			}
 		}
-		run.driverConfigs[id] = append(run.driverConfigs[id], config)
+		evidence.driverConfigs[id] = append(evidence.driverConfigs[id], config)
 	}
+	return evidence
 }
 
 func uniqueFlagValue(args []string, flag string) (string, bool) {
@@ -296,37 +324,41 @@ func (lineage cacheLineage) hasOutput(taskID, key string) bool {
 	return artifactID != ""
 }
 
-func reconstructNativeFingerprint(execution *pb.Execution, task *model.Task, run *cacheRun, binding taskBinding, lineage cacheLineage) (string, error) {
+type cacheProducer struct {
+	execution *pb.Execution
+	task      *model.Task
+}
+
+type cacheFingerprintInputs struct {
+	cacheProducer
+	container         *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec
+	outputDefinitions *pipelinespec.ComponentOutputsSpec
+	legacy            *pipelinespec.ExecutorInput
+	native            *pipelinespec.ExecutorInput
+}
+
+func prepareCacheFingerprint(producer cacheProducer, run *cacheRun, binding taskBinding, lineage cacheLineage) (*cacheFingerprintInputs, error) {
+	execution, task := producer.execution, producer.task
 	if binding.task == nil || binding.component == nil {
-		return "", fmt.Errorf("task has no verified binding in its owning DAG")
+		return nil, fmt.Errorf("task has no verified binding in its owning DAG")
 	}
 	if binding.task.GetCachingOptions().GetCacheKey() != "" {
-		return "", fmt.Errorf("custom cache key used a pipeline-scoped legacy lookup but native lookup is namespace-scoped")
+		return nil, fmt.Errorf("custom cache key used a pipeline-scoped legacy lookup but native lookup is namespace-scoped")
 	}
 	if !binding.task.GetCachingOptions().GetEnableCache() {
-		return "", fmt.Errorf("saved task does not enable caching")
+		return nil, fmt.Errorf("saved task does not enable caching")
 	}
 	container := run.deployment.GetExecutors()[binding.component.GetExecutorLabel()].GetContainer()
 	if container == nil || task.Type != model.TaskType(apiv2.PipelineTask_RUNTIME) {
-		return "", fmt.Errorf("saved container spec is absent")
-	}
-	run.readDriverEvidence()
-	configs := run.driverConfigs[execution.GetId()]
-	if run.publishLogs == nil || len(configs) == 0 {
-		return "", fmt.Errorf("saved driver configuration is unverified")
-	}
-	for _, config := range configs {
-		if !verifiedNoPVCMounts(config) {
-			return "", fmt.Errorf("saved Kubernetes driver configuration cannot verify PVC inputs")
-		}
+		return nil, fmt.Errorf("saved container spec is absent")
 	}
 	parameters, err := decodeLegacyParameters(execution.GetCustomProperties()["inputs"])
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, param := range parameters {
 		if value := param.GetStringValue(); strings.Contains(value, "/kfp-workspace") || strings.Contains(value, "{{$.workspace_path}}") {
-			return "", fmt.Errorf("workspace driver inputs are unverified")
+			return nil, fmt.Errorf("workspace driver inputs are unverified")
 		}
 	}
 	legacyArtifacts := map[string]*pipelinespec.ArtifactList{}
@@ -338,14 +370,14 @@ func reconstructNativeFingerprint(execution *pb.Execution, task *model.Task, run
 		source := lineage.sourceArtifacts[link.ArtifactID]
 		_, workspace := source.GetCustomProperties()["_kfp_workspace"]
 		if legacyArtifacts[link.ArtifactKey] != nil || source == nil || workspace {
-			return "", fmt.Errorf("input artifact %q has unverified lineage", link.ArtifactKey)
+			return nil, fmt.Errorf("input artifact %q has unverified lineage", link.ArtifactKey)
 		}
 		legacyArtifacts[link.ArtifactKey] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{Name: strconv.FormatInt(source.GetId(), 10)}}}
 		nativeArtifacts[link.ArtifactKey] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{ArtifactId: link.ArtifactID}}}
 	}
 	for name := range binding.task.GetInputs().GetArtifacts() {
 		if !binding.component.GetInputDefinitions().GetArtifacts()[name].GetIsOptional() && legacyArtifacts[name] == nil {
-			return "", fmt.Errorf("required input artifact %q has no migrated lineage", name)
+			return nil, fmt.Errorf("required input artifact %q has no migrated lineage", name)
 		}
 	}
 	outputs := &pipelinespec.ExecutorInput_Outputs{
@@ -356,35 +388,59 @@ func reconstructNativeFingerprint(execution *pb.Execution, task *model.Task, run
 	if len(outputDefinitions.GetParameters()) > 0 {
 		captured, err := decodeLegacyParameters(execution.GetCustomProperties()["outputs"])
 		if err != nil {
-			return "", fmt.Errorf("captured outputs are unavailable: %w", err)
+			return nil, fmt.Errorf("captured outputs are unavailable: %w", err)
 		}
 		for name := range outputDefinitions.GetParameters() {
 			if _, found := captured[name]; !found {
-				return "", fmt.Errorf("captured output parameter %q is absent", name)
+				return nil, fmt.Errorf("captured output parameter %q is absent", name)
 			}
 			outputs.Parameters[name] = &pipelinespec.ExecutorInput_OutputParameter{}
 		}
 	}
 	for name, artifact := range outputDefinitions.GetArtifacts() {
 		if !lineage.hasOutput(task.UUID, name) {
-			return "", fmt.Errorf("captured output artifact %q has no unambiguous migrated lineage", name)
+			return nil, fmt.Errorf("captured output artifact %q has no unambiguous migrated lineage", name)
 		}
 		outputs.Artifacts[name] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
 			Name: name, Type: artifact.GetArtifactType(), Metadata: artifact.GetMetadata(),
 		}}}
 	}
-	if *run.publishLogs {
-		if !lineage.hasOutput(task.UUID, "executor-logs") {
+	return &cacheFingerprintInputs{
+		cacheProducer:     producer,
+		container:         container,
+		outputDefinitions: outputDefinitions,
+		legacy: &pipelinespec.ExecutorInput{
+			Inputs:  &pipelinespec.ExecutorInput_Inputs{ParameterValues: parameters, Artifacts: legacyArtifacts},
+			Outputs: outputs,
+		},
+		native: &pipelinespec.ExecutorInput{
+			Inputs:  &pipelinespec.ExecutorInput_Inputs{ParameterValues: parameters, Artifacts: nativeArtifacts},
+			Outputs: outputs,
+		},
+	}, nil
+}
+
+func (inputs *cacheFingerprintInputs) nativeKey(pipelineName string, evidence driverEvidence, lineage cacheLineage) (string, error) {
+	configs := evidence.driverConfigs[inputs.execution.GetId()]
+	if evidence.publishLogs == nil || len(configs) == 0 {
+		return "", fmt.Errorf("saved driver configuration is unverified")
+	}
+	for _, config := range configs {
+		if !verifiedNoPVCMounts(config) {
+			return "", fmt.Errorf("saved Kubernetes driver configuration cannot verify PVC inputs")
+		}
+	}
+	if *evidence.publishLogs {
+		if !lineage.hasOutput(inputs.task.UUID, "executor-logs") {
 			return "", fmt.Errorf("captured output artifact executor-logs has no unambiguous migrated lineage")
 		}
-		outputs.Artifacts["executor-logs"] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
+		// Legacy and native inputs share the reconstructed output definitions.
+		inputs.legacy.Outputs.Artifacts["executor-logs"] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
 			Name: "executor-logs", Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Artifact"}},
 		}}}
 	}
-	legacy := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{ParameterValues: parameters, Artifacts: legacyArtifacts}, Outputs: outputs}
-	native := &pipelinespec.ExecutorInput{Inputs: &pipelinespec.ExecutorInput_Inputs{ParameterValues: parameters, Artifacts: nativeArtifacts}, Outputs: outputs}
-	key, matched, err := VerifyCacheFingerprint(propertyString(execution.GetCustomProperties(), "cache_fingerprint"),
-		run.parsed.GetPipelineInfo().GetName(), legacy, native, outputDefinitions, container, nil, nil)
+	key, matched, err := VerifyCacheFingerprint(propertyString(inputs.execution.GetCustomProperties(), "cache_fingerprint"),
+		pipelineName, inputs.legacy, inputs.native, inputs.outputDefinitions, inputs.container, nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -394,7 +450,7 @@ func reconstructNativeFingerprint(execution *pb.Execution, task *model.Task, run
 	return key, nil
 }
 
-func backfillNativeCacheKeys(plan *Plan, snapshot *Snapshot, legacy map[int64]LegacyTask, runs map[string]*cacheRun, cutoff int64) int {
+func backfillNativeCacheKeys(plan *Plan, snapshot *Snapshot, legacy map[int64]LegacyTask, runs map[string]*cacheRun, cutoff int64, loadManifests workflowManifestLoader) (int, error) {
 	byTask := map[string]*model.Task{}
 	lineage := cacheLineage{
 		links:           map[string][]model.ArtifactTask{},
@@ -410,8 +466,7 @@ func backfillNativeCacheKeys(plan *Plan, snapshot *Snapshot, legacy map[int64]Le
 		task := &plan.Tasks[index]
 		byTask[task.UUID] = task
 	}
-	bindingFor := taskBindingResolver(byTask)
-	backfilled := 0
+	producersByRun := map[string][]cacheProducer{}
 	for _, execution := range snapshot.Executions {
 		props := execution.GetCustomProperties()
 		fingerprint := propertyString(props, "cache_fingerprint")
@@ -468,15 +523,55 @@ func backfillNativeCacheKeys(plan *Plan, snapshot *Snapshot, legacy map[int64]Le
 			cacheSkip(plan, id, "captured artifact outputs have unverified lineage")
 			continue
 		}
-		key, err := reconstructNativeFingerprint(execution, task, run, bindingFor(task, run.parsed), lineage)
-		if err != nil {
-			cacheSkip(plan, id, err.Error())
+		producersByRun[task.RunUUID] = append(producersByRun[task.RunUUID], cacheProducer{execution, task})
+	}
+
+	backfilled := 0
+	bindingFor := taskBindingResolver(byTask)
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(producersByRun)), cacheRunBatchSize) {
+		prepared := make(map[string][]*cacheFingerprintInputs, len(batch))
+		runIDs := make([]string, 0, len(batch))
+		for _, runID := range batch {
+			run := runs[runID]
+			for _, producer := range producersByRun[runID] {
+				inputs, err := prepareCacheFingerprint(producer, run, bindingFor(producer.task, run.parsed), lineage)
+				if err != nil {
+					cacheSkip(plan, producer.execution.GetId(), err.Error())
+					continue
+				}
+				prepared[runID] = append(prepared[runID], inputs)
+			}
+			if len(prepared[runID]) > 0 {
+				runIDs = append(runIDs, runID)
+			}
+		}
+		if len(runIDs) == 0 {
 			continue
 		}
-		task.Fingerprint = key
-		backfilled++
+		err := loadManifests(runIDs, func(runID, manifest string) {
+			evidence := readDriverEvidence(manifest)
+			pipelineName := runs[runID].parsed.GetPipelineInfo().GetName()
+			for _, inputs := range prepared[runID] {
+				key, err := inputs.nativeKey(pipelineName, evidence, lineage)
+				if err != nil {
+					cacheSkip(plan, inputs.execution.GetId(), err.Error())
+					continue
+				}
+				inputs.task.Fingerprint = key
+				backfilled++
+			}
+			delete(prepared, runID)
+		})
+		if err != nil {
+			return 0, fmt.Errorf("read saved Workflows for cache verification: %w", err)
+		}
+		for _, producers := range prepared {
+			for _, inputs := range producers {
+				cacheSkip(plan, inputs.execution.GetId(), "saved driver configuration is unverified")
+			}
+		}
 	}
-	return backfilled
+	return backfilled, nil
 }
 
 func cacheSkip(plan *Plan, id int64, reason string) {

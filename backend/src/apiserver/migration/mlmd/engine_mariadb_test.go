@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -38,11 +39,16 @@ func releasedMariaDB(t *testing.T, dsnVariable string) (*sql.DB, string) {
 	var version string
 	require.NoError(t, db.QueryRow("SELECT VERSION()").Scan(&version))
 	require.Contains(t, version, "MariaDB")
+	restorePinnedReleaseDatabaseForMariaDB(t, db)
+	return db, schema
+}
+
+func restorePinnedReleaseDatabaseForMariaDB(t *testing.T, db *sql.DB) {
+	t.Helper()
 	_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
 	require.NoError(t, err)
 	dump := string(releaseFixtureFile(t, "source.sql"))
-	restoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
-	return db, schema
+	mlmdfixture.RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_general_ci"))
 }
 
 func TestMariaDBReleasedSchemaMigration(t *testing.T) {
@@ -66,6 +72,16 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec("INSERT INTO released_tasks SELECT * FROM tasks")
 	require.NoError(t, err)
+
+	// A reader on the foreign-key parent must block the swap without queuing DDL.
+	reader, err := db.Begin()
+	require.NoError(t, err)
+	defer reader.Rollback()
+	var runs int
+	require.NoError(t, reader.QueryRow("SELECT COUNT(*) FROM run_details").Scan(&runs))
+	_, err = mlmd.Migrate(ctx, client, db, options)
+	require.ErrorContains(t, err, "metadata lock on run_details")
+	require.NoError(t, reader.Rollback())
 
 	report, err := mlmd.Migrate(ctx, client, db, options)
 	require.NoError(t, err)
@@ -121,6 +137,9 @@ func TestMariaDBReleasedSchemaMigration(t *testing.T) {
 
 	_, err = db.Exec("UPDATE tasks SET pods=? WHERE UUID=?", "  "+pods+"  ", taskID)
 	require.NoError(t, err)
+	// Simulate an interrupted migration before completion evidence was recorded.
+	_, err = db.Exec("DELETE FROM mlmd_migration_complete")
+	require.NoError(t, err)
 	resumed, err := mlmd.Migrate(ctx, client, db, lowCapacity)
 	require.NoError(t, err)
 	require.True(t, resumed.DiskCapacity.CleanupOnly)
@@ -162,6 +181,39 @@ func TestMariaDBCapacityWithStaleStatistics(t *testing.T) {
 	_, err = mlmd.Migrate(context.Background(), sourceClient(t), db, options)
 	require.ErrorContains(t, err, "insufficient MySQL disk capacity")
 	assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
+}
+
+func TestMariaDBCapacityWithReadOnlyAccount(t *testing.T) {
+	db, admin, config, schema := scratchMigrationDatabase(t, mariaDBTestDSN)
+	_, err := db.Exec("CREATE TABLE run_details (UUID VARCHAR(191) PRIMARY KEY); CREATE TABLE tasks (MLMDExecutionID VARCHAR(24)) ENGINE=InnoDB")
+	require.NoError(t, err)
+	account := "'" + schema + "'@'%'"
+	const password = "capacity-test"
+	_, err = admin.Exec("CREATE USER " + account + " IDENTIFIED BY '" + password + "'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec("DROP USER " + account)
+		require.NoError(t, err)
+	})
+	_, err = admin.Exec("GRANT SELECT ON `" + schema + "`.* TO " + account)
+	require.NoError(t, err)
+	config.User, config.Passwd = schema, password
+	reader, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	ctx := context.Background()
+	budget := fixtureMigrationOptions.DiskBudget
+	_, err = mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.ErrorContains(t, err, "PROCESS")
+	budget.MeasuredLegacyTasksBytes = 8 << 20
+	capacity, err := mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.NoError(t, err)
+	require.Equal(t, budget.MeasuredLegacyTasksBytes, capacity.LegacyTasksBytes)
+	require.Equal(t, budget.MeasuredLegacyTasksBytes+2*budget.MLMDDatabaseBytes, capacity.RequiredBytes)
+	budget.AvailableBytes = capacity.RequiredBytes - 1
+	_, err = mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.ErrorContains(t, err, "insufficient MySQL disk capacity")
 }
 
 func TestMariaDBMigrationPreservesTrailingSpaceArtifactKeys(t *testing.T) {

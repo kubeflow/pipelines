@@ -23,7 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
 	pb "github.com/kubeflow/pipelines/third_party/ml-metadata/go/ml_metadata"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,13 +43,59 @@ func assertLegacyTasksUnchanged(t *testing.T, db *sql.DB, expectedRows int) {
 	require.Zero(t, count, "preflight must fail before the first persistent write")
 }
 
+func TestMySQLMigrationPreflightChecksTaskSwapPermissions(t *testing.T) {
+	ctx := t.Context()
+	db, admin, config, schema := releasedDatabase(t)
+	username, password := "mlmd_"+schema[len(schema)-12:], uuid.NewString()
+	account := "'" + username + "'@'%'"
+	_, err := admin.Exec("CREATE USER " + account + " IDENTIFIED BY '" + password + "'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec("DROP USER " + account)
+		require.NoError(t, err)
+	})
+	_, err = admin.Exec("GRANT ALL ON `" + schema + "`.* TO " + account)
+	require.NoError(t, err)
+	_, err = admin.Exec("GRANT PROCESS ON *.* TO " + account)
+	require.NoError(t, err)
+
+	config.User, config.Passwd = username, password
+	migrationDB, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	defer migrationDB.Close()
+	fixture := sourceClient(t)
+	endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: fixture})
+	conn, err := mlmd.DialSource(endpoint, false)
+	require.NoError(t, err)
+	defer conn.Close()
+	source := pb.NewMetadataStoreServiceClient(conn)
+
+	const missingGrants = "SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments"
+	require.ErrorContains(t, mlmd.ValidateSource(ctx, migrationDB, source), missingGrants)
+	_, err = mlmd.Migrate(ctx, fixture, migrationDB, fixtureMigrationOptions)
+	require.ErrorContains(t, err, missingGrants)
+	assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
+
+	for _, table := range []string{"metadata_locks", "setup_instruments"} {
+		_, err := admin.Exec("GRANT SELECT ON performance_schema." + table + " TO " + account)
+		require.NoError(t, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	var taskID string
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT UUID FROM tasks LIMIT 1").Scan(&taskID))
+	require.NoError(t, mlmd.ValidateSource(ctx, migrationDB, source), "preflight must allow locks held by the live service")
+	require.NoError(t, tx.Rollback())
+}
+
 func TestMySQLMigrationPreflightCatalog(t *testing.T) {
 	t.Run("foreign_key_collation", func(t *testing.T) {
 		db, _, _, _ := scratchMySQLDatabase(t)
 		_, err := db.Exec("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
 		require.NoError(t, err)
 		dump := string(releaseFixtureFile(t, "source.sql"))
-		restoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"))
+		mlmdfixture.RestoreReleasedKFPDatabase(t, db, strings.ReplaceAll(dump, "utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"))
 
 		_, err = mlmd.Migrate(context.Background(), sourceClient(t), db, fixtureMigrationOptions)
 		require.ErrorContains(t, err, "run_details.UUID")
@@ -109,6 +157,40 @@ func TestMySQLMigrationPreflightCatalog(t *testing.T) {
 		require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks").Scan(&count))
 		require.Equal(t, releasedTaskCount, count)
 	})
+}
+
+func TestMySQLMigrationRejectsCompressedCachingColumnLayout(t *testing.T) {
+	for _, table := range []string{"jobs", "run_details"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := t.Context()
+			db, _, _, _ := releasedDatabase(t)
+			_, err := db.Exec("ALTER TABLE " + table + " ROW_FORMAT=COMPRESSED")
+			require.NoError(t, err)
+			_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN EnableCaching BOOLEAN NULL, ALGORITHM=INSTANT")
+			require.ErrorContains(t, err, "ALGORITHM=INSTANT")
+
+			fixture := sourceClient(t)
+			endpoint := mlmdfixture.ServeMLMD(t, fixtureServer{fixtureClient: fixture})
+			conn, err := mlmd.DialSource(endpoint, false)
+			require.NoError(t, err)
+			defer conn.Close()
+			source := pb.NewMetadataStoreServiceClient(conn)
+
+			const unsupported = "ROW_FORMAT=COMPRESSED"
+			err = mlmd.ValidateSource(ctx, db, source)
+			require.ErrorContains(t, err, table+".EnableCaching")
+			require.ErrorContains(t, err, unsupported)
+			_, err = mlmd.Migrate(ctx, fixture, db, fixtureMigrationOptions)
+			require.ErrorContains(t, err, table+".EnableCaching")
+			require.ErrorContains(t, err, unsupported)
+			assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
+
+			// A compressed table is eligible when startup needs no column add.
+			_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN EnableCaching BOOLEAN NULL")
+			require.NoError(t, err)
+			require.NoError(t, mlmd.ValidateSource(ctx, db, source))
+		})
+	}
 }
 
 func TestMySQLMigrationPreflightSource(t *testing.T) {
@@ -293,6 +375,138 @@ func TestMySQLCapacityCheckUsesFreshTableStats(t *testing.T) {
 	assertSessionRestored()
 }
 
+func TestMySQLRejectsSplitMetricsOverDiskBudget(t *testing.T) {
+	db, _, _, _ := releasedDatabase(t)
+	ctx := context.Background()
+	// The retry uses the first estimate, so collect stable stats after restoring the dump.
+	_, err := db.Exec("ANALYZE TABLE tasks")
+	require.NoError(t, err)
+	source := sourceClient(t)
+	artifact := capturedMetricsArtifact(t, source)
+	artifactID, metricURI := artifact.GetId(), artifact.GetUri()
+	// Keep the record below the transaction ceiling so the disk check decides.
+	const noteBytes = 240 << 10
+	properties := artifact.GetCustomProperties()
+	properties["note"] = &pb.Value{Value: &pb.Value_StringValue{StringValue: strings.Repeat("x", noteBytes)}}
+	for i := range 30 {
+		properties[fmt.Sprintf("metric_%02d", i)] = &pb.Value{Value: &pb.Value_DoubleValue{DoubleValue: float64(i)}}
+	}
+
+	options := fixtureMigrationOptions
+	options.DiskBudget = mlmd.DiskBudget{AvailableBytes: 6 << 20, MLMDDatabaseBytes: 2 << 20}
+	preliminary, err := mlmd.CheckDiskCapacity(ctx, db, options.DiskBudget)
+	require.NoError(t, err)
+	require.Less(t, preliminary.RequiredBytes, options.DiskBudget.AvailableBytes)
+
+	var legacyCount int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks WHERE MLMDExecutionID <> ''").Scan(&legacyCount))
+	require.Positive(t, legacyCount)
+	report, err := mlmd.Migrate(ctx, source, db, options)
+	require.ErrorContains(t, err, "insufficient MySQL disk capacity")
+	require.NotNil(t, report.DiskCapacity)
+	require.Equal(t, preliminary.RequiredBytes+report.DiskCapacity.SplitMetricReserveBytes, report.DiskCapacity.RequiredBytes)
+	require.Greater(t, report.DiskCapacity.RequiredBytes, options.DiskBudget.AvailableBytes)
+	var changedTables, remainingLegacyRows int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()
+		AND TABLE_NAME IN ('mlmd_migration_state', 'tasks_migration_tmp', 'tasks_pre_migration',
+		'artifacts', 'artifact_tasks', 'mlmd_migration_complete')`).Scan(&changedTables))
+	require.Zero(t, changedTables, "the disk check must precede migration writes")
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM tasks WHERE MLMDExecutionID <> ''").Scan(&remainingLegacyRows))
+	require.Equal(t, legacyCount, remainingLegacyRows)
+
+	_, err = db.Exec("CREATE TABLE released_tasks LIKE tasks")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO released_tasks SELECT * FROM tasks")
+	require.NoError(t, err)
+	sufficient := options
+	sufficient.DiskBudget.AvailableBytes = report.DiskCapacity.RequiredBytes
+	_, err = mlmd.Migrate(ctx, source, db, sufficient)
+	require.NoError(t, err)
+	var metricRows, metadataRows int
+	var storedMetadataBytes uint64
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*), SUM(OCTET_LENGTH(Metadata->>'$.note') = ?), SUM(JSON_STORAGE_SIZE(Metadata))
+		FROM artifacts WHERE URI = ?`, noteBytes, metricURI).Scan(&metricRows, &metadataRows, &storedMetadataBytes))
+	require.Equal(t, 32, metricRows)
+	require.Equal(t, metricRows, metadataRows)
+	require.Greater(t, storedMetadataBytes, options.DiskBudget.AvailableBytes)
+	require.Greater(t, report.DiskCapacity.SplitMetricReserveBytes, storedMetadataBytes)
+	var ids, links int
+	primary := mlmd.ArtifactUUID(artifactID)
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM artifacts WHERE UUID IN (?, ?) AND URI = ?",
+		primary, mlmd.MetricUUID(artifactID, "metric_29"), metricURI).Scan(&ids))
+	require.Equal(t, 2, ids)
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM artifact_tasks JOIN artifacts ON artifacts.UUID = ArtifactID
+		WHERE artifacts.URI = ? AND ArtifactID = ?`, metricURI, primary).Scan(&links))
+	require.Positive(t, links)
+
+	// The plan-aware reserve, by itself, must still allow verified cleanup.
+	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE mlmd_migration_complete SET Evidence=NULL WHERE ID=1")
+	require.NoError(t, err)
+	_, err = mlmd.CheckDiskCapacity(ctx, db, options.DiskBudget)
+	require.NoError(t, err)
+	report, err = mlmd.Migrate(ctx, source, db, options)
+	require.NoError(t, err)
+	require.True(t, report.DiskCapacity.CleanupOnly)
+	require.Positive(t, report.DiskCapacity.SplitMetricReserveBytes)
+	var backups int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM information_schema.TABLES
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tasks_pre_migration'`).Scan(&backups))
+	require.Zero(t, backups)
+}
+
+func TestMySQLLowDiskResumeReportsSplitMetricReserve(t *testing.T) {
+	db, _, _, _ := releasedDatabase(t)
+	ctx := t.Context()
+	source := sourceClient(t)
+	capturedMetricsArtifact(t, source).GetCustomProperties()["note"] = &pb.Value{
+		Value: &pb.Value_StringValue{StringValue: strings.Repeat("x", 512<<10)},
+	}
+	_, err := db.Exec("CREATE TABLE released_tasks LIKE tasks")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO released_tasks SELECT * FROM tasks")
+	require.NoError(t, err)
+	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	require.NoError(t, err)
+	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
+	require.NoError(t, err)
+	_, err = db.Exec("DELETE FROM mlmd_migration_complete")
+	require.NoError(t, err)
+	var linkID string
+	require.NoError(t, db.QueryRow("SELECT UUID FROM artifact_tasks WHERE ArtifactID=? LIMIT 1", mlmd.ArtifactUUID(releasedMetricsID)).Scan(&linkID))
+	_, err = db.Exec("DELETE FROM artifact_tasks WHERE UUID=?", linkID)
+	require.NoError(t, err)
+	_, err = db.Exec("ANALYZE TABLE tasks_pre_migration")
+	require.NoError(t, err)
+
+	options := fixtureMigrationOptions
+	options.DiskBudget.AvailableBytes = 1 << 20
+	baseline, err := mlmd.CheckDiskCapacity(ctx, db, options.DiskBudget)
+	require.ErrorContains(t, err, "insufficient MySQL disk capacity")
+	report, err := mlmd.Migrate(ctx, source, db, options)
+	require.ErrorContains(t, err, "missing during cleanup validation")
+	require.NotNil(t, report.DiskCapacity)
+	require.Positive(t, report.DiskCapacity.SplitMetricReserveBytes, "first refusal must include the split-metric reserve")
+	require.Equal(t, baseline.RequiredBytes+report.DiskCapacity.SplitMetricReserveBytes, report.DiskCapacity.RequiredBytes)
+	require.ErrorContains(t, err, fmt.Sprintf("at least %d bytes required", report.DiskCapacity.RequiredBytes))
+	var links, backups int
+	const linkCount = "SELECT COUNT(*) FROM artifact_tasks WHERE UUID=?"
+	const backupCount = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='tasks_pre_migration'"
+	require.NoError(t, db.QueryRow(linkCount, linkID).Scan(&links))
+	require.Zero(t, links)
+	require.NoError(t, db.QueryRow(backupCount).Scan(&backups))
+	require.Equal(t, 1, backups)
+
+	options.DiskBudget.AvailableBytes = report.DiskCapacity.RequiredBytes
+	_, err = mlmd.Migrate(ctx, source, db, options)
+	require.NoError(t, err, "the first reported budget must allow the retry")
+	require.NoError(t, db.QueryRow(linkCount, linkID).Scan(&links))
+	require.Equal(t, 1, links)
+	require.NoError(t, db.QueryRow(backupCount).Scan(&backups))
+	require.Zero(t, backups)
+}
+
 func TestMySQLRecoversCleanupWithLowDisk(t *testing.T) {
 	db, _, _, _ := releasedDatabase(t)
 	ctx := context.Background()
@@ -309,6 +523,9 @@ func TestMySQLRecoversCleanupWithLowDisk(t *testing.T) {
 	require.NoError(t, err)
 	expected := readNativeRows(t, db)
 	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
+	require.NoError(t, err)
+	// Exercise source-backed verification with the legacy ID-only marker.
+	_, err = db.Exec("UPDATE mlmd_migration_complete SET Evidence=NULL WHERE ID=1")
 	require.NoError(t, err)
 
 	var taskID, displayName string

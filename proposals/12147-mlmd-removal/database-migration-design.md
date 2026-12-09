@@ -27,7 +27,7 @@
      - [Error Handling](#error-handling)
 5. [Risks and Mitigations](#risks-and-mitigations)
 6. [Test Plan](#test-plan)
-    - [When to lift the production cutover hold](#when-to-lift-the-production-cutover-hold)
+    - [Production cutover qualification](#production-cutover-qualification)
 7. [Implementation Plan](#implementation-plan)
 
 ---
@@ -126,7 +126,13 @@ Schema changes are handled differently depending on whether a table is new or pr
 - **Modified existing table** (`tasks` only): migrated via a table-copy-and-rename workflow. The legacy table includes cache entries and Workflow node reports (see [schema_changes.sql](./schema_changes.sql)):
   1. Create a temporary copy of the table (`tasks_migration_tmp`) with the target schema, using manually written SQL (not `AutoMigrate`) as the source of truth for the DDL. Give its run foreign key a distinct name while the legacy constraint exists and preserve the proposed `ON DELETE CASCADE` and `ON UPDATE CASCADE` actions.
   2. Identify legacy cache rows for Phase 3. Skip legacy Workflow node reports with a blank `MLMDExecutionID`, regardless of their reported state. Preserve each run's existing `run_details.WorkflowRuntimeManifest` as-is. The [run reporting design](design-details.md#run-reporting) retires the persistence agent's per-node task writes.
-  3. Within a single transaction: rename the existing table to a backup name (`tasks_pre_migration`), rename the temporary table to `tasks`.
+  3. On the migration connection, check for conflicting metadata locks on the
+     tables involved in the swap, including the foreign-key parent `run_details`.
+     If a blocker is visible, keep the staged rows and ask the operator to
+     release the blocker and retry. Otherwise, rename the existing table to
+     `tasks_pre_migration` and the temporary table to `tasks` in one statement.
+     Keep the bounded metadata-lock timeout for transactions that acquire locks
+     after the check.
   4. After migration completes successfully, drop `tasks_pre_migration` (see [Backup and Recovery](#backup-and-recovery)).
 
 **Schema verification (CI safeguard):** To confirm the manual SQL scripts and `AutoMigrate` never diverge for the *new*-table schemas, CI generates a schema dump after running the manual migration SQL, generates a second dump after running `GORM.AutoMigrate()` against a clean database, and diffs the two. A non-empty diff fails CI. `AutoMigrate` is used here as a schema check only, not to migrate production databases. For `tasks`: **new installs** still rely on `AutoMigrate` to create the post-MLMD `tasks` table from the GORM model, the table-copy-and-rename path above applies only when upgrading an existing pre-migration `tasks` table.
@@ -351,7 +357,7 @@ Use one MySQL advisory lock per destination database. Derive the lock name from 
 
 **Mode 1 — Standalone CLI (manual)**
 
-Follow the [CLI procedure](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+Follow the [CLI procedure](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
 Pass `--multi-user=true` or `--multi-user=false` to match the destination API
 server's configuration whenever the CLI needs to build a migration plan.
 
@@ -386,14 +392,19 @@ Both migration paths require a full KFP API service stop after active runs drain
 and their final reports are stored. Keep the service offline until migration and
 validation succeed or rollback is complete.
 
-During the drain, block new submissions and keep runtime traffic to the old API available so active runs can finish and store their final reports. During schema migration, data migration, and validation, the API service is unavailable to users and runtime clients. An upgraded API pod running the startup migration stays unready until validation and cleanup finish.
+During the drain, pause new submissions at their sources and keep the old API
+available so active runs can finish and store their final reports. During
+schema migration, data migration, and validation, the API service is
+unavailable to users and runtime clients. An upgraded API pod running the
+startup migration stays unready until validation and cleanup finish.
 
-Route public API calls to an independent responder before stopping the old API,
-keeping the old API reachable for runtime reports during the drain. The responder
-returns `Service down while migration underway` with HTTP `503` for REST and
-`UNAVAILABLE` for gRPC. Keep it active through retries. Restore public traffic
-after the upgraded API passes migration validation and is ready, or after the
-restored API is verified and ready following rollback.
+Prepare a gateway response that remains available when the API is offline.
+During drain, keep normal API routing and responses. After the legacy API
+Pods terminate, return HTTP `503` with JSON `code: 14` and
+`message: "Service down while migration underway"` on public REST routes. Where
+public gRPC is exposed, return `UNAVAILABLE` with the same message. Preserve
+configured authentication and keep the offline response active through retries.
+Reopen only after the upgraded or restored API is ready and has passed validation.
 
 #### Handling In-Flight Runs
 
@@ -404,17 +415,17 @@ Pipelines that are already running before the upgrade cannot safely keep going o
 Rolling upgrades across the MLMD migration boundary are unsupported. The administrator must complete steps 1–3 before starting either migration path.
 
 Before draining, run `mlmd-migrate --check-release-eligibility` from the
-intended release. If held, keep services running. `validate` is read-only.
-Use write-enabled test builds only for
-[disposable upgrades](../../backend/src/apiserver/migration/mlmd/README.md#disposable-upgrade-procedure).
+intended release. If the check fails, keep services running. `validate` is
+read-only. Rehearse the upgrade on a
+[disposable installation](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
 
 Recommended upgrade flow:
 
-1. Enter maintenance mode (block new user submissions, keep persistence agent / driver / launcher working so the current step can still finish and report).
+1. Pause recurring and external submissions and coordinate with users to pause new work. Keep the API, persistence agent, driver, and launcher working so current runs can finish and report.
 2. Wait for all KFP runs and Argo Workflows to reach terminal state and confirm their final reports are stored. If any remain active, do not migrate.
-   Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new work blocked.
-   Verify disk capacity before shutdown. The [capacity guide](../../backend/src/apiserver/migration/mlmd/README.md#verify-disk-capacity) explains how to measure available space and run `mlmd-migrate --check-capacity` with both byte counts. Reuse those measurements in the migration configuration.
-3. Drain and terminate every old API replica; verify none can still serve requests or write to the database, then recheck that no run or Workflow became active. Keep the upgraded API in maintenance mode.
+   Immediately before scaling down the old API, run the read-only CLI command `validate` to check KFP database and MLMD gRPC connectivity and schema support, and list active KFP runs and Argo Workflows. It exits nonzero if any remain active or a check fails. This is a point-in-time check. The administrator remains responsible for keeping new submissions paused at their sources.
+   Before shutdown, pass `mlmd-migrate --check-capacity` and reuse both measured byte counts in the [CLI flags or API startup environment](../../backend/src/apiserver/migration/mlmd/README.md#upgrade-procedure).
+3. After the drain, terminate every old API replica, enable the offline response, and verify that no old replica can still serve requests or write to the database. Recheck that no run or Workflow became active.
    To terminate the old replicas, scale the old API Deployment to zero and wait for all its Pods to terminate before starting the upgraded API.
 4. Back up the KFP database, then run schema and data migration (Phases 2–3). Refuse startup only if migration cannot proceed.
    The upgraded API can run migration automatically at startup once the prerequisites are met.
@@ -514,24 +525,23 @@ artifacts and use the results to size the maintenance window.
 - Recovery path is restore from a pre-migration DB backup plus the previous API server image.
 - For both entry points, verify the service stays offline through migration and validation. Exercise rollback before reopening and verify legacy run and task reads before restoring traffic.
 
-### When to lift the production cutover hold
+### Production cutover qualification
 
-Lift the hold only when an approved [nonblocking design](../../docs/agents/database-migrations.md#required-availability-boundary)
-passes both CLI-first and startup-only qualification on the same release candidate.
+Exercise the [nonblocking design](../../docs/agents/database-migrations.md#required-availability-boundary)
+in both CLI-first and startup-only CI on the same release candidate.
 
 1. **Startup DDL.** Upgrade a populated KFP 2.18 fixture. Capture DDL through API
    readiness and restart without MLMD. Compare schemas and InnoDB table IDs,
    including transfer tables, and verify bounded metadata-lock waits.
 2. **Concurrent writes.** Use independent connections to exercise reads and
    writes on `tasks`, its foreign-key parent `run_details`, and an unrelated
-   table. Require operations to finish within an agreed latency budget while
-   migration is active, before releasing the blocker or the DDL times out.
-3. **Scale and recovery.** Repeat at increasing history sizes. Publish latency,
-   lock waits, and resource use. Verify interruption, retry, and rollback preserve
+   table. Start operations while migration is active and require them to finish
+   within an agreed latency budget before releasing any blocker.
+   When the pre-swap check sees a blocker, verify that it refuses before
+   submitting the rename and that foreground operations can still finish
+   while the blocking transaction remains open.
+3. **Fixture recovery.** Verify interruption, retry, and rollback preserve
    committed writes.
-
-Manually triggered CI runs provide startup and fixture rollback evidence. Review
-that evidence alongside concurrent-write and scale results before lifting the hold.
 
 ---
 

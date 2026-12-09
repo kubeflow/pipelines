@@ -25,10 +25,40 @@ import (
 	"strings"
 	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var collationIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func (dialect migrationDialect) qualifyCutoverCachingColumns(ctx context.Context, db *gorm.DB) error {
+	if dialect != mysqlMigration {
+		return nil
+	}
+	// The candidate API adds this column after the migration engine finishes.
+	// Reject a known unsupported layout before the engine replaces legacy tasks.
+	const query = `SELECT t.TABLE_NAME FROM information_schema.TABLES t
+		WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME IN ('jobs', 'run_details')
+			AND t.ROW_FORMAT='Compressed'
+			AND NOT EXISTS (
+				SELECT 1 FROM information_schema.COLUMNS c
+				WHERE c.TABLE_SCHEMA=t.TABLE_SCHEMA AND c.TABLE_NAME=t.TABLE_NAME
+					AND c.COLUMN_NAME='EnableCaching'
+			)
+		ORDER BY t.TABLE_NAME LIMIT 1`
+	var table string
+	err := db.WithContext(ctx).Raw(query).Row().Scan(&table)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspect pending EnableCaching columns for MLMD cutover: %w", err)
+	default:
+		return fmt.Errorf("cannot add %s.EnableCaching with MySQL ALGORITHM=INSTANT on ROW_FORMAT=COMPRESSED; keep the legacy API on the current release until the table layout is supported", table)
+	}
+}
 
 func (dialect migrationDialect) qualifyLegacyCutover(ctx context.Context, db *gorm.DB, legacyTable string) (string, error) {
 	const query = `SELECT c.DATA_TYPE, COALESCE(c.CHARACTER_SET_NAME, ''), COALESCE(c.COLLATION_NAME, ''),
@@ -114,6 +144,47 @@ func (dialect migrationDialect) rejectInboundLegacyForeignKeys(ctx context.Conte
 	}
 }
 
+func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, db *gorm.DB) error {
+	// MySQL can queue writes behind a waiting rename, including on the
+	// foreign-key parent. Check immediately before DDL, with the bounded
+	// metadata lock timeout still in place for locks acquired after the check.
+	lockedTable, err := dialect.findTaskSwapMetadataLock(ctx, db)
+	if err != nil {
+		return err
+	}
+	if lockedTable != "" {
+		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", lockedTable)
+	}
+	return nil
+}
+
+func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
+		SELECT 1 FROM performance_schema.setup_instruments
+		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
+	), (
+		SELECT OBJECT_NAME FROM performance_schema.metadata_locks
+		WHERE OBJECT_TYPE='TABLE' AND OBJECT_SCHEMA=DATABASE()
+			AND OBJECT_NAME IN ('tasks', 'tasks_migration_tmp', 'tasks_pre_migration', 'run_details')
+			AND LOCK_STATUS IN ('GRANTED', 'PENDING')
+			AND NOT (OWNER_THREAD_ID <=> PS_CURRENT_THREAD_ID())
+		ORDER BY OBJECT_NAME LIMIT 1
+	)`
+	if dialect == mariaDBMigration {
+		query = strings.Replace(query, "PS_CURRENT_THREAD_ID()",
+			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
+	}
+	var enabled bool
+	var lockedTable sql.NullString
+	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &lockedTable); err != nil {
+		return "", fmt.Errorf("check metadata locks before swapping tasks: the migration account needs SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments (also performance_schema.threads on MariaDB): %w", err)
+	}
+	if !enabled {
+		return "", errors.New("cannot check metadata locks before swapping tasks: enable Performance Schema metadata-lock instrumentation")
+	}
+	return lockedTable.String, nil
+}
+
 // DiskBudget records operator measurements for the two database hosts.
 // MeasuredLegacyTasksBytes supplies a MariaDB table size when the catalog
 // cannot size the table independently of its tablespace.
@@ -125,9 +196,10 @@ type DiskBudget struct {
 
 type CapacityReport struct {
 	DiskBudget
-	LegacyTasksBytes uint64 `json:"legacy_tasks_bytes"`
-	RequiredBytes    uint64 `json:"required_bytes"`
-	CleanupOnly      bool   `json:"cleanup_only,omitempty"`
+	LegacyTasksBytes        uint64 `json:"legacy_tasks_bytes"`
+	RequiredBytes           uint64 `json:"required_bytes"`
+	SplitMetricReserveBytes uint64 `json:"split_metric_reserve_bytes,omitempty"`
+	CleanupOnly             bool   `json:"cleanup_only,omitempty"`
 }
 
 var errInsufficientDisk = errors.New("insufficient MySQL disk capacity")
@@ -143,7 +215,39 @@ func CheckDiskCapacity(ctx context.Context, database *sql.DB, budget DiskBudget)
 	if err != nil {
 		return CapacityReport{DiskBudget: budget}, err
 	}
-	return dialect.checkDiskCapacity(ctx, connection, budget)
+	report, err := dialect.checkDiskCapacity(ctx, connection, budget)
+	if !errors.Is(err, errInsufficientDisk) {
+		return report, err
+	}
+	// A low copy budget can still suffice when only verified cleanup remains.
+	verifyCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	release, lockErr := AcquireMigrationLock(verifyCtx, connection)
+	if lockErr != nil {
+		return report, errors.Join(err, lockErr)
+	}
+	defer release()
+	catalog, catalogErr := classifyStartup(verifyCtx, connection, "mysql")
+	if catalogErr != nil {
+		return report, errors.Join(err, catalogErr)
+	}
+	if catalog.state == Native {
+		return CapacityReport{DiskBudget: budget}, nil
+	}
+	if catalog.state != CleanupPending {
+		return report, err
+	}
+	db, verifyErr := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}),
+		&gorm.Config{Logger: logger.Default.LogMode(logger.Silent), DisableAutomaticPing: true})
+	if verifyErr != nil {
+		return report, errors.Join(err, verifyErr)
+	}
+	if verifyErr := verifyRecordedCompletion(verifyCtx, db, &Report{}); verifyErr != nil {
+		return report, errors.Join(err, verifyErr)
+	}
+	report.RequiredBytes = 0
+	report.CleanupOnly = true
+	return report, nil
 }
 
 func (dialect migrationDialect) legacyTaskSize(ctx context.Context, connection *sql.Conn, measured uint64) (size uint64, legacy bool, err error) {
@@ -191,7 +295,14 @@ func (dialect migrationDialect) legacyTaskSize(ctx context.Context, connection *
 		WHERE BINARY t.NAME=BINARY CONCAT(DATABASE(), '/', ?) AND t.SPACE<>0`
 	var allocated uint64
 	if err := connection.QueryRowContext(ctx, allocationQuery, table).Scan(&allocated); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return size, true, fmt.Errorf("inspect allocated size of %s: %w", table, err)
+		const specificAccessDenied = 1227
+		var mysqlErr *mysqlDriver.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != specificAccessDenied {
+			return size, true, fmt.Errorf("inspect allocated size of %s: %w", table, err)
+		}
+		if measured == 0 {
+			return size, true, fmt.Errorf("inspect allocated size of %s: measure its size and pass --legacy-tasks-bytes, or use an account with PROCESS: %w", table, err)
+		}
 	}
 	if allocated == 0 && measured == 0 {
 		return size, true, fmt.Errorf("cannot measure MariaDB %s independently of its tablespace; measure its size and pass --legacy-tasks-bytes", table)
@@ -223,4 +334,52 @@ func (dialect migrationDialect) checkDiskCapacity(ctx context.Context, connectio
 		return report, fmt.Errorf("%w: %d bytes available, at least %d bytes required", errInsufficientDisk, budget.AvailableBytes, report.RequiredBytes)
 	}
 	return report, nil
+}
+
+func (dialect migrationDialect) checkSplitMetricCapacity(ctx context.Context, connection *sql.Conn, report *CapacityReport, plan Plan) error {
+	// Allow for fixed row fields, record headers and secondary index entries.
+	const rowAndIndexBytes = 2 << 10
+	// Reserve an extra copy of the estimated bytes for write overhead.
+	const writeFactor = 2
+	required := report.RequiredBytes
+	artifacts := plan.Artifacts
+	for _, size := range plan.artifactSizes {
+		rows := artifacts[:size]
+		artifacts = artifacts[size:]
+		if size < 2 {
+			continue
+		}
+		// A multi-row group is a split metric artifact. All rows share the
+		// primary row's metadata, but MySQL stores the JSON on each row.
+		primary := rows[0]
+		source := plan.sourceByUUID[primary.UUID]
+		metadata, err := encodeMigrationJSON(primary.Metadata)
+		if err != nil {
+			return fmt.Errorf("encode metadata for %s disk estimate: %w", source, err)
+		}
+		// MariaDB stores JSON as UTF-8 text. MySQL uses a binary encoding.
+		metadataBytes := uint64(len(metadata[0]))
+		if dialect == mysqlMigration {
+			if err := connection.QueryRowContext(ctx, "SELECT JSON_STORAGE_SIZE(CAST(? AS JSON))", metadata[0]).Scan(&metadataBytes); err != nil {
+				return fmt.Errorf("size metadata for %s: %w", source, err)
+			}
+		}
+		for _, row := range rows {
+			rowBytes := uint64(rowAndIndexBytes + len(row.Name) + len(row.Description))
+			if row.URI != nil {
+				rowBytes += uint64(len(*row.URI))
+			}
+			if metadataBytes > math.MaxUint64-rowBytes || metadataBytes+rowBytes > (math.MaxUint64-required)/writeFactor {
+				return fmt.Errorf("migration disk estimate exceeds the supported byte range while sizing %s", source)
+			}
+			required += writeFactor * (metadataBytes + rowBytes)
+		}
+	}
+	report.SplitMetricReserveBytes = required - report.RequiredBytes
+	report.RequiredBytes = required
+	if report.AvailableBytes < required {
+		return fmt.Errorf("%w: %d bytes available, at least %d bytes required including %d bytes reserved for split metrics",
+			errInsufficientDisk, report.AvailableBytes, required, report.SplitMetricReserveBytes)
+	}
+	return nil
 }
