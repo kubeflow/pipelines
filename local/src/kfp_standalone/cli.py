@@ -15,7 +15,7 @@
 
 import shlex
 import sys
-from typing import Optional, Sequence
+from typing import Callable, Optional, ParamSpec, Sequence
 
 import click
 
@@ -31,12 +31,19 @@ _WHICH_HELP = (
     'one is running.'
 )
 
+# The parameters of a command body, which _run passes on to it.
+_Arguments = ParamSpec('_Arguments')
+
 # A port a server can listen on. Zero would have the server pick one that
 # the launcher does not learn; leaving the option out picks a free one.
 _PORT = click.IntRange(1, 65535)
 
 
-def _run(function, *args, **kwargs) -> None:
+def _run(
+    function: Callable[_Arguments, int],
+    *args: _Arguments.args,
+    **kwargs: _Arguments.kwargs,
+) -> None:
     """Runs a command body, reporting user-facing errors without a trace."""
     try:
         sys.exit(function(*args, **kwargs))

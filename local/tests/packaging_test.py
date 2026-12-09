@@ -34,7 +34,7 @@ _SDK_VERSION = (
 )
 
 
-def test_requires_the_sdk_of_its_own_version():
+def test_requires_the_sdk_of_its_own_version() -> None:
     # The SDK's "kfp local" command and this package are released together
     # and must come from the same sources, so this package asks for exactly
     # the SDK of its own version.
@@ -43,7 +43,7 @@ def test_requires_the_sdk_of_its_own_version():
     assert requirement.group(1) == kfp_standalone.__version__
 
 
-def test_is_what_the_sdk_extra_installs():
+def test_is_what_the_sdk_extra_installs() -> None:
     # pip install "kfp[local]" is how users get this package: the extra
     # names it, at the SDK's own version.
     if not _SDK_PYPROJECT.is_file():
@@ -61,7 +61,7 @@ def test_is_what_the_sdk_extra_installs():
     assert name.group(1) == 'kfp-standalone'
 
 
-def test_is_versioned_with_the_sdk():
+def test_is_versioned_with_the_sdk() -> None:
     if not _SDK_VERSION.is_file():
         # An installation outside the repository has no SDK source to compare.
         return

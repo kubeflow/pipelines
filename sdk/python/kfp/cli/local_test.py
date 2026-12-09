@@ -15,6 +15,7 @@
 import sys
 import types
 import unittest
+from typing import Dict
 from unittest import mock
 
 from click import testing
@@ -22,7 +23,9 @@ from click import testing
 from kfp.cli import cli
 
 
-def _installed(protocol=1, version='9.9.9'):
+def _installed(
+    protocol: int = 1, version: str = '9.9.9'
+) -> Dict[str, types.ModuleType]:
     """Returns stand-ins for the kfp-standalone package and its command
     module."""
     package = types.ModuleType('kfp_standalone')
@@ -35,16 +38,16 @@ def _installed(protocol=1, version='9.9.9'):
 
 
 class TestLocal(unittest.TestCase):
-    def invoke(self, *args):
+    def invoke(self, *args: str) -> testing.Result:
         return testing.CliRunner().invoke(cli.cli, ['local', *args], obj={})
 
-    def test_is_listed(self):
+    def test_is_listed(self) -> None:
         result = testing.CliRunner().invoke(cli.cli, ['--help'], obj={})
         self.assertEqual(result.exit_code, 0)
         self.assertIn('local', result.output)
         self.assertIn('without Kubernetes', result.output)
 
-    def test_forwards_everything_after_local(self):
+    def test_forwards_everything_after_local(self) -> None:
         modules = _installed()
         with mock.patch.dict(sys.modules, modules):
             result = self.invoke('ui', '--no-browser', '--ui-port', '8080')
@@ -53,7 +56,7 @@ class TestLocal(unittest.TestCase):
             ['ui', '--no-browser', '--ui-port', '8080'], prog_name='kfp local'
         )
 
-    def test_help_is_answered_by_the_package(self):
+    def test_help_is_answered_by_the_package(self) -> None:
         # Its commands and options are not known here.
         for arguments in (['--help'], ['ui', '--help'], []):
             modules = _installed()
@@ -64,7 +67,7 @@ class TestLocal(unittest.TestCase):
                 arguments, prog_name='kfp local'
             )
 
-    def test_says_how_to_install_the_package(self):
+    def test_says_how_to_install_the_package(self) -> None:
         # None in sys.modules makes the import fail, as an absent package does.
         with mock.patch.dict(
             sys.modules, {'kfp_standalone': None, 'kfp_standalone.cli': None}
@@ -76,7 +79,7 @@ class TestLocal(unittest.TestCase):
         self.assertNotIn('pip install kfp-standalone', result.output)
         self.assertNotIn('Traceback', result.output)
 
-    def test_rejects_a_package_it_cannot_drive(self):
+    def test_rejects_a_package_it_cannot_drive(self) -> None:
         modules = _installed(protocol=2, version='3.0.0')
         with mock.patch.dict(sys.modules, modules):
             result = self.invoke('ui')

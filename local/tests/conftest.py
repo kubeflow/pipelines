@@ -105,7 +105,9 @@ http.server.HTTPServer((os.environ['FRONTEND_SERVER_LISTEN_HOST'], int(sys.argv[
 
 
 @pytest.fixture(autouse=True)
-def own_state(tmp_path_factory, monkeypatch) -> pathlib.Path:
+def own_state(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> pathlib.Path:
     """Keeps the list of running installations out of the home directory, and
     one test's installations out of another's."""
     state = tmp_path_factory.mktemp('state')
