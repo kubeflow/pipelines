@@ -111,6 +111,9 @@ type fakeRunExecutor struct {
 	maxSeen  int
 	release  chan struct{}
 	finished chan string
+	// failures is how many executions of each run end without an outcome
+	// before one succeeds.
+	failures map[string]int
 	// settled lists the runs whose leftovers were released, and settleErr
 	// fails the release of the run it is keyed by.
 	settled   []string
@@ -146,6 +149,19 @@ func (e *fakeRunExecutor) Execute(ctx context.Context, runID string) error {
 	select {
 	case <-e.release:
 	case <-ctx.Done():
+	}
+	e.mutex.Lock()
+	failing := e.failures[runID] > 0
+	if failing {
+		e.failures[runID]--
+		e.active--
+	}
+	e.mutex.Unlock()
+	if failing {
+		// As when the API or the database could not be reached: the run is
+		// left as it is.
+		e.finished <- runID
+		return errors.New("the run's outcome could not be recorded")
 	}
 	e.queue.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
 	e.mutex.Lock()
@@ -353,6 +369,39 @@ func TestWorker_CollectsGarbageAtStartButNotOfRunsItContinues(t *testing.T) {
 	assert.Equal(t, []string{"finished"}, executor.settledRuns())
 	executor.release <- struct{}{}
 	<-executor.finished
+}
+
+// An execution can end without an outcome, when the API or the database was
+// unreachable for example. The run is then still recorded as running, and
+// must not wait for the next restart to be continued.
+func TestWorker_ContinuesARunWhoseExecutionEndedWithoutAnOutcome(t *testing.T) {
+	queue := newFakeQueue()
+	queue.add("unlucky", model.RuntimeStatePending)
+	executor := newFakeRunExecutor(queue)
+	executor.failures = map[string]int{"unlucky": 1}
+	worker := NewWorker(queue, &fakePlugin{}, executor, 5*time.Millisecond, 0)
+	worker.retryAfter = 20 * time.Millisecond
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		require.NoError(t, <-done)
+	})
+
+	executor.release <- struct{}{}
+	<-executor.finished
+	assert.Equal(t, model.RuntimeStateRunning, queue.state("unlucky"), "the failed execution leaves the run as it is")
+	// Garbage collection must not take the run's attempts meanwhile.
+	queue.mutex.Lock()
+	queue.withAttempts = []string{"unlucky"}
+	queue.mutex.Unlock()
+	assert.Empty(t, worker.CollectGarbage(ctx).Settled)
+
+	executor.release <- struct{}{}
+	<-executor.finished
+	assert.Equal(t, []string{"unlucky", "unlucky"}, executor.startedRuns(), "the run is continued, by the same worker")
+	require.Eventually(t, func() bool { return queue.state("unlucky") == model.RuntimeStateSucceeded }, time.Second, time.Millisecond)
 }
 
 func TestWorker_FinishesARunStoppedBeforeItStarted(t *testing.T) {
