@@ -307,9 +307,13 @@ type fakeExecutor struct {
 	hold chan struct{}
 }
 
+// fullCapabilities are those of an executor that runs containers and
+// enforces their limits, as Docker does.
+var fullCapabilities = runtime.ExecutorCapabilities{SupportsContainers: true, SupportsResourceLimits: true}
+
 func (e *fakeExecutor) Type() string { return "fake" }
 func (e *fakeExecutor) Capabilities() runtime.ExecutorCapabilities {
-	return runtime.ExecutorCapabilities{SupportsContainers: true}
+	return fullCapabilities
 }
 func (e *fakeExecutor) Capacity() runtime.ExecutorCapacity {
 	return runtime.ExecutorCapacity{MaxActiveTasks: e.capacity}
@@ -635,30 +639,58 @@ func TestExecute_RefusesARunStartedWithAnotherExecutor(t *testing.T) {
 func TestNewPlan_ReportsDependencyProblems(t *testing.T) {
 	cyclic := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
 		"        taskInfo: {name: produce}\n        dependentTasks: [consume]", 1)
-	_, err := newPlan(jobFromYAML(t, cyclic), nil)
+	_, err := newPlan(jobFromYAML(t, cyclic), nil, fullCapabilities)
 	require.ErrorContains(t, err, "tasks consume, produce depend on each other in a cycle")
 
 	missing := strings.Replace(twoStepPipeline, "dependentTasks: [produce]", "dependentTasks: [produce, absent]", 1)
-	_, err = newPlan(jobFromYAML(t, missing), nil)
+	_, err = newPlan(jobFromYAML(t, missing), nil, fullCapabilities)
 	require.ErrorContains(t, err, `task "consume" depends on task "absent"`)
 }
 
+func TestValidate_DependsOnWhatTheExecutorCanDo(t *testing.T) {
+	// An executor without containers, such as subprocess.
+	processes := runtime.ExecutorCapabilities{}
+
+	err := Validate(jobFromYAML(t, twoStepPipeline), nil, processes)
+	require.ErrorContains(t, err, "the configured executor cannot run this pipeline")
+	require.ErrorContains(t, err, `task "produce" uses a component that needs its container image`)
+	require.ErrorContains(t, err, `task "consume" uses a component that needs its container image`)
+	require.ErrorContains(t, err, "Use the Docker executor")
+
+	// A lightweight Python component carries its code in its command and
+	// needs no image.
+	lightweight := strings.Replace(twoStepPipeline, "command: [produce]", `command: [sh, -c, "python3 -m kfp.dsl.executor_main"]`, 1)
+	lightweight = strings.Replace(lightweight, "command: [consume,", `command: [sh, -c, "python3 -m kfp.dsl.executor_main",`, 1)
+	require.NoError(t, Validate(jobFromYAML(t, lightweight), nil, processes))
+
+	// A limit nothing would enforce is not accepted as if it were.
+	limited := strings.Replace(lightweight, "container: {image: produce,", "container: {resources: {resourceMemoryLimit: 1Gi}, image: produce,", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil, processes), `task "produce" uses a CPU or memory limit`)
+	require.NoError(t, Validate(jobFromYAML(t, limited), nil, fullCapabilities))
+
+	// What no executor of this runtime can do is reported as such.
+	gpu := strings.Replace(twoStepPipeline, "container: {image: produce,", "container: {resources: {accelerator: {type: nvidia.com/gpu, count: 1}}, image: produce,", 1)
+	err = Validate(jobFromYAML(t, gpu), nil, processes)
+	require.ErrorContains(t, err, "the KFP runtime does not support this pipeline yet")
+	require.ErrorContains(t, err, "Run it on an Argo Workflows deployment")
+}
+
 func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
-	require.NoError(t, Validate(jobFromYAML(t, twoStepPipeline), nil))
+	require.NoError(t, Validate(jobFromYAML(t, twoStepPipeline), nil, fullCapabilities))
 
 	limited := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"container: {image: produce, command: [produce], resources: {accelerator: {type: nvidia.com/gpu, count: 1}}}", 1)
-	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil), `task "produce" uses an accelerator`)
+	require.ErrorContains(t, Validate(jobFromYAML(t, limited), nil, fullCapabilities), `task "produce" uses an accelerator`)
 
 	pvc := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"container: {image: argostub/createpvc}", 1)
-	require.ErrorContains(t, Validate(jobFromYAML(t, pvc), nil), `task "produce" uses a Kubernetes operation`)
+	require.ErrorContains(t, Validate(jobFromYAML(t, pvc), nil, fullCapabilities), `task "produce" uses a Kubernetes operation`)
 
 	platform := &pipelinespec.PlatformSpec{Platforms: map[string]*pipelinespec.SinglePlatformSpec{"kubernetes": {
 		DeploymentSpec: &pipelinespec.PlatformDeploymentConfig{Executors: map[string]*structpb.Struct{"exec-consume": {}}},
 		PipelineConfig: &pipelinespec.PipelineConfig{},
 	}}}
-	err := Validate(jobFromYAML(t, twoStepPipeline), platform)
+	err := Validate(jobFromYAML(t, twoStepPipeline), platform, fullCapabilities)
 	require.ErrorContains(t, err, `task "consume" uses Kubernetes-specific settings`)
 	require.ErrorContains(t, err, "pipeline-level Kubernetes settings")
 	assert.NotContains(t, err.Error(), `task "produce"`, "a task without Kubernetes settings is not blamed")

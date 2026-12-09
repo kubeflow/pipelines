@@ -58,7 +58,7 @@ func classify(t *testing.T, path string) string {
 		require.NoError(t, (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(encoded, platform), path)
 	}
 
-	err = Validate(&pipelinespec.PipelineJob{PipelineSpec: spec}, platform)
+	err = Validate(&pipelinespec.PipelineJob{PipelineSpec: spec}, platform, fullCapabilities)
 	if err == nil {
 		return "accepted"
 	}
