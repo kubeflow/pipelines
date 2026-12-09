@@ -219,8 +219,11 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			wait = time.Duration(float64(wait) * scale)
 		}
 		// The attempt is over and will be replaced: release what it holds.
-		// Its log was retained under its own name.
-		if !r.cleanUp(request.Identity, result) {
+		// Its log was retained under its own name. If it was not, or if the
+		// release fails, the attempt stays as it is and the task is not
+		// retried: a task has one recorded attempt, and replacing this one
+		// would leave its workload, and its log, without a record.
+		if result.logUnretained || !r.cleanUp(request.Identity, result) {
 			break
 		}
 		// The next attempt is recorded before the wait, in place of this
@@ -275,6 +278,10 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	case !result.resolved:
 		// An attempt whose workload may still exist keeps its row and
 		// resources, so that it can be found and stopped.
+	case result.logUnretained:
+		// The workload's resources are the only place its log is. The
+		// attempt stays recorded, and whoever settles the run's attempts
+		// copies the log before releasing them.
 	case recordErr != nil:
 		// The attempt holds the only copy of a result that is not recorded.
 		// It is released once the run has an outcome. If the run gets none,
@@ -428,6 +435,10 @@ type attemptOutcome struct {
 	resolved bool
 	// reference is set once the executor has launched a workload.
 	reference *runtime.ExecutionReference
+	// logUnretained is set when the workload's log could not be copied to
+	// its artifact. The executor's copy is then the only one, and the
+	// attempt keeps the workload's resources until the copy succeeds.
+	logUnretained bool
 }
 
 // acquire takes one unit of executor capacity. It reports false if the run
@@ -523,7 +534,7 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 			}
 			result.resolved = true
 			result.failure = terminatedMessage
-			r.retainLogs(reference, executorInput)
+			result.logUnretained = !r.retainLogs(reference, executorInput)
 			return result
 		}
 		recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)
@@ -569,7 +580,7 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 func (r *run) resultOf(reference *runtime.ExecutionReference, executed runtime.TaskExecutionResult, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
 	result := attemptOutcome{reference: reference, resolved: true}
 	if reference != nil {
-		r.retainLogs(*reference, executorInput)
+		result.logUnretained = !r.retainLogs(*reference, executorInput)
 	}
 	if executed.Failure != nil {
 		result.failure = executed.Failure.Message
@@ -625,21 +636,44 @@ func withoutLogs(executorInput *pipelinespec.ExecutorInput) *pipelinespec.Execut
 	return stripped
 }
 
+// logCopyAttempts is how often a log is copied before the attempt is left
+// holding it for a later pass.
+const logCopyAttempts = 3
+
 // retainLogs copies the attempt's log to the artifact the driver declared for
-// it, so that the log outlives the executor's resources. A task is not failed
-// for its log, but the gap is reported.
-func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) {
-	if err := r.copyLogs(reference, executorInput); err != nil {
-		glog.Warningf("The log of attempt %s could not be retained: %v", reference.Identity.AttemptID, err)
+// it, so that the log outlives the executor's resources. It reports whether
+// the log is retained. A task is not failed for its log: when the copy keeps
+// failing, the caller keeps the attempt and the workload's resources, which
+// are then the log's only source, for a later pass to copy from.
+func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) bool {
+	c := r.coordinator
+	var err error
+	for attempt := 1; ; attempt++ {
+		// The run's context may be over, when the run was stopped; the log
+		// is wanted all the same, unless the worker itself is stopping.
+		if err = c.copyLogs(context.WithoutCancel(r.active), reference, executorInput); err == nil {
+			return true
+		}
+		if attempt == logCopyAttempts || r.ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-time.After(c.options.ReconcileInterval):
+		case <-r.ctx.Done():
+		}
 	}
+	glog.Warningf("The log of attempt %s could not be retained and stays with the %s executor until it can: %v", reference.Identity.AttemptID, c.options.Executor.Type(), err)
+	return false
 }
 
-func (r *run) copyLogs(reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) error {
+// copyLogs writes the log of an attempt's workload to the artifact declared
+// for it in executorInput. It does nothing for a task that declares none.
+func (c *Coordinator) copyLogs(ctx context.Context, reference runtime.ExecutionReference, executorInput *pipelinespec.ExecutorInput) error {
 	declared := executorInput.GetOutputs().GetArtifacts()[executorLogsKey].GetArtifacts()
 	if len(declared) != 1 {
 		return nil
 	}
-	source, err := r.coordinator.options.Executor.Logs(r.ctx, reference)
+	source, err := c.options.Executor.Logs(ctx, reference)
 	if err != nil {
 		return err
 	}
@@ -651,16 +685,16 @@ func (r *run) copyLogs(reference runtime.ExecutionReference, executorInput *pipe
 	if err != nil {
 		return err
 	}
-	bucket, err := objectstore.OpenBucket(r.ctx, nil, "", bucketConfig, nil)
+	bucket, err := objectstore.OpenBucket(ctx, nil, "", bucketConfig, nil)
 	if err != nil {
 		return err
 	}
 	defer bucket.Close()
-	writer, err := bucket.NewWriter(r.ctx, key, nil)
+	writer, err := bucket.NewWriter(ctx, key, nil)
 	if err != nil {
 		return err
 	}
-	if err := source.Stream(context.WithoutCancel(r.ctx), false, writer); err != nil {
+	if err := source.Stream(ctx, false, writer); err != nil {
 		_ = writer.Close()
 		return err
 	}

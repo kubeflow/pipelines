@@ -352,12 +352,21 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 	}
 	directory := e.staging.AttemptDirectory(reference.Identity)
 	err = os.RemoveAll(directory)
-	if err != nil && state != nil {
+	if err != nil {
 		// The component ran as another user, usually root, and left
 		// directories this process may not modify. Delete their contents as
-		// that user, then the rest from here.
-		if emptyErr := e.engine.EmptyDirectory(ctx, state.Image, directory); emptyErr != nil {
-			return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files in %q (%v) and to remove them from a %s container; delete the directory manually: %w", directory, err, state.Image, emptyErr))
+		// that user, then the rest from here. The container's image is the
+		// one known to be present. When the container is already gone, as
+		// when an earlier cleanup got that far and no further, another
+		// local image does.
+		var emptyErr error
+		if state != nil {
+			emptyErr = e.engine.EmptyDirectory(ctx, state.Image, directory)
+		} else {
+			emptyErr = e.EmptyDirectory(ctx, directory)
+		}
+		if emptyErr != nil {
+			return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove staged files in %q (%v) and to remove them from a container; delete the directory manually: %w", directory, err, emptyErr))
 		}
 		err = os.RemoveAll(directory)
 	}

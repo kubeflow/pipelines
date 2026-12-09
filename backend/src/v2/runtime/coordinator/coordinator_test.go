@@ -368,6 +368,9 @@ type fakeExecutor struct {
 	finishedUnwatched map[string]runtime.TaskExecutionResult
 	// waited lists the attempts whose result was waited for.
 	waited []string
+	// logFailures is how many more requests for a log fail; negative means
+	// all of them.
+	logFailures int
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -516,6 +519,14 @@ func (l fakeLog) Stream(_ context.Context, _ bool, destination io.Writer) error 
 }
 
 func (e *fakeExecutor) Logs(_ context.Context, reference runtime.ExecutionReference) (runtime.ExecutionLogSource, error) {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	if e.logFailures != 0 {
+		if e.logFailures > 0 {
+			e.logFailures--
+		}
+		return nil, errors.New("the log cannot be read right now")
+	}
 	return fakeLog{identity: reference.Identity}, nil
 }
 
@@ -741,6 +752,72 @@ func TestExecute_AWorkloadThatDisappearedFailsItsTask(t *testing.T) {
 	assert.Contains(t, f.runs.transitions[1], "is gone and left no result")
 	assert.Equal(t, []string{"produce"}, f.executor.ran())
 	assert.Empty(t, f.runs.attempts, "nothing is left to find")
+}
+
+// retainedLogs returns the content of every log under the artifact root.
+func (f *fixture) retainedLogs(t *testing.T) []string {
+	t.Helper()
+	var logs []string
+	require.NoError(t, filepath.Walk(f.artifactRoot, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Base(path) == executorLogsKey {
+			content, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			logs = append(logs, string(content))
+		}
+		return err
+	}))
+	return logs
+}
+
+// Copying a log can fail for a moment, as any write to storage can. The copy
+// is tried again; the component is not.
+func TestExecute_ALogCopyThatFailsIsTriedAgain(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.logFailures = 2
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Len(t, f.retainedLogs(t), 2)
+	assert.Empty(t, f.runs.attempts)
+	assert.Len(t, f.executor.cleaned, 2)
+}
+
+// While a log cannot be copied, the workload's resources are the only place
+// it is. They are not removed, so that the log is not lost for good: the
+// attempt stays recorded until a later pass has copied the log.
+func TestExecute_AWorkloadIsKeptUntilItsLogIsRetained(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.logFailures = -1
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	// The tasks' results do not wait for their logs.
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+	assert.Empty(t, f.retainedLogs(t))
+	assert.Empty(t, f.executor.cleaned, "the only source of a log was removed")
+	assert.Len(t, f.runs.attempts, 2)
+
+	// Still failing: a pass that settles the run keeps them, and says why.
+	released, err := f.coordinator.Settle(context.Background(), "run-1")
+	require.ErrorContains(t, err, "its log could not be retained")
+	assert.Zero(t, released)
+	assert.Empty(t, f.executor.cleaned)
+
+	f.executor.mutex.Lock()
+	f.executor.logFailures = 0
+	f.executor.mutex.Unlock()
+	released, err = f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 2, released)
+	logs := f.retainedLogs(t)
+	require.Len(t, logs, 2)
+	for _, request := range f.executor.submitted {
+		assert.Contains(t, logs, "log of attempt "+request.Identity.AttemptID+"\n")
+	}
+	assert.Len(t, f.executor.cleaned, 2)
+	assert.Empty(t, f.runs.attempts)
 }
 
 // A workload's resources that cannot be removed when its task ends are not

@@ -386,6 +386,37 @@ func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
 
 // Settle releases what a run that is over still holds, and can be repeated
 // until nothing is left.
+// A workload can be gone while what was staged for it is still on disk: its
+// container was removed and the removal of its files failed. Settling the
+// attempt still hands it to the executor, which owns those files. Otherwise
+// the attempt's record went and the files stayed for good.
+func TestSettle_CleansUpAfterAWorkloadThatIsAlreadyGone(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.cleanupErr = errors.New("device busy")
+	f.executor.mutex.Unlock()
+
+	released, err := f.coordinator.Settle(ctx, "run-1")
+	require.ErrorContains(t, err, "device busy")
+	assert.Zero(t, released)
+	assert.Equal(t, inFlight, f.attemptsInFlight(), "the attempt is kept for the next pass")
+	assert.Empty(t, f.executor.canceled, "there is no workload to stop")
+
+	f.executor.mutex.Lock()
+	f.executor.cleanupErr = nil
+	f.executor.mutex.Unlock()
+	released, err = f.coordinator.Settle(ctx, "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, released)
+	assert.Equal(t, inFlight, f.executor.cleaned)
+	assert.Empty(t, f.attemptsInFlight())
+}
+
 func TestSettle_ReleasesWhatAFinishedRunStillHolds(t *testing.T) {
 	ctx := context.Background()
 	f, provisioner := newWorkspaceFixture(t, true)

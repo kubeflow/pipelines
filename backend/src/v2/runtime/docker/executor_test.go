@@ -407,3 +407,26 @@ func TestExecutor_EmptyDirectoryRemovesWhatContainersLeft(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, remaining)
 }
+
+// The container can be gone while what was staged for it is still on disk:
+// an earlier cleanup removed the one and failed on the other, or the
+// container was removed by hand. Cleanup still removes the staged files.
+func TestExecutor_CleanupRemovesStagedFilesOfAContainerThatIsGone(t *testing.T) {
+	ctx := context.Background()
+	fixture, identity := newExecutorFixture(t)
+	reference, err := fixture.executor.Submit(ctx, fixture.request(t, identity, trainScript))
+	require.NoError(t, err)
+	_, err = fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	directory := fixture.executor.staging.AttemptDirectory(identity)
+	require.DirExists(t, directory)
+	containerID, err := fixture.executor.containerID(reference)
+	require.NoError(t, err)
+	require.NoError(t, fixture.executor.engine.Remove(ctx, containerID))
+
+	recovered, err := fixture.executor.Recover(ctx, identity, &reference)
+	require.NoError(t, err)
+	require.Equal(t, runtime.RecoveryStopped, recovered.State)
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+	assert.NoDirExists(t, directory)
+}
