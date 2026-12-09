@@ -57,7 +57,17 @@ const (
 // component's command, so the attempt is one process group from start to end.
 // Its arguments are the interpreter, the environment directory, the ready
 // file, and the command.
+//
+// The environment's packages are also put on PYTHONPATH. A component may run
+// its code in an environment of its own that includes "the system's"
+// packages, as one compiled with pip_install_in_venv does. In a container
+// those are the packages installed for the task. Here the system is the
+// interpreter this environment was made from, which has none of them, so
+// without this such a component cannot import what it just installed.
 const launchScript = `"$1" -m venv "$2" || exit 1
+packages=$("$2/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') || exit 1
+PYTHONPATH="$packages${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
 : > "$3" || exit 1
 shift 3
 exec "$@"`
