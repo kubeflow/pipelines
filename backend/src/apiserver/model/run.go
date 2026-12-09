@@ -409,6 +409,8 @@ func (r *Run) GetFieldValue(name string) interface{} {
 		return r.ExperimentId
 	case "State":
 		return r.RunDetails.State
+	case "StateHistory":
+		return r.RunDetails.StateHistoryString
 	case "PipelineRuntimeManifest":
 		return r.RunDetails.PipelineRuntimeManifest
 	case "JobUUID":

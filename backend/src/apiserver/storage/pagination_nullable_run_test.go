@@ -25,7 +25,7 @@ import (
 )
 
 func TestListRuns_NullCursorDoesNotRepeatRows(t *testing.T) {
-	for _, field := range []struct{ api, column string }{{"state", "State"}, {"recurring_run_id", "JobUUID"}, {"scheduled_at", "ScheduledAtInSec"}, {"finished_at", "FinishedAtInSec"}} {
+	for _, field := range []struct{ api, column string }{{"state", "State"}, {"state_history", "StateHistory"}, {"recurring_run_id", "JobUUID"}, {"scheduled_at", "ScheduledAtInSec"}, {"finished_at", "FinishedAtInSec"}} {
 		for _, nullCount := range []int{0, 1, 3, 5} {
 			for _, direction := range []string{"asc", "desc"} {
 				t.Run(fmt.Sprintf("%s_%s_nulls_%d", field.api, direction, nullCount), func(t *testing.T) {
@@ -74,6 +74,58 @@ func TestListRuns_NullCursorDoesNotRepeatRows(t *testing.T) {
 					t.Fatal("pagination did not finish")
 				})
 			}
+		}
+	}
+}
+
+// Legacy rows can have different values in SQL and the public run response.
+func TestListRuns_PagesOnStoredValues(t *testing.T) {
+	db, dialect := NewFakeDBOrFatal()
+	defer db.Close()
+	exps, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), dialect)
+	require.NoError(t, err)
+	_, err = exps.CreateExperiment(&model.Experiment{Name: "pagination"})
+	require.NoError(t, err)
+	store := NewRunStore(db, util.NewFakeTimeForEpoch(), dialect)
+	for _, id := range []string{"a", "b", "c"} {
+		_, err := store.CreateRun(&model.Run{UUID: id, ExperimentId: defaultFakeExpId, K8SName: id})
+		require.NoError(t, err)
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		err = store.resourceReferenceStore.CreateResourceReferences(tx, []*model.ResourceReference{
+			{ResourceUUID: id, ResourceType: model.RunResourceType, ReferenceType: model.NamespaceResourceType, ReferenceUUID: "ns"},
+			{ResourceUUID: id, ResourceType: model.RunResourceType, ReferenceType: model.ExperimentResourceType, ReferenceUUID: defaultFakeExpId},
+		})
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+	}
+	_, err = db.Exec("UPDATE run_details SET StorageState = ?, ExperimentUUID = '', Namespace = ''", model.StorageStateArchivedV1)
+	require.NoError(t, err)
+	for _, field := range []string{"storage_state", "experiment_id", "namespace"} {
+		for _, direction := range []string{"asc", "desc"} {
+			t.Run(field+"_"+direction, func(t *testing.T) {
+				opts, err := list.NewOptions(&model.Run{}, 1, field+" "+direction, nil)
+				require.NoError(t, err)
+				order := []string{"a", "b", "c"}
+				if direction == "desc" {
+					order = []string{"c", "b", "a"}
+				}
+				for i, id := range order {
+					runs, _, token, err := store.ListRuns(&model.FilterContext{}, opts, false)
+					require.NoError(t, err)
+					require.Len(t, runs, 1)
+					require.Equal(t, id, runs[0].UUID)
+					require.Equal(t, model.StorageStateArchived, runs[0].StorageState)
+					require.Equal(t, defaultFakeExpId, runs[0].ExperimentId)
+					require.Equal(t, "ns", runs[0].Namespace)
+					if i == len(order)-1 {
+						require.Empty(t, token)
+					} else {
+						opts, err = list.NewOptionsFromToken(token, 1)
+						require.NoError(t, err)
+					}
+				}
+			})
 		}
 	}
 }

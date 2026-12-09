@@ -34,7 +34,7 @@ func TestOrderingVersionAffectedLegacySorts(t *testing.T) {
 		{&model.Pipeline{UUID: "p"}, []string{"namespace"}},
 		{&model.PipelineVersion{UUID: "v"}, []string{"description"}},
 		{&model.Job{UUID: "j"}, []string{"updated_at"}},
-		{&model.Run{UUID: "r"}, []string{"state", "recurring_run_id", "scheduled_at", "finished_at"}},
+		{&model.Run{UUID: "r"}, []string{"state", "state_history", "storage_state", "experiment_id", "namespace", "runtime_details", "recurring_run_id", "scheduled_at", "finished_at"}},
 		{&model.Task{UUID: "t"}, []string{"name", "display_name", "parent_task_id", "start_time", "end_time", "scope_path", "lifecycle_message", "lifecycle_category"}},
 	}
 	for _, tc := range cases {
@@ -114,15 +114,6 @@ func TestOrderingVersionCompatibleTokensAndUntrustedMetadata(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 	_, err = NewOptionsFromToken("kfp1:not-base64", 2)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
-}
-
-// Run.StateHistory is exposed and nullable even though historical cursor minting
-// for that field fails. An incoming token must still fail closed.
-func TestOrderingVersionRunStateHistory(t *testing.T) {
-	for _, desc := range []bool{false, true} {
-		opts := &Options{token: &token{KeyFieldName: "UUID", SortByFieldName: "StateHistory", SortBySQLColumn: "StateHistory", IsDesc: desc}}
-		require.Equal(t, codes.FailedPrecondition, status.Code(opts.ValidateOrdering(&model.Run{})))
-	}
 }
 
 func TestOrderingVersionMasterTaskNullableFields(t *testing.T) {

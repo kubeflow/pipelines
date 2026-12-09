@@ -757,6 +757,17 @@ func (s *RunStore) scanRowsToRunsWithSortFields(rows *sql.Rows) ([]*model.Run, [
 			// throw internal exception if failed to parse the resource reference.
 			return nil, nil, util.NewInternalServerError(err, "Failed to parse resource reference")
 		}
+		// Keep the values used by SQL before legacy reference fallback and ToV2.
+		rawSortFields := map[string]interface{}{
+			"State":            NullStringToPointer(state),
+			"StateHistory":     NullStringToPointer(stateHistory),
+			"StorageState":     storageState,
+			"ExperimentUUID":   experimentUUID,
+			"Namespace":        namespace,
+			"JobUUID":          NullStringToPointer(jobID),
+			"ScheduledAtInSec": NullInt64ToPointer(scheduledAtInSec),
+			"FinishedAtInSec":  NullInt64ToPointer(finishedAtInSec),
+		}
 		jID := jobID.String
 		pvID := pipelineVersionID.String
 		if len(resourceReferences) > 0 {
@@ -831,12 +842,7 @@ func (s *RunStore) scanRowsToRunsWithSortFields(rows *sql.Rows) ([]*model.Run, [
 		}
 		run = run.ToV2()
 		runs = append(runs, run)
-		sortFields = append(sortFields, map[string]interface{}{
-			"State":            NullStringToPointer(state),
-			"JobUUID":          NullStringToPointer(jobID),
-			"ScheduledAtInSec": NullInt64ToPointer(scheduledAtInSec),
-			"FinishedAtInSec":  NullInt64ToPointer(finishedAtInSec),
-		})
+		sortFields = append(sortFields, rawSortFields)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
