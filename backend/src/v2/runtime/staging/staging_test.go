@@ -1,0 +1,303 @@
+// Copyright 2026 The Kubeflow Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package staging
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+var identity = runtime.TaskAttemptIdentity{RunID: "run", TaskID: "task", AttemptID: "attempt-1"}
+
+type fixture struct {
+	area         *Area
+	artifactRoot string
+	request      runtime.TaskExecutionRequest
+}
+
+// newFixture returns an area and a request with one input artifact, one
+// input parameter, one output parameter and one output artifact.
+func newFixture(t *testing.T, inPlace bool) *fixture {
+	t.Helper()
+	artifactRoot, err := objectstore.SetLocalRoot(filepath.Join(t.TempDir(), "artifacts"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
+	area, err := New(filepath.Join(t.TempDir(), "staging"), inPlace)
+	require.NoError(t, err)
+	require.NoError(t, area.Create())
+
+	dataset := filepath.Join(artifactRoot, "run", "ingest", "dataset")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dataset), 0o755))
+	require.NoError(t, os.WriteFile(dataset, []byte("1\n2\n3\n"), 0o644))
+	rootURI := "file://" + filepath.ToSlash(artifactRoot)
+	artifact := func(name, uri, schema string) map[string]*pipelinespec.ArtifactList {
+		return map[string]*pipelinespec.ArtifactList{name: {Artifacts: []*pipelinespec.RuntimeArtifact{{
+			Name: name,
+			Uri:  uri,
+			Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: schema}},
+		}}}}
+	}
+	return &fixture{
+		area:         area,
+		artifactRoot: artifactRoot,
+		request: runtime.TaskExecutionRequest{
+			Identity: identity,
+			Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+				Image:   "unused",
+				Command: []string{"sh", "-c", trainScript},
+				Args: []string{
+					"train",
+					"{{$.inputs.artifacts['dataset'].path}}",
+					"{{$.inputs.parameters['rate']}}",
+					"{{$.outputs.parameters['rows'].output_file}}",
+					"{{$.outputs.artifacts['model'].path}}",
+				},
+			},
+			ExecutorInput: &pipelinespec.ExecutorInput{
+				Inputs: &pipelinespec.ExecutorInput_Inputs{
+					ParameterValues: map[string]*structpb.Value{"rate": structpb.NewNumberValue(0.5)},
+					Artifacts:       artifact("dataset", rootURI+"/run/ingest/dataset", "system.Dataset"),
+				},
+				Outputs: &pipelinespec.ExecutorInput_Outputs{
+					OutputFile: "/tmp/kfp_outputs/output_metadata.json",
+					Parameters: map[string]*pipelinespec.ExecutorInput_OutputParameter{"rows": {OutputFile: "/tmp/kfp/outputs/rows"}},
+					Artifacts:  artifact("model", rootURI+"/run/train/model", "system.Model"),
+				},
+			},
+			OutputParameterTypes: map[string]pipelinespec.ParameterType_ParameterTypeEnum{"rows": pipelinespec.ParameterType_NUMBER_INTEGER},
+		},
+	}
+}
+
+// trainScript counts the dataset's rows, writes a model directory and
+// reports model metadata. The executor output file has no placeholder: real
+// components read its location from the executor input.
+const trainScript = `
+set -e
+dataset="$1"; rate="$2"; rows_file="$3"; model="$4"
+wc -l < "$dataset" | tr -d ' ' > "$rows_file"
+mkdir -p "$model"
+echo "weights for rate $rate" > "$model/weights"
+printf '{"artifacts":{"model":{"artifacts":[{"uri":"%s","metadata":{"framework":"none"}}]}}}' "$model" > "$OUTPUT_FILE"
+`
+
+func TestNew_RequiresAnAbsoluteRoot(t *testing.T) {
+	_, err := New("relative/staging", false)
+	require.ErrorContains(t, err, "not an absolute path")
+}
+
+func TestPrepare_KeepsRequestPathsForAWorkloadThatSeesThemMounted(t *testing.T) {
+	f := newFixture(t, false)
+	prepared, err := f.area.Prepare(context.Background(), f.request)
+	require.NoError(t, err)
+
+	datasetPath := filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "ingest", "dataset"))
+	modelPath := filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "train", "model"))
+	// The SDK only treats a URI without a scheme as a local path.
+	assert.Equal(t, datasetPath, prepared.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0].GetUri())
+	assert.Equal(t, modelPath, prepared.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri())
+	assert.Equal(t, "/tmp/kfp_outputs/output_metadata.json", prepared.ExecutorInput.GetOutputs().GetOutputFile())
+	assert.Equal(t, []string{"sh", "-c", trainScript, "train", datasetPath, "0.5", "/tmp/kfp/outputs/rows", modelPath}, prepared.Command)
+
+	// The input is staged, and every directory the workload needs exists
+	// under the attempt's directory.
+	staged, err := os.ReadFile(f.area.HostPath(identity, datasetPath))
+	require.NoError(t, err)
+	assert.Equal(t, "1\n2\n3\n", string(staged))
+	requestPaths := []string{}
+	for _, directory := range prepared.Directories {
+		requestPaths = append(requestPaths, directory.RequestPath)
+		assert.Equal(t, f.area.HostPath(identity, directory.RequestPath), directory.HostPath)
+		assert.DirExists(t, directory.HostPath)
+	}
+	assert.ElementsMatch(t, []string{
+		"/tmp/kfp_outputs",
+		"/tmp/kfp/outputs",
+		filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "ingest")),
+		filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "train")),
+	}, requestPaths)
+
+	// The request itself is not changed.
+	assert.True(t, strings.HasPrefix(f.request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri(), "file://"))
+}
+
+func TestPrepare_NestedDirectoriesAreCoveredByTheirParent(t *testing.T) {
+	f := newFixture(t, false)
+	f.request.ExecutorInput.Outputs.Parameters["deep"] = &pipelinespec.ExecutorInput_OutputParameter{OutputFile: "/tmp/kfp/outputs/nested/deep"}
+	prepared, err := f.area.Prepare(context.Background(), f.request)
+	require.NoError(t, err)
+	for _, directory := range prepared.Directories {
+		assert.NotEqual(t, "/tmp/kfp/outputs/nested", directory.RequestPath, "the parent directory already covers it")
+	}
+	assert.DirExists(t, f.area.HostPath(identity, "/tmp/kfp/outputs/nested"))
+}
+
+// runInPlace runs the prepared command as a host process, the way an
+// executor without containers does.
+func runInPlace(t *testing.T, prepared Prepared) {
+	t.Helper()
+	command := exec.Command(prepared.Command[0], prepared.Command[1:]...)
+	command.Env = append(os.Environ(), "OUTPUT_FILE="+prepared.ExecutorInput.GetOutputs().GetOutputFile())
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+}
+
+func TestInPlace_AHostProcessWorksInsideTheAttemptDirectory(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, true)
+	prepared, err := f.area.Prepare(ctx, f.request)
+	require.NoError(t, err)
+
+	// Every path the process is given is inside the attempt's directory:
+	// nothing is written to the artifact root or to /tmp before the outputs
+	// are collected.
+	attemptDirectory := f.area.AttemptDirectory(identity) + string(filepath.Separator)
+	outputs := prepared.ExecutorInput.GetOutputs()
+	for _, given := range []string{
+		outputs.GetOutputFile(),
+		outputs.GetParameters()["rows"].GetOutputFile(),
+		outputs.GetArtifacts()["model"].GetArtifacts()[0].GetUri(),
+		prepared.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0].GetUri(),
+		prepared.Command[4],
+		prepared.Command[6],
+		prepared.Command[7],
+	} {
+		assert.True(t, strings.HasPrefix(given, attemptDirectory), "%q is outside the attempt directory", given)
+	}
+
+	runInPlace(t, prepared)
+	modelFile := filepath.Join(f.artifactRoot, "run", "train", "model", "weights")
+	assert.NoFileExists(t, modelFile, "nothing is published before the outputs are collected")
+
+	result, err := f.area.Collect(ctx, identity)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+	model := result.OutputArtifacts["model"].GetArtifacts()[0]
+	// The recorded artifact keeps its real URI, not where it was staged.
+	assert.Equal(t, f.request.ExecutorInput.GetOutputs().GetArtifacts()["model"].GetArtifacts()[0].GetUri(), model.GetUri())
+	assert.Equal(t, "none", model.GetMetadata().GetFields()["framework"].GetStringValue())
+	published, err := os.ReadFile(modelFile)
+	require.NoError(t, err)
+	assert.Equal(t, "weights for rate 0.5\n", string(published))
+}
+
+func TestCollect_ReadsWhatAMountedWorkloadWrote(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	_, err := f.area.Prepare(ctx, f.request)
+	require.NoError(t, err)
+
+	// What a container writes to its mounted directories lands here.
+	modelPath := filepath.ToSlash(filepath.Join(f.artifactRoot, "run", "train", "model"))
+	require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+	require.NoError(t, os.WriteFile(f.area.HostPath(identity, modelPath), []byte("weights"), 0o644))
+
+	result, err := f.area.Collect(ctx, identity)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v", result.Failure)
+	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+	published, err := os.ReadFile(filepath.FromSlash(modelPath))
+	require.NoError(t, err)
+	assert.Equal(t, "weights", string(published))
+
+	// Collecting again, as after a restart, gives the same result.
+	again, err := f.area.Collect(ctx, identity)
+	require.NoError(t, err)
+	require.Nil(t, again.Failure)
+	assert.Equal(t, float64(3), again.OutputParameters["rows"].GetNumberValue())
+}
+
+func TestCollect_ReportsOutputsTheComponentDidNotWrite(t *testing.T) {
+	ctx := context.Background()
+	for _, inPlace := range []bool{false, true} {
+		f := newFixture(t, inPlace)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+
+		result, err := f.area.Collect(ctx, identity)
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
+		assert.Contains(t, result.Failure.Message, `did not write output parameter "rows"`)
+
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		result, err = f.area.Collect(ctx, identity)
+		require.NoError(t, err)
+		require.NotNil(t, result.Failure)
+		assert.Equal(t, runtime.InvalidDeclaredOutput, result.Failure.Condition)
+		assert.Contains(t, result.Failure.Message, `declared output artifact "model" is missing`)
+		assert.NoDirExists(t, filepath.Join(f.artifactRoot, "run", "train"), "a failed attempt publishes nothing")
+	}
+}
+
+func TestCollect_WithoutAStagedRequestIsFatal(t *testing.T) {
+	f := newFixture(t, false)
+	result, err := f.area.Collect(context.Background(), identity)
+	require.NoError(t, err)
+	require.NotNil(t, result.Failure)
+	assert.Equal(t, runtime.FatalInfrastructureFailure, result.Failure.Condition)
+}
+
+func TestPrepare_RejectsWhatCannotBeStaged(t *testing.T) {
+	ctx := context.Background()
+
+	f := newFixture(t, false)
+	f.request.Identity.AttemptID = "../escape"
+	_, err := f.area.Prepare(ctx, f.request)
+	require.ErrorContains(t, err, "not usable as a directory")
+	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+
+	f = newFixture(t, false)
+	f.request.Container.Command = nil
+	_, err = f.area.Prepare(ctx, f.request)
+	require.ErrorContains(t, err, "has no command")
+
+	f = newFixture(t, false)
+	f.request.ExecutorInput.Outputs.Artifacts["model"].Artifacts[0].Uri = "https://example.com/model"
+	_, err = f.area.Prepare(ctx, f.request)
+	require.ErrorContains(t, err, "has no local path")
+
+	f = newFixture(t, false)
+	f.request.ExecutorInput.Outputs.Parameters["rows"].OutputFile = "/rows"
+	_, err = f.area.Prepare(ctx, f.request)
+	require.ErrorContains(t, err, "must be in a subdirectory")
+}
+
+func TestPrepare_ReplacesWhatAnInterruptedSubmissionLeft(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, false)
+	leftover := filepath.Join(f.area.AttemptDirectory(identity), "root", "tmp", "kfp", "outputs", "rows")
+	require.NoError(t, os.MkdirAll(filepath.Dir(leftover), 0o755))
+	require.NoError(t, os.WriteFile(leftover, []byte("stale"), 0o644))
+
+	_, err := f.area.Prepare(ctx, f.request)
+	require.NoError(t, err)
+	assert.NoFileExists(t, leftover)
+}
