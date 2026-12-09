@@ -259,6 +259,102 @@ describe('UI server without Kubernetes', () => {
     });
   });
 
+  describe('content previews of file:// artifacts', () => {
+    const content = '{"version":1,"kind":"dataset","columns":[],"rows":[]}';
+
+    // The artifact as the API server has it registered.
+    function register(artifact: { uri: string; metadata: Record<string, unknown> }): void {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({ artifact_id: 'artifact-1', type: 'Dataset', ...artifact }),
+            ),
+        ),
+      );
+    }
+
+    function preview(root: string) {
+      return requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+        '/artifacts/artifact-1/preview',
+      );
+    }
+
+    it('reads the preview that the SDK writes beside a local artifact', async () => {
+      const root = temporaryDirectory();
+      const dataset = path.join(root, 'run', 'dataset');
+      fs.mkdirSync(dataset, { recursive: true });
+      fs.writeFileSync(`${dataset}.kfp-preview.json`, content);
+      register({
+        uri: `file://${dataset}`,
+        metadata: { _kfp_preview: { version: 2, storage: 'sibling' } },
+      });
+
+      const response = await preview(root);
+      expect(response.status).toBe(200);
+      expect(response.headers['x-kfp-artifact-preview']).toBe('1');
+      expect(response.text).toBe(content);
+    });
+
+    it('reads a preview stored inside a local artifact directory', async () => {
+      const root = temporaryDirectory();
+      const dataset = path.join(root, 'run', 'dataset');
+      fs.mkdirSync(dataset, { recursive: true });
+      fs.writeFileSync(path.join(dataset, '_kfp_preview.json'), content);
+      register({
+        // A directory's URI may end with a slash; the preview's path does not double it.
+        uri: `file://${dataset}/`,
+        metadata: { _kfp_preview: { version: 1, path: '_kfp_preview.json' } },
+      });
+
+      const response = await preview(root);
+      expect(response.status).toBe(200);
+      expect(response.text).toBe(content);
+    });
+
+    it('reports a preview that is absent, or not inside the root, as missing', async () => {
+      const root = temporaryDirectory();
+      const outside = temporaryDirectory();
+      const metadata = { _kfp_preview: { version: 2, storage: 'sibling' } };
+      fs.writeFileSync(path.join(outside, 'dataset.kfp-preview.json'), '{"secret":true}');
+      fs.mkdirSync(path.join(root, 'absent'));
+      fs.mkdirSync(path.join(root, 'linked'));
+      fs.symlinkSync(
+        path.join(outside, 'dataset.kfp-preview.json'),
+        path.join(root, 'linked.kfp-preview.json'),
+      );
+      fs.mkdirSync(path.join(root, 'directory.kfp-preview.json'));
+
+      for (const artifact of [
+        path.join(root, 'absent'),
+        path.join(root, 'linked'),
+        path.join(root, 'directory'),
+        path.join(outside, 'dataset'),
+      ]) {
+        register({ uri: `file://${artifact}`, metadata });
+        const response = await preview(root);
+        await app?.close();
+        expect(response.status, artifact).toBe(404);
+        expect(response.text, artifact).toContain('The preview file is missing');
+        expect(response.text, artifact).not.toContain('secret');
+      }
+    });
+
+    it('refuses a preview larger than the limit', async () => {
+      const root = temporaryDirectory();
+      fs.mkdirSync(path.join(root, 'dataset'));
+      fs.writeFileSync(path.join(root, 'dataset.kfp-preview.json'), 'a'.repeat(64 * 1024 + 1));
+      register({
+        uri: `file://${path.join(root, 'dataset')}`,
+        metadata: { _kfp_preview: { version: 2, storage: 'sibling' } },
+      });
+
+      const response = await preview(root);
+      expect(response.status).toBe(413);
+    });
+  });
+
   describe('loopback listen host', () => {
     it('refuses requests addressed to another host name', async () => {
       const server = start({ FRONTEND_SERVER_LISTEN_HOST: '127.0.0.1' }).app;
