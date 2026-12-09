@@ -363,3 +363,32 @@ func TestTasksShareAWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// The worker can be a process of its own beside an API server that executes
+// nothing itself, sharing its database.
+func TestRunsAreExecutedByAnIndependentWorker(t *testing.T) {
+	requireSuite(t)
+	s := newServer(t)
+	s.extraEnvironment = []string{"RUNTIME_WORKER=external"}
+	s.start()
+	pipelineID, versionID := s.uploadPipeline("greet", "greet.yaml")
+
+	// Without a worker the server accepts the run and leaves it pending.
+	created := s.createRun("greet alex", pipelineID, versionID, "alex")
+	time.Sleep(3 * time.Second)
+	var waiting run
+	s.get("/runs/"+created.RunID, &waiting)
+	require.Equal(t, "PENDING", waiting.State, "the API server must not execute runs itself")
+	status, message := s.call(http.MethodPost, "/runtime/garbage-collection", nil, nil)
+	assert.Equal(t, http.StatusNotImplemented, status, message)
+
+	stopWorker := s.startIndependentWorker()
+	finished := s.waitFor(created.RunID, "SUCCEEDED", "FAILED")
+	tasks := s.tasks(created.RunID)
+	require.Equal(t, "SUCCEEDED", finished.State, "produce: %s", tasks["produce"].StatusMetadata.Message)
+	greeting, err := os.ReadFile(tasks["produce"].artifactPath(t, "greeting"))
+	require.NoError(t, err)
+	assert.Equal(t, "hello alex", string(greeting))
+
+	require.NoError(t, stopWorker(), "the worker must exit cleanly on a termination signal")
+}

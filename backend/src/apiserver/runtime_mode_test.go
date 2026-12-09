@@ -231,4 +231,46 @@ func TestCollectGarbageHandler(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Equal(t, 1, collector.calls)
 	assert.JSONEq(t, `{"settled":["run-1"],"kept":{"run-2":"its workload has not stopped yet"},"attempts":3}`, response.Body.String())
+
+	// A server whose runs are executed elsewhere has nothing to collect with.
+	response = httptest.NewRecorder()
+	collectGarbageHandler(nil)(response, httptest.NewRequest(http.MethodPost, "/apis/v2/runtime/garbage-collection", nil))
+	assert.Equal(t, http.StatusNotImplemented, response.Code)
+	assert.Contains(t, response.Body.String(), "independent worker")
+}
+
+func TestKFPRuntimeWorkerLayout(t *testing.T) {
+	t.Cleanup(func() { viper.Set(runtimeWorker, nil) })
+
+	layout, err := kfpRuntimeWorkerLayout()
+	require.NoError(t, err)
+	assert.Equal(t, embeddedWorker, layout, "an API server executes runs itself unless told otherwise")
+
+	viper.Set(runtimeWorker, "external")
+	layout, err = kfpRuntimeWorkerLayout()
+	require.NoError(t, err)
+	assert.Equal(t, externalWorker, layout)
+
+	viper.Set(runtimeWorker, "sidecar")
+	_, err = kfpRuntimeWorkerLayout()
+	require.ErrorContains(t, err, `Runtime.Worker="sidecar" is not a worker layout`)
+}
+
+func TestRunIndependentWorker_RefusesAnUnsafeConfiguration(t *testing.T) {
+	t.Cleanup(func() {
+		viper.Set(runtimeWorker, nil)
+		viper.Set(runtimeAPIServerAddress, nil)
+	})
+	ctx := context.Background()
+
+	useKFPRuntime(t, "")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "needs the KFP runtime")
+
+	// With the server's embedded worker still on, two workers would execute
+	// the same runs.
+	useKFPRuntime(t, "docker")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "needs Runtime.Worker=external")
+
+	viper.Set(runtimeWorker, "external")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "set Runtime.APIServerAddress")
 }

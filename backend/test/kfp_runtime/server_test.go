@@ -108,7 +108,11 @@ type server struct {
 	logPath string
 	// executor is the workload executor the server is started with.
 	executor string
-	process  *exec.Cmd
+	// extraEnvironment is added to the server's and worker's environment.
+	extraEnvironment []string
+	// rpcPort is the gRPC port of the running server.
+	rpcPort int
+	process *exec.Cmd
 	// exited receives how the current process ended.
 	exited chan error
 }
@@ -139,6 +143,7 @@ func (s *server) start() {
 
 	logFile, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	require.NoError(s.t, err)
+	s.rpcPort = rpcPort
 	s.process = exec.Command(binary,
 		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
 		"--sampleconfig=",
@@ -186,10 +191,11 @@ func (s *server) start() {
 	}
 }
 
-// environment returns the server's environment. Nothing of the developer's
-// or runner's Kubernetes access is inherited.
+// environment returns the environment of the server and of an independent
+// worker for it. Nothing of the developer's or runner's Kubernetes access is
+// inherited.
 func (s *server) environment() []string {
-	return []string{
+	return append([]string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + s.home,
 		"KUBECONFIG=" + filepath.Join(s.home, "absent-kubeconfig"),
@@ -199,6 +205,44 @@ func (s *server) environment() []string {
 		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
 		"RUNTIME_EXECUTOR=" + s.executor,
 		"POD_NAMESPACE=local",
+	}, s.extraEnvironment...)
+}
+
+// startIndependentWorker starts a process that only executes runs, for a
+// server started with RUNTIME_WORKER=external. It returns a function that
+// stops the worker with a termination signal and reports how it exited.
+func (s *server) startIndependentWorker() func() error {
+	s.t.Helper()
+	logFile, err := os.OpenFile(s.logPath+".worker", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	require.NoError(s.t, err)
+	worker := exec.Command(binary,
+		"--config="+filepath.Join(repositoryRoot(), "backend", "src", "apiserver", "config"),
+		"--sampleconfig=",
+		"-runtimeWorkerOnly",
+		"-logtostderr=true",
+	)
+	worker.Env = append(s.environment(), fmt.Sprintf("RUNTIME_APISERVERADDRESS=127.0.0.1:%d", s.rpcPort))
+	worker.Stdout, worker.Stderr = logFile, logFile
+	require.NoError(s.t, worker.Start())
+	logFile.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- worker.Wait() }()
+	s.t.Cleanup(func() {
+		worker.Process.Kill()
+		if s.t.Failed() {
+			if log, err := os.ReadFile(s.logPath + ".worker"); err == nil {
+				s.t.Logf("worker log:\n%s", tail(string(log), 40))
+			}
+		}
+	})
+	return func() error {
+		require.NoError(s.t, worker.Process.Signal(syscall.SIGTERM))
+		select {
+		case err := <-exited:
+			return err
+		case <-time.After(15 * time.Second):
+			return fmt.Errorf("the worker was still running 15s after SIGTERM")
+		}
 	}
 }
 

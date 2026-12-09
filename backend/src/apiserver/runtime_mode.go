@@ -187,6 +187,13 @@ const (
 	// creates each task's virtual environment from; by default python3 on
 	// PATH.
 	runtimeSubprocessPython = "Runtime.Subprocess.Python"
+	// runtimeWorker says where runs are executed: "embedded", the default,
+	// is in the API server; "external" is in an independent worker process
+	// started with -runtimeWorkerOnly, of which there must be exactly one.
+	runtimeWorker = "Runtime.Worker"
+	// runtimeAPIServerAddress is the gRPC address of the API server, for an
+	// independent worker.
+	runtimeAPIServerAddress = "Runtime.APIServerAddress"
 	// runtimeWorkspaceRoot holds one directory per run that uses a workspace.
 	runtimeWorkspaceRoot = "Runtime.WorkspaceRoot"
 	objectStoreLocalRoot = "ObjectStoreConfig.LocalRoot"
@@ -197,7 +204,10 @@ const (
 // newKFPRuntimeWorker builds the embedded worker that executes runs with the
 // configured executor. It talks to this server's own API, as a driver and
 // launcher do in an Argo deployment.
-func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfpruntime.Worker, error) {
+//
+// apiEndpoint is the gRPC address of the API server the worker reports task
+// results to: this process's own for an embedded worker.
+func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpoint string) (*kfpruntime.Worker, error) {
 	localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, "")
 	stagingRoot := common.GetStringConfigWithDefault(runtimeStagingRoot, "")
 	if stagingRoot == "" && localRoot != "" {
@@ -241,11 +251,7 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 		return nil, err
 	}
 
-	endpoint, err := loopbackEndpoint(*rpcPortFlag)
-	if err != nil {
-		return nil, err
-	}
-	apiClient, err := apiclient.New(&apiclient.Config{Endpoint: endpoint}, tlsCfg)
+	apiClient, err := apiclient.New(&apiclient.Config{Endpoint: apiEndpoint}, tlsCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +285,21 @@ func exitAfterTermination(ctx context.Context, workerStopped <-chan struct{}, ex
 	exit()
 }
 
+const (
+	embeddedWorker = "embedded"
+	externalWorker = "external"
+)
+
+// kfpRuntimeWorkerLayout returns where runs are executed.
+func kfpRuntimeWorkerLayout() (string, error) {
+	switch layout := common.GetStringConfigWithDefault(runtimeWorker, embeddedWorker); layout {
+	case embeddedWorker, externalWorker:
+		return layout, nil
+	default:
+		return "", fmt.Errorf("%s=%q is not a worker layout; use %q or %q", runtimeWorker, layout, embeddedWorker, externalWorker)
+	}
+}
+
 // garbageCollector is the part of a worker that the garbage collection
 // endpoint needs.
 type garbageCollector interface {
@@ -287,12 +308,16 @@ type garbageCollector interface {
 
 // collectGarbageHandler serves on-demand garbage collection of the KFP
 // runtime: it releases what finished runs still hold and reports what it
-// did.
+// did. collector is nil when this server has no embedded worker.
 func collectGarbageHandler(collector garbageCollector) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			writer.Header().Set("Allow", http.MethodPost)
 			http.Error(writer, "garbage collection changes state; use POST", http.StatusMethodNotAllowed)
+			return
+		}
+		if collector == nil {
+			http.Error(writer, "this API server has no embedded worker; garbage is collected by the independent worker when it starts", http.StatusNotImplemented)
 			return
 		}
 		report := collector.CollectGarbage(request.Context())
@@ -301,4 +326,31 @@ func collectGarbageHandler(collector garbageCollector) http.HandlerFunc {
 			glog.Errorf("Failed to write the garbage collection report: %v", err)
 		}
 	}
+}
+
+// runIndependentWorker executes runs in this process, without serving the
+// API, until ctx is canceled. The API server it works for must not execute
+// runs itself, and no other worker may run: nothing yet stops two workers
+// from executing the same run.
+func runIndependentWorker(ctx context.Context, clients *cm.ClientManager, tlsCfg *tls.Config) error {
+	if !common.UsesKFPRuntime() {
+		return fmt.Errorf("-runtimeWorkerOnly needs the KFP runtime; set %s", common.RuntimeExecutor)
+	}
+	layout, err := kfpRuntimeWorkerLayout()
+	if err != nil {
+		return err
+	}
+	if layout != externalWorker {
+		return fmt.Errorf("-runtimeWorkerOnly needs %s=%s, set for the API server as well, so that the server does not execute runs too", runtimeWorker, externalWorker)
+	}
+	endpoint := common.GetStringConfigWithDefault(runtimeAPIServerAddress, "")
+	if endpoint == "" {
+		return fmt.Errorf("an independent worker needs the API server's gRPC address; set %s, for example to 127.0.0.1:8887", runtimeAPIServerAddress)
+	}
+	worker, err := newKFPRuntimeWorker(clients, tlsCfg, endpoint)
+	if err != nil {
+		return err
+	}
+	glog.Infof("Running as an independent KFP runtime worker for the API server at %s", endpoint)
+	return worker.Run(ctx)
 }
