@@ -27,7 +27,7 @@ from kfp_local import payload as payload_lib
 # it. FAKE_API_SERVER=fail makes it exit during startup instead.
 _API_SERVER = """\
 #!{python}
-import http.server, os, sys
+import http.server, json, os, sys
 if os.environ.get('FAKE_API_SERVER') == 'fail':
     print('cannot open the database')
     sys.exit(3)
@@ -36,6 +36,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/apis/v2/healthz' else 404)
         self.end_headers()
+    def do_POST(self):
+        if self.path != '/apis/v2/runtime/garbage-collection':
+            self.send_response(404)
+            self.end_headers()
+            return
+        kept = {{'run-3': 'its workload has not stopped yet'}} if os.environ.get('FAKE_GARBAGE') == 'kept' else {{}}
+        body = json.dumps({{'settled': ['run-1', 'run-2'], 'kept': kept, 'attempts': 3}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(body)
     def log_message(self, *args):
         pass
 print('fake API server on', port, flush=True)

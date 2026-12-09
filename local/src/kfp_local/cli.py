@@ -188,6 +188,45 @@ def env(data_dir: Optional[str]) -> None:
     _run(_env, data_dir)
 
 
+def _gc(data_dir: Optional[str]) -> int:
+    resolved = instance.resolve_data_dir(data_dir)
+    running = instance.read_instance(resolved)
+    if running is None:
+        raise instance.InstanceError(
+            f'No local installation is running over {resolved}. Garbage '
+            'is collected whenever one starts: start it with "kfp local ui" '
+            'or "kfp local server".'
+        )
+    report = runtime.collect_garbage(running.api_endpoint)
+    click.echo(
+        f'Released {report["attempts"]} task attempts of '
+        f'{len(report["settled"])} finished runs.'
+    )
+    for run_id in report['settled']:
+        click.echo(f'  {run_id}')
+    if report['kept']:
+        click.echo(
+            f'{len(report["kept"])} runs still hold resources:', err=True
+        )
+        for run_id, reason in sorted(report['kept'].items()):
+            click.echo(f'  {run_id}: {reason}', err=True)
+        return 1
+    return 0
+
+
+@local.command()
+@click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
+def gc(data_dir: Optional[str]) -> None:
+    """Release what finished runs still hold.
+
+    A run normally releases its containers, staged files and workspace
+    when it ends. If that failed, for example because Docker was not
+    reachable, this retries it. Runs keep their tasks, logs and
+    artifacts; pending and running runs are not touched.
+    """
+    _run(_gc, data_dir)
+
+
 def main(
     args: Optional[Sequence[str]] = None, prog_name: str = 'kfp-local'
 ) -> None:
