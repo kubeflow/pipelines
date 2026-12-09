@@ -96,6 +96,9 @@ type serialAPI struct {
 	// unreachable, when set, fails every change of a task, as an API server
 	// or a database that cannot be reached does.
 	unreachable atomic.Bool
+	// failingUpdates is how many more changes of a task fail, for an outage
+	// that passes by itself.
+	failingUpdates atomic.Int32
 }
 
 var errUnreachable = errors.New("the API server cannot be reached")
@@ -123,7 +126,7 @@ func (a *serialAPI) CreateTask(ctx context.Context, request *apiv2.CreateTaskReq
 }
 
 func (a *serialAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
-	if a.unreachable.Load() {
+	if a.unreachable.Load() || a.failingUpdates.Add(-1) >= 0 {
 		return nil, errUnreachable
 	}
 	a.mutex.Lock()
@@ -132,7 +135,7 @@ func (a *serialAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskReq
 }
 
 func (a *serialAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
-	if a.unreachable.Load() {
+	if a.unreachable.Load() || a.failingUpdates.Add(-1) >= 0 {
 		return nil, errUnreachable
 	}
 	a.mutex.Lock()
@@ -881,6 +884,70 @@ func TestExecute_ReleasesEveryWorkloadBeforeTheRunIsRecordedAsOver(t *testing.T)
 			assert.Empty(t, f.runs.attempts)
 		})
 	}
+}
+
+// A component fails, and the failure cannot be written because the API is
+// away. The stored task is still running, and the attempt is the only thing
+// that leads back to what happened. It must not be released: the run is
+// continued later, and then records the failure the component had.
+func TestExecute_AFailureThatCannotBeRecordedKeepsItsAttempt(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	var outage sync.Once
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		outage.Do(func() { f.api.unreachable.Store(true) })
+		return fails("exit 1")(request)
+	}
+
+	require.Error(t, f.coordinator.Execute(context.Background(), "run-1"), "the run must not be reported as finished")
+
+	assert.Equal(t, []string{"RUNNING"}, f.runs.transitions)
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState(), "nothing of the failure is stored")
+	assert.Len(t, f.runs.attempts, 1, "the attempt of a task that is still stored as running was released")
+	assert.Empty(t, f.executor.cleaned)
+
+	f.api.unreachable.Store(false)
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	require.Len(t, transitions, 3)
+	assert.Contains(t, transitions[2], `FAILED: task "produce" failed: exit 1`, "the run ends with the failure the component had")
+	assert.Equal(t, []string{"produce"}, f.executor.ran(), "the component is not run again")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.runs.attempts)
+}
+
+// The same when the API is away only for the writes that record one task and
+// back for everything after. The task is still stored as running, so nothing
+// above it may be concluded: its DAG is not finished and the run gets no
+// outcome, although both could be written. The run is continued from the
+// attempt, and ends as if nothing had happened.
+func TestExecute_NoOutcomeIsRecordedOverATaskThatIsStillStoredAsRunning(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	var outage sync.Once
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// Publishing the outputs, storing the task, and the launcher's last
+		// attempt to store it as failed.
+		outage.Do(func() { f.api.failingUpdates.Store(3) })
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+
+	require.ErrorContains(t, f.coordinator.Execute(context.Background(), "run-1"), `record the outcome of task "produce"`)
+
+	assert.Equal(t, []string{"RUNNING"}, f.runs.transitions, "the run has no outcome")
+	tasks := f.tasks(t)
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, tasks["produce"].GetState())
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, tasks["ROOT"].GetState(), "the DAG was concluded over a task that is still stored as running")
+	assert.Len(t, f.runs.attempts, 1, "the attempt is what the run is continued from")
+	assert.Empty(t, f.executor.cleaned)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "the component is not run again, and the next task runs")
+	tasks = f.tasks(t)
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, tasks["produce"].GetState())
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, tasks["ROOT"].GetState())
+	assert.Empty(t, f.runs.attempts)
 }
 
 // A workload's resources that cannot be removed when its task ends are not

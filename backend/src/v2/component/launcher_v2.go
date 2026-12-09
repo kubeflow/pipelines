@@ -429,10 +429,17 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 		RunId:  l.options.Task.GetRunId(),
 	})
 	if updateTaskErr != nil {
-		return errors.Join(executionErr, fmt.Errorf("failed to persist task after finalization failure: %w", updateTaskErr))
+		return errors.Join(executionErr, fmt.Errorf("failed to persist task after finalization failure: %w", updateTaskErr), ErrTaskNotRecorded)
 	}
 	return executionErr
 }
+
+// ErrTaskNotRecorded is in the error RecordExecution and Execute return when
+// the task's final state could not be written at all: the stored task is
+// still as it was before, typically running. Any other error they return
+// comes with a stored final state, including the component's own failure,
+// which is returned as it was given.
+var ErrTaskNotRecorded = errors.New("the task's final state was not recorded")
 
 func (l *LauncherV2) Info() string {
 	content, err := protojson.Marshal(l.executorInput)
@@ -614,6 +621,10 @@ func (l *LauncherV2) publishOutputs(ctx context.Context, executorOutput *pipelin
 // It performs what Execute does once the component has exited, so a task is
 // recorded identically whichever engine ran it. Use WithObjectStore when the
 // caller has already published the artifacts.
+//
+// The returned error is the component's failure when it has one, also when
+// that failure was recorded. Whether the task's final state is stored is a
+// separate question, answered by errors.Is(err, ErrTaskNotRecorded).
 func (l *LauncherV2) RecordExecution(ctx context.Context, executorOutput *pipelinespec.ExecutorOutput, executionErr error) error {
 	if executionErr == nil {
 		if executorOutput == nil {
