@@ -181,6 +181,14 @@ func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 
 	// A retry that has to wait replaces the attempt and records from when it
 	// may be launched.
+	// A wait that ends within a second is stored as the end of that second,
+	// never as its beginning.
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-early", 3, "{}", time.Unix(1_799_999_999, 500_000_000)))
+	attempts, err = store.ListAttempts("run-1")
+	require.NoError(t, err)
+	require.NotNil(t, attempts[0].NextEligibleAtInSec)
+	assert.Equal(t, int64(1_800_000_000), *attempts[0].NextEligibleAtInSec, "the retry could be launched before its wait is over")
+
 	notBefore := time.Unix(1_800_000_000, 0)
 	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 3, "{}", notBefore))
 	attempts, err = store.ListAttempts("run-1")

@@ -46,9 +46,29 @@ type WorkerLock struct {
 // directories, need the leases of a later phase of KEP-15214.
 func WorkerLockPath(sqlitePath, stagingRoot string) string {
 	if sqlitePath != "" {
-		return filepath.Clean(sqlitePath) + ".worker.lock"
+		return oneName(sqlitePath) + ".worker.lock"
 	}
-	return filepath.Clean(stagingRoot) + ".lock"
+	return oneName(stagingRoot) + ".lock"
+}
+
+// oneName returns the path with the symbolic links in it followed, so that a
+// database or directory that is reached under two names has one lock. The
+// file itself need not exist yet: the links of its nearest existing
+// directory are followed, and the rest is kept as it is.
+func oneName(name string) string {
+	name = filepath.Clean(name)
+	var rest []string
+	for current := name; ; {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			return filepath.Join(append([]string{resolved}, rest...)...)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return name
+		}
+		rest = append([]string{filepath.Base(current)}, rest...)
+		current = parent
+	}
 }
 
 // HoldWorkerLock claims the installation for this process by locking path,
