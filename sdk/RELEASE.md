@@ -32,7 +32,38 @@
   or a larger value for slow clusters. The health check no longer sleeps after
   its final failed attempt.
 
+* Static fan-in ([#11930](https://github.com/kubeflow/pipelines/issues/11930)):
+  a Python list of task outputs and pipeline inputs can be passed to a list
+  input, and the component receives the values in list order, repeats
+  included. A list of scalar artifacts, such as
+  `evaluate(models=[a.outputs['model'], b.outputs['model']])`, is passed to an
+  `Input[List[T]]` input. A list of scalar parameters, which can also contain
+  ordinary values other than `None`, is passed to a `List[T]` input as typed
+  values. Such a static list compiles to new pipeline spec fields, so running
+  the pipeline remotely requires KFP backend 3.0.0 or later. Older backends
+  reject the run when it is created. Other lists that contain channels keep
+  compiling as constants with placeholder strings, with a warning: channels
+  inside f-strings or dictionaries, list-valued or `dsl.Collected` channels,
+  channels whose type doesn't match `T` or can't be checked, such as items of
+  an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
+  contain `None`.
+
 ## Breaking changes
+
+* Recompiling a pipeline that passes a list of task outputs or pipeline
+  inputs, optionally mixed with ordinary values, to a `List[T]` input now
+  produces a static list (see Features). The component receives typed values
+  instead of strings: `ci(xs=[a.output, 5, b.output])` with float outputs
+  passes numbers instead of strings such as `'7.0'`. Components that parse
+  those strings may need changes, the cache keys of these tasks change once,
+  and the recompiled pipeline requires KFP backend 3.0.0 or later. Pipelines
+  compiled with an earlier SDK run unchanged.
+* A list that contains a `dsl.OneOf` channel raises a `TypeError` when the
+  task is created. It used to compile as a constant with a placeholder.
+* `.ignore_upstream_failure()` raises a `ValueError` for a required list
+  input that contains an output of an upstream task, as it does for a
+  required input bound directly to one. Give the input a default. A loop
+  item in the list isn't an upstream output and is allowed.
 
 * `PipelineTask.set_debug_pause` is now implemented by the KFP v2 launcher
   instead of the Argo executor. It emits `KFP_DEBUG_PAUSE_*` environment
@@ -132,6 +163,19 @@
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
+* On KFP backend 3.0.0 or later, an artifact that an importer downloaded
+  into the workspace is read from the workspace when it reaches a task through
+  a nested pipeline input or a static list, and the cache keys of such tasks
+  change once. A list, dict or struct parameter that contains a path under
+  `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
+  substituted in constants and component input defaults, but not in lists or
+  dicts passed as pipeline arguments.
+* On KFP backend 3.0.0 or later, a `List[Metrics]` input built with
+  `dsl.Collected` receives one Metrics artifact per task run, including in
+  nested loops, instead of one artifact that merges all of their metrics.
+  `dsl.Collected` also keeps every member when loop iterations are cache hits,
+  and a collection passed into a nested pipeline keeps its order. The cache
+  keys of tasks that consume collected Metrics change once.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with

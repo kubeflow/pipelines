@@ -17,6 +17,7 @@ package driver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -24,6 +25,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	"github.com/kubeflow/pipelines/backend/src/v2/client_manager"
+	"github.com/kubeflow/pipelines/backend/src/v2/driver/resolver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -1418,4 +1420,348 @@ func TestNestedPipelineOptionalInputChildLevel(t *testing.T) {
 		"nestedInputInt2 should be 0.0 (from default)")
 	require.Equal(t, "Input 2 - nested pipeline", inputParams["nestedInputStr2"].GetStringValue(),
 		"nestedInputStr2 should be 'Input 2 - nested pipeline' (from default)")
+}
+
+func TestStaticArtifactListForwardedThroughNestedDAG(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/static_artifact_list_nested.yaml")
+	outputFiles := map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}
+
+	producerArtifactIDs := map[string]string{}
+	for _, producer := range []string{"train", "train-2"} {
+		execution, _ := tc.RunContainerDriver(producer, tc.RootTask, nil, false)
+		launcherExecution := tc.RunLauncher(execution, outputFiles, true)
+		require.Len(t, launcherExecution.Task.GetOutputs().GetArtifacts(), 1)
+		producerArtifactIDs[producer] = launcherExecution.Task.GetOutputs().GetArtifacts()[0].GetArtifacts()[0].GetArtifactId()
+	}
+
+	_, nestedTask := tc.RunDagDriver("evaluate-models", tc.RootTask)
+	execution, consumerTask := tc.RunContainerDriver("evaluate", nestedTask, nil, false)
+
+	var artifactIDs []string
+	for _, artifact := range execution.ExecutorInput.GetInputs().GetArtifacts()["models"].GetArtifacts() {
+		artifactIDs = append(artifactIDs, artifact.GetArtifactId())
+	}
+	assert.Equal(t, []string{
+		producerArtifactIDs["train"],
+		producerArtifactIDs["train-2"],
+		producerArtifactIDs["train"],
+	}, artifactIDs)
+
+	links, err := tc.ClientManager.KFPAPIClient().ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{})
+	require.NoError(t, err)
+	// Repeating the same artifact instance in the list reuses its input link.
+	var consumerLinks []*apiv2.ArtifactTask
+	for _, link := range links.GetArtifactTasks() {
+		if link.GetTaskId() == consumerTask.GetTaskId() && link.GetKey() == "models" {
+			consumerLinks = append(consumerLinks, link)
+		}
+	}
+	require.Len(t, consumerLinks, 2)
+	linkedProducers := map[string]string{}
+	for _, link := range consumerLinks {
+		linkedProducers[link.GetArtifactId()] = link.GetProducer().GetTaskName()
+	}
+	assert.Equal(t, map[string]string{
+		producerArtifactIDs["train"]:   "train",
+		producerArtifactIDs["train-2"]: "train-2",
+	}, linkedProducers)
+}
+
+func TestCollectedMetricsReachConsumersPerIteration(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/collected_metrics_nested.yaml")
+	_, loopTask := tc.RunDagDriver("for-loop-2", tc.RootTask)
+	var want []map[string]float64
+	for iteration, x := range []float64{7, 8, 9} {
+		execution, _ := tc.RunContainerDriver("score", loopTask, util.Int64Pointer(int64(iteration)), false)
+		metrics := map[string]float64{"accuracy": x / 10, "loss": 1 - x/10}
+		executorOutput, err := json.Marshal(map[string]any{
+			"artifacts": map[string]any{"metrics": map[string]any{"artifacts": []any{map[string]any{"metadata": metrics}}}},
+		})
+		require.NoError(t, err)
+		tc.RunLauncher(execution, map[string][]byte{execution.ExecutorInput.GetOutputs().GetOutputFile(): executorOutput}, true)
+		want = append(want, metrics)
+	}
+	tc.ExitDag()
+
+	execution, _ := tc.RunContainerDriver("summarize", tc.RootTask, nil, true)
+	assert.Equal(t, want, metricValues(execution.ExecutorInput.GetInputs().GetArtifacts()["metrics"]))
+
+	_, nestedTask := tc.RunDagDriver("summarize-nested", tc.RootTask)
+	execution, _ = tc.RunContainerDriver("summarize", nestedTask, nil, true)
+	assert.Equal(t, want, metricValues(execution.ExecutorInput.GetInputs().GetArtifacts()["metrics"]))
+}
+
+// loopGridOutputs records what each leaf instance of nested loops produced.
+type loopGridOutputs struct {
+	// models lists the model artifact ID of every leaf instance, including
+	// cache hits, which reuse the model of an earlier instance.
+	models []string
+	// modelIndexes maps each model artifact ID to the loop indexes of the
+	// instance that created it, outermost first.
+	modelIndexes map[string][]int64
+	// metrics lists the Metrics values of every leaf instance.
+	metrics        []map[string]float64
+	metricsByModel map[string]map[string]float64
+	cacheHits      int
+}
+
+// runLoopGrid runs leaf in both iterations of every loop in loops, nested
+// under parent, with the launcher recording a model and Metrics logging an
+// accuracy unique to the instance and its innermost loop index. A leaf
+// instance that hits the cache reuses the outputs of an earlier instance.
+func runLoopGrid(tc *TestContext, parent *apiv2.PipelineTask, loops []string, leaf string) loopGridOutputs {
+	outputs := loopGridOutputs{modelIndexes: map[string][]int64{}, metricsByModel: map[string]map[string]float64{}}
+	var run func(parent *apiv2.PipelineTask, loops []string, indexes []int64)
+	run = func(parent *apiv2.PipelineTask, loops []string, indexes []int64) {
+		parentIteration := indexes[max(len(indexes)-1, 0):]
+		if len(loops) == 0 {
+			execution, task := tc.RunContainerDriver(leaf, parent, &parentIteration[0], false)
+			if execution.Cached != nil && *execution.Cached {
+				tc.ExitDag()
+				modelID := outputArtifactIDs(task, "model")
+				require.Len(tc.T, modelID, 1)
+				require.Contains(tc.T, outputs.metricsByModel, modelID[0])
+				outputs.models = append(outputs.models, modelID[0])
+				outputs.metrics = append(outputs.metrics, outputs.metricsByModel[modelID[0]])
+				outputs.cacheHits++
+				return
+			}
+			accuracy := 0.0
+			for _, index := range indexes {
+				accuracy = accuracy*10 + float64(index)
+			}
+			metrics := map[string]float64{"accuracy": accuracy, "inner": float64(parentIteration[0])}
+			executorOutput, err := json.Marshal(map[string]any{
+				"artifacts": map[string]any{"metrics": map[string]any{"artifacts": []any{map[string]any{"metadata": metrics}}}},
+			})
+			require.NoError(tc.T, err)
+			launcherExecution := tc.RunLauncher(execution, map[string][]byte{execution.ExecutorInput.GetOutputs().GetOutputFile(): executorOutput}, true)
+			modelID := outputArtifactIDs(launcherExecution.Task, "model")
+			require.Len(tc.T, modelID, 1)
+			outputs.models = append(outputs.models, modelID[0])
+			outputs.modelIndexes[modelID[0]] = indexes
+			outputs.metrics = append(outputs.metrics, metrics)
+			outputs.metricsByModel[modelID[0]] = metrics
+			return
+		}
+		_, loop := tc.RunDagDriver(loops[0], parent, parentIteration...)
+		for index := int64(0); index < 2; index++ {
+			run(loop, loops[1:], append(slices.Clone(indexes), index))
+		}
+		tc.ExitDag()
+	}
+	run(parent, loops, nil)
+	return outputs
+}
+
+// outputArtifactIDs returns the IDs of the artifacts that task output under key.
+func outputArtifactIDs(task *apiv2.PipelineTask, key string) []string {
+	var ids []string
+	for _, output := range task.GetOutputs().GetArtifacts() {
+		if output.GetArtifactKey() == key {
+			for _, artifact := range output.GetArtifacts() {
+				ids = append(ids, artifact.GetArtifactId())
+			}
+		}
+	}
+	return ids
+}
+
+// assertCollectedGrid checks that a consumer received one model and one
+// complete Metrics per leaf instance, in the stored order of the innermost
+// loop's iterations.
+func assertCollectedGrid(t *testing.T, grid loopGridOutputs, models, metrics *pipelinespec.ArtifactList) {
+	t.Helper()
+	var modelIDs []string
+	var modelInner []int64
+	for _, model := range models.GetArtifacts() {
+		indexes, ok := grid.modelIndexes[model.GetArtifactId()]
+		require.True(t, ok, "unexpected model %s", model.GetArtifactId())
+		modelIDs = append(modelIDs, model.GetArtifactId())
+		modelInner = append(modelInner, indexes[len(indexes)-1])
+	}
+	assert.ElementsMatch(t, grid.models, modelIDs)
+	assert.True(t, slices.IsSorted(modelInner), "models in innermost iteration order: %v", modelInner)
+
+	values := metricValues(metrics)
+	assert.ElementsMatch(t, grid.metrics, values)
+	var metricsInner []float64
+	for _, value := range values {
+		metricsInner = append(metricsInner, value["inner"])
+	}
+	assert.True(t, slices.IsSorted(metricsInner), "metrics in innermost iteration order: %v", metricsInner)
+}
+
+func TestCollectedNestedLoopOutputsKeepEveryInstance(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/collected_nested_loops.yaml")
+	grid := runLoopGrid(tc, tc.RootTask, []string{"for-loop-2", "for-loop-4"}, "score")
+	require.Len(t, grid.metrics, 4)
+
+	t.Run("consumed after the loops", func(t *testing.T) {
+		execution, _ := tc.RunContainerDriver("summarize", tc.RootTask, nil, true)
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, grid, inputs["models"], inputs["metrics"])
+	})
+	t.Run("forwarded into a nested pipeline", func(t *testing.T) {
+		_, nested := tc.RunDagDriver("summarize-nested", tc.RootTask)
+		execution, _ := tc.RunContainerDriver("summarize", nested, nil, true)
+		tc.ExitDag()
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, grid, inputs["models"], inputs["metrics"])
+	})
+	t.Run("iterated in a nested pipeline", func(t *testing.T) {
+		assertIteratedGrid(t, tc, grid)
+	})
+	t.Run("returned by a nested pipeline", func(t *testing.T) {
+		_, scoreGrid := tc.RunDagDriver("score-grid", tc.RootTask)
+		nestedGrid := runLoopGrid(tc, scoreGrid, []string{"for-loop-2", "for-loop-4"}, "score")
+		tc.ExitDag()
+		execution, _ := tc.RunContainerDriver("summarize-2", tc.RootTask, nil, true)
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, nestedGrid, inputs["models"], inputs["metrics"])
+	})
+	t.Run("three nested loops", func(t *testing.T) {
+		deepGrid := runLoopGrid(tc, tc.RootTask, []string{"for-loop-6", "for-loop-8", "for-loop-10"}, "score-2")
+		require.Len(t, deepGrid.metrics, 8)
+		execution, _ := tc.RunContainerDriver("summarize-3", tc.RootTask, nil, true)
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, deepGrid, inputs["models"], inputs["metrics"])
+	})
+}
+
+// assertIteratedGrid checks that the loops of the iterate-collections
+// pipeline run once per leaf instance of grid. Drivers do not run artifact
+// iterators yet, so this resolves the loops' items.
+func assertIteratedGrid(t *testing.T, tc *TestContext, grid loopGridOutputs) {
+	t.Helper()
+	_, iterate := tc.RunDagDriver("iterate-collections", tc.RootTask)
+	defer tc.ExitDag()
+	items := map[string]*pipelinespec.ArtifactList{}
+	for loop, input := range map[string]string{"for-loop-1": "models", "for-loop-2": "metrics"} {
+		require.NoError(t, tc.Push(loop))
+		inputs, count, err := resolver.ResolveInputs(context.Background(), tc.setupDagOptions(iterate, tc.GetLast().GetTaskSpec(), nil))
+		tc.ExitDag()
+		require.NoError(t, err)
+		require.NotNil(t, count)
+		assert.Equal(t, len(grid.metrics), *count, "%s iterations", input)
+		items[input] = &pipelinespec.ArtifactList{}
+		for _, item := range inputs.Artifacts {
+			if item.ArtifactIterator == nil {
+				continue
+			}
+			list, err := convertArtifactMetadataToArtifactList(item)
+			require.NoError(t, err)
+			require.Len(t, list.GetArtifacts(), 1, "%s item %d", input, len(items[input].Artifacts))
+			items[input].Artifacts = append(items[input].Artifacts, list.GetArtifacts()...)
+		}
+	}
+	assertCollectedGrid(t, grid, items["models"], items["metrics"])
+}
+
+func TestCollectedLoopCacheHitsKeepEveryInstance(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/collected_cached_loops.yaml")
+	// score ignores the outer item, so the second outer iteration hits the cache.
+	grid := runLoopGrid(tc, tc.RootTask, []string{"for-loop-2", "for-loop-4"}, "score")
+	require.Len(t, grid.models, 4)
+	require.Equal(t, 2, grid.cacheHits)
+
+	t.Run("consumed after the loops", func(t *testing.T) {
+		execution, _ := tc.RunContainerDriver("summarize", tc.RootTask, nil, true)
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, grid, inputs["models"], inputs["metrics"])
+	})
+	t.Run("forwarded into a nested pipeline", func(t *testing.T) {
+		_, nested := tc.RunDagDriver("summarize-nested", tc.RootTask)
+		execution, _ := tc.RunContainerDriver("summarize", nested, nil, true)
+		tc.ExitDag()
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		assertCollectedGrid(t, grid, inputs["models"], inputs["metrics"])
+	})
+	t.Run("iterated in a nested pipeline", func(t *testing.T) {
+		assertIteratedGrid(t, tc, grid)
+	})
+	t.Run("loop over a nested pipeline", func(t *testing.T) {
+		_, loop := tc.RunDagDriver("for-loop-6", tc.RootTask)
+		var want []string
+		cacheHits := 0
+		for iteration := int64(0); iteration < 2; iteration++ {
+			_, once := tc.RunDagDriver("score-once", loop, iteration)
+			execution, task := tc.RunContainerDriver("score", once, nil, false)
+			if execution.Cached != nil && *execution.Cached {
+				tc.ExitDag()
+				cacheHits++
+			} else {
+				executorOutput, err := json.Marshal(map[string]any{
+					"artifacts": map[string]any{"metrics": map[string]any{"artifacts": []any{map[string]any{"metadata": map[string]float64{"accuracy": 2}}}}},
+				})
+				require.NoError(t, err)
+				task = tc.RunLauncher(execution, map[string][]byte{execution.ExecutorInput.GetOutputs().GetOutputFile(): executorOutput}, true).Task
+			}
+			want = append(want, outputArtifactIDs(task, "model")...)
+			tc.ExitDag()
+		}
+		tc.ExitDag()
+		require.Equal(t, 1, cacheHits)
+		require.Len(t, want, 2)
+
+		execution, _ := tc.RunContainerDriver("summarize-2", tc.RootTask, nil, true)
+		inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+		var got []string
+		for _, model := range inputs["models"].GetArtifacts() {
+			got = append(got, model.GetArtifactId())
+		}
+		assert.Equal(t, want, got)
+		assert.Equal(t, []map[string]float64{{"accuracy": 2}, {"accuracy": 2}}, metricValues(inputs["metrics"]))
+	})
+}
+
+func TestWorkspaceImportedArtifactIsReadFromWorkspaceInNestedDAG(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/workspace_artifact_nested.yaml")
+	// The importer launcher records its output after downloading it into the workspace.
+	importer, err := tc.MockAPI.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: &apiv2.PipelineTask{
+		Name:           "importer",
+		RunId:          tc.Run.GetRunId(),
+		ParentTaskId:   util.StringPointer(tc.RootTask.GetTaskId()),
+		ScopePath:      "root.importer",
+		Type:           apiv2.PipelineTask_IMPORTER,
+		State:          apiv2.PipelineTask_SUCCEEDED,
+		TypeAttributes: &apiv2.PipelineTask_TypeAttributes{DownloadToWorkspace: util.BoolPointer(true)},
+	}})
+	require.NoError(t, err)
+	tc.MockLauncherOutputArtifactCreate(importer.GetTaskId(), "artifact", apiv2.Artifact_Model, apiv2.IOType_OUTPUT, "importer", nil)
+
+	_, dagTask := tc.RunDagDriver("consume-imported", tc.RootTask)
+	require.NoError(t, tc.Push("consume"))
+	opts := tc.setupContainerOptions(dagTask, tc.GetLast().GetTaskSpec(), nil)
+	opts.RunName = "workspace-run"
+	execution, err := Container(context.Background(), opts, tc.ClientManager)
+	require.NoError(t, err)
+
+	inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+	assert.Equal(t, []bool{true}, workspaceFlags(inputs["model"]))
+	assert.Equal(t, []bool{true, true}, workspaceFlags(inputs["models"]))
+	assert.Contains(t, execution.PodSpecPatch, GetWorkspacePVCName(opts.RunName))
+
+	tc.RefreshRun()
+	launcherExecution := tc.RunLauncher(execution, nil, true)
+	assert.Empty(t, launcherExecution.MockObjStore.GetDownloadCallsForKey("model"))
+	assert.Empty(t, launcherExecution.MockObjStore.GetDownloadCallsForKey("models"))
+}
+
+func TestWorkspacePlaceholderIsSubstitutedInCollectionParameters(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
+		ParameterValues: map[string]*structpb.Value{"name": structpb.NewStringValue("data")},
+	}, "test_data/workspace_artifact_nested.yaml")
+	require.NoError(t, tc.Push("use-paths"))
+	defer tc.ExitDag()
+	opts := tc.setupContainerOptions(tc.RootTask, tc.GetLast().GetTaskSpec(), nil)
+	opts.RunName = "workspace-run"
+	execution, err := Container(context.Background(), opts, tc.ClientManager)
+	require.NoError(t, err)
+
+	parameters := execution.ExecutorInput.GetInputs().GetParameterValues()
+	assert.Equal(t, []any{"data", "/kfp-workspace/model"}, parameters["paths"].AsInterface())
+	assert.Equal(t, []any{"/kfp-workspace/a"}, parameters["constants"].AsInterface())
+	assert.Equal(t, map[string]any{"out": []any{"/kfp-workspace/b"}}, parameters["config"].AsInterface())
+	assert.Contains(t, execution.PodSpecPatch, GetWorkspacePVCName(opts.RunName))
 }

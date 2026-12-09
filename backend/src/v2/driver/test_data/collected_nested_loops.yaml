@@ -1,0 +1,974 @@
+# PIPELINE DEFINITION
+# Name: collected-nested-loops
+components:
+  comp-for-loop-1:
+    dag:
+      tasks:
+        inspect-model:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-inspect-model
+          inputs:
+            artifacts:
+              model:
+                componentInputArtifact: pipelinechannel--models-loop-item
+          taskInfo:
+            name: inspect-model
+    inputDefinitions:
+      artifacts:
+        pipelinechannel--models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--models-loop-item:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-for-loop-10:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-2-metrics:
+            artifactSelectors:
+            - outputArtifactKey: metrics
+              producerSubtask: score-2
+          pipelinechannel--score-2-model:
+            artifactSelectors:
+            - outputArtifactKey: model
+              producerSubtask: score-2
+      tasks:
+        score-2:
+          cachingOptions: {}
+          componentRef:
+            name: comp-score-2-2
+          inputs:
+            parameters:
+              i:
+                componentInputParameter: pipelinechannel--loop-item-param-7
+              j:
+                componentInputParameter: pipelinechannel--loop-item-param-9
+          taskInfo:
+            name: score-2
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-7:
+          parameterType: NUMBER_INTEGER
+        pipelinechannel--loop-item-param-9:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-2-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-2-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-2:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-metrics:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-metrics
+              producerSubtask: for-loop-4
+          pipelinechannel--score-model:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-model
+              producerSubtask: for-loop-4
+      tasks:
+        for-loop-4:
+          componentRef:
+            name: comp-for-loop-4-2
+          inputs:
+            parameters:
+              pipelinechannel--loop-item-param-1:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-3
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-4
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-2-2:
+    dag:
+      tasks:
+        inspect-metrics:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-inspect-metrics
+          inputs:
+            artifacts:
+              metrics:
+                componentInputArtifact: pipelinechannel--metrics-loop-item
+          taskInfo:
+            name: inspect-metrics
+    inputDefinitions:
+      artifacts:
+        pipelinechannel--metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--metrics-loop-item:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+  comp-for-loop-2-3:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-metrics:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-metrics
+              producerSubtask: for-loop-4
+          pipelinechannel--score-model:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-model
+              producerSubtask: for-loop-4
+      tasks:
+        for-loop-4:
+          componentRef:
+            name: comp-for-loop-4
+          inputs:
+            parameters:
+              pipelinechannel--loop-item-param-1:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-3
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-4
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-4:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-metrics:
+            artifactSelectors:
+            - outputArtifactKey: metrics
+              producerSubtask: score
+          pipelinechannel--score-model:
+            artifactSelectors:
+            - outputArtifactKey: model
+              producerSubtask: score
+      tasks:
+        score:
+          cachingOptions: {}
+          componentRef:
+            name: comp-score
+          inputs:
+            parameters:
+              i:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+              j:
+                componentInputParameter: pipelinechannel--loop-item-param-3
+          taskInfo:
+            name: score
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+        pipelinechannel--loop-item-param-3:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-4-2:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-metrics:
+            artifactSelectors:
+            - outputArtifactKey: metrics
+              producerSubtask: score
+          pipelinechannel--score-model:
+            artifactSelectors:
+            - outputArtifactKey: model
+              producerSubtask: score
+      tasks:
+        score:
+          cachingOptions: {}
+          componentRef:
+            name: comp-score-2
+          inputs:
+            parameters:
+              i:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+              j:
+                componentInputParameter: pipelinechannel--loop-item-param-3
+          taskInfo:
+            name: score
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+        pipelinechannel--loop-item-param-3:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-6:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-2-metrics:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-2-metrics
+              producerSubtask: for-loop-8
+          pipelinechannel--score-2-model:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-2-model
+              producerSubtask: for-loop-8
+      tasks:
+        for-loop-8:
+          componentRef:
+            name: comp-for-loop-8
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-7
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-8
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-5:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-2-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-2-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-for-loop-8:
+    dag:
+      outputs:
+        artifacts:
+          pipelinechannel--score-2-metrics:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-2-metrics
+              producerSubtask: for-loop-10
+          pipelinechannel--score-2-model:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-2-model
+              producerSubtask: for-loop-10
+      tasks:
+        for-loop-10:
+          componentRef:
+            name: comp-for-loop-10
+          inputs:
+            parameters:
+              pipelinechannel--loop-item-param-7:
+                componentInputParameter: pipelinechannel--loop-item-param-7
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-9
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-10
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-7:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        pipelinechannel--score-2-metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        pipelinechannel--score-2-model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-inspect-metrics:
+    executorLabel: exec-inspect-metrics
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+  comp-inspect-model:
+    executorLabel: exec-inspect-model
+    inputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-iterate-collections:
+    dag:
+      tasks:
+        for-loop-1:
+          artifactIterator:
+            itemInput: pipelinechannel--models-loop-item
+            items:
+              inputArtifact: pipelinechannel--models
+          componentRef:
+            name: comp-for-loop-1
+          inputs:
+            artifacts:
+              pipelinechannel--models:
+                componentInputArtifact: models
+          taskInfo:
+            name: for-loop-1
+        for-loop-2:
+          artifactIterator:
+            itemInput: pipelinechannel--metrics-loop-item
+            items:
+              inputArtifact: pipelinechannel--metrics
+          componentRef:
+            name: comp-for-loop-2-2
+          inputs:
+            artifacts:
+              pipelinechannel--metrics:
+                componentInputArtifact: metrics
+          taskInfo:
+            name: for-loop-2
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-score:
+    executorLabel: exec-score
+    inputDefinitions:
+      parameters:
+        i:
+          parameterType: NUMBER_INTEGER
+        j:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-score-2:
+    executorLabel: exec-score-2
+    inputDefinitions:
+      parameters:
+        i:
+          parameterType: NUMBER_INTEGER
+        j:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-score-2-2:
+    executorLabel: exec-score-2-2
+    inputDefinitions:
+      parameters:
+        i:
+          parameterType: NUMBER_INTEGER
+        j:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+  comp-score-grid:
+    dag:
+      outputs:
+        artifacts:
+          metrics:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-metrics
+              producerSubtask: for-loop-2
+          models:
+            artifactSelectors:
+            - outputArtifactKey: pipelinechannel--score-model
+              producerSubtask: for-loop-2
+      tasks:
+        for-loop-2:
+          componentRef:
+            name: comp-for-loop-2-3
+          parameterIterator:
+            itemInput: pipelinechannel--loop-item-param-1
+            items:
+              raw: '[0, 1]'
+          taskInfo:
+            name: for-loop-2
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-summarize:
+    executorLabel: exec-summarize
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-summarize-2:
+    executorLabel: exec-summarize-2
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-summarize-2-2:
+    executorLabel: exec-summarize-2-2
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-summarize-3:
+    executorLabel: exec-summarize-3
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+  comp-summarize-nested:
+    dag:
+      tasks:
+        summarize:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-summarize-2
+          inputs:
+            artifacts:
+              metrics:
+                componentInputArtifact: metrics
+              models:
+                componentInputArtifact: models
+          taskInfo:
+            name: summarize
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+          isArtifactList: true
+        models:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+          isArtifactList: true
+deploymentSpec:
+  executors:
+    exec-inspect-metrics:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - inspect_metrics
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef inspect_metrics(metrics: Input[Metrics]):\n    print(metrics.metadata)\n\
+          \n"
+        image: python:3.11
+    exec-inspect-model:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - inspect_model
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef inspect_model(model: Input[Model]):\n    print(model.uri)\n\n"
+        image: python:3.11
+    exec-score:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - score
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef score(i: int, j: int, model: Output[Model], metrics: Output[Metrics]):\n\
+          \    with open(model.path, 'w') as f:\n        f.write(f'{i}-{j}')\n   \
+          \ metrics.log_metric('accuracy', 10 * i + j)\n    metrics.log_metric('loss',\
+          \ 100 - (10 * i + j))\n\n"
+        image: python:3.11
+    exec-score-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - score
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef score(i: int, j: int, model: Output[Model], metrics: Output[Metrics]):\n\
+          \    with open(model.path, 'w') as f:\n        f.write(f'{i}-{j}')\n   \
+          \ metrics.log_metric('accuracy', 10 * i + j)\n    metrics.log_metric('loss',\
+          \ 100 - (10 * i + j))\n\n"
+        image: python:3.11
+    exec-score-2-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - score
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef score(i: int, j: int, model: Output[Model], metrics: Output[Metrics]):\n\
+          \    with open(model.path, 'w') as f:\n        f.write(f'{i}-{j}')\n   \
+          \ metrics.log_metric('accuracy', 10 * i + j)\n    metrics.log_metric('loss',\
+          \ 100 - (10 * i + j))\n\n"
+        image: python:3.11
+    exec-summarize:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - summarize
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef summarize(models: Input[List[Model]], metrics: Input[List[Metrics]]):\n\
+          \    for model, m in zip(models, metrics):\n        print(model.uri, m.metadata)\n\
+          \n"
+        image: python:3.11
+    exec-summarize-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - summarize
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef summarize(models: Input[List[Model]], metrics: Input[List[Metrics]]):\n\
+          \    for model, m in zip(models, metrics):\n        print(model.uri, m.metadata)\n\
+          \n"
+        image: python:3.11
+    exec-summarize-2-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - summarize
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef summarize(models: Input[List[Model]], metrics: Input[List[Metrics]]):\n\
+          \    for model, m in zip(models, metrics):\n        print(model.uri, m.metadata)\n\
+          \n"
+        image: python:3.11
+    exec-summarize-3:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - summarize
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef summarize(models: Input[List[Model]], metrics: Input[List[Metrics]]):\n\
+          \    for model, m in zip(models, metrics):\n        print(model.uri, m.metadata)\n\
+          \n"
+        image: python:3.11
+pipelineInfo:
+  name: collected-nested-loops
+root:
+  dag:
+    tasks:
+      for-loop-2:
+        componentRef:
+          name: comp-for-loop-2
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-1
+          items:
+            raw: '[0, 1]'
+        taskInfo:
+          name: for-loop-2
+      for-loop-6:
+        componentRef:
+          name: comp-for-loop-6
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-5
+          items:
+            raw: '[0, 1]'
+        taskInfo:
+          name: for-loop-6
+      iterate-collections:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-iterate-collections
+        dependentTasks:
+        - for-loop-2
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-metrics
+                producerTask: for-loop-2
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-model
+                producerTask: for-loop-2
+        taskInfo:
+          name: iterate-collections
+      score-grid:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-score-grid
+        taskInfo:
+          name: score-grid
+      summarize:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-summarize
+        dependentTasks:
+        - for-loop-2
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-metrics
+                producerTask: for-loop-2
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-model
+                producerTask: for-loop-2
+        taskInfo:
+          name: summarize
+      summarize-2:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-summarize-2-2
+        dependentTasks:
+        - score-grid
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: metrics
+                producerTask: score-grid
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: models
+                producerTask: score-grid
+        taskInfo:
+          name: summarize-2
+      summarize-3:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-summarize-3
+        dependentTasks:
+        - for-loop-6
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-2-metrics
+                producerTask: for-loop-6
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-2-model
+                producerTask: for-loop-6
+        taskInfo:
+          name: summarize-3
+      summarize-nested:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-summarize-nested
+        dependentTasks:
+        - for-loop-2
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-metrics
+                producerTask: for-loop-2
+            models:
+              taskOutputArtifact:
+                outputArtifactKey: pipelinechannel--score-model
+                producerTask: for-loop-2
+        taskInfo:
+          name: summarize-nested
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
