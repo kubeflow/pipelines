@@ -223,3 +223,54 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 		assert.Equal(t, "SUCCEEDED", kept.State)
 	})
 }
+
+// The subprocess executor runs the same kind of pipeline with no Docker
+// daemon at all, as long as its components are lightweight Python components.
+// Each task installs its packages from the package index into a virtual
+// environment of its own, so the test needs network access and python3 with
+// the venv module.
+func TestRunsLightweightPythonComponentsWithoutDocker(t *testing.T) {
+	requireSuite(t)
+	s := newServer(t)
+	s.executor = "subprocess"
+	s.start()
+
+	t.Run("a pipeline of Python components runs as host processes", func(t *testing.T) {
+		var created run
+		status, message := s.call(http.MethodPost, "/runs", map[string]any{
+			"display_name":  "python artifacts",
+			"pipeline_spec": pipelineSpec(t, "python_artifacts.yaml"),
+		}, &created)
+		require.Equal(t, http.StatusOK, status, message)
+		finished := s.waitWithin(10*time.Minute, created.RunID, "SUCCEEDED", "FAILED")
+		tasks := s.tasks(created.RunID)
+		require.Equal(t, "SUCCEEDED", finished.State, "gen-data: %s; train-model: %s",
+			tasks["gen-data"].StatusMetadata.Message, tasks["train-model"].StatusMetadata.Message)
+		assert.Equal(t, "SUCCEEDED", tasks["gen-data"].State)
+		assert.Equal(t, "SUCCEEDED", tasks["train-model"].State)
+
+		// The artifact one task wrote and the next one read is in the
+		// artifact root, and the log says the image was not used.
+		dataset, err := os.ReadFile(tasks["gen-data"].artifactPath(t, "Output"))
+		require.NoError(t, err)
+		assert.NotEmpty(t, dataset)
+		log, err := os.ReadFile(tasks["gen-data"].artifactPath(t, "executor-logs"))
+		require.NoError(t, err)
+		assert.Contains(t, string(log), `ignores this component's image "python:3.11"`)
+
+		// Each attempt's virtual environment is gone with its staging.
+		assert.Empty(t, stagingEntries(t, s))
+	})
+
+	t.Run("a component that needs its image is rejected at submission", func(t *testing.T) {
+		status, message := s.call(http.MethodPost, "/runs", map[string]any{
+			"display_name":   "containers",
+			"pipeline_spec":  pipelineSpec(t, "greet.yaml"),
+			"runtime_config": map[string]any{"parameters": map[string]string{"name": "alex"}},
+		}, nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, message, "the configured executor cannot run this pipeline")
+		assert.Contains(t, message, `task "produce" uses a component that needs its container image`)
+		assert.Contains(t, message, "Use the Docker executor")
+	})
+}

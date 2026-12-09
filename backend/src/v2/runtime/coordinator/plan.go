@@ -22,6 +22,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -48,6 +49,8 @@ func (p *plan) executorOf(component *pipelinespec.ComponentSpec) *pipelinespec.P
 type unsupported struct {
 	task    string
 	feature string
+	// byExecutor means another executor of this runtime could run the task.
+	byExecutor bool
 }
 
 func (u unsupported) String() string {
@@ -59,16 +62,17 @@ func (u unsupported) String() string {
 // rejected with an explanation instead of failing later.
 //
 // platform is the pipeline's platform spec, or nil. The job does not carry
-// it, so only the submission-time check sees it.
-func Validate(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec) error {
-	_, err := newPlan(job, platform)
+// it, so only the submission-time check sees it. capabilities are those of
+// the executor that will run the job's tasks.
+func Validate(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec, capabilities runtime.ExecutorCapabilities) error {
+	_, err := newPlan(job, platform, capabilities)
 	return err
 }
 
 // newPlan validates that the runtime can execute every task of the job,
 // including those of nested DAGs, loop bodies and branches that a given run
 // may never reach. All unsupported features are reported together.
-func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec) (*plan, error) {
+func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec, capabilities runtime.ExecutorCapabilities) (*plan, error) {
 	specStruct := job.GetPipelineSpec()
 	// A spec submitted with a platform spec nests the pipeline spec.
 	if nested, ok := specStruct.GetFields()["pipeline_spec"]; ok {
@@ -95,7 +99,7 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec)
 		return nil, fmt.Errorf("the pipeline has no tasks")
 	}
 
-	checker := &checker{plan: planned, kubernetes: platform.GetPlatforms()["kubernetes"], visited: map[string]bool{}}
+	checker := &checker{plan: planned, kubernetes: platform.GetPlatforms()["kubernetes"], capabilities: capabilities, visited: map[string]bool{}}
 	if checker.kubernetes.GetPipelineConfig() != nil {
 		checker.reject("(pipeline)", "pipeline-level Kubernetes settings, such as a workspace")
 	}
@@ -104,14 +108,19 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec)
 	}
 	if len(checker.problems) > 0 {
 		descriptions := map[string]bool{}
+		onlyTheExecutor := true
 		for _, problem := range checker.problems {
 			descriptions[problem.String()] = true
+			onlyTheExecutor = onlyTheExecutor && problem.byExecutor
 		}
 		sorted := make([]string, 0, len(descriptions))
 		for description := range descriptions {
 			sorted = append(sorted, description)
 		}
 		sort.Strings(sorted)
+		if onlyTheExecutor {
+			return nil, fmt.Errorf("the configured executor cannot run this pipeline: %s. Use the Docker executor", strings.Join(sorted, "; "))
+		}
 		return nil, fmt.Errorf("the KFP runtime does not support this pipeline yet: %s. Run it on an Argo Workflows deployment", strings.Join(sorted, "; "))
 	}
 	return planned, nil
@@ -119,9 +128,10 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec)
 
 // checker walks every DAG of a pipeline and collects what cannot run.
 type checker struct {
-	plan       *plan
-	kubernetes *pipelinespec.SinglePlatformSpec
-	problems   []unsupported
+	plan         *plan
+	kubernetes   *pipelinespec.SinglePlatformSpec
+	capabilities runtime.ExecutorCapabilities
+	problems     []unsupported
 	// visited holds the DAG components already checked; a component can be
 	// used by several tasks.
 	visited map[string]bool
@@ -175,8 +185,20 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 		}
 		// These would run without effect on an executor that does not
 		// implement them, which is worse than not running.
-		if executor.GetContainer().GetResources().GetAccelerator() != nil {
+		resources := executor.GetContainer().GetResources()
+		if resources.GetAccelerator() != nil {
 			c.reject(name, "an accelerator, such as a GPU")
+		}
+		if !c.capabilities.SupportsContainers && !runtime.IsLightweightPythonComponent(executor.GetContainer().GetCommand()) {
+			c.problems = append(c.problems, unsupported{task: name, byExecutor: true,
+				feature: "a component that needs its container image; without containers only lightweight Python components run"})
+		}
+		// The older number fields are still what some compiled pipelines carry.
+		limited := resources.GetResourceCpuLimit() != "" || resources.GetResourceMemoryLimit() != "" ||
+			resources.GetCpuLimit() != 0 || resources.GetMemoryLimit() != 0 //nolint:staticcheck
+		if !c.capabilities.SupportsResourceLimits && limited {
+			c.problems = append(c.problems, unsupported{task: name, byExecutor: true,
+				feature: "a CPU or memory limit, which a host process is not held to"})
 		}
 		if _, configured := c.kubernetes.GetDeploymentSpec().GetExecutors()[child.GetExecutorLabel()]; configured {
 			c.reject(name, "Kubernetes-specific settings, such as a Secret, volume or node selector")

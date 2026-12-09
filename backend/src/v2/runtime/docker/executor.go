@@ -95,12 +95,16 @@ func NewExecutor(options Options) (*Executor, error) {
 
 func (e *Executor) Type() string { return ExecutorType }
 
-func (e *Executor) Capabilities() runtime.ExecutorCapabilities {
+// Capabilities returns what the Docker executor supports.
+func Capabilities() runtime.ExecutorCapabilities {
 	return runtime.ExecutorCapabilities{
-		RecoverLostTasks:   true,
-		SupportsContainers: true,
+		RecoverLostTasks:       true,
+		SupportsContainers:     true,
+		SupportsResourceLimits: true,
 	}
 }
+
+func (e *Executor) Capabilities() runtime.ExecutorCapabilities { return Capabilities() }
 
 func (e *Executor) Capacity() runtime.ExecutorCapacity { return e.capacity }
 

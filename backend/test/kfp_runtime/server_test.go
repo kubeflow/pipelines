@@ -106,7 +106,9 @@ type server struct {
 	home    string
 	base    string
 	logPath string
-	process *exec.Cmd
+	// executor is the workload executor the server is started with.
+	executor string
+	process  *exec.Cmd
 	// exited receives how the current process ended.
 	exited chan error
 }
@@ -124,7 +126,7 @@ func freePort(t *testing.T) int {
 func newServer(t *testing.T) *server {
 	t.Helper()
 	root := t.TempDir()
-	return &server{t: t, data: filepath.Join(root, "data"), home: filepath.Join(root, "home"), logPath: filepath.Join(root, "apiserver.log")}
+	return &server{t: t, data: filepath.Join(root, "data"), home: filepath.Join(root, "home"), logPath: filepath.Join(root, "apiserver.log"), executor: "docker"}
 }
 
 // start launches the API server and waits until it serves requests. The data
@@ -149,11 +151,11 @@ func (s *server) start() {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + s.home,
 		"KUBECONFIG=" + filepath.Join(s.home, "absent-kubeconfig"),
-		"DOCKER_HOST=" + dockerHost(s.t),
+		"DOCKER_HOST=" + s.dockerHost(),
 		"DBDRIVERNAME=sqlite",
 		"DBCONFIG_SQLITECONFIG_PATH=" + filepath.Join(s.data, "metadata.sqlite"),
 		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
-		"RUNTIME_EXECUTOR=docker",
+		"RUNTIME_EXECUTOR=" + s.executor,
 		"POD_NAMESPACE=local",
 	}
 	s.process.Stdout, s.process.Stderr = logFile, logFile
@@ -374,10 +376,26 @@ func (s *server) createRun(displayName, pipelineID, versionID, name string) run 
 	return created
 }
 
+// dockerHost returns the daemon the server may use: the developer's or
+// runner's for the Docker executor, and none otherwise, which shows that
+// nothing else needs one.
+func (s *server) dockerHost() string {
+	if s.executor != "docker" {
+		return "unix://" + filepath.Join(s.home, "no-docker.sock")
+	}
+	return dockerHost(s.t)
+}
+
 // waitFor polls the run until it reaches one of the states.
 func (s *server) waitFor(runID string, states ...string) run {
 	s.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
+	return s.waitWithin(2*time.Minute, runID, states...)
+}
+
+// waitWithin is waitFor with a limit chosen by the caller.
+func (s *server) waitWithin(limit time.Duration, runID string, states ...string) run {
+	s.t.Helper()
+	deadline := time.Now().Add(limit)
 	for {
 		var current run
 		s.get("/runs/"+runID, &current)

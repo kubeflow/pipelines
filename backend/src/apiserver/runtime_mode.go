@@ -33,6 +33,8 @@ import (
 	kfpruntimeplugin "github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/docker"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/executors"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/subprocess"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -179,7 +181,11 @@ const (
 	runtimeDefaultPipelineRoot = "Runtime.DefaultPipelineRoot"
 	// runtimeMaxActiveTasks limits the workloads running at once.
 	runtimeMaxActiveTasks = "Runtime.MaxActiveTasks"
-	objectStoreLocalRoot  = "ObjectStoreConfig.LocalRoot"
+	// runtimeSubprocessPython is the interpreter the subprocess executor
+	// creates each task's virtual environment from; by default python3 on
+	// PATH.
+	runtimeSubprocessPython = "Runtime.Subprocess.Python"
+	objectStoreLocalRoot    = "ObjectStoreConfig.LocalRoot"
 	// runtimePollInterval is how often the worker looks for pending runs.
 	runtimePollInterval = 2 * time.Second
 )
@@ -204,18 +210,24 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 			objectStoreLocalRoot, runtimeStagingRoot, runtimeDefaultPipelineRoot)
 	}
 
+	// Local hardware is the limit: by default, one workload per CPU.
+	maxActiveTasks := common.GetIntConfigWithDefault(runtimeMaxActiveTasks, goruntime.NumCPU())
 	var executor kfpruntimeplugin.WorkloadExecutorPlugin
+	var err error
 	switch name := common.GetRuntimeExecutor(); name {
 	case docker.ExecutorType:
-		// Local hardware is the limit: by default, one workload per CPU.
-		maxActiveTasks := common.GetIntConfigWithDefault(runtimeMaxActiveTasks, goruntime.NumCPU())
-		dockerExecutor, err := docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
-		if err != nil {
-			return nil, err
-		}
-		executor = dockerExecutor
+		executor, err = docker.NewExecutor(docker.Options{StagingRoot: stagingRoot, MaxActiveTasks: &maxActiveTasks})
+	case subprocess.ExecutorType:
+		executor, err = subprocess.NewExecutor(subprocess.Options{
+			StagingRoot:    stagingRoot,
+			Python:         common.GetStringConfigWithDefault(runtimeSubprocessPython, ""),
+			MaxActiveTasks: &maxActiveTasks,
+		})
 	default:
-		return nil, fmt.Errorf("%s=%q is not a supported executor; use %q", common.RuntimeExecutor, name, docker.ExecutorType)
+		return nil, fmt.Errorf("%s=%q is not a supported executor; use one of: %s", common.RuntimeExecutor, name, strings.Join(executors.Types(), ", "))
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	endpoint, err := loopbackEndpoint(*rpcPortFlag)

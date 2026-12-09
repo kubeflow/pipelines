@@ -212,7 +212,7 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return err
 	}
 	// The platform spec was checked at submission; the stored job has none.
-	planned, err := newPlan(job, nil)
+	planned, err := newPlan(job, nil, c.options.Executor.Capabilities())
 	if err != nil {
 		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
 	}

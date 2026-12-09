@@ -47,6 +47,9 @@ type ExecutorCapabilities struct {
 	SupportsContainers bool
 	// SupportsKubernetes means Kubernetes-specific task settings are honored.
 	SupportsKubernetes bool
+	// SupportsResourceLimits means a task's CPU and memory limits are
+	// enforced on its workload.
+	SupportsResourceLimits bool
 	// SupportedWorkspaceProvisioners lists compatible provisioners by Type.
 	// Empty means the executor does not support pipeline run workspaces.
 	SupportedWorkspaceProvisioners []string

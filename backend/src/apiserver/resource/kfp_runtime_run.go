@@ -23,6 +23,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/executors"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -42,7 +43,11 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	}); ok {
 		platform = withPlatform.PlatformSpec()
 	}
-	if err := coordinator.Validate(job, platform); err != nil {
+	capabilities, err := executors.Capabilities(common.GetRuntimeExecutor())
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to create a run")
+	}
+	if err := coordinator.Validate(job, platform, capabilities); err != nil {
 		return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run")
 	}
 	manifest, err := protojson.Marshal(job)
