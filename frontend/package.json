@@ -133,7 +133,7 @@
     "playwright": "^1.65.2",
     "pngjs": "^7.0.0",
     "postcss": "^8.5.34",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "rollup-plugin-visualizer": "^7.3.0",
     "semver": "^7.8.6",
     "storybook": "^11.0.0",
