@@ -164,9 +164,25 @@ def _get(url: str) -> str:
 
 
 def _exports(output: str) -> Dict[str, str]:
+    """Returns where the SDK is pointed after eval "$(kfp local env)".
+
+    The shell pointed at another installation before, as it does when
+    the user switches from one to the next.
+    """
+    shell = subprocess.run(
+        ['/bin/sh', '-c', 'eval "$1" && env', 'sh', output],
+        env={
+            'KF_PIPELINES_ENDPOINT': 'http://127.0.0.1:1',
+            'KF_PIPELINES_UI_ENDPOINT': 'http://127.0.0.1:2',
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     return dict(
-        line.removeprefix('export ').split('=', 1)
-        for line in output.splitlines()
+        line.split('=', 1)
+        for line in shell.stdout.splitlines()
+        if line.startswith('KF_PIPELINES_')
     )
 
 
@@ -238,6 +254,28 @@ def test_server_needs_no_node(launcher, tmp_path):
 
     assert 'KFP UI' not in launcher.text()
     assert _exports(launcher.run('env').stdout) == {
+        'KF_PIPELINES_ENDPOINT': f'http://127.0.0.1:{api_port}',
+    }
+    assert launcher.interrupt() == 0
+
+
+# The SDK links runs to KF_PIPELINES_UI_ENDPOINT when it is set. A shell
+# that pointed at an installation with a UI kept that after "kfp local env"
+# for one without, and runs submitted to the new API were linked to the old
+# UI.
+def test_env_for_an_installation_without_a_ui_clears_the_ui_endpoint(
+    launcher,
+):
+    api_port = _free_port()
+    launcher.start('server', '--api-port', str(api_port))
+
+    env = launcher.run('env')
+
+    assert env.stdout.splitlines() == [
+        f'export KF_PIPELINES_ENDPOINT=http://127.0.0.1:{api_port}',
+        'unset KF_PIPELINES_UI_ENDPOINT',
+    ]
+    assert _exports(env.stdout) == {
         'KF_PIPELINES_ENDPOINT': f'http://127.0.0.1:{api_port}',
     }
     assert launcher.interrupt() == 0
