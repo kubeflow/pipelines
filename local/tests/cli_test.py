@@ -58,6 +58,8 @@ class Launcher:
             }
         )
         self.process: Optional[subprocess.Popen] = None
+        # Servers that a test leaves behind on purpose, for clean_up to end.
+        self.started_servers: List[int] = []
 
     def command(self, *arguments: str) -> List[str]:
         return [
@@ -120,6 +122,23 @@ class Launcher:
         self.process.send_signal(signal.SIGINT)
         return self.process.wait(timeout=30)
 
+    def clean_up(self) -> None:
+        """Ends the command and its servers, however a test left them.
+
+        The servers run in sessions of their own. Ending the command
+        without letting it stop them, as a failed test does, leaves them
+        running; so does a test that kills the command on purpose.
+        """
+        servers = self.started_servers + self.servers()
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        for pid in servers:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
 
 def _exists(pid: int) -> bool:
     try:
@@ -142,20 +161,8 @@ def _gone(pid: int, timeout: float = 10) -> bool:
 @pytest.fixture
 def launcher(tmp_path, fake_payload, fake_tools):
     launcher = Launcher(tmp_path, fake_payload, fake_tools)
-    servers: List[int] = []
-    launcher.started_servers = servers
     yield launcher
-    servers.extend(launcher.servers())
-    if launcher.process is not None and launcher.process.poll() is None:
-        launcher.process.kill()
-        launcher.process.wait()
-    # A test that leaves servers behind, as some do on purpose, does not
-    # leave them to the next one.
-    for pid in servers:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    launcher.clean_up()
 
 
 def _get(url: str) -> str:
@@ -760,9 +767,7 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
         }
         assert second.interrupt() == 0
     finally:
-        if second.process.poll() is None:
-            second.process.kill()
-            second.process.wait()
+        second.clean_up()
 
     assert anywhere('env').returncode == 0
     assert launcher.interrupt() == 0
