@@ -821,6 +821,14 @@ func (r *run) finishDAGTask(taskID string, result outcome) {
 		r.lost(fmt.Errorf("record the state of task %s: %w", taskID, err))
 		return
 	}
+	if current.GetParentTaskId() == "" {
+		// The root has no DAG above it to bring up to date. Rolling up from
+		// it works its own state out again from its tasks, and one of them
+		// can still be stored as running when the root is recorded as
+		// failed, for a task that could not be continued: the root would
+		// then be recorded as succeeded.
+		return
+	}
 	refreshed, err := r.freshRun()
 	if err != nil {
 		r.lost(err)
