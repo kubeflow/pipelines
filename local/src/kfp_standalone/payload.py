@@ -62,6 +62,25 @@ def current_platform() -> str:
     return f'{platform.system().lower()}-{platform.machine().lower()}'
 
 
+def _read_manifest(path: pathlib.Path) -> dict:
+    """Returns the payload's manifest, or says that the payload is broken."""
+    again = (
+        'Build the payload again with local/build.py, or reinstall '
+        'kfp-standalone.'
+    )
+    try:
+        manifest = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise instance.InstanceError(
+            f'The payload manifest {path} cannot be read: {error}. {again}'
+        ) from error
+    if not isinstance(manifest, dict):
+        raise instance.InstanceError(
+            f'The payload manifest {path} is not a JSON object. {again}'
+        )
+    return manifest
+
+
 def locate() -> Payload:
     """Returns the payload, or explains why this installation has none."""
     override = os.environ.get(PAYLOAD_ENV)
@@ -78,7 +97,7 @@ def locate() -> Payload:
             'installed from source rather than from a built wheel. Build a '
             'wheel with: python local/build.py'
         )
-    payload = Payload(root=root, manifest=json.loads(manifest_path.read_text()))
+    payload = Payload(root=root, manifest=_read_manifest(manifest_path))
     built_for = payload.manifest.get('platform')
     if built_for != current_platform():
         raise instance.InstanceError(
@@ -86,7 +105,10 @@ def locate() -> Payload:
             f'this machine is {current_platform()}. Install the wheel for '
             'this platform.'
         )
-    if not os.access(payload.api_server, os.X_OK):
+    # A directory of that name would pass as executable.
+    if not payload.api_server.is_file() or not os.access(
+        payload.api_server, os.X_OK
+    ):
         raise instance.InstanceError(
             f'The API server at {payload.api_server} is missing or not '
             'executable; reinstall kfp-standalone.'
