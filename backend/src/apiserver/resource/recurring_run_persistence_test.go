@@ -282,8 +282,10 @@ func TestRecurringRunReportPipelineSpecRestoresRuntimeConfig(t *testing.T) {
 					Parameters: `{"text":"[[ScheduledTime]]"}`, PipelineRoot: "schedule-root",
 				},
 			}}
+			cache := false
 			selected := model.RuntimeConfig{
-				Parameters: `{"text":"19700101000140-[[RunUUID]]-{{workflow.name}}"}`, PipelineRoot: "selected-root",
+				EnableCaching: &cache,
+				Parameters:    `{"text":"19700101000140-[[RunUUID]]-{{workflow.name}}"}`, PipelineRoot: "selected-root",
 			}
 			workflow := util.NewWorkflow(&workflowapi.Workflow{ObjectMeta: metav1.ObjectMeta{
 				Annotations: map[string]string{recurringRunPipelineVersionAnnotation: version.UUID},
@@ -353,14 +355,14 @@ func TestRecurringRunReportPipelineSpecRejectsMalformedRuntimeConfig(t *testing.
 	}
 }
 
-func TestCreateRunExecutionPreservesLargeRuntimeConfig(t *testing.T) {
+func TestCreateRunExecutionOmitsOversizedRuntimeSnapshot(t *testing.T) {
 	previousMode := viper.Get(common.MultiUserMode)
 	viper.Set(common.MultiUserMode, false)
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, previousMode) })
 	store, manager, _ := initWithExperiment(t)
 	defer store.Close()
 	parameters, err := json.Marshal(map[string]string{
-		"text": strings.Repeat("x", 256*1024) + "-[[RunUUID]]-{{workflow.name}}",
+		"text": strings.Repeat("\"", 350*1024) + "-[[RunUUID]]-{{workflow.name}}",
 	})
 	require.NoError(t, err)
 	run := &model.Run{
@@ -372,21 +374,11 @@ func TestCreateRunExecutionPreservesLargeRuntimeConfig(t *testing.T) {
 	created, newExecution, err := manager.createRunExecution(context.Background(), run, recurringExecutionFixture(run))
 	require.NoError(t, err)
 	require.True(t, newExecution)
-	var snapshot string
 	for _, parameter := range created.SpecParameters() {
-		if parameter.Name == recurringRunRuntimeConfigParameter {
-			require.NotNil(t, parameter.Value)
-			snapshot = *parameter.Value
-		}
+		require.NotEqual(t, recurringRunRuntimeConfigParameter, parameter.Name, "omit the optional copy of large inputs")
 	}
-	require.Greater(t, len(snapshot), 256*1024, "runtime inputs must not be limited by the annotation size ceiling")
-	require.NotContains(t, snapshot, "{{", "Argo must not substitute expressions inside the preserved inputs")
-	annotationBytes := 0
-	for key, value := range created.ExecutionObjectMeta().Annotations {
-		annotationBytes += len(key) + len(value)
-	}
-	require.Less(t, annotationBytes, 256*1024)
-	resolved, err := manager.recurringRunReportPipelineSpec(&model.Job{}, created, "large-config-run")
+	job := &model.Job{PipelineSpec: model.PipelineSpec{RuntimeConfig: model.RuntimeConfig{PipelineRoot: "schedule-root"}}}
+	resolved, err := manager.recurringRunReportPipelineSpec(job, created, "large-config-run")
 	require.NoError(t, err)
-	require.Equal(t, run.RuntimeConfig, resolved.RuntimeConfig)
+	require.Equal(t, job.RuntimeConfig, resolved.RuntimeConfig)
 }

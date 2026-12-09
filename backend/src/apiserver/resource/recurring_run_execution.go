@@ -30,6 +30,9 @@ import (
 const (
 	recurringRunPipelineVersionAnnotation = "pipelines.kubeflow.org/recurring-run-pipeline-version-id"
 	recurringRunRuntimeConfigParameter    = "kfp-recurring-run-runtime-config"
+	// The workflow already carries the driver's inputs. Limit the optional
+	// recovery copy so large submissions do not double the object size.
+	maxRecurringRunSnapshotBytes = 16 * 1024
 )
 
 // createRunExecution uses Kubernetes name uniqueness to arbitrate concurrent
@@ -48,7 +51,9 @@ func (r *ResourceManager) createRunExecution(ctx context.Context, run *model.Run
 			}
 			// Arguments avoid the annotation size limit; base64 keeps template
 			// substitution from modifying the submitted parameter strings.
-			execution.SetSpecParameter(recurringRunRuntimeConfigParameter, base64.StdEncoding.EncodeToString(config))
+			if base64.StdEncoding.EncodedLen(len(config)) <= maxRecurringRunSnapshotBytes {
+				execution.SetSpecParameter(recurringRunRuntimeConfigParameter, base64.StdEncoding.EncodeToString(config))
+			}
 		}
 	}
 	client := r.getWorkflowClient(execution.ExecutionNamespace())
@@ -72,7 +77,7 @@ func (r *ResourceManager) createRunExecution(ctx context.Context, run *model.Run
 	return existing, false, nil
 }
 
-// Older workflows have no snapshot and retain the recurring-run configuration.
+// Older workflows and oversized inputs fall back to the schedule configuration.
 func recurringRunRuntimeConfigSnapshot(execution util.ExecutionSpec) (*model.RuntimeConfig, error) {
 	for _, parameter := range execution.SpecParameters() {
 		if parameter.Name != recurringRunRuntimeConfigParameter {
