@@ -187,6 +187,11 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 			if executor.GetImporter().GetDownloadToWorkspace() {
 				c.reject(name, "an importer that downloads to a workspace")
 			}
+			// A model in an OCI image is not downloaded: Kubernetes mounts
+			// the image into the pods that use the model.
+			if strings.HasPrefix(executor.GetImporter().GetArtifactUri().GetConstant().GetStringValue(), "oci://") {
+				c.reject(name, "a model in an OCI image, which only Kubernetes can mount")
+			}
 			continue
 		case executor.GetContainer() == nil:
 			c.reject(name, "a component without a container")
