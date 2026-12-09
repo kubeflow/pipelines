@@ -21,9 +21,12 @@ inside your Python process without a server.
 ## Use
 
 ```shell
-pip install kfp kfp-local
+pip install kfp-local
 kfp local ui
 ```
+
+`kfp-local` installs the `kfp` SDK it works with, whose `kfp local` command it
+provides.
 
 `kfp local ui` starts the API server and the UI, prints their addresses and
 opens the UI in a browser. It runs in the foreground; press Ctrl+C to stop.
