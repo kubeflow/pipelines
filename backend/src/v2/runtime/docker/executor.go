@@ -21,11 +21,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/staging"
 )
 
 // ExecutorType is recorded on runs executed by this plugin.
@@ -54,11 +54,11 @@ type Options struct {
 // component's command runs directly in its image: inputs are staged and
 // outputs published by this process, so the image needs no KFP launcher.
 type Executor struct {
-	engine      *Engine
-	stagingRoot string
-	capacity    runtime.ExecutorCapacity
-	stopGrace   time.Duration
-	shutDown    atomic.Bool
+	engine    *Engine
+	staging   *staging.Area
+	capacity  runtime.ExecutorCapacity
+	stopGrace time.Duration
+	shutDown  atomic.Bool
 }
 
 var (
@@ -69,8 +69,9 @@ var (
 // NewExecutor validates options and returns an Executor. Call Start before
 // submitting work.
 func NewExecutor(options Options) (*Executor, error) {
-	if !filepath.IsAbs(options.StagingRoot) {
-		return nil, fmt.Errorf("staging root %q is not an absolute path; specify an absolute host directory", options.StagingRoot)
+	area, err := staging.New(options.StagingRoot, false)
+	if err != nil {
+		return nil, err
 	}
 	capacity := runtime.ExecutorCapacity{MaxActiveTasks: options.MaxActiveTasks}
 	if err := capacity.Validate(); err != nil {
@@ -85,10 +86,10 @@ func NewExecutor(options Options) (*Executor, error) {
 		stopGrace = 10 * time.Second
 	}
 	return &Executor{
-		engine:      NewEngine(binary),
-		stagingRoot: filepath.Clean(options.StagingRoot),
-		capacity:    capacity,
-		stopGrace:   stopGrace,
+		engine:    NewEngine(binary),
+		staging:   area,
+		capacity:  capacity,
+		stopGrace: stopGrace,
 	}, nil
 }
 
@@ -111,8 +112,8 @@ func (e *Executor) Start(ctx context.Context) error {
 	if err := e.engine.Check(ctx); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(e.stagingRoot, 0o700); err != nil {
-		return fmt.Errorf("failed to create staging root %q; check its permissions: %w", e.stagingRoot, err)
+	if err := e.staging.Create(); err != nil {
+		return err
 	}
 	e.shutDown.Store(false)
 	return nil
@@ -222,7 +223,7 @@ func (e *Executor) Wait(ctx context.Context, reference runtime.ExecutionReferenc
 		}
 		return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: runtime.UserWorkloadFailure, Message: message}}, nil
 	}
-	return e.collect(ctx, reference.Identity)
+	return e.staging.Collect(ctx, reference.Identity)
 }
 
 // Cancel stops the attempt's container and returns once it has stopped. The
@@ -289,7 +290,7 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 	if err := e.engine.Remove(ctx, containerID); err != nil {
 		return failed(runtime.ExecutionCleanupError, err)
 	}
-	directory := e.attemptDirectory(reference.Identity)
+	directory := e.staging.AttemptDirectory(reference.Identity)
 	err = os.RemoveAll(directory)
 	if err != nil && state != nil {
 		// The component ran as another user, usually root, and left

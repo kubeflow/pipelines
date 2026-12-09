@@ -176,7 +176,7 @@ func TestExecutor_RunsATaskAndPublishesItsOutputs(t *testing.T) {
 
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference), "cleanup is idempotent")
-	assert.NoDirExists(t, fixture.executor.attemptDirectory(identity))
+	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity))
 	assert.FileExists(t, filepath.Join(published, "weights"), "cleanup keeps published artifacts")
 	recovered, err := fixture.executor.Recover(ctx, identity, nil)
 	require.NoError(t, err)
@@ -291,7 +291,7 @@ func TestExecutor_RejectsWorkItCannotRun(t *testing.T) {
 	found, err := fixture.executor.engine.Find(ctx, identity)
 	require.NoError(t, err)
 	assert.Nil(t, found)
-	assert.NoDirExists(t, fixture.executor.attemptDirectory(identity))
+	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity))
 
 	foreign := runtime.ExecutionReference{Executor: "kubernetes", Version: 1, Identity: identity}
 	_, err = fixture.executor.Wait(ctx, foreign)
