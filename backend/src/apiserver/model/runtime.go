@@ -19,9 +19,10 @@ package model
 //
 // Neither table declares a foreign key to run_details or tasks. Creating one
 // takes a lock on the referenced table, and those tables can be large and busy
-// in existing installations that never use this runtime. The runtime writes
-// these rows in the same transaction as the run or task they describe, and
-// run deletion is guarded in the resource manager instead.
+// in existing installations that never use this runtime. A run's row in
+// runtime_runs is written and deleted in the same transaction as the run
+// (RunStore.CreateRuntimeRun and DeleteRuntimeRun), and run deletion is
+// guarded in the resource manager instead.
 
 // RuntimeRun records how the KFP-owned runtime executes one run. It exists for
 // the lifetime of the run so the selection stays visible after completion.

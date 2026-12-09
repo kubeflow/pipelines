@@ -284,7 +284,75 @@ func TestDeleteRun_KFPRuntimeWaitsForTheRunToBeSettled(t *testing.T) {
 	_, err = manager.GetRun(created.UUID)
 	require.Error(t, err)
 	// The runtime's own record of the run is gone too.
-	executor, err := runtimeStore.ClaimRun(created.UUID, "subprocess")
+	owned, err := runtimeStore.Owns(created.UUID)
 	require.NoError(t, err)
-	assert.Equal(t, "subprocess", executor)
+	assert.False(t, owned)
+}
+
+// failWrites makes every insert into, or delete from, the runs table fail
+// until the returned function is called, as a full disk or a lost connection
+// would in the middle of a request.
+func failWrites(t *testing.T, store *FakeClientManager, operation string) func() {
+	t.Helper()
+	_, err := store.DB().Exec("CREATE TRIGGER fail_run_write BEFORE " + operation + " ON run_details BEGIN SELECT RAISE(ABORT, 'the disk is full'); END")
+	require.NoError(t, err)
+	return func() {
+		_, err := store.DB().Exec("DROP TRIGGER fail_run_write")
+		require.NoError(t, err)
+	}
+}
+
+// A run and the record that makes it the runtime's are written together and
+// deleted together. With one and not the other, a run of the runtime looks
+// like one of Argo Workflows: the worker ignores it, and no server deletes
+// it.
+func TestKFPRuntimeRun_AndItsRuntimeRecordExistTogetherOrNotAtAll(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	ctx := context.Background()
+	run := func() *model.Run {
+		return &model.Run{
+			DisplayName:  "run1",
+			PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+			ExperimentId: experiment.UUID,
+		}
+	}
+	records := func() int {
+		var count int
+		require.NoError(t, store.DB().QueryRow("SELECT COUNT(*) FROM runtime_runs").Scan(&count))
+		return count
+	}
+
+	// The run cannot be stored: no record is left behind for it.
+	restore := failWrites(t, store, "INSERT")
+	_, err := manager.CreateRun(ctx, run())
+	require.ErrorContains(t, err, "the disk is full")
+	assert.Zero(t, records(), "a runtime record was left for a run that does not exist")
+	restore()
+
+	created, err := manager.CreateRun(ctx, run())
+	require.NoError(t, err)
+	require.Equal(t, 1, records())
+	stored, err := store.RunStore().GetRun(created.UUID, false)
+	require.NoError(t, err)
+	stored.State = model.RuntimeStateFailed
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+
+	// The run cannot be deleted: it keeps its record, and is still the
+	// runtime's to delete once the database is well again.
+	restore = failWrites(t, store, "DELETE")
+	err = manager.DeleteRun(ctx, created.UUID)
+	require.ErrorContains(t, err, "the disk is full")
+	_, err = manager.GetRun(created.UUID)
+	require.NoError(t, err)
+	owned, err := store.RuntimeStore().Owns(created.UUID)
+	require.NoError(t, err)
+	assert.True(t, owned, "the run lost its runtime record and would be taken for one of Argo Workflows")
+	restore()
+
+	require.NoError(t, manager.DeleteRun(ctx, created.UUID), "deleting again on the same server works")
+	_, err = manager.GetRun(created.UUID)
+	require.Error(t, err)
+	assert.Zero(t, records())
 }

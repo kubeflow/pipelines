@@ -69,25 +69,18 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	run.State = model.RuntimeStatePending
 	run.Conditions = string(run.State.ToExecutionPhase())
 
-	// The run is registered as the KFP runtime's before it exists. Only a
-	// registered run is picked up by the runtime's worker, and only it is
-	// stopped and deleted the runtime's way, whatever the server that
-	// handles the request is configured with by then.
-	if r.runtimeStore == nil {
-		return nil, util.NewInternalServerError(fmt.Errorf("no runtime store is configured"), "Failed to create a run")
-	}
-	if err := r.runtimeStore.RegisterRun(run.UUID); err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create a run")
-	}
+	// The run is the KFP runtime's from the moment it exists: its runtime
+	// record is written with it. Only such a run is picked up by the
+	// runtime's worker, and only it is stopped and deleted the runtime's
+	// way, whatever the server that handles the request is configured with
+	// by then. The record also carries the workspace request, so that no
+	// worker executes the run without knowing that its tasks expect one;
+	// the stored job does not carry the platform spec.
+	workspaceProvisioner := ""
 	if platform.GetPlatforms()["kubernetes"].GetPipelineConfig().GetWorkspace() != nil {
-		// Recorded before the run exists, so that no worker can execute the
-		// run without knowing that its tasks expect a workspace. The stored
-		// job does not carry the platform spec.
-		if err := r.runtimeStore.RequestWorkspace(run.UUID, workspace.HostDirectoryType); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to create a run")
-		}
+		workspaceProvisioner = workspace.HostDirectoryType
 	}
-	newRun, err := r.runStore.CreateRun(run)
+	newRun, err := r.runStore.CreateRuntimeRun(run, workspaceProvisioner)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a run")
 	}
@@ -156,11 +149,9 @@ func (r *ResourceManager) deleteKFPRuntimeRun(run *model.Run) error {
 				fmt.Errorf("run %s has a workspace awaiting cleanup", run.UUID),
 				"Failed to delete run %s: its workspace has not been deleted yet. Restart the server to retry the cleanup, then delete the run", run.UUID)
 		}
-		if err := r.runtimeStore.DeleteRun(run.UUID); err != nil {
-			return util.NewInternalServerError(err, "Failed to delete run %s", run.UUID)
-		}
 	}
-	if err := r.runStore.DeleteRun(run.UUID); err != nil {
+	// The run and its runtime record go together or not at all.
+	if err := r.runStore.DeleteRuntimeRun(run.UUID); err != nil {
 		return util.Wrapf(err, "Failed to delete a run %v", run.UUID)
 	}
 	return nil

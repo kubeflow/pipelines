@@ -139,6 +139,11 @@ A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to
 build for another version. A Linux wheel needs the glibc of the machine that
 built it, or a newer one.
 
+A data directory made by an earlier commit of this work can hold pending or
+running runs that the worker no longer picks up: runs are now registered with
+the runtime when they are created, and those were not. Submit them again, or
+start from a new directory (`make clean-data`).
+
 ## Test
 
 The tests run the launcher against stand-in servers, so they need neither a
