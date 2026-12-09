@@ -16,6 +16,7 @@ package coordinator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync/atomic"
@@ -306,4 +307,38 @@ func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
 	transitions := f.transitions()
 	assert.Contains(t, transitions[len(transitions)-1], "had been prepared but not started when the worker stopped")
 	assert.Equal(t, []string{"produce"}, f.executor.ran())
+}
+
+// Settle releases what a run that is over still holds, and can be repeated
+// until nothing is left.
+func TestSettle_ReleasesWhatAFinishedRunStillHolds(t *testing.T) {
+	ctx := context.Background()
+	f, provisioner := newWorkspaceFixture(t, true)
+	// A run whose worker stopped, leaving an attempt in flight and a
+	// workspace. Say it was failed without either being released.
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	require.NotEmpty(t, f.runs.workspaceReference)
+
+	// The workspace cannot be deleted yet: the attempt is released, the
+	// workspace kept, and the problem reported.
+	provisioner.cleanupErr = errors.New("device busy")
+	released, err := f.coordinator.Settle(ctx, "run-1")
+	require.ErrorContains(t, err, "workspace: device busy")
+	assert.Equal(t, 1, released)
+	assert.Equal(t, inFlight, f.executor.canceled, "the workload is stopped")
+	assert.Equal(t, inFlight, f.executor.cleaned)
+	assert.Empty(t, f.attemptsInFlight())
+	assert.NotEmpty(t, f.runs.workspaceReference)
+
+	provisioner.cleanupErr = nil
+	released, err = f.coordinator.Settle(ctx, "run-1")
+	require.NoError(t, err)
+	assert.Zero(t, released)
+	assert.Empty(t, f.runs.workspaceReference)
+	assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
+
+	// The run's tasks are history and are not touched.
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState())
 }

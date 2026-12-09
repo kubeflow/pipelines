@@ -36,8 +36,16 @@ type fakeQueue struct {
 	attempts map[string][]*model.RuntimeTask
 	finished []string
 	messages map[string]string
-	// withWorkspace lists the runs whose workspace was not cleaned up.
+	// withWorkspace lists the runs whose workspace was not cleaned up, and
+	// withAttempts those with attempts that were not finished.
 	withWorkspace []string
+	withAttempts  []string
+}
+
+func (q *fakeQueue) ListRunIDsWithAttempts() ([]string, error) {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	return append([]string{}, q.withAttempts...), nil
 }
 
 func (q *fakeQueue) ListRunIDsWithWorkspace() ([]string, error) {
@@ -103,26 +111,27 @@ type fakeRunExecutor struct {
 	maxSeen  int
 	release  chan struct{}
 	finished chan string
-	// releasedWorkspaces lists the runs whose workspace was cleaned up, and
-	// workspaceErr fails the cleanup of the run it is keyed by.
-	releasedWorkspaces []string
-	workspaceErr       map[string]error
+	// settled lists the runs whose leftovers were released, and settleErr
+	// fails the release of the run it is keyed by.
+	settled   []string
+	settleErr map[string]error
 }
 
-func (e *fakeRunExecutor) ReleaseWorkspace(_ context.Context, runID string) error {
+// Settle releases two attempts of every run it is asked about.
+func (e *fakeRunExecutor) Settle(_ context.Context, runID string) (int, error) {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
-	if err := e.workspaceErr[runID]; err != nil {
-		return err
+	if err := e.settleErr[runID]; err != nil {
+		return 1, err
 	}
-	e.releasedWorkspaces = append(e.releasedWorkspaces, runID)
-	return nil
+	e.settled = append(e.settled, runID)
+	return 2, nil
 }
 
-func (e *fakeRunExecutor) released() []string {
+func (e *fakeRunExecutor) settledRuns() []string {
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
-	return append([]string{}, e.releasedWorkspaces...)
+	return append([]string{}, e.settled...)
 }
 
 func (e *fakeRunExecutor) Execute(ctx context.Context, runID string) error {
@@ -297,23 +306,51 @@ func TestWorker_ContinuesInterruptedRunsBeforeNewOnes(t *testing.T) {
 	assert.Empty(t, queue.messages["interrupted"], "the worker itself does not fail the run")
 }
 
-func TestWorker_CleansUpWorkspacesThatOutlivedTheirRuns(t *testing.T) {
+func TestWorker_CollectsGarbageOfFinishedRunsOnly(t *testing.T) {
 	queue := newFakeQueue()
-	// The cleanup of one run's workspace failed when it finished; another's
-	// still cannot be cleaned up; a third run was interrupted and is about
-	// to be continued with its workspace.
-	queue.add("finished", model.RuntimeStateSucceeded)
+	// Finished runs that still hold something: an attempt that could not be
+	// cleaned up, a workspace, or both.
+	queue.add("attempt-left", model.RuntimeStateFailed)
+	queue.add("workspace-left", model.RuntimeStateSucceeded)
+	queue.add("both-left", model.RuntimeStateCanceled)
 	queue.add("stuck", model.RuntimeStateFailed)
+	// Runs whose attempts and workspace are in use.
 	queue.add("interrupted", model.RuntimeStateRunning)
-	queue.withWorkspace = []string{"finished", "interrupted", "stuck"}
+	queue.add("waiting", model.RuntimeStatePending)
+	queue.withAttempts = []string{"attempt-left", "both-left", "interrupted", "stuck"}
+	queue.withWorkspace = []string{"both-left", "interrupted", "waiting", "workspace-left"}
 	executor := newFakeRunExecutor(queue)
-	executor.workspaceErr = map[string]error{"stuck": errors.New("device busy")}
+	executor.settleErr = map[string]error{"stuck": errors.New("its workload has not stopped yet")}
+	worker := NewWorker(queue, &fakePlugin{}, executor, time.Millisecond, 0)
+
+	report := worker.CollectGarbage(context.Background())
+	assert.Equal(t, []string{"attempt-left", "both-left", "workspace-left"}, report.Settled, "each run once")
+	assert.Equal(t, map[string]string{"stuck": "its workload has not stopped yet"}, report.Kept)
+	assert.Equal(t, 7, report.Attempts)
+	assert.Equal(t, "3 runs settled, 7 attempts released, 1 runs still hold resources", report.String())
+	assert.Equal(t, []string{"attempt-left", "both-left", "workspace-left"}, executor.settledRuns(),
+		"a run that is pending or being executed is not touched")
+
+	// Collecting again retries what was kept and finds nothing else.
+	queue.withAttempts, queue.withWorkspace = []string{"stuck"}, nil
+	executor.settleErr = nil
+	again := worker.CollectGarbage(context.Background())
+	assert.Equal(t, []string{"stuck"}, again.Settled)
+	assert.Empty(t, again.Kept)
+}
+
+func TestWorker_CollectsGarbageAtStartButNotOfRunsItContinues(t *testing.T) {
+	queue := newFakeQueue()
+	queue.add("finished", model.RuntimeStateSucceeded)
+	queue.add("interrupted", model.RuntimeStateRunning)
+	queue.withWorkspace = []string{"finished", "interrupted"}
+	queue.withAttempts = []string{"interrupted"}
+	executor := newFakeRunExecutor(queue)
 	startWorker(t, queue, &fakePlugin{}, executor, 0)
 
-	require.Eventually(t, func() bool { return len(executor.released()) == 1 }, time.Second, time.Millisecond)
-	// The interrupted run's workspace is not taken from under it.
 	require.Eventually(t, func() bool { return len(executor.startedRuns()) == 1 }, time.Second, time.Millisecond)
-	assert.Equal(t, []string{"finished"}, executor.released())
+	// The interrupted run's attempts and workspace are not taken from under it.
+	assert.Equal(t, []string{"finished"}, executor.settledRuns())
 	executor.release <- struct{}{}
 	<-executor.finished
 }

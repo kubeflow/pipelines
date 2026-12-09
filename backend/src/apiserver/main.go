@@ -67,9 +67,12 @@ import (
 )
 
 const (
-	executionTypeEnv = "ExecutionType"
-	launcherEnv      = "Launcher"
-	workspaceConfig  = "workspace"
+	// runtimeGarbageCollectionPath is where the KFP runtime's on-demand
+	// garbage collection is served, under the API path.
+	runtimeGarbageCollectionPath = "/runtime/garbage-collection"
+	executionTypeEnv             = "ExecutionType"
+	launcherEnv                  = "Launcher"
+	workspaceConfig              = "workspace"
 )
 
 var (
@@ -91,6 +94,9 @@ var (
 	globalKubernetesWebhookMode   = flag.Bool("globalKubernetesWebhookMode", false, "Set this to run exclusively in Kubernetes Webhook mode")
 )
 
+// kfpRuntimeGarbageCollector is the embedded KFP runtime worker, or nil.
+var kfpRuntimeGarbageCollector garbageCollector
+
 type RegisterHttpHandlerFromEndpoint func(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) error
 
 // HTTPRouterDeps holds the HTTP handler functions needed to build the
@@ -104,6 +110,9 @@ type HTTPRouterDeps struct {
 	UploadPipelineVersion http.HandlerFunc
 	ReadRunLog            http.HandlerFunc
 	ReadArtifact          http.HandlerFunc
+	// CollectRuntimeGarbage is set only when the server uses the KFP
+	// runtime.
+	CollectRuntimeGarbage http.HandlerFunc
 }
 
 func parseTLSVersion(version string) (uint16, error) {
@@ -390,6 +399,7 @@ func main() {
 		if err != nil {
 			glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
 		}
+		kfpRuntimeGarbageCollector = worker
 		workerStopped := make(chan struct{})
 		wg.Add(1)
 		go func() {
@@ -595,6 +605,7 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 	}
 
 	if common.UsesKFPRuntime() {
+		handlerDeps.CollectRuntimeGarbage = collectGarbageHandler(kfpRuntimeGarbageCollector)
 		handlerDeps.ReadRunLog = kfpRuntimeUnsupportedRoute("Reading pod logs", notPortedYet)
 		// Transfers stage recurring runs as ScheduledWorkflow objects.
 		handlerDeps.ExportTransfer = kfpRuntimeUnsupportedRoute("Exporting pipeline data", notPortedYet)
@@ -700,6 +711,9 @@ func buildHTTPRouter(handlerDeps HTTPRouterDeps, grpcGatewayHandler http.Handler
 	// accept pipeline url for importing.
 	// https://github.com/grpc-ecosystem/grpc-gateway/issues/410
 	// API v2
+	if handlerDeps.CollectRuntimeGarbage != nil {
+		topMux.HandleFunc(canonicalAPIPath+runtimeGarbageCollectionPath, handlerDeps.CollectRuntimeGarbage)
+	}
 	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload", handlerDeps.UploadPipeline)
 	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload_version", handlerDeps.UploadPipelineVersion)
 	topMux.HandleFunc(canonicalAPIPath+"/healthz", func(w http.ResponseWriter, r *http.Request) {
