@@ -16,6 +16,7 @@ Docker."""
 
 import json
 import pathlib
+import shlex
 import stat
 import sys
 import textwrap
@@ -28,7 +29,6 @@ from kfp_standalone import payload as payload_lib
 # it take a minute to start, stubborn makes it ignore a request to stop, and
 # brief makes it exit shortly after it said it was ready.
 _API_SERVER = """\
-#!{python}
 import http.server, json, os, sys
 import signal, threading, time
 if os.environ.get('FAKE_API_SERVER') == 'fail':
@@ -73,8 +73,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        kept = {{'run-3': 'its workload has not stopped yet'}} if os.environ.get('FAKE_GARBAGE') == 'kept' else {{}}
-        body = json.dumps({{'settled': ['run-1', 'run-2'], 'kept': kept, 'attempts': 3}}).encode()
+        kept = {'run-3': 'its workload has not stopped yet'} if os.environ.get('FAKE_GARBAGE') == 'kept' else {}
+        body = json.dumps({'settled': ['run-1', 'run-2'], 'kept': kept, 'attempts': 3}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -119,13 +119,27 @@ def _executable(path: pathlib.Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+def _run_python(*arguments: str) -> str:
+    """Returns a shell script that runs this Python with the arguments, then
+    with its own.
+
+    The path of the interpreter can contain a space, when the virtual
+    environment is under a directory that has one. A "#!" line cannot
+    name such an interpreter, and an unquoted command line splits it.
+    """
+    command = ' '.join(
+        shlex.quote(word) for word in (sys.executable, *arguments)
+    )
+    return f'#!/bin/sh\nexec {command} "$@"\n'
+
+
 @pytest.fixture
 def fake_payload(tmp_path: pathlib.Path) -> pathlib.Path:
     """A payload directory whose servers are small Python programs."""
     root = tmp_path / 'payload'
-    _executable(
-        root / 'bin' / 'apiserver', _API_SERVER.format(python=sys.executable)
-    )
+    program = root / 'bin' / 'apiserver.py'
+    _executable(root / 'bin' / 'apiserver', _run_python(str(program)))
+    program.write_text(_API_SERVER)
     (root / 'config').mkdir()
     (root / 'config' / 'config.json').write_text('{}')
     (root / 'ui' / 'client').mkdir(parents=True)
@@ -152,7 +166,7 @@ def fake_tools(tmp_path: pathlib.Path) -> pathlib.Path:
         textwrap.dedent(f"""\
             #!/bin/sh
             if [ "$1" = "--version" ]; then echo "${{FAKE_NODE_VERSION:-v24.1.0}}"; exit 0; fi
-            exec {sys.executable} "$@"
+            exec {shlex.quote(sys.executable)} "$@"
             """),
     )
     return tools

@@ -14,6 +14,7 @@
 
 import os
 import pathlib
+import shlex
 import signal
 import socket
 import subprocess
@@ -147,8 +148,11 @@ def test_find_instance_needs_to_be_told_which_of_several(tmp_path):
     with pytest.raises(instance.InstanceError) as ambiguous:
         instance.find_instance(None)
     assert '2 local installations are running' in str(ambiguous.value)
-    assert f'--data-dir {first}' in str(ambiguous.value)
-    assert f'--data-dir {second}' in str(ambiguous.value)
+    # As they can be pasted into a shell, also with a space in them.
+    for data_dir in (first, second):
+        assert f'--data-dir {shlex.quote(str(data_dir))}' in str(
+            ambiguous.value
+        )
     assert (
         instance.find_instance(str(second)).api_endpoint
         == 'http://127.0.0.1:3003'
