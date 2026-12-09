@@ -510,6 +510,98 @@ class PaginationBoundaryTest(unittest.TestCase):
         )
         self.assertEqual(result, {'repeated': 0, 'grown': 13})
 
+    STORE = r"""
+const {createStore} = require(process.argv[1]);
+const fs = require('node:fs');
+const path = require('node:path');
+// Count what reaches the store, and what is on disk afterwards.
+const spy = () => {
+  const store = createStore();
+  const calls = {writes: 0, bytes: 0, removes: 0};
+  return {calls, store: {read: key => store.read(key),
+    write: (key, entry) => { calls.writes++; calls.bytes += entry.data.length; store.write(key, entry); },
+    remove: key => { calls.removes++; store.remove(key); }}};
+};
+const files = () => {
+  const root = path.join(process.env.RUNNER_TEMP, 'kfp-ci-conditional-requests');
+  return fs.existsSync(root) ? fs.readdirSync(root, {recursive: true}).filter(name => name.endsWith('.json')).length : 0;
+};
+"""
+
+    def test_pages_that_are_always_read_again_are_never_stored(self):
+        # Storing a page that can never be revalidated only costs disk writes.
+        script = (
+            self.STORE
+            + r"""
+(async () => {
+  const {calls, store} = spy();
+  const read = options.counted ? () => github.paginate(RUNS, {per_page: 100}) : cutoff;
+  await withConditionalRequests(github, async () => {
+    for (let i = 0; i < 3; i++) await read();
+  }, {store});
+  finish({calls, files: files(), conditional: counts.conditional, charged: counts.charged});
+})();
+"""
+        )
+        for options in (
+            {'events': 60},
+            {'events': 100},
+            {'counted': True, 'runs': 100},
+        ):
+            with self.subTest(options=options):
+                result = self.run_script(
+                    script, options, environment(self.directory)
+                )
+                self.assertEqual(
+                    result,
+                    {
+                        'calls': {'writes': 0, 'bytes': 0, 'removes': 0},
+                        'files': 0,
+                        'conditional': 0,
+                        'charged': 3,
+                    },
+                )
+        # Only the page with a next link of a longer listing is kept.
+        longer = self.run_script(
+            script, {'events': 160}, environment(self.directory)
+        )
+        self.assertEqual(longer['calls']['writes'], 1)
+        self.assertEqual(longer['calls']['removes'], 0)
+        self.assertEqual(longer['files'], 1)
+        self.assertEqual((longer['conditional'], longer['charged']), (2, 4))
+
+    def test_stored_page_is_removed_when_it_becomes_a_last_page(self):
+        result = self.run_script(
+            self.STORE
+            + r"""
+(async () => {
+  const {calls, store} = spy();
+  const out = await withConditionalRequests(github, async () => {
+    await cutoff();
+    const stored = files();
+    // The listing shrinks to one short page: page 1 changes and loses its
+    // next link, so its stored response can no longer be revalidated.
+    lists[TIMELINE].length = 60;
+    await cutoff();
+    const afterShrink = files();
+    const removes = calls.removes;
+    retarget();
+    lists[TIMELINE].push(...events(100));
+    return {stored, afterShrink, removes, cutoff: await cutoff()};
+  }, {store});
+  finish({...out, files: files(), writes: calls.writes, removes: Math.max(out.removes, calls.removes)});
+})();
+""",
+            {'events': 160},
+            environment(self.directory),
+        )
+        self.assertEqual(result['stored'], 1)
+        self.assertEqual(result['afterShrink'], 0)
+        self.assertEqual(result['removes'], 1)
+        self.assertEqual(result['cutoff'], self.RETARGET)
+        # Growing past one page gives page 1 a next link again.
+        self.assertEqual((result['files'], result['writes']), (1, 2))
+
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
 class PublisherRevalidationTest(unittest.TestCase):

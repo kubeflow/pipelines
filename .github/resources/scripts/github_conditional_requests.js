@@ -95,7 +95,9 @@ function createStore(directory = jobDirectory()) {
     read(key) {
       if (memory.has(key)) return memory.get(key);
       if (!directory) return null;
-      const envelope = JSON.parse(fs.readFileSync(path.join(directory, `${key}.json`), 'utf8'));
+      const filename = path.join(directory, `${key}.json`);
+      if (!fs.existsSync(filename)) return null;
+      const envelope = JSON.parse(fs.readFileSync(filename, 'utf8'));
       if (envelope.digest !== digest(envelope.entry)) throw Error('Corrupt conditional request entry');
       const entry = JSON.parse(envelope.entry);
       if (!valid(entry)) throw Error('Invalid conditional request entry');
@@ -119,19 +121,23 @@ function createStore(directory = jobDirectory()) {
   };
 }
 
-function remember(store, key, response) {
-  // Missing, oversized or non-JSON responses are simply never revalidated.
+// Keep a response only if a later read may send its validator. `stored` says
+// an older entry exists; it is replaced, or removed when this response is one
+// that is never revalidated, so nothing is serialized or written for it.
+function remember(store, key, response, options, stored) {
   try {
     const etag = response?.headers?.etag;
     const data = response?.data;
-    if (response?.status === 200 && typeof etag === 'string' && etag && data !== null && typeof data === 'object') {
+    // Missing, oversized or non-JSON responses are simply never revalidated.
+    if (response?.status === 200 && typeof etag === 'string' && etag && data !== null && typeof data === 'object' &&
+        !mayHideNextPage(response, options)) {
       const text = JSON.stringify(data);
       if (Buffer.byteLength(text) <= MAX_BODY_BYTES) {
         store.write(key, {etag, status: 200, url: response.url, headers: {...response.headers}, data: text});
         return;
       }
     }
-    store.remove(key);
+    if (stored) store.remove(key);
   } catch { /* A storage failure only costs the next request its 304. */ }
 }
 
@@ -143,20 +149,23 @@ async function withConditionalRequests(github, operation, {store = createStore()
     if (!conditional(options)) return request(options);
     let key;
     let cached = null;
+    let stored = false;
     try {
       key = requestKey(options);
       const entry = store.read(key);
+      stored = entry !== null;
       // Parse before sending the validator so a 304 can always be answered.
       if (valid(entry)) cached = {...entry, data: JSON.parse(entry.data)};
       if (cached && mayHideNextPage(cached, options)) cached = null;
     } catch {
-      // Missing, interrupted or corrupt entries are misses.
+      // Interrupted or corrupt entries are misses, and are replaced or removed.
       cached = null;
+      stored = true;
     }
     if (!key) return request(options);
     if (!cached) {
       const response = await request(options);
-      remember(store, key, response);
+      remember(store, key, response, options, stored);
       return response;
     }
     // Keep the earlier response's pagination and media headers, with the
@@ -179,7 +188,7 @@ async function withConditionalRequests(github, operation, {store = createStore()
       options.headers = headers;
     }
     if (response?.status === 304) return reuse(response);
-    remember(store, key, response);
+    remember(store, key, response, options, true);
     return response;
   };
   github.hook.wrap('request', hook);
