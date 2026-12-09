@@ -1,0 +1,164 @@
+# Run pipelines locally, without Kubernetes
+
+`kfp local` runs the Kubeflow Pipelines API server and UI on your own machine
+and executes pipelines there. There is no cluster to set up: runs execute as
+Docker containers or as local processes, and runs, artifacts and logs are kept
+in a directory. It is the same server and the same UI as on a cluster, so a
+compiled pipeline and SDK code work unchanged; only the endpoint differs.
+
+Use it to try Kubeflow Pipelines, to develop a pipeline, or to debug one before
+it goes to a cluster.
+
+```{note}
+This is not `kfp.local`, the SDK module that runs components inside your own
+Python process with no server, UI or run history. See
+{py:mod}`kfp.local` for that.
+```
+
+## Install
+
+```shell
+pip install "kfp[local]"
+```
+
+The `local` extra adds the server and the UI to the SDK, as a download of a
+few tens of megabytes that is specific to your operating system and CPU. A
+plain `pip install kfp` does not include it. pip shows the extra's package as
+`kfp-standalone`; you never need to install it by name.
+
+| To | You need |
+| --- | --- |
+| Run pipelines | Docker, running on this machine, or `--executor subprocess` |
+| Use the UI | Node.js 24 or newer |
+| Run `kfp local` | Python 3.11 or newer, on macOS or Linux |
+
+## Start
+
+```shell
+kfp local ui
+```
+
+```text
+Starting Kubeflow Pipelines...
+KFP UI:  http://127.0.0.1:3000
+KFP API: http://127.0.0.1:3002
+Data and logs: /home/me/.local/share/kfp-local
+To use the SDK from another terminal: eval "$(kfp local env)"
+Press Ctrl+C to stop.
+```
+
+The command opens the UI in your browser and runs in the foreground. Upload a
+pipeline and create runs in the UI as you would on a cluster.
+
+To submit from Python, point the SDK at the running server from another
+terminal:
+
+```shell
+eval "$(kfp local env)"
+```
+
+```python
+from kfp import client
+
+client.Client().create_run_from_pipeline_package('pipeline.yaml')
+```
+
+Press Ctrl+C to stop. Runs, artifacts and logs stay in the data directory, and
+`kfp local ui` shows them again the next time.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `kfp local ui` | Starts the API server and the UI, and opens the UI in a browser |
+| `kfp local server` | Starts the API server only; needs no Node.js |
+| `kfp local env` | Prints `export` lines that point the SDK at the running server |
+| `kfp local gc` | Releases what finished runs still hold, if releasing it failed when they ended |
+
+`kfp local ui` and `kfp local server` take these options:
+
+| Option | Meaning |
+| --- | --- |
+| `--executor docker` or `subprocess` | How tasks run; see below. The default is `docker` |
+| `--data-dir` | Where the database, artifacts and logs are kept. The default is `$XDG_DATA_HOME/kfp-local`, or `~/.local/share/kfp-local` |
+| `--api-port`, `--rpc-port`, `--ui-port` | Ports to listen on. Without them the defaults are used, or free ports when those are taken |
+| `--no-browser` | Do not open the UI in a browser (`kfp local ui` only) |
+
+`kfp local env` and `kfp local gc` address the installation that is running.
+When several are running, name one with `--data-dir`.
+
+## How tasks run
+
+| Executor | How a task runs | What it can run |
+| --- | --- | --- |
+| `docker` (default) | As a container of the component's image | Every component |
+| `subprocess` | As a process on this machine, in a new virtual environment of the Python that runs `kfp local` | Lightweight Python components only; the component's image is ignored |
+
+With `subprocess` no Docker is needed. A pipeline that contains any other kind
+of component is rejected when the run is created, with the reason. Because the
+image is ignored, a component runs with your local Python version: packages it
+pins for another version may not install.
+
+## What is in the data directory
+
+| Path | Contents |
+| --- | --- |
+| `metadata.sqlite` | Pipelines, runs, tasks and artifact records |
+| `artifacts/` | Artifacts and task logs |
+| `runtime/` | Files of tasks that are running, and the workspaces of running runs |
+| `logs/` | Logs of the API server and the UI server |
+
+Delete the directory to start over. Use a different `--data-dir` to keep
+several installations apart; each can run at the same time on its own ports.
+
+## Stopping and restarting
+
+The servers stop with the command: on Ctrl+C, when it is terminated, and when
+its terminal closes. Tasks that are running are not stopped with it. When you
+start the command again it continues their runs: with Docker it waits for the
+same containers, with `subprocess` an interrupted task fails, because a
+process cannot be picked up by another one.
+
+If the command is killed instead, its servers keep running. The next `kfp
+local ui` or `kfp local server` over the same data directory stops them before
+it starts its own. Only one installation can run over a data directory at a
+time.
+
+## Differences from a cluster
+
+- The server listens on `127.0.0.1` only and has no authentication. It runs
+  the pipelines you submit with your own privileges.
+- Settings that only mean something on Kubernetes, such as node selectors,
+  Secrets, persistent volume claims and accelerators, are rejected when a run
+  is created, with every task that uses them named. Nothing is silently
+  ignored.
+- A pipeline workspace is provided as a directory. Its size is not enforced.
+- Recurring runs are not available, and a failed run cannot be retried: create
+  a new run. The UI disables both and says why.
+- A task's log can be read when the task has finished, also while its run is
+  still going. It is not streamed while the task runs.
+
+## Troubleshooting
+
+`Running Kubeflow Pipelines locally needs the server and the UI`
+: The SDK is installed without the extra. Run `pip install "kfp[local]"`.
+
+`does not work with this version of kfp`
+: The SDK and the server are of different versions. They are released
+  together: run `pip install --upgrade "kfp[local]"`.
+
+`the Docker daemon is not reachable`
+: Start Docker, or use `--executor subprocess` for pipelines of lightweight
+  Python components.
+
+`The UI needs Node.js`
+: Install Node.js 24 or newer, or run `kfp local server` and use the SDK
+  without the UI.
+
+`A local installation is already running over ...`
+: Another `kfp local` uses the same data directory. Stop it, or pass a
+  different `--data-dir`.
+
+A run is refused with `the KFP runtime does not support this pipeline yet`
+: The message lists the tasks and the features they use that need Kubernetes.
+  Run the pipeline on a cluster, or remove those settings for local runs.
