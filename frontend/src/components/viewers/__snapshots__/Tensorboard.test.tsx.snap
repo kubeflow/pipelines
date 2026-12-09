@@ -54,7 +54,7 @@ exports[`Tensorboard > base component snapshot 1`] = `
       </div>
       <div>
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >

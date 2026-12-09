@@ -27,6 +27,21 @@ describe('Css', () => {
     });
   });
 
+  describe('theme buttons', () => {
+    // Components restyle their buttons with one class of their own: tabs drop the border,
+    // primary actions set a white label. A themed rule that selects with a second class outranks
+    // all of them whatever the order of the stylesheets, which is how tabs once got boxes and
+    // primary actions invisible labels.
+    it('styles text buttons with rules that a component class can override', () => {
+      const text = Css.theme.components?.MuiButton?.styleOverrides?.text as Record<string, unknown>;
+      const nested = Object.keys(text).filter((key) => key.startsWith('&'));
+      expect(nested).toEqual([
+        '&:where(.MuiButton-colorPrimary)',
+        '&:where(.MuiButton-colorSecondary)',
+      ]);
+    });
+  });
+
   describe('padding', () => {
     it('returns padding units in all directions by default', () => {
       expect(_paddingInternal()).toEqual({

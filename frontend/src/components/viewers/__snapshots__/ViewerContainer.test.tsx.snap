@@ -370,7 +370,7 @@ exports[`ViewerContainer > renders a viewer of type TENSORBOARD 1`] = `
       </div>
       <div>
         <button
-          class="MuiButtonBase-root Mui-disabled MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 rootBusy_fronhm5 buttonAction_f17v5ubi css-opr6c4-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root Mui-disabled MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorSecondary root_f1gmzqw4 rootBusy_fronhm5 buttonAction_f1olq6uy css-opr6c4-MuiButtonBase-root-MuiButton-root"
           disabled=""
           tabindex="-1"
           type="button"
