@@ -580,4 +580,10 @@ func TestProcessEnvironment(t *testing.T) {
 		"PIP_DISABLE_PIP_VERSION_CHECK=1",
 		"STAGE=training",
 	}, environment)
+
+	// A component may set PATH. Its directories are searched after the
+	// attempt's environment, whose python3 and pip must stay the ones used.
+	request.Container.Env = []*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec_EnvVar{{Name: "PATH", Value: "/opt/tools:/usr/bin"}}
+	environment = processEnvironment([]string{"PATH=/usr/bin:/bin"}, "/staging/attempt/venv", request)
+	assert.Equal(t, "PATH=/staging/attempt/venv/bin:/opt/tools:/usr/bin", environment[0], "the component's PATH hid the attempt's Python")
 }
