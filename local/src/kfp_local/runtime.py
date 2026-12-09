@@ -1,0 +1,234 @@
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Assembles and runs a local Kubeflow Pipelines installation."""
+
+import dataclasses
+import os
+import pathlib
+import subprocess
+import sys
+import webbrowser
+from typing import Callable, Dict, Optional, TextIO
+
+from kfp_local import instance, supervisor
+from kfp_local import payload as payload_lib
+
+DEFAULT_UI_PORT = 3000
+DEFAULT_API_PORT = 3002
+DEFAULT_RPC_PORT = 3003
+LOOPBACK = '127.0.0.1'
+
+# The namespace recorded on runs. A local installation has a single user and
+# no namespaces; the API server only needs the value to be set.
+NAMESPACE = 'local'
+
+
+@dataclasses.dataclass(frozen=True)
+class Options:
+    """What the user asked for."""
+
+    data_dir: Optional[str] = None
+    api_port: Optional[int] = None
+    rpc_port: Optional[int] = None
+    ui_port: Optional[int] = None
+    with_ui: bool = True
+    open_browser: bool = True
+
+
+def _choose_port(requested: Optional[int], default: int, name: str) -> int:
+    """Returns the requested port, or the default or a free one.
+
+    A port the user named must be available: silently moving it would break
+    whatever they configured to use it.
+    """
+    if requested is None:
+        return instance.free_port(default)
+    if not instance.port_is_free(requested):
+        raise instance.InstanceError(
+            f'Port {requested} for the {name} is already in use on '
+            f'{LOOPBACK}. Choose another one, or omit the option to let one '
+            'be picked.'
+        )
+    return requested
+
+
+def check_docker(docker: Optional[str]) -> None:
+    """Fails with what to do when pipelines could not run."""
+    if docker is None:
+        raise instance.InstanceError(
+            'Pipelines run as Docker containers, but the docker command was '
+            'not found on PATH. Install Docker and start it.'
+        )
+    probe = subprocess.run(
+        [docker, 'version', '--format', '{{.Server.Version}}'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout).strip().splitlines()
+        raise instance.InstanceError(
+            'Pipelines run as Docker containers, but the Docker daemon is not '
+            'reachable. Start Docker and try again.'
+            + (f' ({detail[-1]})' if detail else '')
+        )
+
+
+def api_server_process(
+    payload: payload_lib.Payload,
+    data_dir: pathlib.Path,
+    api_port: int,
+    rpc_port: int,
+) -> supervisor.Process:
+    environment = supervisor.base_environment()
+    environment.update(
+        {
+            'DBDRIVERNAME': 'sqlite',
+            'DBCONFIG_SQLITECONFIG_PATH': str(data_dir / instance.DATABASE),
+            'OBJECTSTORECONFIG_LOCALROOT': str(data_dir / instance.ARTIFACTS),
+            'RUNTIME_EXECUTOR': 'docker',
+            'POD_NAMESPACE': NAMESPACE,
+            'MULTIUSER': 'false',
+        }
+    )
+    return supervisor.Process(
+        name='API server',
+        command=[
+            str(payload.api_server),
+            f'--config={payload.api_config}',
+            '--sampleconfig=',
+            f'--rpcPortFlag={LOOPBACK}:{rpc_port}',
+            f'--httpPortFlag={LOOPBACK}:{api_port}',
+            '-logtostderr=true',
+        ],
+        environment=environment,
+        log_path=data_dir / instance.LOGS / 'apiserver.log',
+        ready_url=f'http://{LOOPBACK}:{api_port}/apis/v2/healthz',
+    )
+
+
+def ui_process(
+    payload: payload_lib.Payload,
+    node: str,
+    data_dir: pathlib.Path,
+    api_port: int,
+    ui_port: int,
+) -> supervisor.Process:
+    environment = supervisor.base_environment()
+    environment.update(ui_environment(data_dir, api_port))
+    return supervisor.Process(
+        name='UI server',
+        command=[
+            node,
+            str(payload.ui_server),
+            str(payload.ui_static),
+            str(ui_port),
+        ],
+        environment=environment,
+        log_path=data_dir / instance.LOGS / 'ui.log',
+        ready_url=f'http://{LOOPBACK}:{ui_port}/apis/v2/healthz',
+    )
+
+
+def ui_environment(data_dir: pathlib.Path, api_port: int) -> Dict[str, str]:
+    """Configures the UI server for an installation without a cluster."""
+    return {
+        'ML_PIPELINE_SERVICE_HOST': LOOPBACK,
+        'ML_PIPELINE_SERVICE_PORT': str(api_port),
+        # Listen on this host only, like the API server.
+        'FRONTEND_SERVER_LISTEN_HOST': LOOPBACK,
+        # Artifacts are files under this directory; nothing else is served.
+        'ARTIFACTS_LOCAL_ROOT': str(data_dir / instance.ARTIFACTS),
+        # There is no cluster to ask about pods or a cloud project.
+        'DISABLE_GKE_METADATA': 'true',
+        'STREAM_LOGS_FROM_SERVER_API': 'false',
+        'NODE_ENV': 'production',
+    }
+
+
+def serve(
+    options: Options,
+    out: TextIO = sys.stdout,
+    browser: Callable[[str], bool] = webbrowser.open,
+) -> int:
+    """Runs the installation in the foreground until interrupted.
+
+    Returns:
+      The process exit code.
+    """
+    payload = payload_lib.locate()
+    data_dir = instance.resolve_data_dir(options.data_dir)
+    running = instance.read_instance(data_dir)
+    if running is not None:
+        raise instance.InstanceError(
+            f'A local installation is already running over {data_dir} '
+            f'(process {running.pid}, API at {running.api_endpoint}). Stop '
+            'it first, or use another --data-dir.'
+        )
+    node = payload_lib.find_node(payload) if options.with_ui else None
+    check_docker(payload_lib.find_docker())
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    api_port = _choose_port(options.api_port, DEFAULT_API_PORT, 'API')
+    rpc_port = _choose_port(options.rpc_port, DEFAULT_RPC_PORT, 'API (gRPC)')
+    api_endpoint = f'http://{LOOPBACK}:{api_port}'
+    ui_endpoint = None
+
+    processes = supervisor.Supervisor()
+    out.write('Starting Kubeflow Pipelines...\n')
+    out.flush()
+    processes.start(api_server_process(payload, data_dir, api_port, rpc_port))
+    if node is not None:
+        ui_port = _choose_port(options.ui_port, DEFAULT_UI_PORT, 'UI')
+        ui_endpoint = f'http://{LOOPBACK}:{ui_port}'
+        processes.start(ui_process(payload, node, data_dir, api_port, ui_port))
+
+    instance.write_instance(
+        data_dir,
+        instance.Instance(
+            pid=os.getpid(),
+            api_endpoint=api_endpoint,
+            ui_endpoint=ui_endpoint,
+            data_dir=str(data_dir),
+        ),
+    )
+    try:
+        if ui_endpoint:
+            out.write(f'KFP UI:  {ui_endpoint}\n')
+        out.write(f'KFP API: {api_endpoint}\n')
+        out.write(f'Data and logs: {data_dir}\n')
+        out.write(
+            'To use the SDK from another terminal: eval "$(kfp local env)"\n'
+        )
+        out.write('Press Ctrl+C to stop.\n')
+        out.flush()
+        if ui_endpoint and options.open_browser:
+            try:
+                opened = browser(ui_endpoint)
+            except Exception:  # pylint: disable=broad-except
+                opened = False
+            if not opened:
+                sys.stderr.write(
+                    'Warning: could not open a browser; open '
+                    f'{ui_endpoint} yourself.\n'
+                )
+
+        def stopping() -> None:
+            out.write('\nStopping...\n')
+            out.flush()
+
+        return processes.wait(on_stopping=stopping)
+    finally:
+        processes.stop()
+        instance.remove_instance(data_dir)
