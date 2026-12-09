@@ -31,6 +31,10 @@ _WHICH_HELP = (
     'one is running.'
 )
 
+# A port a server can listen on. Zero would have the server pick one that
+# the launcher does not learn; leaving the option out picks a free one.
+_PORT = click.IntRange(1, 65535)
+
 
 def _run(function, *args, **kwargs) -> None:
     """Runs a command body, reporting user-facing errors without a trace."""
@@ -68,21 +72,21 @@ def local() -> None:
 @click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
 @click.option(
     '--ui-port',
-    type=int,
+    type=_PORT,
     default=None,
     help=f'Port for the UI. [default: {runtime.DEFAULT_UI_PORT}, or '
     'a free port if it is taken]',
 )
 @click.option(
     '--api-port',
-    type=int,
+    type=_PORT,
     default=None,
     help=f'Port for the API. [default: {runtime.DEFAULT_API_PORT}, '
     'or a free port if it is taken]',
 )
 @click.option(
     '--rpc-port',
-    type=int,
+    type=_PORT,
     default=None,
     help='Port for the gRPC API. [default: '
     f'{runtime.DEFAULT_RPC_PORT}, or a free port if it is taken]',
@@ -122,14 +126,14 @@ def ui(
 @click.option('--data-dir', default=None, help=_DATA_DIR_HELP)
 @click.option(
     '--api-port',
-    type=int,
+    type=_PORT,
     default=None,
     help=f'Port for the API. [default: {runtime.DEFAULT_API_PORT}, '
     'or a free port if it is taken]',
 )
 @click.option(
     '--rpc-port',
-    type=int,
+    type=_PORT,
     default=None,
     help='Port for the gRPC API. [default: '
     f'{runtime.DEFAULT_RPC_PORT}, or a free port if it is taken]',
