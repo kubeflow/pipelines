@@ -189,14 +189,15 @@ jobs:
         KFP_REQUIRE_DOCKER: 'true'
         KFP_REQUIRE_PYTHON: 'true'
         KFP_RUNTIME_E2E: '1'
-        PULL_NUMBER: ${{ github.event.pull_request.number }}
       run: |
         export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
         # The compiled test pipelines install the SDK of the change under
-        # test in their Python components, as the cluster suite's do.
-        if [ -n "${PULL_NUMBER}" ]; then
-          export KFP_RUNTIME_E2E_SDK="git+https://github.com/${GITHUB_REPOSITORY}.git@refs/pull/${PULL_NUMBER}/merge#subdirectory=sdk/python"
-        fi
+        # test in their Python components, as the cluster suite's do. It is
+        # named by the commit that is checked out, for every kind of run: a
+        # pull request, the merge queue, a push. A released SDK would let a
+        # regression of the SDK through, and a branch or pull reference can
+        # move on to another commit while the suite runs.
+        export KFP_RUNTIME_E2E_SDK="git+https://github.com/${GITHUB_REPOSITORY}.git@$(git rev-parse HEAD)#subdirectory=sdk/python"
         go test -v -count=1 -timeout 60m \
           ./backend/src/v2/runtime/... \
           ./backend/src/apiserver/kfpruntime/... \
