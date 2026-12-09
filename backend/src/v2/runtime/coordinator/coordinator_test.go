@@ -278,14 +278,14 @@ func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
 	return r.claimedBy, nil
 }
 
-func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request string) error {
+func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request string, notBefore time.Time) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.attempts[taskID] = attemptID
 	if r.started == nil {
 		r.started = map[string]Attempt{}
 	}
-	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request}
+	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore}
 	return nil
 }
 

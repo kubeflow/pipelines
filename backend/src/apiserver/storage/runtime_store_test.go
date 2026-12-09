@@ -16,6 +16,7 @@ package storage
 
 import (
 	"testing"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
@@ -127,7 +128,7 @@ func TestRuntimeStore_WorkspaceOfARun(t *testing.T) {
 func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 	store := newRuntimeStore(t)
 
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 2, `{"executorInput":{}}`))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 2, `{"executorInput":{}}`, time.Time{}))
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
@@ -145,8 +146,22 @@ func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 	assert.Equal(t, model.RuntimeTaskRunning, attempts[0].State)
 	assert.Equal(t, `{"containerId":"abc"}`, string(*attempts[0].ExecutionReference))
 
-	require.NoError(t, store.FinishAttempt("task-1", "attempt-1"))
-	require.NoError(t, store.FinishAttempt("task-1", "attempt-1"), "finishing twice succeeds")
+	// A retry that has to wait replaces the attempt and records from when it
+	// may be launched.
+	notBefore := time.Unix(1_800_000_000, 0)
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 3, "{}", notBefore))
+	attempts, err = store.ListAttempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, "attempt-2", *attempts[0].AttemptUUID)
+	assert.Equal(t, model.RuntimeTaskBackoff, attempts[0].State)
+	require.NotNil(t, attempts[0].NextEligibleAtInSec)
+	assert.Equal(t, notBefore.Unix(), *attempts[0].NextEligibleAtInSec)
+	assert.Nil(t, attempts[0].ExecutionReference, "the earlier attempt's workload is not the retry's")
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-2", `{"containerId":"def"}`))
+
+	require.NoError(t, store.FinishAttempt("task-1", "attempt-2"))
+	require.NoError(t, store.FinishAttempt("task-1", "attempt-2"), "finishing twice succeeds")
 	attempts, err = store.ListAttempts("run-1")
 	require.NoError(t, err)
 	assert.Empty(t, attempts)
@@ -154,11 +169,11 @@ func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 
 func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 	store := newRuntimeStore(t)
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
 	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"first"}`))
 
 	// A retry replaces the task's attempt and clears the previous reference.
-	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 0, "{}", time.Time{}))
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
@@ -180,9 +195,9 @@ func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 
 func TestRuntimeStore_ListAttemptsIsPerRun(t *testing.T) {
 	store := newRuntimeStore(t)
-	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}"))
-	require.NoError(t, store.StartAttempt("run-1", "task-a", "attempt-a", 0, "{}"))
-	require.NoError(t, store.StartAttempt("run-2", "task-c", "attempt-c", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}", time.Time{}))
+	require.NoError(t, store.StartAttempt("run-1", "task-a", "attempt-a", 0, "{}", time.Time{}))
+	require.NoError(t, store.StartAttempt("run-2", "task-c", "attempt-c", 0, "{}", time.Time{}))
 
 	attempts, err := store.ListAttempts("run-1")
 	require.NoError(t, err)
@@ -197,9 +212,9 @@ func TestRuntimeStore_ListRunIDsWithAttempts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, withAttempts)
 
-	require.NoError(t, store.StartAttempt("run-2", "task-a", "attempt-a", 0, "{}"))
-	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}"))
-	require.NoError(t, store.StartAttempt("run-1", "task-c", "attempt-c", 0, "{}"))
+	require.NoError(t, store.StartAttempt("run-2", "task-a", "attempt-a", 0, "{}", time.Time{}))
+	require.NoError(t, store.StartAttempt("run-1", "task-b", "attempt-b", 0, "{}", time.Time{}))
+	require.NoError(t, store.StartAttempt("run-1", "task-c", "attempt-c", 0, "{}", time.Time{}))
 	withAttempts, err = store.ListRunIDsWithAttempts()
 	require.NoError(t, err)
 	assert.Equal(t, []string{"run-1", "run-2"}, withAttempts, "each run once")

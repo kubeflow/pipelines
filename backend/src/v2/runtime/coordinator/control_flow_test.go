@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,6 +362,48 @@ func TestRetryAfter(t *testing.T) {
 		require.True(t, again)
 		assert.Equal(t, want, wait, "retry %d", used)
 	}
+}
+
+func TestInfrastructureBackoff(t *testing.T) {
+	// Without jitter: half of a second, doubling, up to half a minute.
+	for used, want := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second} {
+		assert.Equal(t, want, infrastructureBackoff(used, 0), "retry %d", used)
+	}
+	assert.Equal(t, 30*time.Second, infrastructureBackoff(20, 0))
+	assert.Equal(t, 30*time.Second, infrastructureBackoff(1000, 0), "no overflow")
+	// Jitter spreads the wait over the upper half, never beyond the cap.
+	assert.Equal(t, 750*time.Millisecond, infrastructureBackoff(0, 0.5))
+	assert.Less(t, infrastructureBackoff(20, 0.999), time.Minute)
+	assert.Greater(t, infrastructureBackoff(20, 0.999), 59*time.Second)
+}
+
+// A retry that follows an infrastructure failure waits although the pipeline
+// asked for no delay, and from when it may run is recorded with its attempt,
+// for a worker that takes over meanwhile.
+func TestExecute_AnInfrastructureRetryWaitsAndRecordsUntilWhen(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	var calls atomic.Int32
+	var waiting Attempt
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if calls.Add(1) == 1 {
+			return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: runtime.RetryableInfrastructureFailure, Message: "image pull failed"}}, nil
+		}
+		// The retry runs: what was recorded for it while it waited?
+		attempts, _ := f.runs.Attempts("run-1")
+		waiting = attempts[0]
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	started := time.Now()
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, 1, waiting.Retry)
+	// The pipeline set no backoff, yet the retry was not launched at once.
+	assert.True(t, waiting.NotBefore.After(started), "the retry has no recorded wait")
 }
 
 func TestExecute_StoppingARunCancelsItsWorkloads(t *testing.T) {

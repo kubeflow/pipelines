@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -217,7 +218,7 @@ func TestDeleteRun_KFPRuntimeWaitsForTheRunToBeSettled(t *testing.T) {
 	runtimeStore := store.RuntimeStore()
 	_, err = runtimeStore.ClaimRun(created.UUID, "docker")
 	require.NoError(t, err)
-	require.NoError(t, runtimeStore.StartAttempt(created.UUID, "task-1", "attempt-1", 0, "{}"))
+	require.NoError(t, runtimeStore.StartAttempt(created.UUID, "task-1", "attempt-1", 0, "{}", time.Time{}))
 	err = manager.DeleteRun(ctx, created.UUID)
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
