@@ -81,8 +81,14 @@ Press Ctrl+C to stop. Runs, artifacts and logs stay in the data directory, and
 | --- | --- |
 | `--executor docker` or `subprocess` | How tasks run; see below. The default is `docker` |
 | `--data-dir` | Where the database, artifacts and logs are kept. The default is `$XDG_DATA_HOME/kfp-local`, or `~/.local/share/kfp-local` |
-| `--api-port`, `--rpc-port`, `--ui-port` | Ports to listen on. Without them the defaults are used, or free ports when those are taken |
-| `--no-browser` | Do not open the UI in a browser (`kfp local ui` only) |
+| `--api-port`, `--rpc-port` | Ports the API server listens on. Without them the defaults are used, or free ports when those are taken |
+
+`kfp local ui` also takes:
+
+| Option | Meaning |
+| --- | --- |
+| `--ui-port` | The port the UI listens on, chosen like the others |
+| `--no-browser` | Do not open the UI in a browser |
 
 `kfp local env` and `kfp local gc` address the installation that is running.
 When several are running, name one with `--data-dir`.
