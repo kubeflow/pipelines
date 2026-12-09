@@ -43,6 +43,22 @@ def test_resolve_data_dir_is_absolute(monkeypatch, tmp_path):
     assert resolved == pathlib.Path(os.getcwd()) / 'data'
 
 
+# /tmp is a link to /private/tmp on macOS, so "--data-dir /tmp/kfp" and
+# "--data-dir ." from inside it name one directory in two ways.
+def test_a_data_dir_has_one_name_however_it_is_reached(tmp_path):
+    real = tmp_path / 'real'
+    real.mkdir()
+    (tmp_path / 'link').symlink_to(real)
+
+    assert instance.resolve_data_dir(str(tmp_path / 'link')) == real.resolve()
+    assert instance.resolve_data_dir(str(real)) == real.resolve()
+    # What does not exist yet is named through the links above it.
+    assert (
+        instance.resolve_data_dir(str(tmp_path / 'link' / 'new'))
+        == real.resolve() / 'new'
+    )
+
+
 @pytest.mark.parametrize('name', ['50%', 'run#1', 'what?'])
 def test_resolve_data_dir_rejects_what_an_artifact_uri_cannot_carry(
     tmp_path, name
@@ -144,6 +160,23 @@ def test_find_instance_needs_to_be_told_which_of_several(tmp_path):
 
     with pytest.raises(instance.InstanceError, match='is running over'):
         instance.find_instance(str(first))
+
+
+# A launcher started through a link and killed leaves its registration
+# under that name. Started again through the directory itself, the
+# installation was registered a second time, and "kfp local env" asked which
+# of two installations was meant.
+def test_an_installation_registered_under_two_names_is_listed_once(tmp_path):
+    real = tmp_path / 'real'
+    real.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(real)
+    running = _record(real, os.getpid())
+    instance.write_instance(link, running)
+    instance.write_instance(real, running)
+
+    assert instance.running_instances() == [running]
+    assert instance.find_instance(None) == running
 
 
 def test_an_installation_that_is_still_starting_is_not_handed_out(tmp_path):

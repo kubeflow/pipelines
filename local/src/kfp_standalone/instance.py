@@ -67,11 +67,16 @@ def default_data_dir() -> pathlib.Path:
 
 
 def resolve_data_dir(data_dir: Optional[str]) -> pathlib.Path:
-    """Returns the absolute data directory, rejecting unusable ones."""
+    """Returns the absolute data directory, rejecting unusable ones.
+
+    Symbolic links are followed, so that a directory has one name
+    however it was reached. A running installation is listed under that
+    name, and under two names it would be listed as two.
+    """
     path = (
         pathlib.Path(data_dir).expanduser() if data_dir else default_data_dir()
     )
-    path = pathlib.Path(os.path.abspath(path))
+    path = pathlib.Path(os.path.realpath(path))
     unsupported = sorted(set(str(path)) & set(_UNSUPPORTED_PATH_CHARACTERS))
     if unsupported:
         raise InstanceError(
@@ -230,6 +235,7 @@ def read_instance(data_dir: pathlib.Path) -> Optional[Instance]:
 def running_instances() -> List[Instance]:
     """Returns this user's running installations, wherever their data is."""
     found = []
+    listed = set()
     try:
         registrations = sorted((state_dir() / 'instances').iterdir())
     except FileNotFoundError:
@@ -247,7 +253,12 @@ def running_instances() -> List[Instance]:
             except OSError:
                 pass
             continue
-        found.append(running)
+        # Registered under a second name, through a symbolic link, it is
+        # still one installation.
+        directory = os.path.realpath(data_dir)
+        if directory not in listed:
+            listed.add(directory)
+            found.append(running)
     return found
 
 
