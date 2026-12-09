@@ -385,6 +385,9 @@ type fakeExecutor struct {
 	answersLost map[string]bool
 	// cannotLocate makes every search for a workload end without an answer.
 	cannotLocate bool
+	// located lists the attempts that were looked for without being
+	// resumed; recovered lists those whose launch could be completed.
+	located []string
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -442,6 +445,19 @@ func (e *fakeExecutor) Submit(_ context.Context, request runtime.TaskExecutionRe
 		return runtime.ExecutionReference{}, &runtime.ExecutionError{Condition: runtime.UncertainSubmission, Err: errors.New("the daemon's answer was lost")}
 	}
 	return reference, nil
+}
+
+// Locate finds an attempt's workload without completing its launch.
+func (e *fakeExecutor) Locate(ctx context.Context, identity runtime.TaskAttemptIdentity, reference *runtime.ExecutionReference) (runtime.RecoveryResult, error) {
+	e.mutex.Lock()
+	e.located = append(e.located, identity.AttemptID)
+	e.mutex.Unlock()
+	result, err := e.Recover(ctx, identity, reference)
+	e.mutex.Lock()
+	// The search above is counted as a Locate, not as a Recover.
+	e.recovered = e.recovered[:len(e.recovered)-1]
+	e.mutex.Unlock()
+	return result, err
 }
 
 // Recover finds an attempt's workload the way Docker does: by identity,

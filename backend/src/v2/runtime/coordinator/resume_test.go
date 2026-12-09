@@ -260,6 +260,27 @@ func TestResume_AResultKeptByTheExecutorIsRecordedWithoutRunningAnything(t *test
 	assert.Contains(t, f.executor.cleaned, inFlight[0])
 }
 
+// Finding the workload of an attempt can complete its launch: a container
+// that was created and not started is started. That is not done for a run
+// that was stopped meanwhile, or for one that is over and only being
+// settled: the component would run after the stop was seen.
+func TestResume_AStoppedRunsWorkloadIsLookedForNotResumed(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	// The run is stopped while no worker runs.
+	f.runs.cancelRequested.Store(true)
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, inFlight, f.executor.located, "the workload is looked for")
+	assert.Empty(t, f.executor.recovered, "the launch of a stopped run's workload could be completed")
+	assert.Equal(t, inFlight, f.executor.canceled)
+	transitions := f.transitions()
+	assert.True(t, strings.HasPrefix(transitions[len(transitions)-1], "CANCELED"), transitions)
+}
+
 // A worker can stop between recording an attempt and launching it. The
 // executor confirms that nothing runs, and the same attempt is launched.
 func TestResume_LaunchesAnAttemptThatWasOnlyRecorded(t *testing.T) {

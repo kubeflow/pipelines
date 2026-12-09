@@ -235,6 +235,16 @@ func decodeAttemptRequest(request string) (*pipelinespec.ExecutorInput, error) {
 	return executorInput, nil
 }
 
+// find looks for an attempt's workload. With resume it may complete a launch
+// that was interrupted, as Recover does. Without, an executor that can look
+// without acting is only asked to look.
+func find(ctx context.Context, recoverer runtime.LostTaskRecoverer, identity runtime.TaskAttemptIdentity, reference *runtime.ExecutionReference, resume bool) (runtime.RecoveryResult, error) {
+	if locator, locates := recoverer.(runtime.WorkloadLocator); locates && !resume {
+		return locator.Locate(ctx, identity, reference)
+	}
+	return recoverer.Recover(ctx, identity, reference)
+}
+
 // adopt continues an attempt that an earlier execution of the run started.
 // The attempt keeps its identity: its workload is located, not replaced.
 func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, started Attempt) attemptOutcome {
@@ -250,7 +260,9 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 	if recovers {
 		// The executor finds the workload by the attempt's identity, also
 		// when the worker stopped before recording a reference.
-		recovered, err := recoverer.Recover(r.ctx, request.Identity, reference)
+		// A run that is being stopped must not have a launch completed for
+		// it first: its workload is only looked for, to be stopped.
+		recovered, err := find(r.ctx, recoverer, request.Identity, reference, !r.stopping())
 		if err != nil || recovered.State == runtime.RecoveryUnknown {
 			return attemptOutcome{reference: reference, failure: fmt.Sprintf("the executor cannot tell whether the task's workload still exists; it was not submitted again: %v", err)}
 		}
@@ -382,7 +394,8 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 	}
 	workloadGone := false
 	if recoverer, ok := c.options.Executor.(runtime.LostTaskRecoverer); ok {
-		recovered, err := recoverer.Recover(ctx, identity, reference)
+		// Looked for only: what is settled is stopped, never started.
+		recovered, err := find(ctx, recoverer, identity, reference, false)
 		if err != nil {
 			return err
 		}
