@@ -313,7 +313,7 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 	if err != nil || cancellation.State != runtime.TerminationConfirmed {
 		return result
 	}
-	r.retainLogs(*reference, executorInput)
+	result.logUnretained = !r.retainLogs(*reference, executorInput)
 	result.resolved = true
 	result.condition = runtime.RetryableInfrastructureFailure
 	result.failure = fmt.Sprintf("the worker stopped while the task was running, and the %s executor cannot continue a task another worker started; the task was ended", c.options.Executor.Type())
@@ -375,6 +375,7 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			return fmt.Errorf("its execution reference is unreadable: %w", err)
 		}
 	}
+	workloadGone := false
 	if recoverer, ok := c.options.Executor.(runtime.LostTaskRecoverer); ok {
 		recovered, err := recoverer.Recover(ctx, identity, reference)
 		if err != nil {
@@ -382,7 +383,10 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 		}
 		switch recovered.State {
 		case runtime.RecoveryStopped:
-			reference = nil
+			// No workload is left to stop or to take a log from. What it
+			// staged may still be there, and is the executor's to remove:
+			// the reference of a launch that was recorded is kept for that.
+			workloadGone = true
 		case runtime.RecoveryUnknown:
 			return errors.New("the executor cannot tell whether its workload still exists")
 		default:
@@ -392,12 +396,23 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 		}
 	}
 	if reference != nil {
-		cancellation, err := c.options.Executor.Cancel(ctx, *reference)
-		if err != nil {
-			return err
-		}
-		if cancellation.State != runtime.TerminationConfirmed {
-			return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
+		if !workloadGone {
+			cancellation, err := c.options.Executor.Cancel(ctx, *reference)
+			if err != nil {
+				return err
+			}
+			if cancellation.State != runtime.TerminationConfirmed {
+				return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
+			}
+			// The workload's resources may be the only place its log is:
+			// because the copy failed when the task ended, or because the
+			// workload is only stopped now. The log is copied before they
+			// go, and they stay if it cannot be.
+			if executorInput, err := decodeAttemptRequest(attempt.Request); err == nil {
+				if err := c.copyLogs(ctx, *reference, forAttempt(executorInput, attempt.Retry)); err != nil {
+					return fmt.Errorf("its log could not be retained, and is kept with its workload: %w", err)
+				}
+			}
 		}
 		if err := c.options.Executor.Cleanup(ctx, *reference); err != nil {
 			return err
