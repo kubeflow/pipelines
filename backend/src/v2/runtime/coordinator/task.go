@@ -281,6 +281,10 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	}
 	recordErr := launcher.RecordExecution(r.ctx, result.output, failure)
 	identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: e.recorded.GetTaskId(), AttemptID: attemptID}
+	// For a failed task the launcher returns the task's own failure, also
+	// when it recorded it. Only for a task that succeeded does an error
+	// mean that the result is not recorded.
+	resultUnrecorded := failure == nil && recordErr != nil
 	switch {
 	case !result.resolved:
 		// An attempt whose workload may still exist keeps its row and
@@ -289,11 +293,13 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 		// The workload's resources are the only place its log is. The
 		// attempt stays recorded, and whoever settles the run's attempts
 		// copies the log before releasing them.
-	case recordErr != nil:
+	case resultUnrecorded:
+		glog.Warningf("Run %s: the result of task %q could not be recorded: %v", r.id, e.name, recordErr)
 		// The attempt holds the only copy of a result that is not recorded.
-		// It is released once the run has an outcome. If the run gets none,
-		// because the API cannot be reached, whoever continues it finds the
-		// result through the attempt and records it then.
+		// It is released before the run is recorded as over. If the run
+		// gets no outcome, because the API cannot be reached, whoever
+		// continues it finds the result through the attempt and records it
+		// then.
 		r.mutex.Lock()
 		r.unreleased = append(r.unreleased, heldAttempt{identity: identity, result: result})
 		r.mutex.Unlock()
