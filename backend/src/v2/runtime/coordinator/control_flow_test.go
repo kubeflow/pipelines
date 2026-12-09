@@ -395,3 +395,19 @@ func TestExecute_StoppingARunCancelsItsWorkloads(t *testing.T) {
 func durationSeconds(seconds int64) *durationpb.Duration {
 	return &durationpb.Duration{Seconds: seconds}
 }
+
+// A pipeline can ask for its job's resource name, and may expect it to begin
+// with the pipeline's name, as an Argo Workflow's name does.
+func TestExecute_ResourceNameStartsWithThePipelineName(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "critical/pipeline_with_placeholders.yaml"), nil)
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+
+	require.Len(t, f.executor.submitted, 1)
+	parameters := f.executor.submitted[0].ExecutorInput.GetInputs().GetParameterValues()
+	assert.Equal(t, "pipeline-with-placeholders-run-1", parameters["job_resource_name"].GetStringValue())
+	assert.Equal(t, "run-1", parameters["job_id"].GetStringValue())
+	assert.Equal(t, "print-all-placeholders", parameters["task_name"].GetStringValue())
+	assert.NotEmpty(t, parameters["job_name"].GetStringValue())
+	assert.NotEmpty(t, parameters["task_id"].GetStringValue())
+}

@@ -474,6 +474,17 @@ func (r *run) scopePath(scope, taskName string) (util.ScopePath, error) {
 	return util.ScopePathFromStringPathWithNewTaskParsed(r.plan.spec, r.plan.specStruct, scope, taskName)
 }
 
+// resourceName returns what a run is called where a pipeline asks for its
+// job's resource name. On Argo Workflows that is the Workflow's name, which
+// starts with the pipeline's name, and pipelines rely on that. The run's ID
+// follows, so the name is the run's own and the same whenever it is derived.
+func resourceName(pipelineName, runID string) string {
+	if pipelineName == "" {
+		return runID
+	}
+	return pipelineName + "-" + runID
+}
+
 // executeRoot starts the pipeline's root DAG and runs it.
 func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 	c := r.coordinator
@@ -491,7 +502,7 @@ func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 	r.base = drivercommon.Options{
 		PipelineName:   r.plan.spec.GetPipelineInfo().GetName(),
 		Run:            current,
-		RunName:        r.id,
+		RunName:        resourceName(r.plan.spec.GetPipelineInfo().GetName(), r.id),
 		RunDisplayName: current.GetDisplayName(),
 		Namespace:      current.GetNamespace(),
 		IterationIndex: -1,
