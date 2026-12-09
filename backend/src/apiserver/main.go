@@ -26,6 +26,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -389,13 +390,20 @@ func main() {
 		if err != nil {
 			glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
 		}
+		workerStopped := make(chan struct{})
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer close(workerStopped)
 			if err := worker.Run(backgroundCtx); err != nil {
 				glog.Fatalf("The KFP runtime worker stopped: %v", err)
 			}
 		}()
+		go exitAfterTermination(backgroundCtx, workerStopped, func() {
+			glog.Info("Stopped on a termination signal.")
+			glog.Flush()
+			os.Exit(0)
+		})
 	}
 
 	go startRPCServer(resourceManager, tlsCfg)

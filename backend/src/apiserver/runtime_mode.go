@@ -239,3 +239,16 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config) (*kfprun
 	}
 	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns), nil
 }
+
+// exitAfterTermination exits once a termination signal has canceled ctx and
+// the worker has let go of its runs.
+//
+// The servers keep serving after such a signal, which suits a pod: the kubelet
+// kills it when its grace period ends. Without a cluster nothing escalates
+// the signal, so whatever started the server, a launcher or a service
+// manager, would wait for a process that never ends.
+func exitAfterTermination(ctx context.Context, workerStopped <-chan struct{}, exit func()) {
+	<-ctx.Done()
+	<-workerStopped
+	exit()
+}

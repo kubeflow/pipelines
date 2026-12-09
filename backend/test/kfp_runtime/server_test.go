@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,6 +107,8 @@ type server struct {
 	base    string
 	logPath string
 	process *exec.Cmd
+	// exited receives how the current process ended.
+	exited chan error
 }
 
 // freePort returns a TCP port that was free a moment ago.
@@ -160,6 +163,7 @@ func (s *server) start() {
 	exited := make(chan error, 1)
 	process := s.process
 	go func() { exited <- process.Wait() }()
+	s.exited = exited
 	s.t.Cleanup(func() {
 		process.Process.Kill()
 		<-exited
@@ -188,6 +192,21 @@ func (s *server) start() {
 		}
 		require.True(s.t, time.Now().Before(deadline), "the API server did not become healthy")
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// terminate asks the server to stop, as Ctrl+C in a launcher or a service
+// manager would, and returns how it exited. Nothing escalates the signal to a
+// kill here, so the server must exit by itself.
+func (s *server) terminate(timeout time.Duration) error {
+	s.t.Helper()
+	require.NoError(s.t, s.process.Process.Signal(syscall.SIGTERM))
+	select {
+	case err := <-s.exited:
+		s.exited <- err
+		return err
+	case <-time.After(timeout):
+		return fmt.Errorf("the API server was still running %s after SIGTERM", timeout)
 	}
 }
 

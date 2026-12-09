@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
@@ -181,4 +182,28 @@ func TestLoopbackEndpoint(t *testing.T) {
 	}
 	_, err := loopbackEndpoint("8887")
 	require.ErrorContains(t, err, "use [host]:port")
+}
+
+func TestExitAfterTermination_WaitsForTheSignalAndTheWorker(t *testing.T) {
+	ctx, terminate := context.WithCancel(context.Background())
+	workerStopped, exited := make(chan struct{}), make(chan struct{})
+	go exitAfterTermination(ctx, workerStopped, func() { close(exited) })
+
+	stillRunning := func(reason string) {
+		t.Helper()
+		select {
+		case <-exited:
+			t.Fatal(reason)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	stillRunning("the server must keep running until it is asked to stop")
+	terminate()
+	stillRunning("the server must not exit while the worker still holds runs")
+	close(workerStopped)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server did not exit after the worker stopped")
+	}
 }
