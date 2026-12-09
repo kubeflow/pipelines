@@ -28,6 +28,7 @@ import (
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmdfixture"
@@ -184,7 +185,7 @@ func TestMLMDPostgreSQLStartupBoundary(t *testing.T) {
 	require.True(t, config.Host == "localhost" || address != nil && address.IsLoopback())
 	admin := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, admin.Close()) })
-	for _, state := range []string{"legacy", "fresh", "interrupted", "native while bootstrap lock is held"} {
+	for _, state := range []string{"legacy", "fresh", "interrupted", "interrupted with a blocked index", "native while bootstrap lock is held"} {
 		t.Run(state, func(t *testing.T) {
 			name := "kfp_mlmd_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 			_, err := admin.Exec("CREATE DATABASE " + name)
@@ -222,10 +223,14 @@ func TestMLMDPostgreSQLStartupBoundary(t *testing.T) {
 				require.Equal(t, 2, columns)
 				return
 			}
-			if state == "interrupted" {
+			if state == "interrupted" || state == "interrupted with a blocked index" {
 				db, err := gorm.Open(postgres.New(postgres.Config{Conn: target}), &gorm.Config{})
 				require.NoError(t, err)
 				require.NoError(t, db.Exec("CREATE TABLE "+nativeBootstrapMarker+" (id integer PRIMARY KEY)").Error)
+				if state == "interrupted with a blocked index" {
+					assertPostgreSQLBootstrapBoundsLockWait(t, target, db)
+					return
+				}
 				applyNativeModelPrefix(t, db, &model.Artifact{})
 			}
 			output, err := start()
@@ -252,4 +257,62 @@ func TestMLMDPostgreSQLStartupBoundary(t *testing.T) {
 			require.Equal(t, "Existing native experiment", description)
 		})
 	}
+}
+
+func assertPostgreSQLBootstrapBoundsLockWait(t *testing.T, target *sql.DB, db *gorm.DB) {
+	t.Helper()
+	ctx := context.Background()
+	const index = "idx_pipeline_tags_key_value_id"
+	tag := &model.PipelineTag{}
+	applyNativeModelPrefix(t, db, tag)
+	require.NoError(t, db.Migrator().DropIndex(tag, index))
+	target.SetMaxOpenConns(2)
+	blocker, err := target.Conn(ctx)
+	require.NoError(t, err)
+	defer blocker.Close()
+	writer, err := blocker.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer writer.Rollback()
+	_, err = writer.ExecContext(ctx, "LOCK TABLE pipeline_tags IN ROW EXCLUSIVE MODE")
+	require.NoError(t, err)
+
+	// With one connection reserved by the blocker, bootstrap and the session
+	// checks use the other connection.
+	_, err = target.Exec("SET lock_timeout = '8s'; SET statement_timeout = '4s'")
+	require.NoError(t, err)
+	var originalPID int
+	require.NoError(t, target.QueryRow("SELECT pg_backend_pid()").Scan(&originalPID))
+	// The server statement timeout distinguishes an unbounded DDL wait from
+	// slow catalog inspection earlier in bootstrap.
+	bootCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resumed, err := bootstrapNativeSchema(bootCtx, db, "pgx")
+	require.False(t, resumed)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code)
+
+	checkSession := func() {
+		t.Helper()
+		var timeout string
+		var pid, advisoryLocks int
+		require.NoError(t, target.QueryRow(`SELECT current_setting('lock_timeout'), pg_backend_pid(),
+			(SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid())`).
+			Scan(&timeout, &pid, &advisoryLocks))
+		require.Equal(t, "8s", timeout)
+		require.Equal(t, originalPID, pid)
+		require.Zero(t, advisoryLocks)
+	}
+	checkSession()
+	require.True(t, db.Migrator().HasTable(nativeBootstrapMarker))
+	require.False(t, db.Migrator().HasIndex(tag, index))
+	require.NoError(t, writer.Rollback())
+	retryCtx, cancelRetry := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRetry()
+	resumed, err = bootstrapNativeSchema(retryCtx, db, "pgx")
+	require.NoError(t, err)
+	require.True(t, resumed)
+	checkSession()
+	require.True(t, db.Migrator().HasIndex(tag, index))
+	require.False(t, db.Migrator().HasTable(nativeBootstrapMarker))
 }

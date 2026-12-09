@@ -183,6 +183,39 @@ func TestMariaDBCapacityWithStaleStatistics(t *testing.T) {
 	assertLegacyTasksUnchanged(t, db, releasedLegacyTaskCount)
 }
 
+func TestMariaDBCapacityWithReadOnlyAccount(t *testing.T) {
+	db, admin, config, schema := scratchMigrationDatabase(t, mariaDBTestDSN)
+	_, err := db.Exec("CREATE TABLE run_details (UUID VARCHAR(191) PRIMARY KEY); CREATE TABLE tasks (MLMDExecutionID VARCHAR(24)) ENGINE=InnoDB")
+	require.NoError(t, err)
+	account := "'" + schema + "'@'%'"
+	const password = "capacity-test"
+	_, err = admin.Exec("CREATE USER " + account + " IDENTIFIED BY '" + password + "'")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec("DROP USER " + account)
+		require.NoError(t, err)
+	})
+	_, err = admin.Exec("GRANT SELECT ON `" + schema + "`.* TO " + account)
+	require.NoError(t, err)
+	config.User, config.Passwd = schema, password
+	reader, err := sql.Open("mysql", config.FormatDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	ctx := context.Background()
+	budget := fixtureMigrationOptions.DiskBudget
+	_, err = mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.ErrorContains(t, err, "PROCESS")
+	budget.MeasuredLegacyTasksBytes = 8 << 20
+	capacity, err := mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.NoError(t, err)
+	require.Equal(t, budget.MeasuredLegacyTasksBytes, capacity.LegacyTasksBytes)
+	require.Equal(t, budget.MeasuredLegacyTasksBytes+2*budget.MLMDDatabaseBytes, capacity.RequiredBytes)
+	budget.AvailableBytes = capacity.RequiredBytes - 1
+	_, err = mlmd.CheckDiskCapacity(ctx, reader, budget)
+	require.ErrorContains(t, err, "insufficient MySQL disk capacity")
+}
+
 func TestMariaDBMigrationPreservesTrailingSpaceArtifactKeys(t *testing.T) {
 	db, _ := releasedMariaDB(t, mariaDBTestDSN)
 	fixture := readMigrationFixture(t)

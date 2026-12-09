@@ -740,12 +740,41 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	build := exec.Command("go", "build", "-o", binary, "./cmd/mlmd-migrate")
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, string(output))
-	t.Run("read-only schema classification", func(t *testing.T) {
-		command := exec.Command(binary, "validate", "--source-only", "--mysql-dsn="+config.FormatDSN())
+	sourceOnly := func(database mysqlDriver.Config, flags ...string) *exec.Cmd {
+		args := []string{"validate", "--source-only", "--mysql-dsn=" + database.FormatDSN()}
+		command := exec.Command(binary, append(args, flags...)...)
 		command.Env = append(os.Environ(), "KFP_MLMD_ADDRESS=")
+		return command
+	}
+	insufficientBudget := []string{"--available-disk-bytes=1", "--mlmd-database-bytes=1"}
+	assertSourceOnlyFailure := func(t *testing.T, command *exec.Cmd, diagnostic string) {
+		t.Helper()
 		output, err := command.Output()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr, "stdout: %s", output)
+		require.Equal(t, 1, exitErr.ExitCode())
+		require.Contains(t, string(exitErr.Stderr), diagnostic)
+		require.Empty(t, output)
+	}
+	t.Run("source-only preflight", func(t *testing.T) {
+		const legacyReport = `{"version":1,"status":"classified","schema":"migrationRequired"}`
+		output, err := sourceOnly(config).Output()
 		require.NoError(t, err)
-		require.JSONEq(t, `{"version":1,"status":"classified","schema":"migrationRequired"}`, string(output))
+		require.JSONEq(t, legacyReport, string(output))
+		output, err = sourceOnly(config, "--available-disk-bytes=1073741824", "--mlmd-database-bytes=1").Output()
+		require.NoError(t, err)
+		require.JSONEq(t, legacyReport, string(output))
+		assertSourceOnlyFailure(t, sourceOnly(config, insufficientBudget...), "insufficient MySQL disk capacity")
+		output, err = sourceOnly(config, "--mlmd-address="+endpoint, "--available-disk-bytes=1073741824", "--mlmd-database-bytes=1").Output()
+		require.NoError(t, err)
+		require.JSONEq(t, `{"version":1,"status":"validated","schema":"migrationRequired"}`, string(output))
+	})
+	t.Run("source-only preflight on an empty database", func(t *testing.T) {
+		_, _, empty, _ := scratchMySQLDatabase(t)
+		output, err := sourceOnly(empty).Output()
+		require.NoError(t, err)
+		require.JSONEq(t, `{"version":1,"status":"classified","schema":"fresh"}`, string(output))
+		assertSourceOnlyFailure(t, sourceOnly(empty, insufficientBudget...), "KFP tasks table is missing")
 	})
 	t.Run("schedule inventory", func(t *testing.T) {
 		const jobID = "cfbc9eda-eca2-4782-95cc-a5836606b708"
@@ -1067,7 +1096,25 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	// Compare the CLI output before any startup reconciliation can alter it.
 	assertFreshNativeMigrationSchema(t, db)
 	beforeRecovery := readNativeRows(t, db)
-	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration; DELETE FROM artifact_tasks ORDER BY UUID LIMIT 1")
+	_, err = db.Exec("RENAME TABLE released_tasks TO tasks_pre_migration")
+	require.NoError(t, err)
+	t.Run("source-only preflight can verify cleanup below the copy budget", func(t *testing.T) {
+		output, err := sourceOnly(config, insufficientBudget...).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.JSONEq(t, `{"version":1,"status":"classified","schema":"cleanupPending"}`, string(output))
+
+		output, err = cutoverCapacity("1")
+		require.NoError(t, err, "%s", output)
+		var capacity mlmd.CapacityReport
+		require.NoError(t, json.Unmarshal(output, &capacity))
+		require.True(t, capacity.CleanupOnly)
+		require.Zero(t, capacity.RequiredBytes)
+		state, err := mlmd.ClassifyStartup(context.Background(), db, "mysql")
+		require.NoError(t, err)
+		require.Equal(t, mlmd.CleanupPending, state)
+		require.Equal(t, beforeRecovery, readNativeRows(t, db))
+	})
+	_, err = db.Exec("DELETE FROM artifact_tasks ORDER BY UUID LIMIT 1")
 	require.NoError(t, err)
 	cleanup := exec.Command(binary, "--mlmd-address=", "--mysql-dsn="+config.FormatDSN())
 	cleanup.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
@@ -1077,6 +1124,15 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	state, err := mlmd.ClassifyStartup(context.Background(), db, "mysql")
 	require.NoError(t, err)
 	require.Equal(t, mlmd.CleanupPending, state)
+	t.Run("source-only preflight with cleanup pending", func(t *testing.T) {
+		output, err := sourceOnly(config).Output()
+		require.NoError(t, err)
+		require.JSONEq(t, `{"version":1,"status":"classified","schema":"cleanupPending"}`, string(output))
+		assertSourceOnlyFailure(t, sourceOnly(config, insufficientBudget...), "insufficient MySQL disk capacity")
+		output, err = cutoverCapacity("1")
+		require.Error(t, err, "%s", output)
+		require.Contains(t, string(output), "cleanup evidence mismatch for artifact_tasks")
+	})
 	beforeRefusal := readNativeRows(t, db)
 	output, err = runWithoutMode()
 	require.Error(t, err, string(output))
@@ -1091,6 +1147,11 @@ func TestBuiltCLIOnReleasedMySQL(t *testing.T) {
 	state, err = mlmd.ClassifyStartup(context.Background(), db, "mysql")
 	require.NoError(t, err)
 	require.Equal(t, mlmd.Native, state)
+	t.Run("source-only preflight on a native database", func(t *testing.T) {
+		output, err := sourceOnly(config, insufficientBudget...).Output()
+		require.NoError(t, err)
+		require.JSONEq(t, `{"version":1,"status":"classified","schema":"native"}`, string(output))
+	})
 
 	resumed, _, resumeConfig, _ := releasedDatabase(t)
 	installDrainFixtureFence(t, resumed)

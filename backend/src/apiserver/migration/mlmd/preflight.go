@@ -25,7 +25,10 @@ import (
 	"strings"
 	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var collationIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -212,7 +215,39 @@ func CheckDiskCapacity(ctx context.Context, database *sql.DB, budget DiskBudget)
 	if err != nil {
 		return CapacityReport{DiskBudget: budget}, err
 	}
-	return dialect.checkDiskCapacity(ctx, connection, budget)
+	report, err := dialect.checkDiskCapacity(ctx, connection, budget)
+	if !errors.Is(err, errInsufficientDisk) {
+		return report, err
+	}
+	// A low copy budget can still suffice when only verified cleanup remains.
+	verifyCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	release, lockErr := AcquireMigrationLock(verifyCtx, connection)
+	if lockErr != nil {
+		return report, errors.Join(err, lockErr)
+	}
+	defer release()
+	catalog, catalogErr := classifyStartup(verifyCtx, connection, "mysql")
+	if catalogErr != nil {
+		return report, errors.Join(err, catalogErr)
+	}
+	if catalog.state == Native {
+		return CapacityReport{DiskBudget: budget}, nil
+	}
+	if catalog.state != CleanupPending {
+		return report, err
+	}
+	db, verifyErr := gorm.Open(mysql.New(mysql.Config{Conn: connection, SkipInitializeWithVersion: true}),
+		&gorm.Config{Logger: logger.Default.LogMode(logger.Silent), DisableAutomaticPing: true})
+	if verifyErr != nil {
+		return report, errors.Join(err, verifyErr)
+	}
+	if verifyErr := verifyRecordedCompletion(verifyCtx, db, &Report{}); verifyErr != nil {
+		return report, errors.Join(err, verifyErr)
+	}
+	report.RequiredBytes = 0
+	report.CleanupOnly = true
+	return report, nil
 }
 
 func (dialect migrationDialect) legacyTaskSize(ctx context.Context, connection *sql.Conn, measured uint64) (size uint64, legacy bool, err error) {
@@ -260,7 +295,14 @@ func (dialect migrationDialect) legacyTaskSize(ctx context.Context, connection *
 		WHERE BINARY t.NAME=BINARY CONCAT(DATABASE(), '/', ?) AND t.SPACE<>0`
 	var allocated uint64
 	if err := connection.QueryRowContext(ctx, allocationQuery, table).Scan(&allocated); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return size, true, fmt.Errorf("inspect allocated size of %s: %w", table, err)
+		const specificAccessDenied = 1227
+		var mysqlErr *mysqlDriver.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != specificAccessDenied {
+			return size, true, fmt.Errorf("inspect allocated size of %s: %w", table, err)
+		}
+		if measured == 0 {
+			return size, true, fmt.Errorf("inspect allocated size of %s: measure its size and pass --legacy-tasks-bytes, or use an account with PROCESS: %w", table, err)
+		}
 	}
 	if allocated == 0 && measured == 0 {
 		return size, true, fmt.Errorf("cannot measure MariaDB %s independently of its tablespace; measure its size and pass --legacy-tasks-bytes", table)

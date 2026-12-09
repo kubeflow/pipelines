@@ -353,27 +353,26 @@ func validateSourceOnly(ctx context.Context, database *sql.DB, address string, u
 	if report.Schema == "" {
 		return fmt.Errorf("unrecognized KFP schema state")
 	}
-	if address == "" {
-		return json.NewEncoder(os.Stdout).Encode(report)
+	if address != "" {
+		if state != mlmd.MigrationRequired {
+			return fmt.Errorf("source database is not in a legacy MLMD migration state")
+		}
+		connection, err := mlmd.DialSource(address, useTLS)
+		if err != nil {
+			return err
+		}
+		defer connection.Close()
+		sourceCtx := metadata.NewOutgoingContext(ctx, headers)
+		if err := mlmd.ValidateSource(sourceCtx, database, pb.NewMetadataStoreServiceClient(connection)); err != nil {
+			return err
+		}
+		report.Status = "validated"
 	}
-	if state != mlmd.MigrationRequired {
-		return fmt.Errorf("source database is not in a legacy MLMD migration state")
-	}
-	connection, err := mlmd.DialSource(address, useTLS)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	ctx = metadata.NewOutgoingContext(ctx, headers)
-	if err := mlmd.ValidateSource(ctx, database, pb.NewMetadataStoreServiceClient(connection)); err != nil {
-		return err
-	}
-	if budget.AvailableBytes > 0 {
+	if state != mlmd.Native && budget.AvailableBytes > 0 {
 		if _, err := mlmd.CheckDiskCapacity(ctx, database, budget); err != nil {
 			return err
 		}
 	}
-	report.Status = "validated"
 	return json.NewEncoder(os.Stdout).Encode(report)
 }
 

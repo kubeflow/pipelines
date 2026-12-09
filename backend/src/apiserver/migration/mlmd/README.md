@@ -123,6 +123,12 @@ counts and check capacity. If you verify capacity independently, pass
 sets `disk_capacity_skipped` in the report. Already-native reports require neither
 measurements nor a waiver.
 
+If the copy estimate exceeds the supplied budget and the database is awaiting
+cleanup, the capacity check can still succeed after it verifies the recorded
+migration evidence against the native rows. The capacity report sets
+`cleanup_only` and reports zero bytes required for copying. Preflight leaves
+the backup table in place. The migrator repeats verification before dropping it.
+
 ```sh
 ./mlmd-migrate --check-capacity \
   --mysql-dsn-file="$KFP_MYSQL_DSN_FILE" \
@@ -789,8 +795,11 @@ the current image.
 
 The MariaDB capacity check accounts for the legacy table's allocation even
 when InnoDB statistics are stale. If the table has no independently measurable
-tablespace, measure its footprint and supply it as `--legacy-tasks-bytes` to
-both `--check-capacity` and the migration. On resume, use the footprint of
+tablespace or the preflight account lacks `PROCESS` access to the InnoDB
+allocation catalog, measure the table's footprint and pass it as
+`--legacy-tasks-bytes` to the capacity check and the migration. The migration
+account still needs `PROCESS` for cross-schema foreign-key checks.
+On resume, use the footprint of
 `tasks_pre_migration` when that table exists. Backend presubmit exercises the
 manual measurement path and the page-size rejection on an 8 KiB instance with
 a shared tablespace.

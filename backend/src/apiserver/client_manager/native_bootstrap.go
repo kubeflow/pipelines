@@ -18,10 +18,12 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"gorm.io/gorm"
@@ -75,13 +77,15 @@ func bootstrapNativeSchema(ctx context.Context, database *gorm.DB, dialect strin
 			return err
 		}
 		defer unlock()
+		boundLockWait := boundPostgreSQLBootstrapLockWait
 		if dialect == "mysql" {
-			restoreLockWait, err := mlmd.BoundMetadataLockWait(ctx, connection)
-			if err != nil {
-				return fmt.Errorf("bound KFP native bootstrap metadata-lock wait: %w", err)
-			}
-			defer restoreLockWait()
+			boundLockWait = mlmd.BoundMetadataLockWait
 		}
+		restoreLockWait, err := boundLockWait(ctx, connection)
+		if err != nil {
+			return fmt.Errorf("bound KFP native bootstrap metadata-lock wait: %w", err)
+		}
+		defer restoreLockWait()
 		tables, needed, err := inspect()
 		if err != nil || !needed {
 			return err
@@ -133,7 +137,39 @@ func bootstrapNativeSchema(ctx context.Context, database *gorm.DB, dialect strin
 		bootstrapped = true
 		return nil
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return false, fmt.Errorf("KFP native bootstrap timed out acquiring a PostgreSQL lock; release the blocking transaction and retry startup: %w", err)
+	}
 	return bootstrapped, err
+}
+
+func boundPostgreSQLBootstrapLockWait(ctx context.Context, connection *sql.Conn) (func(), error) {
+	const maximumMillis = 1000
+	var previousMillis int
+	if err := connection.QueryRowContext(ctx, "SELECT setting::integer FROM pg_settings WHERE name = 'lock_timeout'").Scan(&previousMillis); err != nil {
+		return nil, err
+	}
+	// PostgreSQL treats zero as an unlimited wait.
+	if previousMillis > 0 && previousMillis <= maximumMillis {
+		return func() {}, nil
+	}
+	setTimeout := func(ctx context.Context, millis int) error {
+		_, err := connection.ExecContext(ctx, "SELECT set_config('lock_timeout', $1, false)", fmt.Sprintf("%dms", millis))
+		if err != nil {
+			// The session setting may have changed if the server's reply was lost.
+			_ = connection.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		return err
+	}
+	if err := setTimeout(ctx, maximumMillis); err != nil {
+		return nil, err
+	}
+	return func() {
+		restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = setTimeout(restoreCtx, previousMillis)
+	}, nil
 }
 
 func lockNativeBootstrap(ctx context.Context, connection *sql.Conn, dialect string) (func(), error) {
