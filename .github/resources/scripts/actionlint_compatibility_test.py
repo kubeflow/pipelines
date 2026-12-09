@@ -71,7 +71,7 @@ class ActionlintCompatibilityTest(unittest.TestCase):
                 any(re.search(p, diagnostic) for p in self.patterns)
             )
 
-    def test_queue_exception_is_shared_only_with_image_recovery(self):
+    def test_queue_exception_is_shared_only_with_image_recovery(self) -> None:
         self.assertNotIn('ignore', self.config)
         recovery_path = '.github/workflows/ci-image-recovery.yml'
         queue_pattern = (
