@@ -1026,6 +1026,29 @@ func Test_initPodSpecPatch_inputTaskFinalStatus(t *testing.T) {
 	}
 }
 
+func Test_addModelcarsToPodSpec_repeatedURIReusesMount(t *testing.T) {
+	const uri = "oci://registry.domain.local/my-model:latest"
+	artifacts := map[string]*pipelinespec.ArtifactList{
+		"models": {
+			Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}, {Uri: uri}},
+		},
+	}
+	podSpec := &k8score.PodSpec{Containers: []k8score.Container{{Name: "main"}}}
+
+	addModelcarsToPodSpec(artifacts, nil, podSpec)
+
+	assert.Len(t, podSpec.InitContainers, 1)
+	assert.Len(t, podSpec.Volumes, 1)
+	assert.Len(t, podSpec.Containers, 2)
+	assert.Equal(t, []k8score.VolumeMount{
+		{Name: "oci-0", MountPath: "/oci/registry.domain.local_my-model:latest", SubPath: "registry.domain.local_my-model:latest"},
+	}, podSpec.Containers[0].VolumeMounts)
+	assert.Equal(t, []string{uri, uri}, []string{
+		artifacts["models"].GetArtifacts()[0].GetUri(),
+		artifacts["models"].GetArtifacts()[1].GetUri(),
+	})
+}
+
 func TestNeedsWorkspaceMount(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -1088,6 +1111,29 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "artifact list with workspace metadata on a later member",
+			executorInput: &pipelinespec.ExecutorInput{
+				Inputs: &pipelinespec.ExecutorInput_Inputs{
+					Artifacts: map[string]*pipelinespec.ArtifactList{
+						"models": {
+							Artifacts: []*pipelinespec.RuntimeArtifact{
+								{Uri: "s3://bucket/trained"},
+								{
+									Uri: "s3://bucket/imported",
+									Metadata: &structpb.Struct{
+										Fields: map[string]*structpb.Value{
+											"_kfp_workspace": structpb.NewBoolValue(true),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
 			name: "workspace path with subdirectory",
 			executorInput: &pipelinespec.ExecutorInput{
 				Inputs: &pipelinespec.ExecutorInput_Inputs{
@@ -1117,6 +1163,31 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 			},
 			expected: false,
 		},
+		{
+			name:          "workspace path in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"s3://bucket/model", "/kfp-workspace/data/model"}),
+			expected:      true,
+		},
+		{
+			name:          "unresolved workspace path placeholder in a list parameter",
+			executorInput: listParameterInput(t, []interface{}{"{{$.workspace_path}}/data/model"}),
+			expected:      false,
+		},
+		{
+			name:          "workspace path in a nested list parameter",
+			executorInput: listParameterInput(t, []interface{}{[]interface{}{1.0, "/kfp-workspace/data/model"}}),
+			expected:      true,
+		},
+		{
+			name:          "workspace path in a struct within a list parameter",
+			executorInput: listParameterInput(t, []interface{}{map[string]interface{}{"out": "/kfp-workspace/data/model"}}),
+			expected:      true,
+		},
+		{
+			name:          "list parameter without workspace paths",
+			executorInput: listParameterInput(t, []interface{}{"s3://bucket/model", 1.0, true}),
+			expected:      false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1126,6 +1197,44 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 				t.Errorf("needsWorkspaceMount() = %v, want %v", result, tt.expected)
 			}
 		})
+	}
+}
+
+func TestMentionsWorkspacePath(t *testing.T) {
+	for text, expected := range map[string]bool{
+		"/kfp-workspace":                       true,
+		"/kfp-workspace/data/file.txt":         true,
+		"--output=/kfp-workspace/data":         true,
+		"a /kfp-workspace/b":                   true,
+		"s3://bucket/kfp-workspace-backup/x":   false,
+		"s3://bucket/kfp-workspace/x":          false,
+		"/kfp-workspace-backup/x":              false,
+		"/data/kfp-workspace/x":                false,
+		"s3://bucket/x /kfp-workspace/y":       true,
+		"/kfp-workspaces then /kfp-workspace/": true,
+		`ls "/kfp-workspace"`:                  true,
+		"/kfp-workspace and more":              true,
+		"/kfp-workspaces":                      false,
+		"/kfp-workspace:/opt/lib":              true,
+		"/opt/lib:/kfp-workspace/lib":          true,
+		"gs://kfp-workspace/x":                 false,
+	} {
+		assert.Equal(t, expected, mentionsWorkspacePath(text), text)
+	}
+	assert.False(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace-backup/x"})))
+	assert.True(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"a", `cat "/kfp-workspace"`})))
+	assert.True(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"x", "--out=/kfp-workspace/data"})))
+}
+
+// listParameterInput returns an ExecutorInput with one list parameter.
+func listParameterInput(t *testing.T, items []interface{}) *pipelinespec.ExecutorInput {
+	t.Helper()
+	value, err := structpb.NewValue(items)
+	require.NoError(t, err)
+	return &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			ParameterValues: map[string]*structpb.Value{"paths": value},
+		},
 	}
 }
 

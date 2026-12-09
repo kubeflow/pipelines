@@ -51,6 +51,7 @@ _PROTOJSON_EXPONENT_THRESHOLD = 1e21
 NESTED_PARAMETER_TYPES = (
     pipeline_spec_pb2.ParameterType.ParameterTypeEnum.LIST,
     pipeline_spec_pb2.ParameterType.ParameterTypeEnum.STRUCT,
+    pipeline_spec_pb2.ParameterType.ParameterTypeEnum.TASK_FINAL_STATUS,
 )
 
 
