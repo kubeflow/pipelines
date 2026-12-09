@@ -18,6 +18,14 @@ classifiers = [
 # kfp-local is released with the SDK, under the same version. "kfp local" is
 # the SDK's command, so the SDK must be at least as new as this package:
 # tests/packaging_test.py fails when the two numbers drift apart.
+#
+# This bound cannot yet say what it means. The SDK in this repository still
+# carries the version of its last release, 2.17.0, which was published
+# without the "kfp local" command, so the released SDK satisfies the bound
+# and lacks the command. Before this package is published, the bound must
+# name the first SDK release that has it. Until then the README has both
+# installed from one checkout, and the package's own "kfp-local" command
+# works with any SDK.
 dependencies = ["click>=8.1,<9", "kfp>=2.17.0"]
 
 [project.urls]

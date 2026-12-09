@@ -70,7 +70,11 @@ class TestLocal(unittest.TestCase):
         ):
             result = self.invoke('ui')
         self.assertEqual(result.exit_code, 1)
-        self.assertIn('pip install kfp-local', result.output)
+        self.assertIn('python local/build.py', result.output)
+        self.assertIn('pip install local/dist/kfp_local-', result.output)
+        # The project of that name on PyPI is not this package.
+        self.assertNotIn('pip install kfp-local', result.output)
+        self.assertIn('Do not install "kfp-local" from PyPI', result.output)
         self.assertNotIn('Traceback', result.output)
 
     def test_rejects_a_package_it_cannot_drive(self):
