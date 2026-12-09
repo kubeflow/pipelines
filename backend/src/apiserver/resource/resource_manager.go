@@ -55,6 +55,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/util/retry"
@@ -1411,6 +1412,10 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error decompressing execution spec", runId)
 	}
 
+	if err := execSpec.Hydrate(ctx); err != nil {
+		return util.Wrapf(err, "Failed to retry run %s due to error hydrating workflow node status", runId)
+	}
+
 	if err := execSpec.CanRetry(); err != nil {
 		if util.IsUserErrorCodeMatch(err, codes.InvalidArgument) {
 			return util.Wrapf(err, "Failed to retry run %s", runId)
@@ -1439,33 +1444,58 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		claimAge := r.time.Now().Unix() - run.RetryClaimedAtInSec
 		if run.RetryClaimedAtInSec == 0 || claimAge > int64(retryClaimGracePeriod()/time.Second) {
 			liveWorkflow, readError := r.getWorkflowClient(namespace).Get(ctx, execSpec.ExecutionName(), v1.GetOptions{})
+			storedIdentity, identityErr := r.storedWorkflowIdentityForRun(run)
+			if identityErr != nil {
+				return identityErr
+			}
 			switch {
 			case readError == nil && liveWorkflow != nil &&
-				reportedRetryGeneration(liveWorkflow.ExecutionObjectMeta()) == run.RetryGeneration:
-				// The previous retry was applied. Persist its current state
-				// and report success: the retry the user asked for is
-				// already running (or finished).
+				retryWorkflowActivatedForExpiredClaim(run, storedIdentity.uid, liveWorkflow):
+				// The previous retry was activated despite the expired claim
+				// (including pre-nonce upgrade claims whose live UID+generation
+				// still match). Persist its current state and report success.
 				glog.Warningf("Run %s has an expired retry claim (generation %d) but its workflow is live; adopting it instead of retrying again", runId, run.RetryGeneration)
-				condition := string(liveWorkflow.ExecutionStatus().Condition())
-				run.Conditions = condition
-				run.State = model.RuntimeState(condition).ToV2()
-				run.FinishedAtInSec = liveWorkflow.ExecutionStatus().FinishedAt()
-				run.WorkflowRuntimeManifest = model.LargeText(liveWorkflow.ToStringForStore())
-				run.K8SName = liveWorkflow.ExecutionName()
-				// The crashed retry may not have reached plugin
-				// notification, so adoption fires it (mirrors the normal
-				// retry path); delivery is documented as at-least-once and
-				// handlers deduplicate on (RunID, RetryGeneration).
-				if run.PluginsOutputString != nil && *run.PluginsOutputString != "" {
-					if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, namespace); prErr == nil {
-						r.pluginDispatcher.OnRunRetry(ctx, pr)
-					}
+				if err := r.persistAdoptedRetryWorkflow(ctx, run, namespace, liveWorkflow); err != nil {
+					return err
 				}
-				run.PluginsOutputString = nil
-				if updateError := r.runStore.UpdateRun(run); updateError != nil {
-					return util.NewInternalServerError(updateError, "Failed to adopt in-flight retry for run %s", runId)
+				return nil
+			case readError == nil && liveWorkflow != nil &&
+				run.RetryClaimNonce == "" &&
+				reportedRetryGeneration(liveWorkflow.ExecutionObjectMeta()) == run.RetryGeneration:
+				// Pre-nonce claim with a live matching generation but a
+				// different UID: refuse takeover rather than rewriting an
+				// in-flight retry from the old terminal snapshot.
+				return util.NewUnavailableServerError(
+					fmt.Errorf("pre-nonce retry claim generation %d is live under a different workflow UID", run.RetryGeneration),
+					"Run %s has an expired pre-nonce retry claim with a live retry workflow - try again later", runId)
+			case readError == nil && liveWorkflow != nil &&
+				retryWorkflowOwnedPlaceholderForClaim(liveWorkflow, runId, run.RetryGeneration, run.RetryClaimNonce):
+				// Owned placeholder without activation: resume activation
+				// under the placeholder UID. Do not persist the empty
+				// suspended placeholder as a successful Running run.
+				// This starts new work, so re-check pipeline source and
+				// service-account authorization before activating — an
+				// expired claim must not bypass those checks.
+				glog.Warningf("Run %s has an expired retry claim (generation %d) with an owned placeholder; resuming activation", runId, run.RetryGeneration)
+				allowCompilerPodSpecPatch, authErr := r.allowsCompilerPodSpecPatch(run.PipelineSpec)
+				if authErr != nil {
+					return util.Wrapf(authErr, "Failed to retry run %s due to error determining its pipeline source", runId)
 				}
-				r.storedWorkflowIdentities.delete(runId)
+				if authErr := r.authorizeExecutionServiceAccounts(ctx, newExecSpec, allowCompilerPodSpecPatch, namespace, "retry_run"); authErr != nil {
+					return util.Wrapf(authErr, "Failed to retry run %s due to service account authorization error", runId)
+				}
+				newExecSpec.SetAnnotations(util.AnnotationKeyRetryGeneration, strconv.FormatInt(run.RetryGeneration, 10))
+				if run.RetryClaimNonce != "" {
+					newExecSpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, run.RetryClaimNonce)
+				}
+				activated, resumeErr := r.resumeRetryPlaceholderActivation(ctx, namespace, run, newExecSpec, liveWorkflow)
+				if resumeErr != nil {
+					return util.NewUnavailableServerError(resumeErr,
+						"Run %s has an expired retry claim with an owned placeholder but activation failed - try again later", runId)
+				}
+				if err := r.persistAdoptedRetryWorkflow(ctx, run, namespace, activated); err != nil {
+					return err
+				}
 				return nil
 			case readError != nil && !apierrors.IsNotFound(readError):
 				// Transient read: preserve the claim rather than risking a
@@ -1490,7 +1520,8 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	// from overwriting with a stale terminal state. The returned claimGeneration
 	// acts as a unique fence token: UpdateRun checks it to reject stale reports,
 	// and RollbackRetryClaim checks it to prevent ABA rollback of a later retry.
-	originalState, originalConditions, originalFinishedAtInSec, claimGeneration, claimError := r.runStore.ClaimRunForRetry(runId, allowClaimTakeover)
+	// claimNonce authenticates ownership markers that generation alone cannot.
+	originalState, originalConditions, originalFinishedAtInSec, claimGeneration, claimNonce, claimError := r.runStore.ClaimRunForRetry(runId, allowClaimTakeover)
 	if claimError != nil {
 		// Wrap (not re-classify) so NotFound / BadRequest from the claim
 		// reach the client as such instead of surfacing as HTTP 500.
@@ -1502,11 +1533,13 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run.State = model.RuntimeStatePending
 	run.Conditions = string(model.RuntimeStatePending.ToExecutionPhase())
 	run.RetryGeneration = claimGeneration
+	run.RetryClaimNonce = claimNonce
 	run.RetryClaimedAtInSec = r.time.Now().Unix()
 	// Stamp the claim token on the workflow so ReportWorkflowResource can
 	// distinguish reports about this retried workflow from stale snapshots
 	// of the pre-retry workflow, without comparing timestamps across clocks.
 	newExecSpec.SetAnnotations(util.AnnotationKeyRetryGeneration, strconv.FormatInt(claimGeneration, 10))
+	newExecSpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, claimNonce)
 
 	if err = deletePods(ctx, r.k8sCoreClient, podsToDelete, namespace); err != nil {
 		// Pod deletion is a local operation that precedes any workflow mutation.
@@ -1517,18 +1550,34 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error cleaning up the failed pods from the previous attempt", runId)
 	}
 
-	// Capture the workflow name the retry operates on before newExecSpec is
-	// reassigned (it is nil on error). This is the name from the stored
-	// runtime manifest, which is the object updateOrCreateRetryWorkflow
-	// mutates; run.K8SName can diverge from it.
+	// Capture the workflow name and prepared retry specification before
+	// updateOrCreateRetryWorkflow reassigns newExecSpec (nil on error). The
+	// name comes from the stored runtime manifest, which is the object
+	// updateOrCreateRetryWorkflow mutates; run.K8SName can diverge from it.
+	// Keep preparedRetrySpec for immediate placeholder activation recovery —
+	// the nil error result must not be passed to resume.
 	retryWorkflowName := newExecSpec.ExecutionName()
+	preparedRetrySpec := newExecSpec
+	// Reject a foreign same-name Workflow before attempt-local task cleanup.
+	// RollbackRetryClaim restores run fields only; artifact links/task rows
+	// cleared here would stay lost on a rejected foreign conflict.
+	if precheckErr := r.rejectForeignRetryWorkflowBeforeTaskReset(ctx, namespace, run, retryWorkflowName, claimGeneration); precheckErr != nil {
+		if rollbackError := r.runStore.RollbackRetryClaim(runId, originalState, originalConditions, originalFinishedAtInSec, claimGeneration); rollbackError != nil {
+			glog.Errorf("Failed to rollback retry claim for run %s after foreign workflow precheck: %v", runId, rollbackError)
+		} else if completed, completeErr := r.runStore.CompleteCancelingUnappliedRetry(runId, claimGeneration); completeErr != nil {
+			glog.Errorf("Failed to complete CANCELING after foreign workflow precheck for run %s: %v", runId, completeErr)
+		} else if completed {
+			glog.Warningf("Completed CANCELING for run %s generation %d after foreign workflow precheck rejected an unapplied retry", runId, claimGeneration)
+		}
+		return precheckErr
+	}
 	// Reset attempt-local task state before resuming Argo so a failed DB reset
 	// cannot leave a live workflow against stale task/link rows. Reset is
 	// idempotent if the subsequent workflow write fails.
 	if err := r.resetRetriedTaskState(run); err != nil {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error resetting task attempt state", runId)
 	}
-	newExecSpec, err = r.updateOrCreateRetryWorkflow(ctx, namespace, runId, newExecSpec)
+	newExecSpec, err = r.updateOrCreateRetryWorkflow(ctx, namespace, run, preparedRetrySpec)
 	if err != nil {
 		// Workflow reconciliation failed. Kubernetes timeouts and 5xx responses
 		// are ambiguous: the API server may have applied the running workflow
@@ -1536,21 +1585,42 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		// to determine whether the mutation was applied.
 		workflowClient := r.getWorkflowClient(namespace)
 		liveWorkflow, readError := workflowClient.Get(ctx, retryWorkflowName, v1.GetOptions{})
+		storedUID := types.UID("")
+		if storedIdentity, identityErr := r.storedWorkflowIdentityForRun(run); identityErr == nil {
+			storedUID = storedIdentity.uid
+		}
 		switch {
 		case readError == nil && liveWorkflow != nil &&
-			reportedRetryGeneration(liveWorkflow.ExecutionObjectMeta()) == claimGeneration:
-			// The mutation was applied despite the error: the live workflow
-			// carries this claim's generation (it may even be terminal
-			// already if the retry finished quickly). Adopt it and complete
-			// the retry instead of rolling back — a rollback here would
-			// restore a GC-eligible FinishedAtInSec under a live retried
-			// workflow and permit a duplicate retry.
+			retryWorkflowActivatedForClaim(liveWorkflow.ExecutionObjectMeta(), claimGeneration, claimNonce):
+			// The activating mutation was applied despite the error: the live
+			// workflow carries this claim's generation. It may even be
+			// terminal already if the retry finished quickly. Adopt it and
+			// complete the retry instead of rolling back — a rollback here
+			// would restore a GC-eligible FinishedAtInSec under a live
+			// retried workflow and permit a duplicate retry.
 			glog.Warningf("Retry workflow for run %s returned error but the live workflow carries claim generation %d; adopting it. Original error: %v",
 				runId, claimGeneration, err)
 			newExecSpec = liveWorkflow
-		case readError == nil && liveWorkflow != nil && !liveWorkflow.ExecutionStatus().IsInFinalState():
-			// Workflow exists and is running — mutation was applied.
-			// Preserve the claimed row for reconciliation.
+		case readError == nil && liveWorkflow != nil &&
+			retryWorkflowOwnedPlaceholderForClaim(liveWorkflow, runId, claimGeneration, claimNonce):
+			// Create succeeded but activation did not. Ownership of the
+			// suspended placeholder is not proof of a successful retry —
+			// resume activation instead of persisting the empty placeholder.
+			glog.Warningf("Retry workflow for run %s returned error with an owned placeholder for claim generation %d; resuming activation. Original error: %v",
+				runId, claimGeneration, err)
+			activated, resumeErr := r.resumeRetryPlaceholderActivation(ctx, namespace, run, preparedRetrySpec, liveWorkflow)
+			if resumeErr != nil {
+				glog.Warningf("Retry workflow for run %s owned-placeholder activation failed; preserving claimed row. Resume error: %v; original error: %v",
+					runId, resumeErr, err)
+				return util.NewUnavailableServerError(resumeErr,
+					"Retry workflow for run %s created a placeholder but activation failed; claim preserved for reconciliation", runId)
+			}
+			newExecSpec = activated
+		case readError == nil && liveWorkflow != nil && !liveWorkflow.ExecutionStatus().IsInFinalState() &&
+			storedUID != "" && liveWorkflow.ExecutionObjectMeta().UID == storedUID:
+			// Same stored object is still live without a matching claim
+			// annotation yet — mutation may have applied. Preserve the
+			// claimed row for reconciliation rather than rolling back.
 			glog.Warningf("Retry workflow for run %s returned error but workflow is live (not terminal). "+
 				"Preserving claimed row for reconciliation. Original error: %v", runId, err)
 			return util.NewUnavailableServerError(err,
@@ -1564,12 +1634,28 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 				"preserving claimed row for reconciliation. Workflow error: %v, read error: %v", runId, err, readError)
 			return util.NewUnavailableServerError(err,
 				"Retry workflow for run %s failed with ambiguous state; claim preserved for reconciliation", runId)
+		case isAmbiguousWorkflowMutationError(err) && (apierrors.IsNotFound(readError) ||
+			(readError == nil && liveWorkflow != nil &&
+				!retryWorkflowActivatedForClaim(liveWorkflow.ExecutionObjectMeta(), claimGeneration, claimNonce) &&
+				!retryWorkflowOwnedPlaceholderForClaim(liveWorkflow, runId, claimGeneration, claimNonce))):
+			// Mutation timed out / was otherwise ambiguous. A single follow-up
+			// read that misses our claim markers is not proof the write never
+			// applied — preserve the claim for reconciliation.
+			glog.Warningf("Retry workflow for run %s failed with an ambiguous mutation error; "+
+				"preserving claimed row after one inconclusive read. Workflow error: %v, read error: %v", runId, err, readError)
+			return util.NewUnavailableServerError(err,
+				"Retry workflow for run %s failed with ambiguous state; claim preserved for reconciliation", runId)
 		default:
-			// Workflow definitively absent (NotFound), or terminal without
-			// this claim's generation — a pre-retry leftover, so the
-			// mutation was provably not applied. Safe to rollback.
+			// Workflow definitively absent (NotFound), terminal without this
+			// claim's generation, or a foreign same-name object (including a
+			// suspended Workflow that lacks our placeholder claim) — mutation
+			// was provably not applied. Safe to rollback.
 			if rollbackError := r.runStore.RollbackRetryClaim(runId, originalState, originalConditions, originalFinishedAtInSec, claimGeneration); rollbackError != nil {
 				glog.Errorf("Failed to rollback retry claim for run %s after workflow reconciliation failure: %v", runId, rollbackError)
+			} else if completed, completeErr := r.runStore.CompleteCancelingUnappliedRetry(runId, claimGeneration); completeErr != nil {
+				glog.Errorf("Failed to complete CANCELING after unapplied retry for run %s: %v", runId, completeErr)
+			} else if completed {
+				glog.Warningf("Completed CANCELING for run %s generation %d after definitively unapplied retry", runId, claimGeneration)
 			}
 			return err
 		}
@@ -1581,6 +1667,14 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		}
 	}
 
+	// Hydrate terminal retries before persisting so the durable snapshot does
+	// not retain a short-lived OffloadNodeStatusVersion pointer.
+	if newExecSpec.ExecutionStatus().IsInFinalState() {
+		if hydrateErr := newExecSpec.Hydrate(ctx); hydrateErr != nil {
+			return util.Wrapf(hydrateErr,
+				"Failed to hydrate retry workflow node status before persisting run %s", runId)
+		}
+	}
 	condition := string(newExecSpec.ExecutionStatus().Condition())
 	run.Conditions = condition
 	// 0 for a freshly resubmitted (running) workflow; the real finish time
@@ -1591,15 +1685,38 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 	run.State = model.RuntimeState(condition).ToV2()
 	// OnRunRetry persists plugin output independently; leave PluginsOutput unchanged here.
 	run.PluginsOutputString = nil
-	err = r.runStore.UpdateRun(run)
+	updated, err := r.runStore.UpdateRunIfClaimStillPending(run)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to retry run %s due to error updating entry", runId)
+	}
+	if !updated {
+		// Only treat a lost CAS as success when the stored row already tracks
+		// this replacement Workflow. A stale terminal report for the old
+		// Workflow (for example after claim expiry) must not look like success
+		// while the replacement UID is never recorded.
+		if compatible, checkErr := r.retryPersistTracksReplacement(runId, claimGeneration, newExecSpec); checkErr != nil {
+			return util.NewInternalServerError(checkErr,
+				"Failed to verify retry persist for run %s after CAS miss", runId)
+		} else if compatible {
+			glog.Warningf("Retry persist for run %s generation %d lost the CAS race to a concurrent report that already tracks the replacement; leaving stored row unchanged",
+				runId, claimGeneration)
+			r.storedWorkflowIdentities.delete(runId)
+			return nil
+		}
+		return util.NewUnavailableServerError(
+			fmt.Errorf("retry workflow applied but run row does not track replacement UID"),
+			"Retry workflow for run %s was applied but the run row does not track it yet - try again later", runId)
 	}
 	r.storedWorkflowIdentities.delete(runId)
 	return nil
 }
 
-func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, namespace string, runID string, newExecSpec util.ExecutionSpec) (util.ExecutionSpec, error) {
+func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, namespace string, run *model.Run, newExecSpec util.ExecutionSpec) (util.ExecutionSpec, error) {
+	runID := run.UUID
+	claimGeneration := reportedRetryGeneration(newExecSpec.ExecutionObjectMeta())
+	if claimGeneration == 0 {
+		claimGeneration = run.RetryGeneration
+	}
 	workflowClient := r.getWorkflowClient(namespace)
 	var retriedWorkflow util.ExecutionSpec
 	var lastWorkflowError error
@@ -1609,16 +1726,69 @@ func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, names
 		lastWorkflowAction = "getting workflow"
 		latestWorkflow, err := workflowClient.Get(ctx, newExecSpec.ExecutionName(), v1.GetOptions{})
 		if err == nil {
-			newExecSpec.SetVersion(latestWorkflow.Version())
-			lastWorkflowAction = "updating workflow"
-			updatedWorkflow, err := workflowClient.Update(ctx, newExecSpec, v1.UpdateOptions{})
-			if err == nil {
-				retriedWorkflow = updatedWorkflow
-				return nil
+			storedIdentity, identityErr := r.storedWorkflowIdentityForRun(run)
+			if identityErr != nil {
+				lastWorkflowError = identityErr
+				return identityErr
 			}
-			lastWorkflowError = err
-			if !apierrors.IsNotFound(err) {
-				return err
+			repairedIdentity, repairErr := r.repairLegacyStoredWorkflowIdentityBeforeRetryReconcile(
+				ctx, run, latestWorkflow, storedIdentity)
+			if repairErr != nil {
+				lastWorkflowError = repairErr
+				return repairErr
+			}
+			storedIdentity = repairedIdentity
+			if retryReconcileForeignWorkflowNameConflict(runID, storedIdentity.uid, claimGeneration, run.RetryClaimNonce, latestWorkflow) {
+				conflictErr := util.NewInvalidInputError(
+					"Failed to retry run %s because workflow %s does not belong to this run",
+					runID, newExecSpec.ExecutionName())
+				lastWorkflowError = conflictErr
+				glog.Warningf(
+					"Refusing to reconcile retry workflow for run %s: live workflow %q has UID %q which does not match stored UID %q or retry generation %d",
+					runID, newExecSpec.ExecutionName(), latestWorkflow.ExecutionObjectMeta().UID, storedIdentity.uid, claimGeneration)
+				return conflictErr
+			}
+			if liveWorkflowOwnedForRetryReconcile(runID, storedIdentity.uid, claimGeneration, run.RetryClaimNonce, latestWorkflow) {
+				if retryWorkflowActivatedForClaim(latestWorkflow.ExecutionObjectMeta(), claimGeneration, run.RetryClaimNonce) {
+					// Activation already committed (for example Update timed out
+					// after applying). Do not send a full replacement that could
+					// wipe progress already present on the live object.
+					retriedWorkflow = latestWorkflow
+					return nil
+				}
+				lastWorkflowAction = "rehydrating workflow node status for update"
+				if err := newExecSpec.Hydrate(ctx); err != nil {
+					lastWorkflowError = err
+					return err
+				}
+				newExecSpec.SetVersion(latestWorkflow.Version())
+				adoptExecutionIdentity(newExecSpec, latestWorkflow)
+				claimCanceled, cancelLookupErr := retryClaimWasCanceled(r, runID, run)
+				if cancelLookupErr != nil {
+					lastWorkflowError = cancelLookupErr
+					return cancelLookupErr
+				}
+				preserveLiveTerminationPatch(newExecSpec, latestWorkflow, claimCanceled)
+				lastWorkflowAction = "dehydrating workflow node status"
+				if err := newExecSpec.Dehydrate(ctx); err != nil {
+					lastWorkflowError = err
+					return err
+				}
+				lastWorkflowAction = "updating workflow"
+				updatedWorkflow, err := workflowClient.Update(ctx, newExecSpec, v1.UpdateOptions{})
+				if err == nil {
+					retriedWorkflow = updatedWorkflow
+					return nil
+				}
+				lastWorkflowError = err
+				if !apierrors.IsNotFound(err) {
+					return err
+				}
+			} else {
+				err = apierrors.NewNotFound(
+					schema.GroupResource{Group: "argoproj.io", Resource: "workflows"},
+					newExecSpec.ExecutionName())
+				lastWorkflowError = err
 			}
 		} else {
 			lastWorkflowError = err
@@ -1627,15 +1797,37 @@ func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, names
 			}
 		}
 
-		newExecSpec.SetVersion("")
-		lastWorkflowAction = "creating workflow"
-		newCreatedWorkflow, createError := workflowClient.Create(ctx, newExecSpec, v1.CreateOptions{})
-		if createError == nil {
-			retriedWorkflow = newCreatedWorkflow
-			return nil
+		// A previous update attempt may have dehydrated newExecSpec before the
+		// Workflow disappeared. Restore those nodes while the old UID still
+		// identifies the offload row, then create a status-free placeholder and
+		// dehydrate the retry under the UID assigned to the replacement.
+		lastWorkflowAction = "rehydrating workflow node status for create"
+		if err := newExecSpec.Hydrate(ctx); err != nil {
+			lastWorkflowError = err
+			return err
 		}
-		lastWorkflowError = createError
-		return createError
+		createSpec := newExecSpec.NewRetryPlaceholder()
+		lastWorkflowAction = "creating workflow"
+		newCreatedWorkflow, createError := workflowClient.Create(ctx, createSpec, v1.CreateOptions{})
+		if createError != nil {
+			lastWorkflowError = createError
+			return createError
+		}
+		adoptExecutionIdentity(newExecSpec, newCreatedWorkflow)
+		lastWorkflowAction = "dehydrating workflow node status"
+		if err := newExecSpec.Dehydrate(ctx); err != nil {
+			lastWorkflowError = err
+			return err
+		}
+		newExecSpec.SetVersion(newCreatedWorkflow.Version())
+		lastWorkflowAction = "updating workflow"
+		updatedWorkflow, updateError := workflowClient.Update(ctx, newExecSpec, v1.UpdateOptions{})
+		if updateError != nil {
+			lastWorkflowError = updateError
+			return updateError
+		}
+		retriedWorkflow = updatedWorkflow
+		return nil
 	})
 	if err == nil {
 		return retriedWorkflow, nil
@@ -1652,6 +1844,198 @@ func (r *ResourceManager) updateOrCreateRetryWorkflow(ctx context.Context, names
 		return nil, util.NewUnavailableServerError(err, "Failed to retry run %s due to error %s - try again later. Last workflow error: %s", runID, lastWorkflowAction, lastWorkflowErrorMessage)
 	}
 	return nil, util.NewInternalServerError(err, "Failed to retry run %s due to error %s. Last workflow error: %s", runID, lastWorkflowAction, lastWorkflowErrorMessage)
+}
+
+func adoptExecutionIdentity(dst, src util.ExecutionSpec) {
+	if dst == nil || src == nil {
+		return
+	}
+	dstMeta := dst.ExecutionObjectMeta()
+	srcMeta := src.ExecutionObjectMeta()
+	if dstMeta == nil || srcMeta == nil {
+		return
+	}
+	dstMeta.UID = srcMeta.UID
+	dstMeta.ResourceVersion = srcMeta.ResourceVersion
+	dstMeta.CreationTimestamp = srcMeta.CreationTimestamp
+}
+
+// preserveLiveTerminationPatch applies ActiveDeadlineSeconds=0 onto the
+// activating retry spec when a cancel was accepted during the current claim, or
+// when the live object already carries that termination for this claim
+// (owned placeholder / activated retry).
+// GenerateRetryExecution clears the previous attempt's ordinary deadline on
+// purpose; a prior attempt that was itself terminated must not force a new
+// uncanceled retry into an immediate terminating state.
+func preserveLiveTerminationPatch(dst, live util.ExecutionSpec, claimCanceled bool) {
+	dstWF, dstOK := dst.(*util.Workflow)
+	if !dstOK || dstWF == nil {
+		return
+	}
+	if claimCanceled {
+		// TerminateRun may have patched the previous-attempt object (or only
+		// the DB row) before activation annotations exist. Enforce cancel on
+		// the activating Update for this claim.
+		zero := int64(0)
+		dstWF.Spec.ActiveDeadlineSeconds = &zero
+		return
+	}
+	liveWF, liveOK := live.(*util.Workflow)
+	if !liveOK || liveWF == nil {
+		return
+	}
+	if liveWF.Spec.ActiveDeadlineSeconds == nil || *liveWF.Spec.ActiveDeadlineSeconds != 0 {
+		return
+	}
+	dstMeta := dst.ExecutionObjectMeta()
+	liveMeta := live.ExecutionObjectMeta()
+	if dstMeta == nil || liveMeta == nil {
+		return
+	}
+	gen := reportedRetryGeneration(dstMeta)
+	nonce := liveMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	if nonce == "" {
+		nonce = dstMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	}
+	runID := dstMeta.Labels[util.LabelKeyWorkflowRunId]
+	if !retryWorkflowActivatedForClaim(liveMeta, gen, nonce) &&
+		!retryWorkflowOwnedPlaceholderForClaim(live, runID, gen, nonce) {
+		return
+	}
+	zero := int64(0)
+	dstWF.Spec.ActiveDeadlineSeconds = &zero
+}
+
+// retryClaimWasCanceled reports whether TerminateRun moved this claim to
+// CANCELING while RetryRun is still activating the Workflow. A transient
+// lookup failure must not be treated as "uncanceled" — callers should stop
+// activation so a committed CANCELING cannot lose its ADS=0 patch.
+func retryClaimWasCanceled(r *ResourceManager, runID string, run *model.Run) (bool, error) {
+	if run != nil && run.State == model.RuntimeStateCancelling {
+		return true, nil
+	}
+	if r == nil || r.runStore == nil || runID == "" {
+		return false, nil
+	}
+	latest, err := r.runStore.GetRun(runID, false)
+	if err != nil {
+		return false, util.Wrapf(err,
+			"Failed to verify whether run %s was canceled during retry activation", runID)
+	}
+	if latest == nil {
+		return false, nil
+	}
+	return latest.State == model.RuntimeStateCancelling, nil
+}
+
+// rejectForeignRetryWorkflowBeforeTaskReset fails closed when a foreign
+// same-name Workflow already occupies the retry target, before task/artifact
+// cleanup runs.
+func (r *ResourceManager) rejectForeignRetryWorkflowBeforeTaskReset(
+	ctx context.Context,
+	namespace string,
+	run *model.Run,
+	workflowName string,
+	claimGeneration int64,
+) error {
+	if run == nil || workflowName == "" {
+		return nil
+	}
+	latestWorkflow, err := r.getWorkflowClient(namespace).Get(ctx, workflowName, v1.GetOptions{})
+	if err != nil {
+		// NotFound and transient Get errors are handled by
+		// updateOrCreateRetryWorkflow (create path / retries). This precheck
+		// only rejects a successfully observed foreign same-name Workflow.
+		return nil
+	}
+	storedIdentity, identityErr := r.storedWorkflowIdentityForRun(run)
+	if identityErr != nil {
+		return identityErr
+	}
+	repairedIdentity, repairErr := r.repairLegacyStoredWorkflowIdentityBeforeRetryReconcile(
+		ctx, run, latestWorkflow, storedIdentity)
+	if repairErr != nil {
+		return repairErr
+	}
+	storedIdentity = repairedIdentity
+	if liveWorkflowOwnedForRetryReconcile(run.UUID, storedIdentity.uid, claimGeneration, run.RetryClaimNonce, latestWorkflow) {
+		return nil
+	}
+	glog.Warningf(
+		"Refusing to reset task state for run %s: live workflow %q has UID %q which does not match stored UID %q or retry generation %d",
+		run.UUID, workflowName, latestWorkflow.ExecutionObjectMeta().UID, storedIdentity.uid, claimGeneration)
+	return util.NewInvalidInputError(
+		"Failed to retry run %s because workflow %s does not belong to this run",
+		run.UUID, workflowName)
+}
+
+// retryPersistTracksReplacement reports whether the stored run already records
+// the replacement Workflow identity for this claim generation.
+func (r *ResourceManager) retryPersistTracksReplacement(
+	runID string,
+	claimGeneration int64,
+	replacement util.ExecutionSpec,
+) (bool, error) {
+	if replacement == nil {
+		return false, nil
+	}
+	stored, err := r.GetRun(runID)
+	if err != nil {
+		return false, err
+	}
+	if stored.RetryGeneration != claimGeneration {
+		return false, nil
+	}
+	replacementMeta := replacement.ExecutionObjectMeta()
+	if replacementMeta == nil || replacementMeta.UID == "" {
+		return false, nil
+	}
+	storedIdentity, identityErr := r.storedWorkflowIdentityForRun(stored)
+	if identityErr != nil {
+		return false, identityErr
+	}
+	if storedIdentity.uid != replacementMeta.UID {
+		return false, nil
+	}
+	// UID alone is insufficient for in-place retries that keep the old
+	// Workflow object: the durable manifest must also identify this claim's
+	// activated attempt (generation, and nonce when present on the replacement).
+	storedManifest := string(stored.WorkflowRuntimeManifest)
+	if storedManifest == "" {
+		storedManifest = string(stored.PipelineRuntimeManifest)
+	}
+	if storedManifest == "" {
+		return false, nil
+	}
+	storedSpec, parseErr := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(storedManifest))
+	if parseErr != nil {
+		return false, parseErr
+	}
+	storedMeta := storedSpec.ExecutionObjectMeta()
+	nonce := replacementMeta.Annotations[util.AnnotationKeyRetryClaimNonce]
+	if nonce == "" {
+		nonce = stored.RetryClaimNonce
+	}
+	return retryWorkflowActivatedForClaim(storedMeta, claimGeneration, nonce), nil
+}
+
+// copyStoredWorkflowIdentityFields copies only Kubernetes identity metadata
+// from src onto dst, leaving dst's specification, phase, and nodes intact.
+// Used when repairing a legacy stored runtime manifest that lacked a UID.
+func copyStoredWorkflowIdentityFields(dst, src util.ExecutionSpec) error {
+	if dst == nil || src == nil {
+		return fmt.Errorf("missing workflow identity copy inputs")
+	}
+	dstMeta := dst.ExecutionObjectMeta()
+	srcMeta := src.ExecutionObjectMeta()
+	if dstMeta == nil || srcMeta == nil {
+		return fmt.Errorf("missing workflow object metadata")
+	}
+	dstMeta.UID = srcMeta.UID
+	dstMeta.Name = srcMeta.Name
+	dstMeta.Namespace = srcMeta.Namespace
+	dstMeta.CreationTimestamp = srcMeta.CreationTimestamp
+	return nil
 }
 
 func isRetryableWorkflowReconcileError(err error) bool {
@@ -2476,6 +2860,16 @@ func (r *ResourceManager) reportWorkflowResource(
 		if scheduledTimeInSec == 0 {
 			scheduledTimeInSec = objMeta.CreationTimestamp.Unix()
 		}
+		// Hydrate terminal snapshots before insert so a hydration failure cannot
+		// leave a durable row with only an offload pointer.
+		if execStatus.IsInFinalState() {
+			if err := execSpec.Hydrate(ctx); err != nil {
+				return nil, util.Wrapf(err,
+					"Failed to preserve workflow node status for retry before creating recurring run %s", runId)
+			}
+			execStatus = execSpec.ExecutionStatus()
+			state = workflowReportState(execSpec)
+		}
 		proposedRun := &model.Run{
 			UUID:           runId,
 			ExperimentId:   experimentID,
@@ -2497,6 +2891,17 @@ func (r *ResourceManager) reportWorkflowResource(
 		createdRun, err := r.runStore.CreateRun(proposedRun)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to report a workflow due to error creating run %s", runId)
+		}
+		// CreateRun returns the caller's pointer on insert and a different
+		// object when a concurrent report already won the primary key. Do not
+		// authorize this older verified snapshot against the winner's row or
+		// use the winner's manifests as CAS expectations for a hydrate rewrite.
+		if createdRun != proposedRun {
+			return nil, util.NewUnavailableServerError(
+				errors.New("concurrent recurring run report already inserted this run"),
+				"Failed to report workflow for run %s because a concurrent report already created it - try again later",
+				runId,
+			)
 		}
 		if err := r.validateRecurringRunAfterCreate(
 			createdRun,
@@ -2521,6 +2926,23 @@ func (r *ResourceManager) reportWorkflowResource(
 		}
 	}
 
+	// An owned, unactivated retry placeholder can share the stored UID after
+	// legacy identity repair binds the retained terminal snapshot to the
+	// placeholder. Persistence-agent reports of that Running/suspended
+	// placeholder (no retry-generation stamp) must not replace Failed/Error
+	// node data while the claim is still PENDING. Activated retries that
+	// already carry the claim generation remain eligible for persist.
+	if updateError == nil &&
+		run.State == model.RuntimeStatePending &&
+		run.RetryGeneration > 0 &&
+		!execStatus.IsInFinalState() &&
+		reportedRetryGeneration(objMeta) == 0 &&
+		storedRunManifestIsTerminal(run) {
+		glog.Infof("Skipping unactivated placeholder report for run %s during pending retry claim generation %d; preserving retained terminal snapshot",
+			runId, run.RetryGeneration)
+		return execSpec, nil
+	}
+
 	// Fence terminal reports from stale pre-retry workflow snapshots.
 	// A retried workflow carries the claim's RetryGeneration as an
 	// annotation; a snapshot taken before the retry carries an older
@@ -2532,6 +2954,41 @@ func (r *ResourceManager) reportWorkflowResource(
 	// workflow that a retry has since resubmitted under the same name.
 	if updateError == nil && run.RetryGeneration > 0 && execStatus.IsInFinalState() {
 		if reportedGeneration := reportedRetryGeneration(objMeta); reportedGeneration < run.RetryGeneration {
+			// CompleteCancelingUnappliedRetry clears the claim timestamp while
+			// leaving the prior attempt's manifest. A delayed terminal report
+			// for that earlier attempt must not undo CANCELED.
+			if run.State == model.RuntimeStateCanceled && run.FinishedAtInSec > 0 {
+				glog.Infof("Skipping stale terminal report for run %s: unapplied retry already completed as CANCELED (reported generation %d < claimed generation %d)",
+					runId, reportedGeneration, run.RetryGeneration)
+				// Keep the CANCELED row unchanged, but still allow
+				// UID/resourceVersion-checked GC when WorkflowSaver delegates
+				// cleanup after the retention interval.
+				if execSpec.PersistedFinalState() {
+					toDelete := verifiedLiveWorkflow
+					if toDelete == nil {
+						toDelete = execSpec
+					}
+					if delErr := r.deleteLiveWorkflow(ctx, toDelete); delErr != nil {
+						if apierrors.IsConflict(delErr) {
+							return nil, terminalWorkflowReportDeferredError(
+								runId,
+								execSpec,
+								"workflow changed before persisted-final-state cleanup of canceled run",
+							)
+						}
+						if util.IsNotFound(delErr) {
+							return nil, util.NewNotFoundError(delErr,
+								"Failed to delete the completed workflow for canceled run %s", runId)
+						}
+						return nil, util.NewInternalServerError(delErr,
+							"Failed to delete the completed workflow for canceled run %s", runId)
+					}
+					if r.options.CollectMetrics {
+						workflowGCCounter.Inc()
+					}
+				}
+				return execSpec, nil
+			}
 			claimAge := r.time.Now().Unix() - run.RetryClaimedAtInSec
 			if run.RetryClaimedAtInSec > 0 && claimAge <= int64(retryClaimGracePeriod()/time.Second) {
 				// The retry is (or was moments ago) in flight; the retried
@@ -2593,7 +3050,50 @@ func (r *ResourceManager) reportWorkflowResource(
 		}
 	}
 
-	if updateError == nil && !createdFromRecurringReport {
+	// Argo garbage-collects offloaded node-status rows after the Workflow CR is
+	// removed. Persist terminal workflows with their nodes hydrated so a later
+	// retry does not depend on that short-lived offload row. Fail closed when
+	// hydration is unavailable: do not persist a bare offload pointer as the
+	// terminal manifest (operators must grant the API server Secret get for
+	// nodeStatusOffLoad persistence secrets and DB connectivity).
+	if execStatus.IsInFinalState() {
+		if err := execSpec.Hydrate(ctx); err != nil {
+			return nil, util.Wrapf(err,
+				"Failed to preserve workflow node status for retry before finalizing run %s", runId)
+		}
+		execStatus = execSpec.ExecutionStatus()
+	}
+
+	if updateError == nil && createdFromRecurringReport {
+		// Terminal recurring inserts hydrate before CreateRun. Rewrite only if
+		// a later hydrate pass produced a richer snapshot, fencing on the
+		// CreateRun content so a newer concurrent report cannot be overwritten.
+		if execStatus.IsInFinalState() {
+			expectedWorkflowRuntimeManifest := run.WorkflowRuntimeManifest
+			expectedPipelineRuntimeManifest := run.PipelineRuntimeManifest
+			run.WorkflowRuntimeManifest = model.LargeText(execSpec.ToStringForStore())
+			run.State = state
+			run.Conditions = string(state.ToExecutionPhase())
+			run.FinishedAtInSec = execStatus.FinishedAt()
+			updated, err := r.runStore.UpdateRunIfRuntimeManifestsUnchanged(
+				run,
+				expectedWorkflowRuntimeManifest,
+				expectedPipelineRuntimeManifest,
+			)
+			if err != nil {
+				return nil, util.Wrapf(err,
+					"Failed to preserve hydrated workflow node status for recurring run %s", runId)
+			}
+			if !updated {
+				r.storedWorkflowIdentities.delete(runId)
+				return nil, util.NewUnavailableServerError(
+					errors.New("stored run changed while hydrating recurring workflow report"),
+					"Failed to report workflow for run %s because the stored run changed concurrently - try again later",
+					runId,
+				)
+			}
+		}
+	} else if updateError == nil {
 		// Argo can report a newly created Workflow before assigning its phase.
 		// Preserve known active state while recording its runtime manifest. Do
 		// not relax the storage fences for canceling or terminal runs.
@@ -2957,10 +3457,20 @@ func retryWorkflowMatchesActiveClaim(
 	storedIdentity storedWorkflowIdentity,
 	reportedWorkflow util.ExecutionSpec,
 ) bool {
-	return run.State == model.RuntimeStatePending &&
-		run.RetryGeneration > 0 &&
-		storedIdentity.name == reportedWorkflow.ExecutionName() &&
-		reportedRetryGeneration(reportedWorkflow.ExecutionObjectMeta()) == run.RetryGeneration
+	if run.State != model.RuntimeStatePending ||
+		run.RetryGeneration <= 0 ||
+		storedIdentity.name != reportedWorkflow.ExecutionName() ||
+		reportedRetryGeneration(reportedWorkflow.ExecutionObjectMeta()) != run.RetryGeneration {
+		return false
+	}
+	// Require the claim nonce whenever the run stores one so a same-name
+	// Workflow with only a forgeable generation annotation cannot be adopted.
+	// Pre-nonce upgrade claims keep generation-only matching.
+	if run.RetryClaimNonce != "" &&
+		!util.RetryClaimNonceMatches(reportedWorkflow.ExecutionObjectMeta(), run.RetryClaimNonce) {
+		return false
+	}
+	return true
 }
 
 func (r *ResourceManager) validateStoredWorkflowReportIdentity(
@@ -3248,6 +3758,345 @@ func terminalWorkflowReportDeferredError(runID string, execSpec util.ExecutionSp
 // paths age out together.
 func retryClaimGracePeriod() time.Duration {
 	return time.Duration(storage.RetryClaimGraceSeconds) * time.Second
+}
+
+func (r *ResourceManager) repairLegacyStoredWorkflowIdentityBeforeRetryReconcile(
+	ctx context.Context,
+	run *model.Run,
+	live util.ExecutionSpec,
+	storedIdentity storedWorkflowIdentity,
+) (storedWorkflowIdentity, error) {
+	if storedIdentity.uid != "" || common.IsMultiUserMode() {
+		return storedIdentity, nil
+	}
+
+	runID := run.UUID
+	legacySingleUserRow := r.IsEmptyNamespace(run.Namespace)
+	modelNamespace := run.Namespace
+	if storedIdentity.namespace != "" {
+		modelNamespace = storedIdentity.namespace
+	}
+	runNamespace, err := r.resolveWorkflowReportNamespace(
+		"run", runID, modelNamespace, run.ExperimentId, live.ExecutionNamespace())
+	if err != nil {
+		return storedIdentity, err
+	}
+	if err := r.validateWorkflowReportNamespace(
+		"run", runID, runNamespace, live.ExecutionNamespace(), live.ExecutionName()); err != nil {
+		return storedIdentity, err
+	}
+	if run.K8SName != "" && run.K8SName != live.ExecutionName() && storedIdentity.name != live.ExecutionName() {
+		return storedIdentity, r.validateWorkflowReportName(runID, run.K8SName, live.ExecutionName())
+	}
+	scheduledWorkflowID := run.RecurringRunId
+	scheduledWorkflowName, err := r.recurringWorkflowNameForReport(scheduledWorkflowID)
+	if err != nil {
+		return storedIdentity, err
+	}
+	verifiedLive, err := r.validateLiveWorkflowReportIdentity(
+		ctx, live, live, runID, scheduledWorkflowID, scheduledWorkflowName, false)
+	if err != nil {
+		return storedIdentity, err
+	}
+
+	expectedWorkflowRuntimeManifest := run.WorkflowRuntimeManifest
+	expectedPipelineRuntimeManifest := run.PipelineRuntimeManifest
+	expectedStoredWorkflowIdentityManifest := storedWorkflowIdentityManifest(run)
+	expectedState := run.State
+
+	// Repair only validated identity fields on the retained terminal
+	// manifest. Saving verifiedLive wholesale would replace Failed/Error
+	// node data with an empty placeholder (or other live) snapshot when
+	// retry creates a status-free CR after the original Workflow is gone.
+	storedManifest := string(run.WorkflowRuntimeManifest)
+	if storedManifest == "" {
+		storedManifest = string(run.PipelineRuntimeManifest)
+	}
+	storedSpec, parseErr := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(storedManifest))
+	if parseErr != nil {
+		return storedIdentity, util.Wrapf(parseErr,
+			"Failed to parse stored workflow while repairing legacy identity for run %s", runID)
+	}
+	if err := copyStoredWorkflowIdentityFields(storedSpec, verifiedLive); err != nil {
+		return storedIdentity, util.Wrapf(err,
+			"Failed to copy legacy workflow identity for run %s", runID)
+	}
+
+	run.K8SName = verifiedLive.ExecutionName()
+	if legacySingleUserRow {
+		run.Namespace = verifiedLive.ExecutionNamespace()
+	}
+	run.WorkflowRuntimeManifest = model.LargeText(storedSpec.ToStringForStore())
+
+	updated, err := r.runStore.UpdateRunFromWorkflow(
+		run,
+		expectedState,
+		expectedWorkflowRuntimeManifest,
+		expectedPipelineRuntimeManifest,
+	)
+	if err != nil {
+		return storedIdentity, err
+	}
+	if !updated {
+		return storedIdentity, util.NewUnavailableServerError(
+			errors.New("stored run changed while repairing legacy workflow identity"),
+			"Failed to repair legacy workflow identity for run %s before retry reconciliation - try again later",
+			runID,
+		)
+	}
+	r.storedWorkflowIdentities.replaceAfterPersist(
+		runID,
+		sha256.Sum256([]byte(expectedStoredWorkflowIdentityManifest)),
+		storedWorkflowIdentity{
+			name:            verifiedLive.ExecutionName(),
+			namespace:       verifiedLive.ExecutionNamespace(),
+			uid:             verifiedLive.ExecutionObjectMeta().UID,
+			retryGeneration: run.RetryGeneration,
+			manifestDigest:  sha256.Sum256([]byte(run.WorkflowRuntimeManifest)),
+		},
+	)
+	return r.storedWorkflowIdentityForRun(run)
+}
+
+func liveWorkflowOwnedForRetryReconcile(
+	runID string,
+	storedUID types.UID,
+	claimGeneration int64,
+	claimNonce string,
+	live util.ExecutionSpec,
+) bool {
+	liveMeta := live.ExecutionObjectMeta()
+	if liveMeta == nil {
+		return false
+	}
+	if liveMeta.Labels[util.LabelKeyWorkflowRunId] != runID {
+		return false
+	}
+	if storedUID != "" && liveMeta.UID == storedUID {
+		return true
+	}
+	if retryWorkflowActivatedForClaim(liveMeta, claimGeneration, claimNonce) {
+		return true
+	}
+	// A status-free retry placeholder may exist under a fresh UID while the
+	// claim-generation annotation is applied on the activating update. Only
+	// treat it as owned when the placeholder carries this run's claim marker —
+	// a foreign suspended same-name Workflow with a spoofed run label is not
+	// owned. Ownership authorizes resume/update, not success-without-activation.
+	if claimGeneration > 0 &&
+		storedUID != "" &&
+		liveMeta.UID != storedUID &&
+		retryWorkflowOwnedPlaceholderForClaim(live, runID, claimGeneration, claimNonce) {
+		return true
+	}
+	return false
+}
+
+// retryWorkflowActivatedForClaim reports whether meta carries this claim's
+// activation-generation annotation. When nonce is set, it must also match
+// (generation alone is forgeable). Empty nonce is the pre-upgrade claim shape:
+// callers that authorize adoption must also verify immutable UID ownership via
+// retryWorkflowActivatedForExpiredClaim.
+func retryWorkflowActivatedForClaim(meta *v1.ObjectMeta, generation int64, nonce string) bool {
+	if generation <= 0 || meta == nil || reportedRetryGeneration(meta) != generation {
+		return false
+	}
+	if nonce == "" {
+		return true
+	}
+	return util.RetryClaimNonceMatches(meta, nonce)
+}
+
+// retryWorkflowActivatedForExpiredClaim reports whether live is the in-flight
+// retry for an expired claim. Modern claims require generation+nonce.
+// Pre-nonce upgrade claims also require the live immutable UID to match the
+// stored run so a foreign same-name Workflow cannot be adopted.
+func retryWorkflowActivatedForExpiredClaim(run *model.Run, storedUID types.UID, live util.ExecutionSpec) bool {
+	if run == nil || live == nil {
+		return false
+	}
+	meta := live.ExecutionObjectMeta()
+	if !retryWorkflowActivatedForClaim(meta, run.RetryGeneration, run.RetryClaimNonce) {
+		return false
+	}
+	if run.RetryClaimNonce != "" {
+		return true
+	}
+	return storedUID != "" && meta != nil && meta.UID == storedUID
+}
+
+// storedRunManifestIsTerminal reports whether the durable runtime snapshot is
+// already Failed/Error/Succeeded (used to refuse unactivated placeholder reports).
+func storedRunManifestIsTerminal(run *model.Run) bool {
+	if run == nil {
+		return false
+	}
+	storedManifest := string(run.WorkflowRuntimeManifest)
+	if storedManifest == "" {
+		storedManifest = string(run.PipelineRuntimeManifest)
+	}
+	if storedManifest == "" {
+		return false
+	}
+	storedSpec, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(storedManifest))
+	if err != nil {
+		return false
+	}
+	return storedSpec.ExecutionStatus().IsInFinalState()
+}
+
+// retryWorkflowOwnedPlaceholderForClaim reports whether live is a suspended
+// retry placeholder owned by this run/generation/nonce via the placeholder-
+// claim marker, but not yet activated (no matching retry-generation annotation).
+// Ownership authorizes resume; it must not be treated as retry success.
+func retryWorkflowOwnedPlaceholderForClaim(live util.ExecutionSpec, runID string, generation int64, nonce string) bool {
+	if live == nil || generation <= 0 || nonce == "" {
+		return false
+	}
+	meta := live.ExecutionObjectMeta()
+	if meta == nil || retryWorkflowActivatedForClaim(meta, generation, nonce) {
+		return false
+	}
+	return !live.ExecutionStatus().IsInFinalState() &&
+		retryWorkflowIsSuspendedPlaceholder(live) &&
+		util.RetryPlaceholderClaimMatches(meta, runID, generation, nonce)
+}
+
+// resumeRetryPlaceholderActivation hydrates the retry spec, adopts the
+// placeholder identity, and issues the activating Update (clear suspend, set
+// generation). Callers must not persist the suspended placeholder as success.
+func (r *ResourceManager) resumeRetryPlaceholderActivation(
+	ctx context.Context,
+	namespace string,
+	run *model.Run,
+	retrySpec util.ExecutionSpec,
+	placeholder util.ExecutionSpec,
+) (util.ExecutionSpec, error) {
+	if run == nil || retrySpec == nil || placeholder == nil {
+		return nil, util.NewInternalServerError(fmt.Errorf("missing retry activation inputs"),
+			"Failed to resume retry placeholder activation")
+	}
+	claimGeneration := run.RetryGeneration
+	if claimGeneration <= 0 {
+		return nil, util.NewInternalServerError(fmt.Errorf("invalid retry generation %d", claimGeneration),
+			"Failed to resume retry placeholder activation for run %s", run.UUID)
+	}
+	if run.RetryClaimNonce == "" {
+		return nil, util.NewInternalServerError(fmt.Errorf("missing retry claim nonce"),
+			"Failed to resume retry placeholder activation for run %s", run.UUID)
+	}
+	retrySpec.SetAnnotations(util.AnnotationKeyRetryGeneration, strconv.FormatInt(claimGeneration, 10))
+	retrySpec.SetAnnotations(util.AnnotationKeyRetryClaimNonce, run.RetryClaimNonce)
+	if err := retrySpec.Hydrate(ctx); err != nil {
+		return nil, err
+	}
+	retrySpec.SetVersion(placeholder.Version())
+	adoptExecutionIdentity(retrySpec, placeholder)
+	// Keep a TerminateRun patch issued against this claim's placeholder.
+	claimCanceled, cancelLookupErr := retryClaimWasCanceled(r, run.UUID, run)
+	if cancelLookupErr != nil {
+		return nil, cancelLookupErr
+	}
+	preserveLiveTerminationPatch(retrySpec, placeholder, claimCanceled)
+	if err := retrySpec.Dehydrate(ctx); err != nil {
+		return nil, err
+	}
+	updated, err := r.getWorkflowClient(namespace).Update(ctx, retrySpec, v1.UpdateOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// persistAdoptedRetryWorkflow writes an already-applied retry workflow (activated
+// or freshly resumed) to the run row and notifies plugins, matching the normal
+// retry success path. Terminal workflows are hydrated fail-closed before persist
+// so the durable snapshot does not depend on Argo offload GC.
+func (r *ResourceManager) persistAdoptedRetryWorkflow(
+	ctx context.Context,
+	run *model.Run,
+	namespace string,
+	adopted util.ExecutionSpec,
+) error {
+	if adopted.ExecutionStatus().IsInFinalState() {
+		if err := adopted.Hydrate(ctx); err != nil {
+			return util.Wrapf(err,
+				"Failed to hydrate adopted retry workflow node status before persisting run %s", run.UUID)
+		}
+	}
+	condition := string(adopted.ExecutionStatus().Condition())
+	run.Conditions = condition
+	run.State = model.RuntimeState(condition).ToV2()
+	run.FinishedAtInSec = adopted.ExecutionStatus().FinishedAt()
+	run.WorkflowRuntimeManifest = model.LargeText(adopted.ToStringForStore())
+	run.K8SName = adopted.ExecutionName()
+	// The crashed retry may not have reached plugin notification, so adoption
+	// fires it (mirrors the normal retry path); delivery is documented as
+	// at-least-once and handlers deduplicate on (RunID, RetryGeneration).
+	if run.PluginsOutputString != nil && *run.PluginsOutputString != "" {
+		if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, namespace); prErr == nil {
+			r.pluginDispatcher.OnRunRetry(ctx, pr)
+		}
+	}
+	run.PluginsOutputString = nil
+	updated, updateError := r.runStore.UpdateRunIfClaimStillPending(run)
+	if updateError != nil {
+		return util.NewInternalServerError(updateError, "Failed to adopt in-flight retry for run %s", run.UUID)
+	}
+	if !updated {
+		compatible, checkErr := r.retryPersistTracksReplacement(run.UUID, run.RetryGeneration, adopted)
+		if checkErr != nil {
+			return util.NewInternalServerError(checkErr,
+				"Failed to verify adopted retry persist for run %s after CAS miss", run.UUID)
+		}
+		if !compatible {
+			return util.NewUnavailableServerError(
+				fmt.Errorf("adopted retry workflow does not match stored run after CAS miss"),
+				"Adopted retry workflow for run %s is live but the run row does not track it yet - try again later", run.UUID)
+		}
+		glog.Warningf("Adopted retry persist for run %s generation %d lost the CAS race to a concurrent report that already tracks the replacement; leaving stored row unchanged",
+			run.UUID, run.RetryGeneration)
+	}
+	r.storedWorkflowIdentities.delete(run.UUID)
+	return nil
+}
+
+func retryWorkflowIsSuspendedPlaceholder(live util.ExecutionSpec) bool {
+	workflow, ok := live.(*util.Workflow)
+	if !ok || workflow.Spec.Suspend == nil {
+		return false
+	}
+	return *workflow.Spec.Suspend
+}
+
+func retryReconcileForeignWorkflowNameConflict(
+	runID string,
+	storedUID types.UID,
+	claimGeneration int64,
+	claimNonce string,
+	live util.ExecutionSpec,
+) bool {
+	// Any successfully observed Workflow at the target name that is not
+	// verified as owned (including objects that lack the run label) is a
+	// conflict. NotFound is handled by callers before invoking this helper.
+	return !liveWorkflowOwnedForRetryReconcile(runID, storedUID, claimGeneration, claimNonce, live)
+}
+
+// isAmbiguousWorkflowMutationError reports Kubernetes write failures where the
+// server may have applied the mutation despite the client observing an error
+// (timeouts, overloaded API, connection resets mid-flight). Conflict /
+// AlreadyExists after retries are NOT ambiguous for recovery: the follow-up
+// Get can adopt or safely roll back.
+func isAmbiguousWorkflowMutationError(err error) bool {
+	for e := err; e != nil; e = stderrors.Unwrap(e) {
+		if apierrors.IsConflict(e) || apierrors.IsAlreadyExists(e) {
+			return false
+		}
+		if isTransientWorkflowReconcileError(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // reportedRetryGeneration extracts the retry-generation annotation stamped by

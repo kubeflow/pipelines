@@ -132,6 +132,9 @@ type ClientManager struct {
 	controllerClient          ctrlclient.Client
 	controllerClientNoCache   ctrlclient.Client
 	gcIndexChecker            func() bool
+	// argoPersistLoader, when set, overrides ConfigMap-backed persistence
+	// loading (tests only). Production leaves this nil.
+	argoPersistLoader util.PersistConfigLoader
 }
 
 // Options to pass to Client Manager initialization
@@ -355,6 +358,11 @@ func (c *ClientManager) init(options *Options) error {
 	c.swfClient = client.NewScheduledWorkflowClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
 
 	c.k8sCoreClient = client.CreateKubernetesCoreOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+	if options != nil && options.Context != nil {
+		c.initWorkflowHydrator(options.Context)
+	} else {
+		c.initWorkflowHydrator(context.Background())
+	}
 
 	glog.Info("Initializing Object store client...")
 	objectStore, err := initBlobObjectStore(options.Context, common.GetDurationConfig(initConnectionTimeout))

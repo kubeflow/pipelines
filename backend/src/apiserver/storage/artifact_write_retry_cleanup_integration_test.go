@@ -102,7 +102,7 @@ func (f productionWriteFixture) writeBatch(i int, freshOperationID, operationID 
 // retry runs the storage steps of RetryRun: claim, then reset the task attempt.
 func (f productionWriteFixture) retry(t *testing.T) {
 	t.Helper()
-	_, _, _, generation, err := NewRunStore(f.dbs[0], util.NewFakeTimeForEpoch(), f.d).ClaimRunForRetry(f.runID, false)
+	_, _, _, generation, _, err := NewRunStore(f.dbs[0], util.NewFakeTimeForEpoch(), f.d).ClaimRunForRetry(f.runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), generation)
 	links := NewArtifactTaskStore(f.dbs[0], util.NewUUIDGenerator(), f.d)

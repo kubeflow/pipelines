@@ -1936,7 +1936,7 @@ func createRetriedRunForArtifactReplay(t *testing.T, db *sql.DB, d dialect.DBDia
 	})
 	require.NoError(t, err)
 	if retried {
-		_, _, _, generation, claimErr := runStore.ClaimRunForRetry(runID, false)
+		_, _, _, generation, _, claimErr := runStore.ClaimRunForRetry(runID, false)
 		require.NoError(t, claimErr)
 		require.Equal(t, int64(1), generation)
 	}
@@ -1985,7 +1985,7 @@ func TestCreateArtifactWithTask_ReplayAfterRetryCleanupFailsPrecondition(t *test
 	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
 	require.NoError(t, err)
 
-	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	_, _, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
 	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
 	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
@@ -2041,7 +2041,7 @@ func TestCreateArtifactWithTask_ChangedPayloadAfterRetryCleanupStillConflicts(t 
 
 	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
 	require.NoError(t, err)
-	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	_, _, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
 	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
 	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
@@ -2058,7 +2058,7 @@ func TestCreateArtifactsWithTasks_StaleReplayAfterRetryCleanupFailsWholeBatch(t 
 
 	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
 	require.NoError(t, err)
-	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	_, _, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
 	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
 	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
