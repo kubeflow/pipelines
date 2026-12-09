@@ -15,6 +15,7 @@
 package kfpruntime
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -279,6 +280,20 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 
 		status, _ = s.call(http.MethodGet, "/runtime/garbage-collection", nil, nil)
 		assert.Equal(t, http.StatusMethodNotAllowed, status)
+	})
+
+	t.Run("a second server over the same data does not start a second worker", func(t *testing.T) {
+		// Whatever started the first server may have died without a trace
+		// of it. A second worker would pick up the same runs and launch
+		// their tasks again.
+		output := s.startSecond(60 * time.Second)
+		assert.Contains(t, output, "already executes the runs of this installation")
+		assert.Contains(t, output, fmt.Sprintf("process %d", s.process.Process.Pid))
+
+		// The first one is not disturbed.
+		var kept run
+		s.get("/runs/"+succeeded.RunID, &kept)
+		assert.Equal(t, "SUCCEEDED", kept.State)
 	})
 
 	t.Run("a termination signal stops the server", func(t *testing.T) {

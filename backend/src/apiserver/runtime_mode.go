@@ -276,7 +276,15 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 	if err != nil {
 		return nil, err
 	}
-	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns), nil
+	// Held while the worker runs: no second worker may execute the runs of
+	// this installation meanwhile, whatever became of what started this one.
+	// It is taken last, so that nothing above can fail while holding it, and
+	// before the worker does anything.
+	held, err := kfpruntime.HoldWorkerLock(stagingRoot)
+	if err != nil {
+		return nil, err
+	}
+	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns).Holding(held), nil
 }
 
 // exitAfterTermination exits once a termination signal has canceled ctx and

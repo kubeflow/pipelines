@@ -239,6 +239,11 @@ def _serve(
         check_docker(payload_lib.find_docker())
 
     stopped = instance.stop_orphans(data_dir)
+    # And a server that was started but never recorded, which the above
+    # cannot know of.
+    unrecorded = instance.stop_unrecorded_server(data_dir)
+    if unrecorded is not None:
+        stopped.append(unrecorded)
     if stopped:
         out.write(
             f'Stopped {len(stopped)} server processes that an earlier '
