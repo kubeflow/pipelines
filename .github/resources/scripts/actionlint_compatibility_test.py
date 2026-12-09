@@ -71,10 +71,23 @@ class ActionlintCompatibilityTest(unittest.TestCase):
                 any(re.search(p, diagnostic) for p in self.patterns)
             )
 
-    def test_exceptions_are_not_global_or_shared(self):
+    def test_queue_exception_is_shared_only_with_image_recovery(self):
         self.assertNotIn('ignore', self.config)
+        recovery_path = '.github/workflows/ci-image-recovery.yml'
+        queue_pattern = (
+            r'^unexpected key "queue" for "concurrency" section\. expected '
+            r'one of "cancel-in-progress", "group"$'
+        )
+        self.assertIn(queue_pattern, self.patterns)
+        self.assertEqual(
+            self.config['paths'][recovery_path]['ignore'], [queue_pattern]
+        )
+        recovery = yaml.safe_load((ROOT / recovery_path).read_text())
+        self.assertEqual(
+            recovery['jobs']['recover']['concurrency']['queue'], 'max'
+        )
         for path, settings in self.config['paths'].items():
-            if path != WORKFLOW:
+            if path not in (WORKFLOW, recovery_path):
                 self.assertFalse(set(self.patterns) & set(settings['ignore']))
 
     def test_cache_mode_exception_only_matches_release_workflow_syntax(self):

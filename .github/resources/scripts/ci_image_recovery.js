@@ -317,7 +317,7 @@ function imageFailureSteps(steps, path) {
   return failed.every((step) => STEPS.has(step.name) || (diagnostic && step.name === 'Collect failed logs'));
 }
 
-async function signalsFor({ github, context, consumer, producer, pr, release }) {
+async function signalsFor({ github, context, core, consumer, producer, pr, release }) {
   const jobs = await page(
     github,
     jobsRoute,
@@ -336,7 +336,11 @@ async function signalsFor({ github, context, consumer, producer, pr, release }) 
       !Array.isArray(job.steps)
     ) return [];
     // A fail-fast sibling may be cancelled before it can report a result.
-    if (job.conclusion === 'cancelled' && job.steps.every((step) => step.conclusion !== 'failure')) continue;
+    if (job.conclusion === 'cancelled') {
+      if (job.steps.every((step) => step.conclusion !== 'failure')) continue;
+      core.warning(`Skipping image recovery for run ${consumer.id}: cancelled job ${job.id} contains a failed step.`);
+      return [];
+    }
     if (job.conclusion !== 'failure' || !imageFailureSteps(job.steps, consumer.path)) return [];
     failed.push(job);
   }
@@ -571,7 +575,10 @@ async function recover({
       target_url: `https://github.com/${repoName(context)}/actions/runs/${context.runId}/attempts/${controllerAttempt}`,
     });
     try {
-      if (!(await eligible())) return 'reserved';
+      if (!(await eligible())) {
+        core.warning(`Reserved ${role} run ${run.id} is no longer eligible. No rerun was requested.`);
+        return 'reserved';
+      }
       // Full reruns rebuild every immutable producer artifact and rerun the
       // consumer readiness job, rather than inheriting its previous outputs.
       await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
@@ -596,7 +603,7 @@ async function recover({
       consumer.conclusion !== 'failure'
     )
       continue;
-    const signals = await signalsFor({ github, context, consumer, producer, pr, release });
+    const signals = await signalsFor({ github, context, core, consumer, producer, pr, release });
     if (!signals.length) continue;
     const source = release ? consumer : producer;
     const inventory = await artifacts(source);

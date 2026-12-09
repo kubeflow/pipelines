@@ -273,6 +273,7 @@ test('head movement after a reservation prevents the mutation', async () => {
   await f.go();
   assert.equal(f.mutations.length, 1);
   assert.equal(f.mutations[0][0], 'reserve');
+  assert.ok(f.warnings.some((s) => s.includes('Reserved producer run 10 is no longer eligible')));
 });
 test('quota headers on the initial PR read defer before listing artifacts', async () => {
   const f = fixture();
@@ -422,7 +423,16 @@ test('Python client diagnostic failure is recoverable only after deployment fail
 });
 
 test('fail-fast cancellation permits recovery only alongside a verified image failure', async () => {
-  for (const scenario of ['fail-fast', 'failed step', 'only cancelled', 'wrong attempt', 'missing steps']) {
+  for (const scenario of [
+    'fail-fast',
+    'failed step',
+    'only cancelled',
+    'wrong attempt',
+    'missing steps',
+    'never started',
+    'timed out',
+    'unverified failure',
+  ]) {
     const f = fixture();
     f.runs.pop();
     const jobs = f.jobs.get(20);
@@ -436,9 +446,15 @@ test('fail-fast cancellation permits recovery only alongside a verified image fa
     if (scenario === 'only cancelled') jobs.pop();
     if (scenario === 'wrong attempt') sibling.run_attempt++;
     if (scenario === 'missing steps') delete sibling.steps;
+    if (scenario === 'never started') sibling.steps = [];
+    if (scenario === 'timed out') sibling.conclusion = 'timed_out';
+    if (scenario === 'unverified failure') jobs.push({ ...jobs[0], id: 98 });
     jobs.push(sibling);
     await f.go();
-    if (scenario === 'fail-fast') {
+    if (scenario === 'failed step') {
+      assert.ok(f.warnings.some((s) => s.includes('cancelled job 99 contains a failed step')));
+    }
+    if (scenario === 'fail-fast' || scenario === 'never started') {
       assert.deepEqual(f.mutations.filter(([kind]) => kind === 'post'), [['post', 10]]);
     } else {
       assert.deepEqual(f.mutations, [], scenario);
