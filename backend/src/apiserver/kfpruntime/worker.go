@@ -16,7 +16,6 @@ package kfpruntime
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -42,8 +41,6 @@ type RunExecutor interface {
 // RunQueue is the worker's view of the stored runs.
 type RunQueue interface {
 	ListRunIDsInState(states ...model.RuntimeState) ([]string, error)
-	ListAttempts(runID string) ([]*model.RuntimeTask, error)
-	FinishAttempt(taskID, attemptID string) error
 	SetRunState(ctx context.Context, runID string, state apiv2.RuntimeState, message string) error
 	// ListRunIDsWithWorkspace returns the runs whose workspace has not been
 	// cleaned up.
@@ -80,24 +77,28 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err := w.executor.Start(ctx); err != nil {
 		return fmt.Errorf("the %s executor cannot start: %w", w.executor.Type(), err)
 	}
-	if err := w.failInterruptedRuns(ctx); err != nil {
+	// The runs a previous worker was executing when it stopped are
+	// continued from where they are, before any new run is admitted: their
+	// workloads may still be running and already use the executor's capacity.
+	interrupted, err := w.runs.ListRunIDsInState(model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	if err != nil {
 		return err
 	}
-	w.releaseWorkspaces(ctx)
+	w.releaseWorkspaces(ctx, interrupted)
 
 	capacity := make(chan struct{}, w.maxRuns)
 	var running sync.WaitGroup
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	for {
-		w.cancelIdleRuns(ctx)
+		w.cancelIdleRuns(ctx, interrupted)
 		pending, err := w.runs.ListRunIDsInState(model.RuntimeStatePending)
 		if err != nil {
 			glog.Errorf("Failed to list pending runs; retrying: %v", err)
 		}
-		for _, runID := range pending {
+		start := func(runID string) bool {
 			if !w.admit(runID, capacity) {
-				continue
+				return false
 			}
 			running.Add(1)
 			go func() {
@@ -107,11 +108,22 @@ func (w *Worker) Run(ctx context.Context) error {
 					glog.Errorf("Run %s is unfinished because its outcome could not be recorded: %v", runID, err)
 				}
 			}()
+			return true
+		}
+		var waiting []string
+		for _, runID := range interrupted {
+			if !start(runID) {
+				waiting = append(waiting, runID)
+			}
+		}
+		interrupted = waiting
+		for _, runID := range pending {
+			start(runID)
 		}
 		select {
 		case <-ctx.Done():
 			// Stop admitting and let in-flight runs observe the cancellation.
-			// Their workloads keep running; the next start handles them.
+			// Their workloads keep running; the next worker continues them.
 			running.Wait()
 			return w.executor.Shutdown(context.WithoutCancel(ctx))
 		case <-ticker.C:
@@ -122,17 +134,23 @@ func (w *Worker) Run(ctx context.Context) error {
 // cancelIdleRuns finishes the runs that were stopped while nothing was
 // executing them, typically before they started. A run in flight is finished
 // by its coordinator instead.
-func (w *Worker) cancelIdleRuns(ctx context.Context) {
+func (w *Worker) cancelIdleRuns(ctx context.Context, interrupted []string) {
 	canceling, err := w.runs.ListRunIDsInState(model.RuntimeStateCancelling)
 	if err != nil {
 		glog.Errorf("Failed to list runs being stopped; retrying: %v", err)
 		return
 	}
+	// A run that was being executed may have workloads to stop: it is
+	// finished by continuing it, not here.
+	toContinue := map[string]bool{}
+	for _, runID := range interrupted {
+		toContinue[runID] = true
+	}
 	for _, runID := range canceling {
 		w.mutex.Lock()
 		executing := w.inFlight[runID]
 		w.mutex.Unlock()
-		if executing {
+		if executing || toContinue[runID] {
 			continue
 		}
 		if err := w.runs.SetRunState(ctx, runID, apiv2.RuntimeState_CANCELED, "terminated"); err != nil {
@@ -165,92 +183,25 @@ func (w *Worker) release(runID string, capacity chan struct{}) {
 	<-capacity
 }
 
-// failInterruptedRuns settles the runs a previous worker left running.
-//
-// Resuming a run mid-pipeline is not implemented, so the run is failed rather
-// than replayed. Each attempt it left behind is located through the executor
-// and stopped, so that no workload keeps running for a failed run; an attempt
-// that cannot be settled keeps its row for a later start.
-func (w *Worker) failInterruptedRuns(ctx context.Context) error {
-	interrupted, err := w.runs.ListRunIDsInState(model.RuntimeStateRunning)
-	if err != nil {
-		return err
-	}
-	for _, runID := range interrupted {
-		attempts, err := w.runs.ListAttempts(runID)
-		if err != nil {
-			return err
-		}
-		for _, attempt := range attempts {
-			if err := w.settle(ctx, attempt); err != nil {
-				glog.Warningf("Attempt of task %s in interrupted run %s is kept for a later start: %v", attempt.TaskUUID, runID, err)
-			}
-		}
-		message := "the worker stopped while the run was executing; the run was not resumed. Create a new run"
-		if err := w.runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, message); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// releaseWorkspaces cleans up the workspaces that outlived their runs: of a
-// run that was interrupted, or whose cleanup failed when it finished. It runs
-// at start, when no run is executing, so every workspace found is unused.
-func (w *Worker) releaseWorkspaces(ctx context.Context) {
+// releaseWorkspaces cleans up the workspaces whose cleanup failed when their
+// run finished. It runs at start, when nothing is executing: the only runs
+// that still need their workspace are the ones about to be continued.
+func (w *Worker) releaseWorkspaces(ctx context.Context, continued []string) {
 	runIDs, err := w.runs.ListRunIDsWithWorkspace()
 	if err != nil {
 		glog.Errorf("Failed to list the workspaces to clean up; they are kept until the next start: %v", err)
 		return
 	}
+	inUse := map[string]bool{}
+	for _, runID := range continued {
+		inUse[runID] = true
+	}
 	for _, runID := range runIDs {
+		if inUse[runID] {
+			continue
+		}
 		if err := w.execute.ReleaseWorkspace(ctx, runID); err != nil {
 			glog.Warningf("The workspace of run %s is kept until the next start: %v", runID, err)
 		}
 	}
-}
-
-// settle stops and releases whatever workload an attempt left behind, then
-// removes its row.
-func (w *Worker) settle(ctx context.Context, attempt *model.RuntimeTask) error {
-	if attempt.AttemptUUID == nil {
-		return fmt.Errorf("it has no attempt identity to locate a workload by")
-	}
-	identity := runtime.TaskAttemptIdentity{RunID: attempt.RunUUID, TaskID: attempt.TaskUUID, AttemptID: *attempt.AttemptUUID}
-	var reference *runtime.ExecutionReference
-	if attempt.ExecutionReference != nil {
-		reference = &runtime.ExecutionReference{}
-		if err := json.Unmarshal([]byte(*attempt.ExecutionReference), reference); err != nil {
-			return fmt.Errorf("its execution reference is unreadable: %w", err)
-		}
-	}
-	if recoverer, ok := w.executor.(runtime.LostTaskRecoverer); ok {
-		recovered, err := recoverer.Recover(ctx, identity, reference)
-		if err != nil {
-			return err
-		}
-		switch recovered.State {
-		case runtime.RecoveryStopped:
-			reference = nil
-		case runtime.RecoveryUnknown:
-			return fmt.Errorf("the executor cannot tell whether its workload still exists")
-		default:
-			if recovered.Reference != nil {
-				reference = recovered.Reference
-			}
-		}
-	}
-	if reference != nil {
-		cancellation, err := w.executor.Cancel(ctx, *reference)
-		if err != nil {
-			return err
-		}
-		if cancellation.State != runtime.TerminationConfirmed {
-			return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
-		}
-		if err := w.executor.Cleanup(ctx, *reference); err != nil {
-			return err
-		}
-	}
-	return w.runs.FinishAttempt(identity.TaskID, identity.AttemptID)
 }
