@@ -512,14 +512,17 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     if record is None or _is_process(record.pid, record.started):
         return []
     # Those the launcher recorded, and those it started and did not get to
-    # record, which recorded themselves.
-    servers = {
-        server['pid']: server
-        for server in (
-            *_self_recorded(data_dir, record.launch_id),
-            *record.servers,
-        )
-    }
+    # record, which recorded themselves. A server is in both as a rule, and
+    # then the entry with a start time counts: the launcher records a server
+    # without one where it could not read it, and that entry names nothing
+    # that could be stopped.
+    servers: Dict[int, Dict[str, Any]] = {}
+    for server in (
+        *_self_recorded(data_dir, record.launch_id),
+        *record.servers,
+    ):
+        if server.get('started') or server['pid'] not in servers:
+            servers[server['pid']] = server
     orphans = [
         (server['pid'], server['started'])
         for server in servers.values()
