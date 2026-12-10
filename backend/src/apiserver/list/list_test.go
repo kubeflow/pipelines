@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	sq "github.com/Masterminds/squirrel"
@@ -121,6 +122,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "CreatedTimestamp", IsDesc: true},
 			},
 			want: &token{
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "CreatedTimestamp",
 				SortByFieldValue:   int64(1234),
 				SortByFieldPrefix:  "",
@@ -136,6 +138,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "PrimaryKey", IsDesc: true},
 			},
 			want: &token{
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "PrimaryKey",
 				SortByFieldValue:   "uuid123",
 				SortByFieldPrefix:  "",
@@ -151,6 +154,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "FakeName", IsDesc: false},
 			},
 			want: &token{
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "FakeName",
 				SortByFieldValue:   "Fake",
 				SortByFieldPrefix:  "",
@@ -170,6 +174,7 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				},
 			},
 			want: &token{
+				OrderingVersion:    nullOrderingVersion,
 				SortByFieldName:    "FakeName",
 				SortByFieldValue:   "Fake",
 				SortByFieldPrefix:  "",
@@ -437,6 +442,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -452,6 +458,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -467,6 +474,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -482,6 +490,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -497,6 +506,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -512,6 +522,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "PrimaryKey",
@@ -1180,7 +1191,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 	// Optional fields are set, so a nil value below means a missing getter and
 	// not just an empty field.
 	listables := []Listable{
-		&model.Run{UUID: "run"},
+		&model.Run{UUID: "run", RunDetails: model.RunDetails{StateHistoryString: `[{"state":"SUCCEEDED"}]`}},
 		&model.Job{UUID: "job"},
 		&model.Experiment{UUID: "experiment"},
 		&model.Pipeline{UUID: "pipeline"},
@@ -1200,8 +1211,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 
 	// JSON columns with no getter. They could not carry a page cursor anyway.
 	noGetter := map[string]bool{
-		"Run.StateHistory": true,
-		"Task.pods":        true,
+		"Task.pods": true,
 	}
 
 	for _, listable := range listables {
@@ -1251,6 +1261,37 @@ func TestNewOptionsFromToken_RejectsRetiredMetricSort(t *testing.T) {
 	_, err = NewOptionsFromToken(encoded, 10)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Metric sorting is no longer supported")
+}
+
+func TestNewOptions_NamedStringAndPointerOrder(t *testing.T) {
+	text := model.LargeText("Bravo")
+	for _, tc := range []struct {
+		name, sort  string
+		row         Listable
+		stringField bool
+	}{
+		{"pipeline description", "description", &model.Pipeline{UUID: "id", Description: text}, true},
+		{"version description", "description", &model.PipelineVersion{UUID: "id", Description: text}, true},
+		{"nil named-string pointer", "lifecycle_message", &model.Task{UUID: "id"}, true},
+		{"named-string pointer", "lifecycle_message", &model.Task{UUID: "id", LifecycleMessage: &text}, true},
+		{"nil string pointer", "parent_task_id", &model.Task{UUID: "id"}, true},
+		{"timestamp", "start_time", &model.Task{UUID: "id"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := NewOptions(tc.row, 2, tc.sort, nil)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.stringField, opts.SortByFieldIsString)
+			first, _, err := opts.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			token, err := opts.NextPageToken(tc.row)
+			assert.NoError(t, err)
+			next, err := NewOptionsFromToken(token, 2)
+			assert.NoError(t, err)
+			resumed, _, err := next.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			assert.Equal(t, strings.Split(first, " ORDER BY ")[1], strings.Split(resumed, " ORDER BY ")[1])
+		})
+	}
 }
 
 func TestNextPageToken_TagFilters(t *testing.T) {
