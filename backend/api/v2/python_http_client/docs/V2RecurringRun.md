@@ -22,6 +22,7 @@ Name | Type | Description | Notes
 **namespace** | **str** | TODO (gkclat): consider removing this field if it can be obtained from the parent experiment. Optional input field. Namespace this recurring run belongs to. Derived from the parent experiment when experiment_id is set. | [optional] 
 **experiment_id** | **str** | ID of the parent experiment this recurring run belongs to. | [optional] 
 **plugins_input** | **dict(str, object)** | Optional input. Plugin inputs to propagate to each triggered run. Each triggered run will inherit these values in its plugins_input field. | [optional] 
+**reconciliation** | [**RecurringRunReconciliation**](RecurringRunReconciliation.md) |  | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

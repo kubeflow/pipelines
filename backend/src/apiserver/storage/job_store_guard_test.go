@@ -492,3 +492,58 @@ func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
 		})
 	}
 }
+
+func TestJobStore_ObservedGenerationAndMissingClusterResourceSemantics(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+
+	// Unreconciled generation report (ObservedGeneration == 0 or != Generation) must not advance ObservedEnabled.
+	early := guardedReport()
+	early.Generation = 2
+	early.Spec.Enabled = false
+	early.Status.ObservedGeneration = 0
+	require.NoError(t, store.UpdateJobWithGuard(context.Background(), early, func(context.Context) (bool, error) { return true, nil }))
+	job, err := store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.DesiredGeneration)
+	require.Zero(t, job.ObservedGeneration)
+	require.Nil(t, job.ObservedEnabled)
+
+	// Reconciled generation 2 sets ObservedGeneration=2 and ObservedEnabled=false.
+	early.Status.ObservedGeneration = 2
+	require.NoError(t, store.UpdateJobWithGuard(context.Background(), early, func(context.Context) (bool, error) { return true, nil }))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+	require.NotNil(t, job.ObservedEnabled)
+	require.False(t, *job.ObservedEnabled)
+
+	// Rapid enable (gen=3) followed by out-of-order stale disable (gen=2) must keep DesiredGeneration=3 and Enabled=true.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", true, 3))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 2))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.True(t, job.Enabled)
+	require.Equal(t, int64(3), job.DesiredGeneration)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+
+	// Multi-user UpdateJobStatus must never let a lower ObservedGeneration overwrite a higher one.
+	staleStatus := guardedReport()
+	staleStatus.Generation = 1
+	staleStatus.Spec.Enabled = true
+	staleStatus.Status.ObservedGeneration = 1
+	require.NoError(t, store.UpdateJobStatus(staleStatus))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), job.ObservedGeneration)
+	require.False(t, *job.ObservedEnabled)
+
+	// Missing cluster resource on disable reconciles immediately without controller observation.
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, DeletedScheduledWorkflowGeneration))
+	job, err = store.GetJob("1")
+	require.NoError(t, err)
+	require.False(t, job.Enabled)
+	require.NotNil(t, job.ObservedEnabled)
+	require.False(t, *job.ObservedEnabled)
+	require.GreaterOrEqual(t, job.ObservedGeneration, job.DesiredGeneration)
+}

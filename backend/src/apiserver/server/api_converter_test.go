@@ -757,6 +757,9 @@ func TestToApiRecurringRun(t *testing.T) {
 			PipelineRoot: "job-1-root",
 		},
 		Status: apiv2.RecurringRun_ENABLED,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 	modelJob2 := &model.Job{
 		UUID:        "job1",
@@ -810,6 +813,9 @@ func TestToApiRecurringRun(t *testing.T) {
 			PipelineRoot: "job-1-root",
 		},
 		Status: apiv2.RecurringRun_DISABLED,
+		Reconciliation: &apiv2.RecurringRun_Reconciliation{
+			State: apiv2.RecurringRun_Reconciliation_PENDING,
+		},
 	}
 	apiRecurringRun := toAPIRecurringRun(modelJob)
 	// Compare the string representation of ApiRuns, since these structs have internal fields
@@ -824,6 +830,84 @@ func TestToApiRecurringRun(t *testing.T) {
 	// exported fields into string format.
 	// See https://github.com/stretchr/testify/issues/758
 	assert.Equal(t, expectedRecurringRun2.String(), apiRecurringRun2.String())
+}
+
+func TestToApiRecurringRunReconciliation(t *testing.T) {
+	obsTrue := true
+	obsFalse := false
+	baseJob := func(enabled bool, desiredGen, observedGen int64, observedEnabled *bool) *model.Job {
+		return &model.Job{
+			UUID:               "job1",
+			DisplayName:        "name 1",
+			K8SName:            "name1",
+			Enabled:            enabled,
+			DesiredGeneration:  desiredGen,
+			ObservedGeneration: observedGen,
+			ObservedEnabled:    observedEnabled,
+			CreatedAtInSec:     2,
+			UpdatedAtInSec:     2,
+		}
+	}
+
+	tests := []struct {
+		name               string
+		job                *model.Job
+		wantStatus         apiv2.RecurringRun_Status
+		wantState          apiv2.RecurringRun_Reconciliation_State
+		wantObservedStatus apiv2.RecurringRun_Status
+		wantDesiredGen     int64
+		wantObservedGen    int64
+	}{
+		{
+			name:               "awaiting first controller observation distinguishes capable server from older server",
+			job:                baseJob(true, 1, 0, nil),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_STATUS_UNSPECIFIED,
+			wantDesiredGen:     1,
+			wantObservedGen:    0,
+		},
+		{
+			name:               "rapid disable then enable keeps state PENDING on stale ENABLED observation",
+			job:                baseJob(true, 3, 1, &obsTrue),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_PENDING,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     3,
+			wantObservedGen:    1,
+		},
+		{
+			name:               "reconciled ENABLED after generation catches up",
+			job:                baseJob(true, 3, 3, &obsTrue),
+			wantStatus:         apiv2.RecurringRun_ENABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_RECONCILED,
+			wantObservedStatus: apiv2.RecurringRun_ENABLED,
+			wantDesiredGen:     3,
+			wantObservedGen:    3,
+		},
+		{
+			name:               "reconciled DISABLED preserves Status and reports observed DISABLED",
+			job:                baseJob(false, 2, 2, &obsFalse),
+			wantStatus:         apiv2.RecurringRun_DISABLED,
+			wantState:          apiv2.RecurringRun_Reconciliation_RECONCILED,
+			wantObservedStatus: apiv2.RecurringRun_DISABLED,
+			wantDesiredGen:     2,
+			wantObservedGen:    2,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := toAPIRecurringRun(tc.job)
+			assert.Equal(t, tc.wantStatus, got.GetStatus())
+			if assert.NotNil(t, got.GetReconciliation()) {
+				assert.Equal(t, tc.wantState, got.GetReconciliation().GetState())
+				assert.Equal(t, tc.wantObservedStatus, got.GetReconciliation().GetObservedStatus())
+				assert.Equal(t, tc.wantDesiredGen, got.GetReconciliation().GetDesiredGeneration())
+				assert.Equal(t, tc.wantObservedGen, got.GetReconciliation().GetObservedGeneration())
+			}
+		})
+	}
 }
 
 func Test_toModelRuntimeState(t *testing.T) {

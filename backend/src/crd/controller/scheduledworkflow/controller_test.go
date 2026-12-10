@@ -621,3 +621,89 @@ func TestSyncHandlerFailsPermanentlyWhenNameIsNotALabelValue(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncHandlerUpdatesObservedGenerationAcrossModeAndOneOffChanges(t *testing.T) {
+	tests := []struct {
+		name              string
+		initial           *swfapi.ScheduledWorkflow
+		wantConditionType swfapi.ScheduledWorkflowConditionType
+	}{
+		{
+			name: "scheduled workflow after rapid toggle keeps Enabled condition while advancing ObservedGeneration",
+			initial: &swfapi.ScheduledWorkflow{
+				ObjectMeta: metav1.ObjectMeta{Name: "sched-rapid", Namespace: "tenant-a", Generation: 3},
+				Spec: swfapi.ScheduledWorkflowSpec{
+					Enabled: true,
+					Trigger: swfapi.Trigger{
+						PeriodicSchedule: &swfapi.PeriodicSchedule{
+							StartTime:      commonutil.Metav1TimePointer(metav1.NewTime(time.Unix(1000, 0))),
+							IntervalSecond: 60,
+						},
+					},
+				},
+				Status: swfapi.ScheduledWorkflowStatus{
+					ObservedGeneration: 1,
+					Conditions: []swfapi.ScheduledWorkflowCondition{
+						{
+							Type:    swfapi.ScheduledWorkflowEnabled,
+							Status:  "True",
+							Reason:  string(swfapi.ScheduledWorkflowEnabled),
+							Message: "The schedule is enabled.",
+						},
+					},
+				},
+			},
+			wantConditionType: swfapi.ScheduledWorkflowEnabled,
+		},
+		{
+			name: "one-off workflow disabled keeps Running condition while advancing ObservedGeneration",
+			initial: &swfapi.ScheduledWorkflow{
+				ObjectMeta: metav1.ObjectMeta{Name: "oneoff-disable", Namespace: "tenant-a", Generation: 2},
+				Spec: swfapi.ScheduledWorkflowSpec{
+					Enabled: false,
+				},
+				Status: swfapi.ScheduledWorkflowStatus{
+					ObservedGeneration: 1,
+					Conditions: []swfapi.ScheduledWorkflowCondition{
+						{
+							Type:    swfapi.ScheduledWorkflowRunning,
+							Status:  "True",
+							Reason:  string(swfapi.ScheduledWorkflowRunning),
+							Message: "The one-off schedule is running.",
+						},
+					},
+				},
+			},
+			wantConditionType: swfapi.ScheduledWorkflowRunning,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			swf := tc.initial.DeepCopy()
+			var updatedObj *swfapi.ScheduledWorkflow
+			fakeSWF := swffake.NewSimpleClientset()
+			fakeSWF.PrependReactor("update", "scheduledworkflows", func(action ktesting.Action) (bool, runtime.Object, error) {
+				updatedObj = action.(ktesting.UpdateAction).GetObject().(*swfapi.ScheduledWorkflow).DeepCopy()
+				return true, updatedObj, nil
+			})
+			informer := swfinformers.NewSharedInformerFactory(fakeSWF, 0).Scheduledworkflow().V1beta1().ScheduledWorkflows()
+			require.NoError(t, informer.Informer().GetStore().Add(swf))
+			controller := &Controller{
+				swfClient:      client.NewScheduledWorkflowClient(fakeSWF, informer),
+				workflowClient: client.NewWorkflowClient(&fakeExecutionClient{}, &fakeExecutionInformer{}),
+				runClient:      &fakeRunClient{},
+				multiUser:      true,
+				location:       time.UTC,
+				time:           commonutil.NewFakeTimeForEpoch(),
+			}
+
+			_, _, _, err := controller.syncHandler(context.Background(), "tenant-a/"+swf.Name)
+			require.NoError(t, err)
+			require.NotNil(t, updatedObj, "expected CR update when ObservedGeneration lagged behind Generation")
+			assert.Equal(t, swf.Generation, updatedObj.Status.ObservedGeneration)
+			require.Len(t, updatedObj.Status.Conditions, 1)
+			assert.Equal(t, tc.wantConditionType, updatedObj.Status.Conditions[0].Type)
+		})
+	}
+}

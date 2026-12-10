@@ -165,6 +165,10 @@ func (s *JobStore) ListJobs(
 		return errorF(err)
 	}
 
+	if err := s.attachReportStates(jobs...); err != nil {
+		return errorF(err)
+	}
+
 	if len(jobs) <= opts.PageSize {
 		return jobs, totalSize, "", nil
 	}
@@ -232,6 +236,9 @@ func (s *JobStore) GetJob(id string) (*model.Job, error) {
 	if len(jobs) == 0 {
 		return nil, util.NewResourceNotFoundError("Job", fmt.Sprint(id))
 	}
+	if err := s.attachReportStates(jobs[0]); err != nil {
+		return nil, err
+	}
 	return jobs[0], nil
 }
 
@@ -297,7 +304,8 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 			&periodicScheduleStartTimeInSec, &periodicScheduleEndTimeInSec, &intervalSecond,
 			&pipelineId, &pipelineName, &pipelineSpecManifest, &workflowSpecManifest, &parameters,
 			&conditions, &runtimeParameters, &pipelineRoot, &enableCaching, &experimentID,
-			&pipelineVersionID, &pluginsInput, &resourceReferencesInString)
+			&pipelineVersionID, &pluginsInput,
+			&resourceReferencesInString)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -514,7 +522,7 @@ func (s *JobStore) updateReportedJob(ctx context.Context, swf *util.ScheduledWor
 	if swf.Generation < 0 {
 		return util.NewInvalidInputError("ScheduledWorkflow generation must not be negative")
 	}
-	return s.updateJobAtGeneration(ctx, string(swf.UID), swf.Generation, func() (sq.UpdateBuilder, error) {
+	return s.updateReportedJobState(ctx, string(swf.UID), swf.Generation, observedFromScheduledWorkflow(swf), func() (sq.UpdateBuilder, error) {
 		return s.jobUpdateQuery(swf)
 	}, guard)
 }
@@ -527,24 +535,25 @@ func (s *JobStore) jobUpdateQuery(swf *util.ScheduledWorkflow) (sq.UpdateBuilder
 	}
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
+	setMap := sq.Eq{
+		q("Name"): swf.Name,
+		// Namespace changes for recurring runs is forbidden
+		// q(\"Namespace\"):                   swf.Namespace,
+		q("Enabled"):                        swf.Spec.Enabled,
+		q("Conditions"):                     model.StatusState(swf.ConditionSummary()).ToString(),
+		q("MaxConcurrency"):                 swf.MaxConcurrencyOr0(),
+		q("NoCatchup"):                      swf.NoCatchupOrFalse(),
+		q("UpdatedAtInSec"):                 now,
+		q("CronScheduleStartTimeInSec"):     PointerToNullInt64(swf.CronScheduleStartTimeInSecOrNull()),
+		q("CronScheduleEndTimeInSec"):       PointerToNullInt64(swf.CronScheduleEndTimeInSecOrNull()),
+		q("Schedule"):                       swf.CronOrEmpty(),
+		q("PeriodicScheduleStartTimeInSec"): PointerToNullInt64(swf.PeriodicScheduleStartTimeInSecOrNull()),
+		q("PeriodicScheduleEndTimeInSec"):   PointerToNullInt64(swf.PeriodicScheduleEndTimeInSecOrNull()),
+		q("IntervalSecond"):                 swf.IntervalSecondOr0(),
+	}
 	updateSQL := qb.
 		Update(q("jobs")).
-		SetMap(sq.Eq{
-			q("Name"): swf.Name,
-			// Namespace changes for recurring runs is forbidden
-			// q(\"Namespace\"):                   swf.Namespace,
-			q("Enabled"):                        swf.Spec.Enabled,
-			q("Conditions"):                     model.StatusState(swf.ConditionSummary()).ToString(),
-			q("MaxConcurrency"):                 swf.MaxConcurrencyOr0(),
-			q("NoCatchup"):                      swf.NoCatchupOrFalse(),
-			q("UpdatedAtInSec"):                 now,
-			q("CronScheduleStartTimeInSec"):     PointerToNullInt64(swf.CronScheduleStartTimeInSecOrNull()),
-			q("CronScheduleEndTimeInSec"):       PointerToNullInt64(swf.CronScheduleEndTimeInSecOrNull()),
-			q("Schedule"):                       swf.CronOrEmpty(),
-			q("PeriodicScheduleStartTimeInSec"): PointerToNullInt64(swf.PeriodicScheduleStartTimeInSecOrNull()),
-			q("PeriodicScheduleEndTimeInSec"):   PointerToNullInt64(swf.PeriodicScheduleEndTimeInSecOrNull()),
-			q("IntervalSecond"):                 swf.IntervalSecondOr0(),
-		})
+		SetMap(setMap)
 	if len(parameters) > 0 {
 		if swf.GetVersion() == util.SWFv1 {
 			updateSQL = updateSQL.SetMap(sq.Eq{q("Parameters"): parameters})
@@ -561,11 +570,15 @@ func (s *JobStore) jobUpdateQuery(swf *util.ScheduledWorkflow) (sq.UpdateBuilder
 // reporting a ScheduledWorkflow that namespace users may be able to modify.
 func (s *JobStore) UpdateJobStatus(swf *util.ScheduledWorkflow) error {
 	q := s.dbDialect.QuoteIdentifier
-	updateSQL := s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(sq.Eq{
+	setMap := sq.Eq{
 		q("Conditions"):     model.StatusState(swf.ConditionSummary()).ToString(),
 		q("UpdatedAtInSec"): s.time.Now().Unix(),
-	})
-	return s.updateJob(swf, updateSQL)
+	}
+	updateSQL := s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(setMap)
+	if err := s.updateJob(swf, updateSQL); err != nil {
+		return err
+	}
+	return s.recordObservedReportState(context.Background(), swf)
 }
 
 func (s *JobStore) updateJob(swf *util.ScheduledWorkflow, updateSQL sq.UpdateBuilder) error {

@@ -306,3 +306,187 @@ func TestChangeJobMode_RejectsEmptyPatchResponse(t *testing.T) {
 		})
 	}
 }
+
+type generationTrackingClient struct {
+	client.SwfClientInterface
+}
+
+func (c *generationTrackingClient) ScheduledWorkflow(namespace string) swfclient.ScheduledWorkflowInterface {
+	return &generationTrackingWorkflowClient{ScheduledWorkflowInterface: c.SwfClientInterface.ScheduledWorkflow(namespace)}
+}
+
+type generationTrackingWorkflowClient struct {
+	swfclient.ScheduledWorkflowInterface
+}
+
+func (c *generationTrackingWorkflowClient) Create(ctx context.Context, swf *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	created, err := c.ScheduledWorkflowInterface.Create(ctx, swf)
+	if err != nil {
+		return nil, err
+	}
+	if created.Generation == 0 {
+		created.Generation = 1
+	}
+	_, err = c.ScheduledWorkflowInterface.Update(ctx, created)
+	return created, err
+}
+
+func (c *generationTrackingWorkflowClient) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, subresources ...string) (*swfapi.ScheduledWorkflow, error) {
+	current, err := c.ScheduledWorkflowInterface.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Spec struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(data, &payload); err == nil && payload.Spec.Enabled != nil {
+		updated := current.DeepCopy()
+		if updated.Spec.Enabled != *payload.Spec.Enabled {
+			updated.Spec.Enabled = *payload.Spec.Enabled
+			updated.Generation++
+		}
+		return c.ScheduledWorkflowInterface.Update(ctx, updated)
+	}
+	return current, nil
+}
+
+func TestChangeJobMode_RapidToggleAndDelayedController(t *testing.T) {
+	store, manager, job := initWithJob(t)
+	defer store.Close()
+
+	manager.swfClient = &generationTrackingClient{SwfClientInterface: manager.swfClient}
+	swfClient := manager.getScheduledWorkflowClient(job.Namespace)
+
+	// Simulate initial CR generation 1 reconciled by controller.
+	cr, err := swfClient.Get(context.Background(), job.K8SName, metav1.GetOptions{})
+	require.NoError(t, err)
+	cr = cr.DeepCopy()
+	cr.Generation = 1
+	cr.Spec.Enabled = true
+	cr.Status.ObservedGeneration = 1
+	_, err = swfClient.Update(context.Background(), cr)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
+
+	// Rapid toggle: disable (gen=2) then immediately enable (gen=3) before controller runs.
+	require.NoError(t, manager.ChangeJobMode(context.Background(), job.UUID, false))
+	require.NoError(t, manager.ChangeJobMode(context.Background(), job.UUID, true))
+
+	stored, err := manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	require.True(t, stored.Enabled)
+	require.Equal(t, int64(3), stored.DesiredGeneration)
+	require.Equal(t, int64(1), stored.ObservedGeneration)
+
+	// Delayed report from generation 1 (still ENABLED) must not satisfy DesiredGeneration=3.
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
+	stored, err = manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stored.ObservedGeneration)
+
+	// Unreconciled generation 3 event (Status.ObservedGeneration still 1) must not mark gen 3 observed.
+	crGen3Unreconciled := cr.DeepCopy()
+	crGen3Unreconciled.Generation = 3
+	crGen3Unreconciled.Spec.Enabled = true
+	crGen3Unreconciled.Status.ObservedGeneration = 1
+	_, err = swfClient.Update(context.Background(), crGen3Unreconciled)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(crGen3Unreconciled.DeepCopy())))
+	stored, err = manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stored.ObservedGeneration)
+
+	// Out-of-order report from intermediate disable (gen=2, ObservedGeneration=2)
+	// must neither undo Enabled=true nor mark gen=3 reconciled.
+	crGen2OutOfOrder := cr.DeepCopy()
+	crGen2OutOfOrder.Generation = 2
+	crGen2OutOfOrder.Spec.Enabled = false
+	crGen2OutOfOrder.Status.ObservedGeneration = 2
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(crGen2OutOfOrder)))
+	stored, err = manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	require.True(t, stored.Enabled)
+	require.Equal(t, int64(3), stored.DesiredGeneration)
+	require.Equal(t, int64(1), stored.ObservedGeneration)
+	require.NotNil(t, stored.ObservedEnabled)
+	require.True(t, *stored.ObservedEnabled)
+
+	// Controller finishes reconciling generation 3 -> ObservedGeneration catches up to DesiredGeneration.
+	crGen3Reconciled := crGen3Unreconciled.DeepCopy()
+	crGen3Reconciled.Status.ObservedGeneration = 3
+	_, err = swfClient.Update(context.Background(), crGen3Reconciled)
+	require.NoError(t, err)
+	require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(crGen3Reconciled.DeepCopy())))
+	stored, err = manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), stored.ObservedGeneration)
+	require.NotNil(t, stored.ObservedEnabled)
+	require.True(t, *stored.ObservedEnabled)
+}
+
+func TestDisableJob_MissingCRAndOneOffRunReconciliation(t *testing.T) {
+	t.Run("missing CR on disable reconciles immediately", func(t *testing.T) {
+		for _, multiUser := range []bool{false, true} {
+			name := "single-user"
+			if multiUser {
+				name = "multi-user"
+			}
+			t.Run(name, func(t *testing.T) {
+				if multiUser {
+					t.Setenv(common.MultiUserMode, "true")
+				}
+				store, manager, job := initWithJob(t)
+				defer store.Close()
+
+				require.NoError(t, manager.getScheduledWorkflowClient(job.Namespace).Delete(context.Background(), job.K8SName, &metav1.DeleteOptions{}))
+				require.NoError(t, manager.ChangeJobMode(context.Background(), job.UUID, false))
+
+				stored, err := manager.GetJob(job.UUID)
+				require.NoError(t, err)
+				require.False(t, stored.Enabled)
+				require.NotNil(t, stored.ObservedEnabled)
+				require.False(t, *stored.ObservedEnabled)
+				require.GreaterOrEqual(t, stored.ObservedGeneration, stored.DesiredGeneration)
+			})
+		}
+	})
+
+	t.Run("one-off run report records disabled observation even when Conditions remain RUNNING", func(t *testing.T) {
+		store, manager, job := initWithJob(t)
+		defer store.Close()
+		manager.swfClient = &generationTrackingClient{SwfClientInterface: manager.swfClient}
+		swfClient := manager.getScheduledWorkflowClient(job.Namespace)
+
+		cr, err := swfClient.Get(context.Background(), job.K8SName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cr = cr.DeepCopy()
+		cr.Generation = 1
+		cr.Spec.Enabled = true
+		cr.Status.ObservedGeneration = 1
+		cr.Status.Conditions = []swfapi.ScheduledWorkflowCondition{{Type: swfapi.ScheduledWorkflowRunning}}
+		_, err = swfClient.Update(context.Background(), cr)
+		require.NoError(t, err)
+		require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
+
+		require.NoError(t, manager.ChangeJobMode(context.Background(), job.UUID, false))
+
+		// Controller reconciles gen 2: Conditions stays Running for one-off run, ObservedGeneration bumps to 2.
+		cr.Generation = 2
+		cr.Spec.Enabled = false
+		cr.Status.ObservedGeneration = 2
+		_, err = swfClient.Update(context.Background(), cr)
+		require.NoError(t, err)
+		require.NoError(t, manager.ReportScheduledWorkflowResource(util.NewScheduledWorkflow(cr.DeepCopy())))
+
+		stored, err := manager.GetJob(job.UUID)
+		require.NoError(t, err)
+		require.False(t, stored.Enabled)
+		require.Equal(t, "ENABLED", stored.Conditions)
+		require.Equal(t, int64(2), stored.DesiredGeneration)
+		require.Equal(t, int64(2), stored.ObservedGeneration)
+		require.NotNil(t, stored.ObservedEnabled)
+		require.False(t, *stored.ObservedEnabled)
+	})
+}

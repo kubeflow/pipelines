@@ -189,6 +189,10 @@ type PeriodicSchedule struct {
 
 // ScheduledWorkflowStatus is the status for a ScheduledWorkflow resource.
 type ScheduledWorkflowStatus struct {
+	// ObservedGeneration is the most recent metadata.generation observed by the
+	// ScheduledWorkflow controller when updating status.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// The latest available observations of an object's current state.
 	// +optional
