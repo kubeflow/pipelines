@@ -329,10 +329,15 @@ def environment_identity(environ=None, checkout=True):
 def same_source(producer, consumer):
     validate_identity(producer)
     validate_identity(consumer)
-    for field in ('repository', 'repository_id', 'source_sha', 'ref', 'pr'):
+    for field in ('repository', 'repository_id', 'source_sha', 'ref'):
         require(
             producer[field] == consumer[field], f'Producer {field} mismatch'
         )
+    producer_pr = dict(producer['pr'] or {})
+    consumer_pr = dict(consumer['pr'] or {})
+    producer_pr.pop('head_repository', None)
+    consumer_pr.pop('head_repository', None)
+    require(producer_pr == consumer_pr, 'Producer pr mismatch')
     require(
         producer.get('merge_group') == consumer.get('merge_group'),
         'Producer merge group mismatch',
@@ -368,9 +373,7 @@ def validate_run(run, identity, *, check_conclusion=True):
     )
     require(
         head.get('id')
-        == (pr['head_repository_id'] if pr else identity['repository_id'])
-        and head.get('full_name')
-        == (pr['head_repository'] if pr else identity['repository']),
+        == (pr['head_repository_id'] if pr else identity['repository_id']),
         'Producer head repository mismatch',
     )
     if queue_identity(identity):

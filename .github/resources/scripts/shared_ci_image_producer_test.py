@@ -113,8 +113,10 @@ for (const files of [['backend/src/tensorboard/tensorboard.sh'],
         )
         for name in CONSUMERS:
             self.assertNotIn('build', workflow(name)['jobs'])
-        for job in workflow('upgrade-test.yml')['jobs'].values():
-            self.assertEqual(job['if'], '${{ false }}')
+        upgrade_jobs = workflow('upgrade-test.yml')['jobs']
+        self.assertEqual(upgrade_jobs['upgrade-test']['needs'], 'image-artifacts-ready')
+        self.assertNotEqual(upgrade_jobs['upgrade-test'].get('if'), '${{ false }}')
+        self.assertEqual(upgrade_jobs['profile-upgrade-test']['if'], '${{ false }}')
 
     def test_source_identity_precedes_plan_and_revision_cancellation_is_disabled(
         self,

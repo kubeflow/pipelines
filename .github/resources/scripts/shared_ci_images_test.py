@@ -626,7 +626,7 @@ class SharedImageTests(unittest.TestCase):
         for key, value in [
             ('base_sha', 'd' * 40),
             ('base_ref', 'release-3'),
-            ('head_repository', 'other/pipelines'),
+            ('head_repository_id', 999),
             ('number', 99),
         ]:
             with self.subTest(key=key):
@@ -634,6 +634,15 @@ class SharedImageTests(unittest.TestCase):
                 changed['pr'][key] = value
                 with self.assertRaises(shared.InvalidEvidence):
                     shared.same_source(changed, self.consumer)
+
+    def test_fork_repository_name_alias_is_accepted_when_id_matches(self):
+        producer = copy.deepcopy(self.producer)
+        producer['pr']['head_repository'] = 'alias/pipelines'
+        shared.same_source(producer, self.consumer)
+
+        run = copy.deepcopy(self.api.current_run)
+        run['head_repository']['full_name'] = 'alias/pipelines'
+        shared.validate_run(run, self.producer)
 
     def test_empty_api_pr_array_is_supported(self):
         shared.validate_run(self.api.current_run, self.producer)
