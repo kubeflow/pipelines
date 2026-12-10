@@ -420,3 +420,32 @@ func TestHoldByName_TakesTheLockOfTheNameTheDatabaseEndsUpWith(t *testing.T) {
 	require.ErrorContains(t, err, "its links do not end")
 	assert.True(t, exclusive(changed), "a lock is held under a name the database may not have")
 }
+
+// The same with a real link: a database path that is turned into a link to
+// itself while its lock is being taken. The name the lock was taken under is
+// then no name of the database any more, and no other can be worked out, so
+// the lock is let go and the start refused.
+func TestHoldByName_RefusesALinkThatBecomesALoopWhileItsLockIsTaken(t *testing.T) {
+	directory := t.TempDir()
+	database := filepath.Join(directory, "real.sqlite")
+	link := filepath.Join(directory, "metadata.sqlite")
+	require.NoError(t, os.Symlink(database, link))
+	underTheDatabase, err := kfpruntime.ResolveDatabaseUsePath(database)
+	require.NoError(t, err)
+
+	_, err = holdByName(
+		func() (string, error) { return kfpruntime.ResolveDatabaseUsePath(link) },
+		func(path string) (*kfpruntime.DatabaseUse, error) {
+			require.Equal(t, underTheDatabase, path, "the lock is taken where the link leads")
+			held, err := kfpruntime.UseDatabase(path)
+			// Now the link is changed, with the lock held.
+			require.NoError(t, os.Remove(link))
+			require.NoError(t, os.Symlink(link, link))
+			return held, err
+		})
+
+	require.ErrorContains(t, err, "symbolic links", "a lock was accepted for a path that has no name any more")
+	// Nothing is left locked: whoever deletes the data can take the lock.
+	_, err = kfpruntime.HoldWorkerLock(underTheDatabase, "")
+	require.NoError(t, err, "the lock taken under the earlier name was not let go")
+}
