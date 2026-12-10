@@ -253,8 +253,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * defaults to true if not explicitly set to false.
      */
     HIDE_SIDENAV,
-    /** Set to true to show a dismissible prompt asking users to star the project on GitHub. */
-    SHOW_GITHUB_STAR_PROMPT = 'false',
+    /** Set to false to hide the dismissible prompt asking users to star the project on GitHub. */
+    SHOW_GITHUB_STAR_PROMPT = 'true',
     /**
      * A header user requests have when authenticated. It carries user identity information.
      * The default value works with Google Cloud IAP.

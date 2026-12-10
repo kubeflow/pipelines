@@ -96,7 +96,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT=null
   window.KFP_FLAGS.HIDE_SIDENAV=false
-  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -118,7 +118,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=true
-  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
@@ -140,7 +140,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="MARKETPLACE"
   window.KFP_FLAGS.HIDE_SIDENAV=false
-  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -163,7 +163,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=false
-  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
@@ -178,19 +178,19 @@ describe('UIServer apis', () => {
       .expect(200, expectedIndexHtml);
   });
 
-  it('responds with flag SHOW_GITHUB_STAR_PROMPT=true when enabled', async () => {
+  it('responds with flag SHOW_GITHUB_STAR_PROMPT=false when disabled', async () => {
     const expectedIndexHtml = `
 <html>
 <head>
   <script>
   window.KFP_FLAGS.DEPLOYMENT=null
   window.KFP_FLAGS.HIDE_SIDENAV=false
-  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
 </html>`;
-    const configs = loadConfigs(argv, { SHOW_GITHUB_STAR_PROMPT: 'true' });
+    const configs = loadConfigs(argv, { SHOW_GITHUB_STAR_PROMPT: 'false' });
     app = new UIServer(configs);
 
     const request = requests(app.app);
