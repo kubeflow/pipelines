@@ -1076,21 +1076,48 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     (root / 'linked' / instance.DATABASE).symlink_to(root / 'linked' / 'second')
     assert lock_of(root / 'linked') == 'elsewhere/real.sqlite.worker.lock'
 
-    # A link that leads nowhere, or to itself, is not followed.
-    (root / 'dangling').mkdir()
-    (root / 'dangling' / instance.DATABASE).symlink_to(elsewhere / 'absent')
-    assert lock_of(root / 'dangling') == (
-        'dangling/metadata.sqlite.worker.lock'
-    )
-    (root / 'loop').mkdir()
-    (root / 'loop' / instance.DATABASE).symlink_to(
-        root / 'loop' / instance.DATABASE
-    )
-    assert lock_of(root / 'loop') == 'loop/metadata.sqlite.worker.lock'
-
     # Through a link to the directory, as the server is given the name.
     (root / 'alias').symlink_to(root / 'plain')
     assert lock_of(root / 'alias') == 'plain/metadata.sqlite.worker.lock'
+
+    # A link to a database that does not exist yet is followed as well, to
+    # where the database will be: the lock is in one place before the
+    # database is made and after. The lock used to be beside such a link.
+    def dangling(name: str, target: Any) -> pathlib.Path:
+        (root / name).mkdir()
+        (root / name / instance.DATABASE).symlink_to(target)
+        return root / name
+
+    (root / 'linked-directory').symlink_to(elsewhere)
+    for data_dir, lock in (
+        (dangling('absolute', elsewhere / 'absent'), 'elsewhere/absent'),
+        (dangling('relative', '../elsewhere/absent'), 'elsewhere/absent'),
+        (
+            dangling('through', root / 'linked-directory' / 'absent'),
+            'elsewhere/absent',
+        ),
+        (
+            dangling('into-nothing', root / 'nowhere' / 'deeper' / 'absent'),
+            'nowhere/deeper/absent',
+        ),
+    ):
+        assert lock_of(data_dir) == lock + '.worker.lock'
+    # Over two links that end nowhere.
+    (root / 'chain').mkdir()
+    (root / 'chain' / 'second').symlink_to('../linked-directory/absent')
+    (root / 'chain' / instance.DATABASE).symlink_to('second')
+    assert lock_of(root / 'chain') == 'elsewhere/absent.worker.lock'
+
+    # Links that lead back to themselves are not followed.
+    assert lock_of(dangling('loop', root / 'loop' / instance.DATABASE)) == (
+        'loop/metadata.sqlite.worker.lock'
+    )
+    (root / 'loop-of-two').mkdir()
+    (root / 'loop-of-two' / 'second').symlink_to(instance.DATABASE)
+    (root / 'loop-of-two' / instance.DATABASE).symlink_to('second')
+    assert lock_of(root / 'loop-of-two') == (
+        'loop-of-two/metadata.sqlite.worker.lock'
+    )
 
 
 def _installation(tmp_path: pathlib.Path) -> pathlib.Path:
@@ -1361,6 +1388,56 @@ def test_the_database_cannot_be_opened_while_the_data_is_deleted(
         'metadata.sqlite.worker.lock',
     ]
     assert all(_can_open_the_database(use_lock) for use_lock in use_locks)
+
+
+# The locks of a database that a link names and that does not exist yet are
+# where the database will be, which is where a server that starts looks for
+# them, and makes them, and the directory for them. The deletion holds them
+# there too, so it makes them the same way.
+def test_the_locks_of_a_database_still_to_be_made_are_held_where_it_will_be(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    target = data_dir.parent / 'nowhere' / 'deeper' / 'absent.sqlite'
+    database.symlink_to(target)
+    worker_locks = [
+        target.with_name('absent.sqlite.worker.lock'),
+        data_dir / 'metadata.sqlite.worker.lock',
+    ]
+    use_locks = [
+        target.with_name('absent.sqlite.use.lock'),
+        data_dir / 'metadata.sqlite.use.lock',
+    ]
+    assert instance.worker_lock_path(data_dir) == worker_locks[0]
+    assert instance.use_lock_path(data_dir) == use_locks[0]
+
+    def a_worker_can_start(lock: pathlib.Path) -> bool:
+        with open(lock, 'a+') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            return True
+
+    rmtree = shutil.rmtree
+    under_way = []
+
+    def look_and_delete(path: pathlib.Path, *args: Any, **kwargs: Any) -> None:
+        under_way.append(pathlib.Path(path).name)
+        assert not any(a_worker_can_start(lock) for lock in worker_locks)
+        assert not any(_can_open_the_database(lock) for lock in use_locks)
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', look_and_delete)
+
+    instance.delete_data(data_dir)
+
+    assert instance.ARTIFACTS in under_way
+    assert not database.is_symlink() and not target.exists()
+    assert all(a_worker_can_start(lock) for lock in worker_locks)
+    assert all(_can_open_the_database(lock) for lock in use_locks)
 
 
 def test_data_is_not_deleted_while_something_may_use_it(

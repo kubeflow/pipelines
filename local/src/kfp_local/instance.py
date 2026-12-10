@@ -28,7 +28,16 @@ import signal
 import socket
 import subprocess
 import time
-from typing import IO, Any, Collection, Dict, Iterator, List, Optional
+from typing import (
+    IO,
+    Any,
+    Collection,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 # Names within the data directory.
 DATABASE = 'metadata.sqlite'
@@ -621,9 +630,9 @@ def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
     first, so that a database reached under two names has one lock: when
     metadata.sqlite is a link, the lock is beside what it leads to. This
     names the file by the same rules, those of WorkerLockPath in
-    backend/src/apiserver/kfpruntime/lock.go. A database that does not
-    exist yet, or a link that leads nowhere, is named through its nearest
-    existing directory, and the rest of the name is kept as it is.
+    backend/src/apiserver/kfpruntime/lock.go; see _one_name. A link to a
+    database that does not exist yet is followed too, so that the lock is
+    in one place before the database is made and after.
 
     Args:
       data_dir: The data directory, as resolve_data_dir returns it.
@@ -655,23 +664,62 @@ def use_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
 def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
     """Returns the name of the database, with the symbolic links in it followed
     as the API server follows them, and the suffix added."""
-    name = os.path.normpath(data_dir / DATABASE)
+    return pathlib.Path(_one_name(str(data_dir / DATABASE)) + suffix)
+
+
+# How many links that lead nowhere are followed in one name.
+_MAX_LINK_HOPS = 40
+
+
+def _one_name(name: str) -> str:
+    """Returns a path with the symbolic links in it followed, also those that
+    lead to something that does not exist yet.
+
+    This is oneName in backend/src/apiserver/kfpruntime/lock.go, step for
+    step: the two have to give the same name for the same path, since that
+    name is where the server and the launcher look for the same lock.
+
+    The longest leading part of the name that exists is resolved. If that
+    is all of it, that is the name. If what comes next is no link, it does
+    not exist, and the rest is kept as it is. If it is a link, which then
+    leads to something that does not exist, the name goes on from where the
+    link points, and is looked at again. Links that lead back to
+    themselves end this after _MAX_LINK_HOPS rounds, with the name as it
+    was given.
+    """
+    name = os.path.normpath(name)
+    original = name
+    for _ in range(_MAX_LINK_HOPS):
+        found = _longest_resolvable(name)
+        if found is None:
+            return original
+        resolved, rest = found
+        if not rest:
+            return resolved
+        try:
+            target = os.readlink(os.path.join(resolved, rest[0]))
+        except OSError:
+            return os.path.join(resolved, *rest)
+        if not os.path.isabs(target):
+            target = os.path.join(resolved, target)
+        name = os.path.normpath(os.path.join(target, *rest[1:]))
+    return original
+
+
+def _longest_resolvable(name: str) -> Optional[Tuple[str, List[str]]]:
+    """Returns the resolution of the longest leading part of a path that
+    exists, and the components after it, or None if no part of it does."""
     rest: List[str] = []
     current = name
     while True:
         try:
-            resolved = os.path.join(
-                os.path.realpath(current, strict=True), *rest
-            )
-            break
+            return os.path.realpath(current, strict=True), rest
         except OSError:
             parent = os.path.dirname(current)
             if parent == current:
-                resolved = name
-                break
+                return None
             rest.insert(0, os.path.basename(current))
             current = parent
-    return pathlib.Path(resolved + suffix)
 
 
 def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
@@ -778,6 +826,10 @@ def _as_worker(data_dir: pathlib.Path, lock: pathlib.Path) -> Iterator[None]:
     Raises:
       InstanceError: If a server holds it.
     """
+    # As the server makes it: the lock of a database that a link names and
+    # that is still to be made is where the database will be, in a
+    # directory that may not be there yet either.
+    lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, 'a+') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -809,6 +861,7 @@ def _with_the_database_closed(
     Raises:
       InstanceError: If a process has the database open.
     """
+    lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, 'a+') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
