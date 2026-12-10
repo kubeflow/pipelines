@@ -221,19 +221,45 @@ func (s *RuntimeStore) ListRunIDsWithAttempts() ([]string, error) {
 // ListRunIDsInState returns the runs of the KFP runtime in any of the given
 // states, oldest first. Runs that were not registered with it, such as those
 // Argo Workflows executes in the same database, are not its to touch.
+//
+// The two tables are asked one after the other, and the IDs compared here. A
+// query that compared run_details.UUID with runtime_runs.RunUUID would be
+// refused by MySQL wherever the two tables were created with different
+// collations, as they are in a database that is older than the runtime's
+// tables and whose default has changed since.
 func (s *RuntimeStore) ListRunIDsInState(states ...model.RuntimeState) ([]string, error) {
-	var runIDs []string
+	var inState []string
 	err := s.db.Model(&model.Run{}).
 		Where(map[string]any{"State": states}).
-		Where("? IN (?)", clause.Column{Name: "UUID"}, s.db.Model(&model.RuntimeRun{}).Select("RunUUID")).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "CreatedAtInSec"}}).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "UUID"}}).
-		Pluck("UUID", &runIDs).Error
+		Pluck("UUID", &inState).Error
 	if err != nil {
 		return nil, fmt.Errorf("list runs in states %v: %w", states, err)
 	}
+	owned := map[string]bool{}
+	for start := 0; start < len(inState); start += runIDsPerQuery {
+		var registered []string
+		chunk := inState[start:min(start+runIDsPerQuery, len(inState))]
+		if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": chunk}).Pluck("RunUUID", &registered).Error; err != nil {
+			return nil, fmt.Errorf("list runs in states %v: %w", states, err)
+		}
+		for _, runID := range registered {
+			owned[runID] = true
+		}
+	}
+	var runIDs []string
+	for _, runID := range inState {
+		if owned[runID] {
+			runIDs = append(runIDs, runID)
+		}
+	}
 	return runIDs, nil
 }
+
+// runIDsPerQuery is how many run IDs one query names, well under what any
+// of the supported databases accepts as parameters of a statement.
+const runIDsPerQuery = 500
 
 // FailRunningTasks marks the run's tasks that are still running as failed
 // with message. It is for a run that stopped being executed: the tasks have
