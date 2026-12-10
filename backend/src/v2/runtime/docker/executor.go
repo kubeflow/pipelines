@@ -199,6 +199,10 @@ func (e *Executor) containerID(reference runtime.ExecutionReference) (string, er
 	return data.ContainerID, nil
 }
 
+// lookupAfterCreate is how long the daemon is given to say whether a create
+// that failed or was given up left a container.
+const lookupAfterCreate = 30 * time.Second
+
 // failed wraps err with a terminal failure condition.
 func failed(condition runtime.FailureCondition, err error) error {
 	return &runtime.ExecutionError{Condition: condition, Err: err}
@@ -215,6 +219,11 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 	}
 	if request.Container == nil {
 		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, errors.New("the Docker executor runs container workloads only; use the subprocess executor for process workloads"))
+	}
+
+	if err := ctx.Err(); err != nil {
+		// Given up before it began: nothing was looked at, staged or created.
+		return runtime.ExecutionReference{}, failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("the submission was given up before anything was created: %w", err))
 	}
 
 	existing, err := e.engine.Find(ctx, request.Identity)
@@ -243,8 +252,15 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 		created, err := e.engine.Create(ctx, spec)
 		if err != nil {
 			// The daemon reports a failed create, such as an image that
-			// cannot be pulled, without leaving a container behind.
-			if found, findErr := e.engine.Find(ctx, request.Identity); findErr != nil || found != nil {
+			// cannot be pulled, without leaving a container behind. A
+			// create that was given up, because the run was stopped while
+			// the image was pulled, leaves none either. Whether one exists
+			// is asked in both cases, also when ctx is over by now: the
+			// answer is what tells nothing launched from not known.
+			lookup, done := context.WithTimeout(context.WithoutCancel(ctx), lookupAfterCreate)
+			found, findErr := e.engine.Find(lookup, request.Identity)
+			done()
+			if findErr != nil || found != nil {
 				return runtime.ExecutionReference{}, failed(runtime.UncertainSubmission, err)
 			}
 			// No container exists: nothing can still use the staged files.

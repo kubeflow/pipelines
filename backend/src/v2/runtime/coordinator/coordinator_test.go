@@ -411,6 +411,10 @@ type fakeExecutor struct {
 	cancelUnconfirmed bool
 	// kind is the executor's type, "fake" when empty.
 	kind string
+	// pulling names the components whose submission takes until it is
+	// given up, and pullsBegun counts those that began.
+	pulling    map[string]bool
+	pullsBegun int
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -451,9 +455,18 @@ func componentOf(request runtime.TaskExecutionRequest) string {
 	return request.Container.GetImage()
 }
 
-func (e *fakeExecutor) Submit(_ context.Context, request runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
+func (e *fakeExecutor) Submit(ctx context.Context, request runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
 	if err := request.Validate(); err != nil {
 		return runtime.ExecutionReference{}, err
+	}
+	if e.pulling[componentOf(request)] {
+		// As Docker's executor while an image is pulled: nothing exists
+		// yet, and nothing will if the submission is given up.
+		e.mutex.Lock()
+		e.pullsBegun++
+		e.mutex.Unlock()
+		<-ctx.Done()
+		return runtime.ExecutionReference{}, &runtime.ExecutionError{Condition: runtime.RetryableInfrastructureFailure, Err: errors.New("the image pull was interrupted")}
 	}
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
@@ -1245,6 +1258,38 @@ func TestSubmitAndObserve_AStoppedRunsUncertainSubmissionIsOnlyLookedFor(t *test
 	assert.Empty(t, f.executor.recovered, "the launch of a stopped run's workload was completed")
 	assert.Equal(t, []string{"attempt"}, f.executor.canceled, "what was found is stopped")
 	assert.Equal(t, terminatedMessage, outcome.failure)
+}
+
+// Submitting a task can take long: Docker pulls the task's image first. A run
+// that is stopped meanwhile does not wait for that. The submission is given
+// up, nothing was started, and the task ends as terminated, not as one that
+// could not be started.
+func TestExecute_AStopDoesNotWaitForASubmissionThatIsStillUnderWay(t *testing.T) {
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, _ *Options) {
+		executor.pulling = map[string]bool{"produce": true}
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.pullsBegun == 1
+	}, 10*time.Second, time.Millisecond)
+
+	f.runs.cancelRequested.Store(true)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stopped run waits for a submission that is still under way")
+	}
+
+	assert.Equal(t, []string{"RUNNING", "CANCELED: " + terminatedMessage}, f.transitions())
+	produce := f.tasks(t)["produce"]
+	assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState())
+	assert.Equal(t, terminatedMessage, produce.GetStatusMetadata().GetMessage(), "a task of a stopped run is recorded as one that could not be started")
+	assert.Empty(t, f.executor.ran(), "nothing was started")
+	assert.Empty(t, f.runs.attempts)
 }
 
 // A stop can also arrive while the backend is being asked, again and again,

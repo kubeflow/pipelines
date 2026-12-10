@@ -588,3 +588,38 @@ func TestExecutor_FailsATaskWhoseContainerCannotBeStarted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, found)
 }
+
+// Creating a container pulls its image first, which can take minutes. A
+// submission that is given up meanwhile, because its run was stopped, ends
+// then and there, and with an answer: no container was created, so nothing
+// was launched and what was staged is removed. It is not a submission of
+// unknown outcome that has to be looked for.
+func TestExecutor_ASubmissionGivenUpWhileItsImageIsPulledLaunchesNothing(t *testing.T) {
+	fixture, identity := newExecutorFixture(t)
+	request := fixture.request(t, identity, "true")
+	// A registry that does not answer: the pull neither succeeds nor fails
+	// for as long as the test would wait.
+	request.Container.Image = "10.255.255.1:5000/kfp-test/never-pulled:1"
+	ctx, giveUp := context.WithCancel(context.Background())
+	time.AfterFunc(time.Second, giveUp)
+	defer giveUp()
+
+	began := time.Now()
+	_, err := fixture.executor.Submit(ctx, request)
+
+	require.Error(t, err)
+	assert.Less(t, time.Since(began), 20*time.Second, "the submission went on after it was given up")
+	assert.True(t, runtime.ConditionOf(err).Terminal(), "whether a workload was launched is reported as unknown: %v", err)
+	found, findErr := fixture.executor.engine.Find(context.Background(), identity)
+	require.NoError(t, findErr)
+	assert.Nil(t, found)
+	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity), "what was staged for a workload that was never launched is left behind")
+
+	// One that is given up before it began does nothing at all.
+	other := identity
+	other.AttemptID = identity.AttemptID + "-2"
+	_, err = fixture.executor.Submit(ctx, fixture.request(t, other, "true"))
+	require.Error(t, err)
+	assert.True(t, runtime.ConditionOf(err).Terminal(), "%v", err)
+	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(other))
+}
