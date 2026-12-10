@@ -86,7 +86,7 @@ def _is_valid_trusted_host(value: str) -> bool:
         ipv6 = value
     else:
         match = re.fullmatch(
-            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::([0-9]{1,5}))?',
+            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::0*([0-9]{1,5}))?',
             value,
         )
         if not match:

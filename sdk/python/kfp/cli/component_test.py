@@ -676,6 +676,8 @@ class Test(unittest.TestCase):
             'example.invalid?token=dummy-password',
             'example.invalid:0',
             'example.invalid:65536',
+            'example.invalid:000000',
+            '[::1]:065536',
             'example.invalid:invalid',
             '[2001:db8::1',
             '[2001:db8:::1]',
@@ -724,6 +726,8 @@ class Test(unittest.TestCase):
         hosts = [
             'mirror.example.',
             'mirror.example.:443',
+            'mirror.example:000443',
+            '[::1]:065535',
             'pypi_mirror:8080',
             '192.0.2.1',
             '192.0.2.1:8443',
