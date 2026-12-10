@@ -17,8 +17,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -345,4 +347,49 @@ func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) 
 	require.Nil(t, held)
 	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", held)
 	require.ErrorContains(t, err, "needs a staging directory, a workspace directory and a default pipeline root")
+}
+
+// The locks are named after where the database is, links followed. A link
+// can be removed between working the name out and taking the lock, by
+// whoever deletes the data just then. The lock that is kept is one for the
+// name the database has when it is held.
+func TestHoldByName_TakesTheLockOfTheNameTheDatabaseEndsUpWith(t *testing.T) {
+	directory := t.TempDir()
+	before := filepath.Join(directory, "before.use.lock")
+	after := filepath.Join(directory, "after.use.lock")
+	asked := 0
+	// The name changes once, right after it was first worked out.
+	name := func() string {
+		asked++
+		if asked == 1 {
+			return before
+		}
+		return after
+	}
+
+	held, err := holdByName(name, kfpruntime.UseDatabase)
+	require.NoError(t, err)
+	t.Cleanup(held.Release)
+
+	// The first lock was let go: nothing holds the old name.
+	exclusive := func(path string) bool {
+		_, err := kfpruntime.HoldWorkerLock(path, "")
+		return err == nil
+	}
+	assert.True(t, exclusive(before), "a lock is held for a name the database no longer has")
+	assert.False(t, exclusive(after), "the name the database has now is not locked")
+
+	// A name that never settles is an error, with nothing left held.
+	turn := 0
+	_, err = holdByName(func() string {
+		turn++
+		return filepath.Join(directory, fmt.Sprintf("turn-%d.use.lock", turn))
+	}, kfpruntime.UseDatabase)
+	require.ErrorContains(t, err, "kept changing while it was being locked")
+	for index := 1; index <= turn; index++ {
+		path := filepath.Join(directory, fmt.Sprintf("turn-%d.use.lock", index))
+		if _, statErr := os.Stat(path); statErr == nil {
+			assert.True(t, exclusive(path), path)
+		}
+	}
 }

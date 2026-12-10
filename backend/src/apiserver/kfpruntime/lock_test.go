@@ -149,3 +149,47 @@ func TestUseDatabase_ExcludesWhoeverDeletesTheData(t *testing.T) {
 	again.Release()
 	again.Release()
 }
+
+// A link to a database that does not exist yet names the same lock as the
+// database will once it exists: a server that starts on a new installation
+// through such a link, and whoever deletes that installation's data by its
+// own name, must meet at one file.
+func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	alias, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	database := filepath.Join(real, "metadata.sqlite")
+
+	// A link to a file that is not there.
+	link := filepath.Join(alias, "metadata.sqlite")
+	require.NoError(t, os.Symlink(database, link))
+	assert.Equal(t, database, oneName(link), "the lock of a database that is still to be created is beside the link, not beside the database")
+	assert.Equal(t, DatabaseUsePath(database), DatabaseUsePath(link))
+	assert.Equal(t, WorkerLockPath(database, ""), WorkerLockPath(link, ""))
+
+	// The same once the database exists.
+	require.NoError(t, os.WriteFile(database, nil, 0o600))
+	assert.Equal(t, database, oneName(link))
+	require.NoError(t, os.Remove(database))
+
+	// A relative link, a chain of two, and a link through a linked
+	// directory to a directory that is not there.
+	relative := filepath.Join(real, "relative.sqlite")
+	require.NoError(t, os.Symlink("metadata.sqlite", relative))
+	assert.Equal(t, database, oneName(relative))
+	chained := filepath.Join(alias, "chained.sqlite")
+	require.NoError(t, os.Symlink(link, chained))
+	assert.Equal(t, database, oneName(chained))
+	directory := filepath.Join(alias, "directory")
+	require.NoError(t, os.Symlink(filepath.Join(real, "absent"), directory))
+	assert.Equal(t, filepath.Join(real, "absent", "metadata.sqlite"), oneName(filepath.Join(directory, "metadata.sqlite")))
+
+	// What is simply missing stays where it is named, and links that lead
+	// back to themselves leave the name as it is.
+	assert.Equal(t, filepath.Join(real, "no", "such", "metadata.sqlite"), oneName(filepath.Join(real, "no", "such", "metadata.sqlite")))
+	first, second := filepath.Join(alias, "first"), filepath.Join(alias, "second")
+	require.NoError(t, os.Symlink(second, first))
+	require.NoError(t, os.Symlink(first, second))
+	assert.Equal(t, first, oneName(first))
+}

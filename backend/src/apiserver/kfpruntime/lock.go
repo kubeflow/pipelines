@@ -52,19 +52,53 @@ func WorkerLockPath(sqlitePath, stagingRoot string) string {
 }
 
 // oneName returns the path with the symbolic links in it followed, so that a
-// database or directory that is reached under two names has one lock. The
-// file itself need not exist yet: the links of its nearest existing
-// directory are followed, and the rest is kept as it is.
+// database or directory that is reached under two names has one lock.
+//
+// The file need not exist yet, and neither need what a link leads to: a link
+// to a database that is still to be created is followed to where the database
+// will be, so that its lock is in one place before and after. What does not
+// exist and is no link is kept as it is. Links that lead back to themselves
+// leave the name unchanged.
 func oneName(name string) string {
 	name = filepath.Clean(name)
-	var rest []string
+	original := name
+	for hops := 0; hops < maxLinkHops; hops++ {
+		resolved, rest, found := longestResolvable(name)
+		if !found {
+			return original
+		}
+		if len(rest) == 0 {
+			return resolved
+		}
+		// The first part that does not resolve is missing, or is a link to
+		// something missing.
+		next := filepath.Join(resolved, rest[0])
+		target, err := os.Readlink(next)
+		if err != nil {
+			return filepath.Join(append([]string{resolved}, rest...)...)
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(resolved, target)
+		}
+		name = filepath.Clean(filepath.Join(append([]string{target}, rest[1:]...)...))
+	}
+	return original
+}
+
+// maxLinkHops bounds how many links that lead nowhere are followed in one
+// name, as the operating system bounds the links it follows.
+const maxLinkHops = 40
+
+// longestResolvable returns the resolution of the longest leading part of
+// name that exists, and the components after it.
+func longestResolvable(name string) (resolved string, rest []string, found bool) {
 	for current := name; ; {
 		if resolved, err := filepath.EvalSymlinks(current); err == nil {
-			return filepath.Join(append([]string{resolved}, rest...)...)
+			return resolved, rest, true
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return name
+			return "", nil, false
 		}
 		rest = append([]string{filepath.Base(current)}, rest...)
 		current = parent
