@@ -1595,6 +1595,12 @@ def test_data_is_not_deleted_while_the_database_has_tasks_in_flight(
 
     assert '2 task attempts' in str(refused.value)
     assert 'kfp local gc' in str(refused.value)
+    # Starting the installation again is the way out for what its own
+    # server staged. What a server that was started by hand staged
+    # somewhere else is only found again by that server, started the same
+    # way.
+    assert 'Runtime.StagingRoot' in str(refused.value)
+    assert 'with the same staging root' in str(refused.value)
     assert database.exists() and artifact.exists()
     # Looking has left nothing beside the database.
     assert _beside(database) == before
