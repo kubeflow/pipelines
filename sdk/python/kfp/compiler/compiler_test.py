@@ -21,6 +21,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+import warnings
 from typing import Any, Dict, List, Literal, NamedTuple, Optional
 from unittest import mock
 
@@ -1513,6 +1514,205 @@ class TestParallelForDictItemScoping(parameterized.TestCase):
                 'parameterExpressionSelector': 'parseJson(string_value)["greeting"]',
             },
         )
+
+    def test_inner_loop_over_field_of_input_loop_used_inside_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [{'who': 'alice', 'words': ['hi', 'hello']}],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.words) as word:
+                    with dsl.If(item.who == 'alice'):
+                        show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = 'pipelinechannel--items-loop-item-subvar-words-loop-item'
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(word_input, self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+        # The inner loop passes its own item to the condition.
+        (inner,) = [
+            c
+            for c in self._named(spec['components'], 'comp-for-loop')
+            if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(inner['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][word_input],
+            {'componentInputParameter': word_input},
+        )
+
+    def test_inner_loop_over_field_of_task_output_loop_used_inside_condition(
+        self,
+    ):
+        @dsl.component
+        def make() -> List[dict]:
+            return [{'who': 'alice', 'words': ['hi']}]
+
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline():
+            items = make()
+            with dsl.ParallelFor(items.output) as item:
+                with dsl.ParallelFor(item.words) as word:
+                    with dsl.If(item.who == 'alice'):
+                        show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = (
+            'pipelinechannel--make-Output-loop-item-subvar-words-loop-item'
+        )
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(word_input, self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+
+    def test_outer_item_reaches_condition_below_two_field_loops(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [
+                {'who': 'alice', 'groups': [{'words': ['hi']}]}
+            ],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.groups) as group:
+                    with dsl.ParallelFor(group.words) as word:
+                        with dsl.If(item.who == 'alice'):
+                            show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        item_input = 'pipelinechannel--items-loop-item'
+        # Every loop below the outer one passes the outer item down, so the
+        # condition on item.who can select from it.
+        loops = self._named(spec['components'], 'comp-for-loop')
+        self.assertLen(loops, 3)
+        for loop in loops[1:]:
+            self.assertIn(item_input, self._input_names(loop))
+        (innermost,) = [
+            c for c in loops if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(innermost['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][f'{item_input}-subvar-who'],
+            {
+                'componentInputParameter': item_input,
+                'parameterExpressionSelector': 'parseJson(string_value)["who"]',
+            },
+        )
+
+    def test_three_level_field_loops_innermost_item_in_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(
+            items: List[dict] = [
+                {'who': 'alice', 'groups': [{'words': ['hi']}]}
+            ],
+        ):
+            with dsl.ParallelFor(items) as item:
+                with dsl.ParallelFor(item.groups) as group:
+                    with dsl.ParallelFor(group.words) as word:
+                        with dsl.If(word == 'hi'):
+                            show(msg=word)
+
+        spec = self._spec(my_pipeline)
+        word_input = (
+            'pipelinechannel--items-loop-item-subvar-groups-loop-item'
+            '-subvar-words-loop-item'
+        )
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertEqual(self._input_names(condition), [word_input])
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': word_input})
+        # The innermost loop passes its own item to the condition.
+        (innermost,) = [
+            c
+            for c in self._named(spec['components'], 'comp-for-loop')
+            if 'condition' in str(list(c['dag']['tasks']))
+        ]
+        condition_task = self._only(innermost['dag']['tasks'], 'condition')
+        self.assertEqual(
+            condition_task['inputs']['parameters'][word_input],
+            {'componentInputParameter': word_input},
+        )
+
+    def test_input_named_inside_loop_item_name_reaches_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(a: str = 'x', data: List[str] = ['q']):
+            with dsl.ParallelFor(data) as d:
+                with dsl.If(d == 'q'):
+                    show(msg=a)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        # "a" is a substring of the loop item's name but is not derived from it.
+        self.assertIn('pipelinechannel--a', self._input_names(condition))
+        msg = condition['dag']['tasks']['show']['inputs']['parameters']['msg']
+        self.assertEqual(msg, {'componentInputParameter': 'pipelinechannel--a'})
+
+    def test_iterated_task_output_used_inside_condition(self):
+        @dsl.component
+        def make() -> List[str]:
+            return ['a']
+
+        @dsl.component
+        def show_list(xs: List[str]) -> str:
+            return 'x'
+
+        @dsl.pipeline
+        def my_pipeline():
+            items = make()
+            with dsl.ParallelFor(items.output) as item:
+                with dsl.If(item == 'a'):
+                    show_list(xs=items.output)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        self.assertIn(
+            'pipelinechannel--make-Output', self._input_names(condition)
+        )
+        xs = condition['dag']['tasks']['show-list']['inputs']['parameters'][
+            'xs'
+        ]
+        self.assertEqual(
+            xs, {'componentInputParameter': 'pipelinechannel--make-Output'}
+        )
+
+    def test_nested_loop_over_same_input_below_condition(self):
+        @dsl.component
+        def show(msg: str) -> str:
+            return msg
+
+        @dsl.pipeline
+        def my_pipeline(items: List[str] = ['a']):
+            with dsl.ParallelFor(items) as outer:
+                with dsl.If(outer == 'a'):
+                    with dsl.ParallelFor(items) as inner:
+                        show(msg=inner)
+
+        spec = self._spec(my_pipeline)
+        condition = self._only(spec['components'], 'comp-condition')
+        # The inner loop iterates over the pipeline input, so the condition
+        # has to pass it down.
+        self.assertIn('pipelinechannel--items', self._input_names(condition))
 
 
 class TestCompilePipelineCaching(unittest.TestCase):
@@ -4803,6 +5003,206 @@ class TestValidIgnoreUpstreamTaskSyntax(unittest.TestCase):
             0,
         )
 
+    def test_clean_up_task_with_required_static_list_of_upstream_outputs_blocked(
+        self,
+    ):
+
+        @dsl.component
+        def make() -> str:
+            return 'x'
+
+        @dsl.component
+        def train(model: Output[Model]):
+            pass
+
+        @dsl.component
+        def collect(xs: list):
+            pass
+
+        @dsl.component
+        def consume(models: Input[List[Model]]):
+            pass
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Input 'xs' of task 'collect' is a list that contains an output "
+            r"of upstream task 'make', but 'xs' has no default value\.",
+        ):
+
+            @dsl.pipeline
+            def parameter_list_pipeline():
+                collect(xs=[make().output, 1]).ignore_upstream_failure()
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Input 'models' of task 'consume' is a list that contains an "
+            r"output of upstream task 'train', but 'models' has no default "
+            r'value\.',
+        ):
+
+            @dsl.pipeline
+            def artifact_list_pipeline():
+                consume(
+                    models=[train().outputs['model']]
+                ).ignore_upstream_failure()
+
+    def test_clean_up_task_with_optional_or_parent_input_static_list_permitted(
+        self,
+    ):
+
+        @dsl.component
+        def make() -> str:
+            return 'x'
+
+        @dsl.component
+        def train(model: Output[Model]):
+            pass
+
+        @dsl.component
+        def collect(xs: list):
+            pass
+
+        @dsl.component
+        def collect_or_default(xs: list = []):
+            pass
+
+        @dsl.component
+        def consume(models: Optional[Input[List[Model]]] = None):
+            pass
+
+        @dsl.component
+        def consume_required(models: Input[List[Model]]):
+            pass
+
+        @dsl.pipeline
+        def nested(a: str, b: str, m: Input[Model]):
+            collect(xs=[a, b, 'c']).ignore_upstream_failure()
+            consume_required(models=[m, m]).ignore_upstream_failure()
+
+        @dsl.pipeline
+        def my_pipeline(a: str = 'a', b: str = 'b'):
+            collect_or_default(xs=[make().output, a]).ignore_upstream_failure()
+            consume(models=[train().outputs['model']]).ignore_upstream_failure()
+            nested(a=a, b=b, m=train().outputs['model'])
+
+        tasks = my_pipeline.pipeline_spec.root.dag.tasks
+        for task_name in ['collect-or-default', 'consume']:
+            self.assertEqual(tasks[task_name].trigger_policy.strategy, 2)
+
+    def test_clean_up_task_with_loop_item_in_required_list_permitted(self):
+
+        @dsl.component
+        def vals() -> List[str]:
+            return ['a']
+
+        @dsl.component
+        def records() -> List[dict]:
+            return [{'label': 'a'}]
+
+        @dsl.component
+        def train(model: Output[Model]):
+            pass
+
+        @dsl.component
+        def fail_op():
+            pass
+
+        @dsl.component
+        def clean_up_list(xs: List[str]):
+            pass
+
+        @dsl.component
+        def clean_up_untyped_list(xs: list):
+            pass
+
+        @dsl.component
+        def describe_list(models: Input[List[Model]]):
+            pass
+
+        @dsl.pipeline
+        def train_all() -> List[Model]:
+            with dsl.ParallelFor(['a', 'b']):
+                trained = train()
+            return dsl.Collected(trained.outputs['model'])
+
+        # A loop item carries the name of the task that produced the items,
+        # but an iteration has its item even when an upstream task fails.
+        def loop_item_list():
+            with dsl.ParallelFor(vals().output) as value:
+                clean_up_list(xs=[value, 'b']).after(
+                    fail_op()
+                ).ignore_upstream_failure()
+
+        def loop_item_field_list():
+            with dsl.ParallelFor(records().output) as record:
+                clean_up_untyped_list(xs=[record.label]).after(
+                    fail_op()
+                ).ignore_upstream_failure()
+
+        def loop_artifact_list():
+            with dsl.ParallelFor(train_all().output) as model:
+                describe_list(models=[model]).after(
+                    fail_op()
+                ).ignore_upstream_failure()
+
+        for body, task_name in [
+            (loop_item_list, 'clean-up-list'),
+            (loop_item_field_list, 'clean-up-untyped-list'),
+            (loop_artifact_list, 'describe-list'),
+        ]:
+            with self.subTest(body.__name__):
+                pipeline = dsl.pipeline(name=body.__name__.replace('_', '-'))(
+                    body
+                )
+                tasks = {
+                    name: task
+                    for component in pipeline.pipeline_spec.components.values()
+                    for name, task in component.dag.tasks.items()
+                }
+                self.assertEqual(tasks[task_name].trigger_policy.strategy, 2)
+
+    def test_clean_up_task_with_upstream_output_inside_loop_blocked(self):
+
+        @dsl.component
+        def vals() -> List[str]:
+            return ['a']
+
+        @dsl.component
+        def make() -> str:
+            return 'x'
+
+        @dsl.component
+        def clean_up(x: str):
+            pass
+
+        @dsl.component
+        def clean_up_list(xs: List[str]):
+            pass
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"argument is an output of an upstream task 'make', but 'x' has "
+            r'no default value\.',
+        ):
+
+            @dsl.pipeline
+            def scalar_pipeline():
+                with dsl.ParallelFor(vals().output):
+                    clean_up(x=make().output).ignore_upstream_failure()
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Input 'xs' of task 'clean-up-list' is a list that contains an "
+            r"output of upstream task 'make', but 'xs' has no default value\.",
+        ):
+
+            @dsl.pipeline
+            def list_pipeline():
+                with dsl.ParallelFor(vals().output) as value:
+                    clean_up_list(
+                        xs=[value, make().output]
+                    ).ignore_upstream_failure()
+
 
 class TestOutputDefinitionsPresentWhenCompilingComponents(unittest.TestCase):
     def test_basic_permitted(self):
@@ -4814,6 +5214,633 @@ class TestOutputDefinitionsPresentWhenCompilingComponents(unittest.TestCase):
         self.assertIn(
             'Output', comp.pipeline_spec.root.output_definitions.parameters
         )
+
+
+class TestFanInTaskOutputs(unittest.TestCase):
+    def test_parameter_outputs_compile_as_ordered_list(self):
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline():
+            first = produce(value='first')
+            second = produce(value='second')
+            consume(values=[first.output, second.output, first.output])
+
+        parameter_list = (
+            my_pipeline.pipeline_spec.root.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list
+        )
+        self.assertEqual(
+            [
+                (
+                    item.task_output_parameter.producer_task,
+                    item.task_output_parameter.output_parameter_key,
+                )
+                for item in parameter_list.items
+            ],
+            [
+                ('produce', 'Output'),
+                ('produce-2', 'Output'),
+                ('produce', 'Output'),
+            ],
+        )
+
+    def test_single_parameter_output_compiles_as_list(self):
+
+        @dsl.component
+        def produce() -> str:
+            return 'value'
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline():
+            consume(values=[produce().output])
+
+        items = (
+            my_pipeline.pipeline_spec.root.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list.items
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(
+            items[0].task_output_parameter.producer_task, 'produce'
+        )
+
+    def test_artifact_outputs_compile_as_ordered_list(self):
+
+        @dsl.component
+        def train_svc() -> Model:
+            return Model(uri='svc')
+
+        @dsl.component
+        def train_xgb() -> Model:
+            return Model(uri='xgb')
+
+        @dsl.component
+        def train_lr() -> Model:
+            return Model(uri='lr')
+
+        @dsl.component
+        def evaluate_models(models: Input[List[Model]]):
+            print(models)
+
+        @dsl.pipeline
+        def my_pipeline():
+            svc = train_svc()
+            xgb = train_xgb()
+            lr = train_lr()
+            models = [svc.output, xgb.output, lr.output]
+            evaluate_models(models=models)
+
+        artifact_list = (
+            my_pipeline.pipeline_spec.root.dag.tasks['evaluate-models']
+            .inputs.artifacts['models']
+            .artifact_list
+        )
+        self.assertEqual(
+            [
+                (
+                    item.task_output_artifact.producer_task,
+                    item.task_output_artifact.output_artifact_key,
+                )
+                for item in artifact_list.items
+            ],
+            [
+                ('train-svc', 'Output'),
+                ('train-xgb', 'Output'),
+                ('train-lr', 'Output'),
+            ],
+        )
+
+    def test_heterogeneous_artifact_list_reports_mismatched_type(self):
+
+        @dsl.component
+        def produce_model() -> Model:
+            return Model(uri='model')
+
+        @dsl.component
+        def produce_dataset() -> Dataset:
+            return Dataset(uri='dataset')
+
+        @dsl.component
+        def consume(models: Input[List[Model]]):
+            print(models)
+
+        with self.assertRaisesRegex(
+            type_utils.InconsistentTypeException,
+            r"Argument type 'system\.Dataset@0\.0\.1'.*'system\.Model@0\.0\.1'",
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                model = produce_model()
+                dataset = produce_dataset()
+                consume(models=[model.output, dataset.output])
+
+    def test_channel_list_crosses_dag_boundary(self):
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline(run_consumer: bool = True):
+            first = produce(value='first')
+            second = produce(value='second')
+            with dsl.If(run_consumer == True):
+                consume(values=[first.output, second.output])
+
+        condition_component = my_pipeline.pipeline_spec.components[
+            'comp-condition-1'
+        ]
+        parameter_list = (
+            condition_component.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list
+        )
+        self.assertEqual(
+            [item.component_input_parameter for item in parameter_list.items],
+            [
+                'pipelinechannel--produce-Output',
+                'pipelinechannel--produce-2-Output',
+            ],
+        )
+
+    def test_loop_item_subvariables_compile_with_selectors(self):
+
+        @dsl.component
+        def consume(values: list):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline():
+            with dsl.ParallelFor([{'first': 'a', 'second': 'b'}]) as item:
+                consume(values=[item.first, item.second])
+
+        loop_component = next(
+            component
+            for name, component in my_pipeline.pipeline_spec.components.items()
+            if name.startswith('comp-for-loop-')
+        )
+        items = (
+            loop_component.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list.items
+        )
+        self.assertEqual(
+            [item.parameter_expression_selector for item in items],
+            [
+                'parseJson(string_value)["first"]',
+                'parseJson(string_value)["second"]',
+            ],
+        )
+
+    def test_loop_items_of_unknown_type_keep_placeholder_lowering(self):
+
+        @dsl.component
+        def produce_untyped() -> list:
+            return [1]
+
+        @dsl.component
+        def consume(values: List[int]):
+            print(values)
+
+        @dsl.component
+        def consume_untyped(values: list):
+            print(values)
+
+        def untyped_items():
+            with dsl.ParallelFor(produce_untyped().output) as item:
+                consume(values=[item])
+
+        def constant_record_fields():
+            with dsl.ParallelFor([{'a': 1, 'b': 'x'}]) as record:
+                consume(values=[record.b])
+
+        def none_item():
+            with dsl.ParallelFor([1, 2]) as item:
+                consume_untyped(values=[item, None])
+
+        # The item type of a raw list comes from its first element, so a
+        # later item may be a list.
+        def mixed_raw_items():
+            with dsl.ParallelFor([1, [2]]) as item:
+                consume(values=[item])
+
+        # The type of a raw record's field comes from its first field.
+        def raw_record_list_field():
+            with dsl.ParallelFor([{'label': 'ok', 'nums': [1]}]) as record:
+                consume_untyped(values=[record.nums])
+
+        def consumer_input(
+            pipeline: graph_component.GraphComponent,
+        ) -> pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec:
+            loop_component = next(
+                component
+                for name, component in pipeline.pipeline_spec.components.items()
+                if name.startswith('comp-for-loop-')
+            )
+            task = next(
+                task
+                for name, task in loop_component.dag.tasks.items()
+                if name.startswith('consume')
+            )
+            return task.inputs.parameters['values']
+
+        for body in [
+            untyped_items,
+            constant_record_fields,
+            none_item,
+            mixed_raw_items,
+            raw_record_list_field,
+        ]:
+            with (
+                self.subTest(body.__name__),
+                self.assertWarnsRegex(
+                    UserWarning, 'compiled as a constant with pipeline channel'
+                ),
+            ):
+                pipeline = dsl.pipeline(name=body.__name__.replace('_', '-'))(
+                    body
+                )
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
+                )
+
+        @dsl.pipeline
+        def typed_items():
+            with dsl.ParallelFor([1, 2]) as item:
+                consume(values=[item, 3])
+
+        @dsl.component
+        def produce_strings() -> list[str]:
+            return ['a']
+
+        @dsl.component
+        def produce_records() -> List[Dict[str, int]]:
+            return [{'score': 1}]
+
+        @dsl.component
+        def consume_strings(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def builtin_typed_items():
+            with dsl.ParallelFor(produce_strings().output) as item:
+                consume_strings(values=[item])
+
+        @dsl.pipeline
+        def declared_record_field():
+            with dsl.ParallelFor(produce_records().output) as record:
+                consume(values=[record.score])
+
+        @dsl.pipeline
+        def raw_record_scalar_field():
+            with dsl.ParallelFor([{'label': 'ok', 'nums': [1]}]) as record:
+                consume_untyped(values=[record.label])
+
+        for pipeline in [
+            typed_items,
+            builtin_typed_items,
+            declared_record_field,
+            raw_record_scalar_field,
+        ]:
+            with self.subTest(pipeline=pipeline.name):
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'),
+                    'parameter_list',
+                )
+
+        # An item of an untyped list may hold a list, which a static list
+        # can't contain, so it keeps placeholder lowering for an untyped
+        # destination too.
+        def untyped_destination():
+            with dsl.ParallelFor(produce_untyped().output) as item:
+                consume_untyped(values=[item])
+
+        with self.assertWarnsRegex(
+            UserWarning, 'compiled as a constant with pipeline channel'
+        ):
+            pipeline = dsl.pipeline(name='untyped-destination')(
+                untyped_destination
+            )
+        self.assertEqual(
+            consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
+        )
+
+    def test_constant_list_compilation_is_unchanged(self):
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline():
+            consume(values=['first', 'second'])
+
+        parameter_input = my_pipeline.pipeline_spec.root.dag.tasks[
+            'consume'
+        ].inputs.parameters['values']
+        self.assertEqual(parameter_input.WhichOneof('kind'), 'runtime_value')
+        self.assertEqual(
+            [
+                value.string_value
+                for value in parameter_input.runtime_value.constant.list_value.values
+            ],
+            ['first', 'second'],
+        )
+
+    def test_constant_items_compile_in_authored_order(self):
+
+        @dsl.component
+        def produce() -> str:
+            return 'value'
+
+        @dsl.component
+        def consume(values: list):
+            print(values)
+
+        @dsl.pipeline
+        def my_pipeline():
+            consume(values=['first', produce().output, 2, ['nested', 1]])
+
+        items = (
+            my_pipeline.pipeline_spec.root.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list.items
+        )
+        self.assertEqual(
+            [item.WhichOneof('kind') for item in items],
+            ['constant', 'task_output_parameter', 'constant', 'constant'],
+        )
+        self.assertEqual(items[0].constant.string_value, 'first')
+        self.assertEqual(items[2].constant.number_value, 2)
+        self.assertEqual(
+            [
+                value.string_value or value.number_value
+                for value in items[3].constant.list_value.values
+            ],
+            ['nested', 1],
+        )
+
+    def test_typed_constants_are_not_checked_against_element_type(self):
+
+        @dsl.component
+        def produce() -> float:
+            return 0.1
+
+        @dsl.component
+        def consume(candidates: List[float]):
+            print(candidates)
+
+        @dsl.pipeline
+        def my_pipeline():
+            consume(candidates=[produce().output, 'baseline'])
+
+        items = (
+            my_pipeline.pipeline_spec.root.dag.tasks['consume']
+            .inputs.parameters['candidates']
+            .parameter_list.items
+        )
+        self.assertEqual(items[1].constant.string_value, 'baseline')
+
+    def test_untyped_list_accepts_mixed_scalar_parameter_types(self):
+
+        @dsl.component
+        def produce_string() -> str:
+            return 'value'
+
+        @dsl.component
+        def produce_integer() -> int:
+            return 1
+
+        @dsl.component
+        def consume(values: List):
+            print(values)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', UserWarning)
+
+            @dsl.pipeline
+            def my_pipeline():
+                consume(
+                    values=[
+                        produce_string().output,
+                        produce_integer().output,
+                    ]
+                )
+
+        items = (
+            my_pipeline.pipeline_spec.root.dag.tasks['consume']
+            .inputs.parameters['values']
+            .parameter_list.items
+        )
+        self.assertEqual(len(items), 2)
+
+    def test_non_static_channel_lists_keep_placeholder_lowering(self):
+
+        @dsl.component
+        def produce_string() -> str:
+            return 'value'
+
+        @dsl.component
+        def produce_integer() -> int:
+            return 1
+
+        @dsl.component
+        def produce_list() -> List[str]:
+            return ['value']
+
+        @dsl.component
+        def produce_model() -> Model:
+            return Model(uri='gs://model')
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        @dsl.component
+        def consume_untyped(values: list):
+            print(values)
+
+        @dsl.component
+        def consume_any(values: List[Any]):
+            print(values)
+
+        @dsl.component
+        def consume_optional(values: List[Optional[str]]):
+            print(values)
+
+        @dsl.component
+        def consume_literal(values: List[Literal['a', 'b']]):
+            print(values)
+
+        cases = {
+            'embedded in string': lambda: consume(
+                values=[f'{produce_string().output}-x']
+            ),
+            'Any element type': lambda: consume_any(
+                values=[produce_string().output, 'b']
+            ),
+            'Optional element type': lambda: consume_optional(
+                values=[produce_string().output]
+            ),
+            'Literal element type with embedded channel': lambda: (
+                consume_literal(values=[f'{produce_string().output}-x'])
+            ),
+            'list-valued channel': lambda: consume(
+                values=[produce_list().output]
+            ),
+            'incompatible element type': lambda: consume(
+                values=[produce_integer().output]
+            ),
+            'artifact channel': lambda: consume_untyped(
+                values=[produce_model().output]
+            ),
+            'collected channel': None,
+        }
+        for name, build in cases.items():
+            with (
+                self.subTest(name),
+                self.assertWarnsRegex(
+                    UserWarning, 'compiled as a constant with pipeline channel'
+                ),
+            ):
+                if build is None:
+
+                    @dsl.pipeline
+                    def my_pipeline():
+                        with dsl.ParallelFor(['a', 'b']):
+                            produced = produce_string()
+                        consume_untyped(values=[dsl.Collected(produced.output)])
+                else:
+
+                    @dsl.pipeline
+                    def my_pipeline():
+                        build()
+
+                consumer = next(
+                    task
+                    for task_name, task in my_pipeline.pipeline_spec.root.dag.tasks.items()
+                    if task_name.startswith('consume')
+                )
+                values = consumer.inputs.parameters['values']
+                self.assertEqual(values.WhichOneof('kind'), 'runtime_value')
+                self.assertIn(
+                    "{{$.inputs.parameters['pipelinechannel--",
+                    values.runtime_value.constant.list_value.values[
+                        0
+                    ].string_value,
+                )
+
+    def test_artifact_list_rejects_non_artifact_members(self):
+
+        @dsl.component
+        def produce_parameter() -> str:
+            return 'value'
+
+        @dsl.component
+        def produce_artifact() -> Model:
+            return Model(uri='gs://model')
+
+        @dsl.component
+        def consume(models: Input[List[Model]]):
+            print(models)
+
+        for name, member in {
+            'parameter channel': lambda: produce_parameter().output,
+            'constant': lambda: 'gs://model',
+        }.items():
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(
+                    TypeError,
+                    'Artifact list item 1 must be a scalar artifact channel',
+                ),
+            ):
+
+                @dsl.pipeline
+                def my_pipeline():
+                    consume(models=[produce_artifact().output, member()])
+
+    def test_oneof_channel_in_list_is_rejected(self):
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def consume(values: List[str]):
+            print(values)
+
+        with self.assertRaisesRegex(
+            TypeError, 'List item 0 cannot be dsl.OneOf'
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(condition: bool = True):
+                with dsl.If(condition == True):
+                    first = produce(value='first')
+                with dsl.Else():
+                    second = produce(value='second')
+                consume(values=[dsl.OneOf(first.output, second.output)])
+
+    def test_list_valued_artifact_channel_is_rejected(self):
+
+        @dsl.component
+        def produce_one() -> Model:
+            return Model(uri='gs://model')
+
+        @dsl.pipeline
+        def produce() -> List[Model]:
+            with dsl.ParallelFor([1, 2]):
+                model = produce_one()
+            return dsl.Collected(model.output)
+
+        @dsl.component
+        def consume(models: Input[List[Model]]):
+            print(models)
+
+        with self.assertRaisesRegex(
+            TypeError, 'Artifact list item 0 must be scalar'
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                consume(models=[produce().output])
+
+    def test_channel_list_requires_list_typed_destination(self):
+
+        @dsl.component
+        def produce() -> str:
+            return 'value'
+
+        @dsl.component
+        def consume(value: str):
+            print(value)
+
+        with self.assertRaisesRegex(
+            type_utils.InconsistentTypeException, "Argument type 'LIST'"
+        ):
+
+            @dsl.pipeline
+            def my_pipeline():
+                consume(value=[produce().output])
 
 
 class TestListOfArtifactsInterfaceCompileAndLoad(unittest.TestCase):
@@ -5677,6 +6704,128 @@ class TestPlatformConfig(unittest.TestCase):
                 compiler.Compiler().compile(
                     pipeline_func=my_pipeline, package_path=output_yaml
                 )
+
+    def test_compile_fails_when_workspace_placeholder_used_in_collection_without_workspace_config(
+        self,
+    ):
+        """Tests that compilation fails if a list or dict member uses the placeholder and no workspace is configured."""
+
+        @dsl.component
+        def uses_paths(paths: List[str]):
+            print(paths)
+
+        @dsl.component
+        def uses_config(config: dict):
+            print(config)
+
+        def static_list(name: str):
+            uses_paths(paths=[name, dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'])
+
+        def constant_list(name: str):
+            uses_paths(paths=[dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'])
+
+        def nested_dict(name: str):
+            uses_config(
+                config={'out': [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model']}
+            )
+
+        def mount_path_member(name: str):
+            uses_paths(paths=[name, '/kfp-workspace/data'])
+
+        # The driver mounts the workspace for an embedded path too.
+        def embedded_mount_path(name: str):
+            uses_paths(paths=[name, '--out=/kfp-workspace/data'])
+
+        def search_path(name: str):
+            uses_paths(paths=[name, '/opt/lib:/kfp-workspace:/usr/lib'])
+
+        def quoted_mount_path(name: str):
+            uses_paths(paths=[name, 'ls "/kfp-workspace"'])
+
+        # A longer name that starts with the mount path isn't the workspace,
+        # nor is a URI that contains it.
+        @dsl.pipeline
+        def similar_name(name: str):
+            uses_paths(
+                paths=[
+                    name,
+                    '/kfp-workspace-backup/x',
+                    's3://bucket/kfp-workspace/x',
+                ]
+            )
+
+        for pipeline_func in [
+            static_list,
+            constant_list,
+            nested_dict,
+            mount_path_member,
+            embedded_mount_path,
+            search_path,
+            quoted_mount_path,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'Workspace features are used \(e\.g\., dsl\.WORKSPACE_PATH_PLACEHOLDER\) but PipelineConfig\.workspace\.size is not set\.',
+                ):
+                    dsl.pipeline(pipeline_func)
+
+    def test_omitted_workspace_default_requires_workspace_config(self):
+
+        @dsl.component
+        def list_default(
+            paths: List[str] = [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'],
+        ):
+            print(paths)
+
+        @dsl.component
+        def string_default(
+            path: str = dsl.WORKSPACE_PATH_PLACEHOLDER + '/model',
+        ):
+            print(path)
+
+        def omitted_list():
+            list_default()
+
+        def omitted_string():
+            string_default()
+
+        def omitted_in_loop():
+            with dsl.ParallelFor([1, 2]):
+                list_default()
+
+        workspace = dsl.PipelineConfig(
+            workspace=dsl.WorkspaceConfig(size='1Gi')
+        )
+
+        # An unset optional pipeline input falls back to the default too.
+        def unset_optional_input(paths: Optional[List[str]] = None):
+            list_default(paths=paths)
+
+        for pipeline_func in [
+            omitted_list,
+            omitted_string,
+            omitted_in_loop,
+            unset_optional_input,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                with self.assertRaisesRegex(
+                    ValueError, r'PipelineConfig\.workspace\.size is not set'
+                ):
+                    dsl.pipeline(pipeline_func)
+                dsl.pipeline(pipeline_func, pipeline_config=workspace)
+
+        # A default that the task overrides isn't used.
+        @dsl.pipeline
+        def overridden():
+            list_default(paths=['/data/model'])
+            string_default(path='/data/model')
+
+        # Nor is one behind a pipeline input that always has a value.
+        @dsl.pipeline
+        def bound(required: List[str], path: str = '/data/model'):
+            list_default(paths=required)
+            string_default(path=path)
 
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,
@@ -8682,6 +9831,61 @@ class TestPipelineSpecAttributeUniqueError(unittest.TestCase):
 
         # should compile without error
         self.assertTrue(my_pipeline.pipeline_spec)
+
+
+class TestConditionNonFiniteFloat(parameterized.TestCase):
+    @parameterized.parameters(
+        ('nan', float('nan')),
+        ('inf', float('inf')),
+        ('neg_inf', float('-inf')),
+    )
+    def test_non_finite_float_in_condition_raises(self, _, value):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r'Non-finite float values \(nan, inf\) are not supported',
+        ):
+
+            @dsl.pipeline(name='p')
+            def pipe(x: float = 1.0):
+                with dsl.If(x == value):
+                    echo(item='hit')
+
+    def test_non_finite_float_on_left_or_other_operators_raises(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        for make_condition in (
+            lambda x: float('nan') == x,
+            lambda x: x != float('nan'),
+            lambda x: x > float('inf'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Non-finite float values'):
+
+                @dsl.pipeline(name='p')
+                def pipe(x: float = 1.0):
+                    with dsl.If(make_condition(x)):
+                        echo(item='hit')
+
+    def test_finite_float_in_condition_still_compiles(self):
+
+        @dsl.component
+        def echo(item: str) -> str:
+            return item
+
+        @dsl.pipeline(name='p')
+        def pipe(x: float = 1.0):
+            with dsl.If(x == 1.5):
+                echo(item='hit')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            compiler.Compiler().compile(pipe, os.path.join(tmpdir, 'p.yaml'))
 
 
 if __name__ == '__main__':

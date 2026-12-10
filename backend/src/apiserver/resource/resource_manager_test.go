@@ -56,6 +56,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -471,6 +472,247 @@ func TestReadPipelineSpecConfiguredLimit(t *testing.T) {
 	t.Setenv(common.MaxPipelineSpecBytesEnv, "invalid")
 	_, err = manager.readPipelineSpecFromObjectStore(context.Background(), "pipeline-spec.yaml")
 	require.ErrorContains(t, err, "Invalid pipeline size limit configuration")
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContext(t *testing.T) {
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	pv := &model.PipelineVersion{
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	spec := &model.PipelineSpec{
+		PipelineId:        p.UUID,
+		PipelineVersionId: pvCreated.UUID,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestGetPipelineLatestTemplatePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.getPipelineLatestTemplate(ctx, p.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.prepareJobWorkflow(ctx, job)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+type fallbackCancelObjectStore struct {
+	*readerOnlyObjectStore
+	onGetFileReader func(ctx context.Context, filePath string) (io.ReadCloser, error)
+}
+
+func (m *fallbackCancelObjectStore) GetFileReader(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if m.onGetFileReader != nil {
+		return m.onGetFileReader(ctx, filePath)
+	}
+	return m.readerOnlyObjectStore.GetFileReader(ctx, filePath)
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContextOnFallback(t *testing.T) {
+	pv := &model.PipelineVersion{
+		PipelineId:      "pipeline-1",
+		UUID:            "version-1",
+		PipelineSpecURI: "missing-uri.yaml",
+	}
+
+	readerStore := &readerOnlyObjectStore{
+		files: map[string][]byte{},
+	}
+	versionKey := readerStore.GetPipelineKey(pv.UUID)
+	pipelineKey := readerStore.GetPipelineKey(pv.PipelineId)
+
+	versionStarted := make(chan struct{})
+	objectStore := &fallbackCancelObjectStore{
+		readerOnlyObjectStore: readerStore,
+		onGetFileReader: func(ctx context.Context, filePath string) (io.ReadCloser, error) {
+			readerStore.getFileReaderPaths = append(readerStore.getFileReaderPaths, filePath)
+			if filePath == versionKey {
+				close(versionStarted)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, util.NewInternalServerError(errors.New("not found"), "file not found")
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-versionStarted
+		cancel()
+	}()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"missing-uri.yaml", versionKey}, readerStore.getFileReaderPaths)
+	assert.NotContains(t, readerStore.getFileReaderPaths, pipelineKey)
+}
+
+func TestCreateJobUnpinnedPipelineOversizedTemplatePreservesInvalidArgument(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+
+	t.Setenv(common.MaxPipelineSpecBytesEnv, "16")
+	objectStore := &readerOnlyObjectStore{
+		files: map[string][]byte{
+			"spec-uri.yaml": bytes.Repeat([]byte("x"), 32),
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	_, err = manager.CreateJob(context.Background(), job)
+	require.Error(t, err)
+	grpcErr := util.ToGRPCError(err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(grpcErr))
+	assert.Equal(
+		t,
+		[]string{
+			"spec-uri.yaml",
+			objectStore.GetPipelineKey(pvCreated.UUID),
+			objectStore.GetPipelineKey(p.UUID),
+		},
+		objectStore.getFileReaderPaths,
+	)
 }
 
 // Util function to create an initial state with pipeline uploaded
@@ -3266,6 +3508,116 @@ func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *
 	require.NotNil(t, preservedSucceededTask)
 	assert.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), preservedSucceededTask.State)
 	assert.NotEmpty(t, preservedSucceededTask.OutputParameters)
+}
+
+func TestRetryRun_ReplayedArtifactWriteAfterCleanupIsStaleAttempt(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+	runDetail, err := manager.CreateRun(context.Background(), &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	failedWorkflow := util.NewWorkflow(testWorkflow.DeepCopy())
+	failedWorkflow.Spec.ServiceAccountName = common.DefaultPipelineRunnerServiceAccount
+	failedWorkflow.SetLabels(util.LabelKeyWorkflowRunId, runDetail.UUID)
+	failedWorkflow.Status.Phase = v1alpha1.WorkflowFailed
+	failedWorkflow.Status.Nodes = map[string]v1alpha1.NodeStatus{
+		"node1": {Name: "pod1", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeFailed},
+	}
+	syncWorkflowReportWithFakeCluster(t, store, failedWorkflow)
+	_, err = manager.ReportWorkflowResource(context.Background(), failedWorkflow)
+	require.NoError(t, err)
+
+	createTask := func(name string, state apiv2.PipelineTask_TaskState) *model.Task {
+		task, err := store.TaskStore().CreateTask(&model.Task{
+			Namespace:   "ns1",
+			RunUUID:     runDetail.UUID,
+			Name:        name,
+			ScopePath:   "root." + name,
+			Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+			State:       model.TaskStatus(state),
+			Fingerprint: "fp-" + name,
+			TypeAttrs:   model.JSONData{},
+		})
+		require.NoError(t, err)
+		return task
+	}
+	failedTask := createTask("failed-task", apiv2.PipelineTask_FAILED)
+	succeededTask := createTask("succeeded-task", apiv2.PipelineTask_SUCCEEDED)
+
+	newArtifact := func(name string) *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+			URI:       util.StringPointer("s3://bucket/" + name),
+			Name:      name,
+		}
+	}
+	newLink := func(task *model.Task, key string) *model.ArtifactTask {
+		producer, err := model.ProtoMessageToJSONData(&apiv2.IOProducer{TaskName: task.Name})
+		require.NoError(t, err)
+		return &model.ArtifactTask{
+			TaskID:      task.UUID,
+			RunUUID:     runDetail.UUID,
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			Producer:    producer,
+			ArtifactKey: key,
+		}
+	}
+	countRows := func(query string, args ...any) int {
+		var count int
+		require.NoError(t, store.DB().QueryRow(query, args...).Scan(&count))
+		return count
+	}
+	requireCode := func(err error, code codes.Code) {
+		require.Error(t, err)
+		var userErr *util.UserError
+		require.True(t, errors.As(err, &userErr), "expected *util.UserError, got %T: %v", err, err)
+		assert.Equal(t, code, userErr.ExternalStatusCode(), "unexpected status for error: %v", err)
+	}
+
+	staleArtifact, _, err := manager.CreateArtifactWithTask(newArtifact("stale-model"), newLink(failedTask, "model"), "operation-failed-attempt")
+	require.NoError(t, err)
+	siblingArtifact, siblingLink, err := manager.CreateArtifactWithTask(newArtifact("sibling-model"), newLink(succeededTask, "model"), "operation-sibling")
+	require.NoError(t, err)
+
+	require.NoError(t, manager.RetryRun(context.Background(), runDetail.UUID))
+	require.Equal(t, 0, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
+
+	_, _, err = manager.CreateArtifactWithTask(newArtifact("stale-model"), newLink(failedTask, "model"), "operation-failed-attempt")
+	requireCode(err, codes.FailedPrecondition)
+	assert.Equal(t, 0, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID),
+		"a stale replay must not restore the old attempt's output link")
+
+	replayedSibling, replayedSiblingLink, err := manager.CreateArtifactWithTask(newArtifact("sibling-model"), newLink(succeededTask, "model"), "operation-sibling")
+	require.NoError(t, err)
+	assert.Equal(t, siblingArtifact.UUID, replayedSibling.UUID)
+	assert.Equal(t, siblingLink.UUID, replayedSiblingLink.UUID)
+
+	newAttemptArtifact, _, err := manager.CreateArtifactWithTask(newArtifact("new-model"), newLink(failedTask, "model"), "operation-new-attempt")
+	require.NoError(t, err)
+	assert.NotEqual(t, staleArtifact.UUID, newAttemptArtifact.UUID)
+	assert.Equal(t, 1, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
+
+	artifactsBeforeBatch := countRows("SELECT count(*) FROM artifacts")
+	_, _, err = manager.CreateArtifactsWithTasks(
+		[]*model.Artifact{newArtifact("batch-model"), newArtifact("stale-model")},
+		[]*model.ArtifactTask{newLink(failedTask, "batch"), newLink(failedTask, "model")},
+		[]string{"operation-batch", "operation-failed-attempt"},
+	)
+	requireCode(err, codes.FailedPrecondition)
+	assert.Equal(t, artifactsBeforeBatch, countRows("SELECT count(*) FROM artifacts"), "the batch must roll back as a whole")
+	assert.Equal(t, 1, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
 }
 
 func TestRetryRun_RunNotExist(t *testing.T) {
@@ -9203,6 +9555,40 @@ func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection
 	}
 }
 
+func TestCreateRun_RunStoreFailureAfterWorkflowCreated_LeavesPluginParentsOpen(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recurring=%t", recurring), func(t *testing.T) {
+			var store *FakeClientManager
+			var manager *ResourceManager
+			run := &model.Run{DisplayName: "run1"}
+			if recurring {
+				var job *model.Job
+				store, manager, job = initWithJob(t)
+				run.ExperimentId, run.RecurringRunId = job.ExperimentId, job.UUID
+				run.Namespace, run.PipelineSpec = job.Namespace, job.PipelineSpec
+			} else {
+				var experiment *model.Experiment
+				store, manager, experiment = initWithExperiment(t)
+				run.ExperimentId = experiment.UUID
+				run.PipelineSpec = model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}}
+			}
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			manager.runStore = &lostRowRunStore{RunStoreInterface: manager.runStore}
+
+			_, err := manager.CreateRun(context.Background(), run)
+
+			require.Error(t, err)
+			assert.Equal(t, 1, store.ExecClientFake.GetWorkflowCount(), "the Workflow was created and keeps running")
+			assert.Empty(t, dispatcher.endedRuns, "the parent of a running Workflow must not be ended")
+			assert.Empty(t, dispatcher.rejectedRuns, "the Workflow exists, so this is not a rejected creation")
+		})
+	}
+}
+
 func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
 	t.Helper()
 	assert.Equal(t, runID, rejected.RunID)
@@ -10093,4 +10479,64 @@ func TestCreateDefaultExperiment_AdoptsExperimentCreatedConcurrently(t *testing.
 	got, err := manager.CreateDefaultExperiment(multiUserContext(), "ns1")
 	require.NoError(t, err, "a concurrent create must not fail an otherwise valid request")
 	assert.Equal(t, winner.UUID, got, "the loser must adopt the winner's experiment")
+}
+
+// TestCreatePipelineVersion_UsesAtomicReadyCreation verifies that SQL-backed
+// creation does not rely on a separate status UPDATE to transition a version
+// from CREATING to READY.
+func TestCreatePipelineVersion_UsesAtomicReadyCreation(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	pipeline, err := manager.CreatePipeline(createPipelineV1("atomic-version-pipeline"))
+	require.NoError(t, err)
+
+	// The old create-then-update flow would fail this trigger after inserting
+	// a CREATING row. The SQL-backed atomic path should never execute this UPDATE.
+	_, err = store.DB().Exec(`
+CREATE TRIGGER reject_ready_pipeline_version_update
+BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'simulated READY status update failure');
+END
+`)
+	require.NoError(t, err)
+
+	pv := createPipelineVersion(
+		pipeline.UUID,
+		"atomic-version",
+		"",
+		"",
+		v2SpecHelloWorld,
+		"",
+		"",
+	)
+	pv.Tags = map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+
+	created, err := manager.CreatePipelineVersion(pv)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Equal(t, model.PipelineVersionReady, created.Status)
+
+	persisted, err := manager.GetPipelineVersion(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.PipelineVersionReady, persisted.Status)
+
+	persistedTags, err := store.PipelineStore().GetPipelineVersionTags(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, pv.Tags, persistedTags)
+
+	var creatingCount int
+	err = store.DB().QueryRow(
+		"SELECT COUNT(*) FROM pipeline_versions WHERE Status = ?",
+		model.PipelineVersionCreating,
+	).Scan(&creatingCount)
+	require.NoError(t, err)
+	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
 }

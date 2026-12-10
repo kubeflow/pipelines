@@ -96,6 +96,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT=null
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -117,6 +118,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=true
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
@@ -138,6 +140,7 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="MARKETPLACE"
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder"></script>
 </head>
@@ -160,11 +163,34 @@ describe('UIServer apis', () => {
   <script>
   window.KFP_FLAGS.DEPLOYMENT="KUBEFLOW"
   window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=true
   </script>
   <script id="kubeflow-client-placeholder" src="/dashboard_lib.bundle.js"></script>
 </head>
 </html>`;
     const configs = loadConfigs(argv, { DEPLOYMENT: 'KUBEFLOW', HIDE_SIDENAV: 'false' });
+    app = new UIServer(configs);
+
+    const request = requests(app.app);
+    await request
+      .get('/')
+      .expect('Content-Type', 'text/html; charset=utf-8')
+      .expect(200, expectedIndexHtml);
+  });
+
+  it('responds with flag SHOW_GITHUB_STAR_PROMPT=false when disabled', async () => {
+    const expectedIndexHtml = `
+<html>
+<head>
+  <script>
+  window.KFP_FLAGS.DEPLOYMENT=null
+  window.KFP_FLAGS.HIDE_SIDENAV=false
+  window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=false
+  </script>
+  <script id="kubeflow-client-placeholder"></script>
+</head>
+</html>`;
+    const configs = loadConfigs(argv, { SHOW_GITHUB_STAR_PROMPT: 'false' });
     app = new UIServer(configs);
 
     const request = requests(app.app);
@@ -701,12 +727,12 @@ describe('UIServer apis', () => {
           ),
         ).toHaveLength(1);
         const response = await requests(app.app)
-          .get('/pipeline/k8s/pod/logs?runid=run%2Fid&podname=pod%3Fname')
+          .get('/pipeline/k8s/pod/logs?runid=run%3Fid&podname=pod%23name')
           .set('kubeflow-userid', 'user@example.com')
           .expect(status);
         expect(upstreamRequests).toEqual([
           {
-            path: '/apis/v2/runs/run%2Fid/nodes/pod%3Fname/log',
+            path: '/apis/v2/runs/run%3Fid/nodes/pod%23name/log',
             user: 'user@example.com',
           },
         ]);
@@ -717,14 +743,35 @@ describe('UIServer apis', () => {
       },
     );
 
-    it.each(['podname=pod', 'runid=run', 'runid=..&podname=pod', 'runid=a&runid=b&podname=pod'])(
-      'rejects invalid proxy path parameters: %s',
-      async (query) => {
-        app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
-        const response = await requests(app.app).get(`/k8s/pod/logs?${query}`).expect(400);
-        expect(response.headers['x-content-type-options']).toBe('nosniff');
-      },
-    );
+    it.each([
+      'podname=pod',
+      'runid=run',
+      'runid=..&podname=pod',
+      'runid=a&runid=b&podname=pod',
+      'runid=run%2Fid&podname=pod',
+      'runid=run&podname=pod%2Fname',
+    ])('rejects invalid proxy path parameters: %s', async (query) => {
+      let upstreamRequests = 0;
+      kfpApiServer = express()
+        .all('/*', (_, res) => {
+          upstreamRequests++;
+          res.status(200).send('upstream response');
+        })
+        .listen(0);
+      await waitForListening(kfpApiServer);
+      const address = kfpApiServer.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+      app = new UIServer(
+        loadConfigs(argv, {
+          ML_PIPELINE_SERVICE_HOST: 'localhost',
+          ML_PIPELINE_SERVICE_PORT: `${address.port}`,
+          STREAM_LOGS_FROM_SERVER_API: 'true',
+        }),
+      );
+      const response = await requests(app.app).get(`/k8s/pod/logs?${query}`).expect(400);
+      expect(response.headers['x-content-type-options']).toBe('nosniff');
+      expect(upstreamRequests).toBe(0);
+    });
 
     it('hardens proxy errors produced before an upstream response exists', async () => {
       const unavailableServer = express().listen(0);
@@ -796,10 +843,13 @@ describe('UIServer apis', () => {
   describe('/apis/v2/', () => {
     let request: requests.SuperTest<requests.Test>;
     let kfpApiServer: Server;
+    let upstreamRequests: string[];
 
     beforeEach(async () => {
+      upstreamRequests = [];
       kfpApiServer = express()
-        .all('/*', (_, res) => {
+        .all('/*', (req, res) => {
+          upstreamRequests.push(`${req.method} ${req.originalUrl}`);
           res.status(200).send('KFP API is working');
         })
         .listen(0);
@@ -850,6 +900,68 @@ describe('UIServer apis', () => {
 
     it('proxies other run apis', async () => {
       await request.post(`/apis/v2/runs/a-random-run-id:archive`).expect(200, 'KFP API is working');
+    });
+
+    describe.each(['', '/pipeline'])('with base path "%s"', (prefix) => {
+      it.each([
+        '/apis/v2/workflows',
+        '/apis/v2/scheduledworkflows',
+        '/apis/v2/workflows/a-random-workflow-id',
+        '/apis/v2/scheduledworkflows/a-random-swf-id',
+        '/apis/v2beta1/workflows/a-random-workflow-id',
+      ])('rejects internal api %s without proxying', async (path) => {
+        await request
+          .post(`${prefix}${path}`)
+          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+        expect(upstreamRequests).toEqual([]);
+      });
+
+      it.each([
+        '/apis/v2/%77orkflows',
+        '/apis/v2/scheduled%77orkflows/a-random-swf-id',
+        '/apis/v2/workflows%2Fa-random-workflow-id',
+        '/apis/v2beta1/%77orkflows',
+      ])('rejects encoded internal api %s without proxying', async (path) => {
+        await request
+          .post(`${prefix}${path}`)
+          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+        expect(upstreamRequests).toEqual([]);
+      });
+
+      it.each([
+        '/apis/v2/runs/a%2F..%2Fworkflows',
+        '/apis/v2/runs/%2E%2E/workflows',
+        '/apis/v2/runs/%2E/a-random-run-id:archive',
+        '/apis/v2//workflows',
+        '/apis/v2/runs/%E0%A4%A',
+      ])('rejects ambiguous api path %s without proxying', async (path) => {
+        await request.post(`${prefix}${path}`).expect(400, 'Invalid API path.');
+        expect(upstreamRequests).toEqual([]);
+      });
+
+      it.each([
+        ['GET', '/apis/v2/runs/a-random-run-id'],
+        ['GET', '/apis/v2/runs/a%20run%20id'],
+        ['GET', '/apis/v2/experiments/team%2Fexperiment'],
+        ['GET', '/apis/v2/runs/a-random-run-id/nodes/node-id/artifacts/a:read'],
+        ['GET', '/apis/v2/runs'],
+        ['POST', '/apis/v2/runs'],
+        ['DELETE', '/apis/v2/runs/a-random-run-id'],
+        ['POST', '/apis/v2/runs/a-random-run-id:archive'],
+        ['GET', '/apis/v2beta1/runs/a-random-run-id'],
+      ])('proxies public api %s %s', async (method, path) => {
+        const url = `${prefix}${path}`;
+        const call =
+          method === 'GET'
+            ? request.get(url)
+            : method === 'DELETE'
+              ? request.delete(url)
+              : request.post(url);
+        await call.expect(200, 'KFP API is working');
+        expect(upstreamRequests).toEqual([
+          `${method} ${path.replace('/apis/v2beta1/', '/apis/v2/')}`,
+        ]);
+      });
     });
   });
 });

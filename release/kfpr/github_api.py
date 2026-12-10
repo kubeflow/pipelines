@@ -74,6 +74,19 @@ def is_pending_merge_queue_check(
         return False
     if check.get('context') == 'tide':
         return check.get('targetUrl') == 'https://oss.gprow.dev/tide'
+    if check.get('context') == 'queue-admission-attempt':
+        # Admission records this receipt as a permanently pending status when
+        # it enqueues a PR. It carries no CI result.
+        target = check.get('targetUrl')
+        return merged_pr_url is not None and (
+            not target
+            or re.fullmatch(
+                rf'https://github\.com/{REPO}/actions/runs/[1-9][0-9]*'
+                r'#queue-admission-time=[0-9a-f]{64}:[!-~]+',
+                target,
+            )
+            is not None
+        )
     return (
         check.get('context') == 'merge-queue-admission'
         and merged_pr_url is not None
@@ -83,6 +96,44 @@ def is_pending_merge_queue_check(
         )
         is not None
         and check.get('targetUrl') == merged_pr_url
+    )
+
+
+def closed_duplicate_pr_statuses(api, checks, merged_pr_url, head, branch):
+    """Recognize aggregate statuses rewritten by a closed duplicate PR.
+
+    Commit statuses belong to the head commit, not to a PR. A second PR
+    opened from the merged PR's head takes over `merge-queue-admission`,
+    and closing it replaces `ci-passed` with a failure for the shared
+    commit.
+    """
+    admissions = [
+        check
+        for check in checks
+        if check.get('__typename') == 'StatusContext'
+        and check.get('context') == 'merge-queue-admission'
+    ]
+    if len(admissions) != 1 or admissions[0].get('state') != 'PENDING':
+        return False
+    target = admissions[0].get('targetUrl') or ''
+    match = re.fullmatch(
+        rf'https://github\.com/{REPO}/pull/([1-9][0-9]*)', target
+    )
+    if (
+        not match
+        or target == merged_pr_url
+        or not re.fullmatch('[0-9a-f]{40}', head or '')
+    ):
+        return False
+    duplicate = api(f'pulls/{match[1]}')
+    base = duplicate.get('base') or {}
+    return (
+        duplicate.get('number') == int(match[1])
+        and duplicate.get('state') == 'closed'
+        and duplicate.get('merged') is False
+        and (duplicate.get('head') or {}).get('sha') == head
+        and base.get('ref') == branch
+        and (base.get('repo') or {}).get('full_name') == REPO
     )
 
 
