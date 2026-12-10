@@ -308,10 +308,11 @@ func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
 	if kfpruntime.DatabaseUsePath(database) == "" {
 		return nil, nil
 	}
-	if err := kfpruntime.CheckName(database); err != nil {
+	held, err := holdByName(func() (string, error) { return kfpruntime.ResolveDatabaseUsePath(database) }, kfpruntime.UseDatabase)
+	if err != nil {
 		return nil, fmt.Errorf("the database cannot be told from others by its path, so it is not opened: %w", err)
 	}
-	return holdByName(func() string { return kfpruntime.DatabaseUsePath(database) }, kfpruntime.UseDatabase)
+	return held, nil
 }
 
 // holdByName takes a lock whose file is named after where the database is,
@@ -324,16 +325,28 @@ func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
 // took one of them just then would hold a lock for a database it does not
 // open, and open one that nothing locks. The name is therefore worked out
 // again with the lock held, and the lock taken anew if it changed.
-func holdByName[L interface{ Release() }](name func() string, hold func(path string) (L, error)) (L, error) {
+//
+// A path that has no one name, because its links do not end, is an error
+// whenever it is found to be so, also with the lock held: nothing is locked
+// by a name the database may not have.
+func holdByName[L interface{ Release() }](name func() (string, error), hold func(path string) (L, error)) (L, error) {
 	const tries = 3
 	var none L
 	for try := 1; ; try++ {
-		path := name()
+		path, err := name()
+		if err != nil {
+			return none, err
+		}
 		held, err := hold(path)
 		if err != nil {
 			return none, err
 		}
-		if name() == path {
+		again, err := name()
+		if err != nil {
+			held.Release()
+			return none, err
+		}
+		if again == path {
 			return held, nil
 		}
 		held.Release()
@@ -376,13 +389,14 @@ func claimKFPRuntimeInstallation(workerOnly bool) (*kfpruntime.WorkerLock, error
 		// Reported with what else the worker needs, where it is built.
 		return nil, nil
 	}
-	for _, name := range []string{sqliteDatabase, stagingRoot} {
-		if err := kfpruntime.CheckName(name); err != nil {
-			return nil, fmt.Errorf("the installation cannot be told from others by its paths, so it is not claimed: %w", err)
-		}
-	}
 	return holdByName(
-		func() string { return kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot) },
+		func() (string, error) {
+			path, err := kfpruntime.ResolveWorkerLockPath(sqliteDatabase, stagingRoot)
+			if err != nil {
+				return "", fmt.Errorf("the installation cannot be told from others by its paths, so it is not claimed: %w", err)
+			}
+			return path, nil
+		},
 		func(path string) (*kfpruntime.WorkerLock, error) {
 			return kfpruntime.HoldWorkerLock(path, os.Getenv(kfpruntime.LaunchIDEnv))
 		})

@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -370,12 +371,12 @@ func TestHoldByName_TakesTheLockOfTheNameTheDatabaseEndsUpWith(t *testing.T) {
 	after := filepath.Join(directory, "after.use.lock")
 	asked := 0
 	// The name changes once, right after it was first worked out.
-	name := func() string {
+	name := func() (string, error) {
 		asked++
 		if asked == 1 {
-			return before
+			return before, nil
 		}
-		return after
+		return after, nil
 	}
 
 	held, err := holdByName(name, kfpruntime.UseDatabase)
@@ -392,9 +393,9 @@ func TestHoldByName_TakesTheLockOfTheNameTheDatabaseEndsUpWith(t *testing.T) {
 
 	// A name that never settles is an error, with nothing left held.
 	turn := 0
-	_, err = holdByName(func() string {
+	_, err = holdByName(func() (string, error) {
 		turn++
-		return filepath.Join(directory, fmt.Sprintf("turn-%d.use.lock", turn))
+		return filepath.Join(directory, fmt.Sprintf("turn-%d.use.lock", turn)), nil
 	}, kfpruntime.UseDatabase)
 	require.ErrorContains(t, err, "kept changing while it was being locked")
 	for index := 1; index <= turn; index++ {
@@ -403,4 +404,19 @@ func TestHoldByName_TakesTheLockOfTheNameTheDatabaseEndsUpWith(t *testing.T) {
 			assert.True(t, exclusive(path), path)
 		}
 	}
+
+	// A path that stops having a name once the lock is held, because its
+	// link was turned into one that leads back to itself, is an error, and
+	// the lock that was taken under its earlier name is let go.
+	changed := filepath.Join(directory, "changed.use.lock")
+	looked := 0
+	_, err = holdByName(func() (string, error) {
+		looked++
+		if looked == 1 {
+			return changed, nil
+		}
+		return "", errors.New("its links do not end")
+	}, kfpruntime.UseDatabase)
+	require.ErrorContains(t, err, "its links do not end")
+	assert.True(t, exclusive(changed), "a lock is held under a name the database may not have")
 }

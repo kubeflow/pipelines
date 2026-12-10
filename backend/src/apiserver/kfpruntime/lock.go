@@ -54,6 +54,31 @@ func WorkerLockPath(sqlitePath, stagingRoot string) string {
 	return oneName(stagingRoot) + ".lock"
 }
 
+// ResolveWorkerLockPath is WorkerLockPath for taking the lock: it reports a
+// path that has no one name, see CheckName, where WorkerLockPath falls back
+// to the path as it is written.
+func ResolveWorkerLockPath(sqlitePath, stagingRoot string) (string, error) {
+	name, suffix := stagingRoot, ".lock"
+	if sqlitePath != "" {
+		name, suffix = sqlitePath, ".worker.lock"
+	}
+	resolved, err := resolveName(name)
+	if err != nil {
+		return "", err
+	}
+	return resolved + suffix, nil
+}
+
+// ResolveDatabaseUsePath is DatabaseUsePath for taking the lock, as
+// ResolveWorkerLockPath is WorkerLockPath's.
+func ResolveDatabaseUsePath(sqlitePath string) (string, error) {
+	resolved, err := resolveName(sqlitePath)
+	if err != nil {
+		return "", err
+	}
+	return resolved + ".use.lock", nil
+}
+
 // oneName returns the path with the symbolic links in it followed, so that a
 // database or directory that is reached under two names has one lock.
 //
