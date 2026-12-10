@@ -16,6 +16,7 @@ found."""
 
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import json
@@ -530,17 +531,28 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     ):
         if server.get('started') or server['pid'] not in servers:
             servers[server['pid']] = server
-    # The handle of each is opened before the first look at whose the
-    # process is, so that what is seen is the process the handle is on.
-    recorded = [
-        _Orphan(
-            server['pid'],
-            server.get('started', ''),
-            _handle_on(server['pid']),
-        )
-        for server in servers.values()
-    ]
+    recorded: List[_Orphan] = []
     try:
+        # The handle of each is opened before the first look at whose the
+        # process is, so that what is seen is the process the handle is on.
+        for server in servers.values():
+            try:
+                handle = _handle_on(server['pid'])
+            except ProcessLookupError:
+                # Gone. A process that gets the ID after this is another.
+                continue
+            except OSError as error:
+                raise InstanceError(
+                    f'No handle could be had on process {server["pid"]}, '
+                    f'which an earlier "kfp local" over {data_dir} left as '
+                    f'a server: {error.strerror}. Nothing was sent to it, '
+                    'since without the handle it could be another process '
+                    'by the time. Start again; if this goes on, stop the '
+                    'process yourself.'
+                ) from error
+            recorded.append(
+                _Orphan(server['pid'], server.get('started', ''), handle)
+            )
         # Also those that cannot be told to be the servers: they are not
         # sent anything, and are not taken for gone either.
         orphans = [orphan for orphan in recorded if orphan.is_still_there()]
@@ -956,16 +968,31 @@ _pidfd_open = getattr(os, 'pidfd_open', None)
 _pidfd_send_signal = getattr(signal, 'pidfd_send_signal', None)
 
 
+# Why a system that has the two functions gives no handle all the same: a
+# kernel from before there were any, and a filter on system calls that lets
+# none be asked for, which is how a container is kept from it. pidfd_open
+# itself refuses nobody for lack of permission.
+_NO_HANDLES = (errno.ENOSYS, errno.EPERM)
+
+
 def _handle_on(pid: int) -> Optional[int]:
     """Returns a handle on the process that has the ID now, or None where the
-    system has none to give or the process is gone."""
+    system has no such handles.
+
+    Raises:
+      ProcessLookupError: If no process has the ID.
+      OSError: If the system has handles and gave none, for whatever
+        other reason. Going by the ID then would bring back the moment
+        between the look at a process and the signal to it.
+    """
     if _pidfd_open is None or _pidfd_send_signal is None:
         return None
     try:
         return _pidfd_open(pid)
-    except OSError:
-        # Gone, or a kernel that knows no such handle.
-        return None
+    except OSError as error:
+        if error.errno in _NO_HANDLES:
+            return None
+        raise
 
 
 @dataclasses.dataclass(eq=False)
