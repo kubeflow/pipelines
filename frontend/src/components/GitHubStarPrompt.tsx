@@ -97,32 +97,61 @@ const css = stylesheet({
   },
 });
 
-interface PromptState {
-  visit: number;
-  open: boolean;
-}
-
-function loadPromptState(): PromptState {
-  const visit = LocalStorage.getGitHubStarPromptVisits() + 1;
-  const nextVisit = LocalStorage.getGitHubStarPromptNextVisit(GITHUB_STAR_PROMPT_FIRST_VISIT);
-  return { visit, open: nextVisit !== null && visit >= nextVisit };
+/**
+ * Storage can be full or blocked (QuotaExceededError, SecurityError). The prompt is optional, so a
+ * storage failure must never surface in the UI: skip the prompt, or close it without persisting.
+ */
+function withStorage<T>(fallback: T, access: () => T): T {
+  try {
+    return access();
+  } catch (e) {
+    if (e instanceof DOMException) {
+      return fallback;
+    }
+    throw e;
+  }
 }
 
 /**
- * Non-blocking card in the lower-right corner that asks returning users to star the
- * project. Starring or closing hides it for good; "Later" snoozes it for a number of UI loads.
+ * Counts this UI load and returns whether the prompt is due. Call it once per page load, not per
+ * render or mount, so StrictMode and remounts do not count extra loads.
+ */
+export function recordGitHubStarPromptLoad(): boolean {
+  return withStorage(false, () => {
+    const visit = LocalStorage.getGitHubStarPromptVisits() + 1;
+    LocalStorage.saveGitHubStarPromptVisits(visit);
+    const nextVisit = LocalStorage.getGitHubStarPromptNextVisit(GITHUB_STAR_PROMPT_FIRST_VISIT);
+    return nextVisit !== null && visit >= nextVisit;
+  });
+}
+
+function dismissForever(): void {
+  withStorage(undefined, () => LocalStorage.saveGitHubStarPromptNextVisit(null));
+}
+
+function snooze(): void {
+  withStorage(undefined, () => {
+    // Another tab may have dismissed the prompt for good or counted more loads since this one.
+    if (LocalStorage.getGitHubStarPromptNextVisit(GITHUB_STAR_PROMPT_FIRST_VISIT) === null) {
+      return;
+    }
+    LocalStorage.saveGitHubStarPromptNextVisit(
+      LocalStorage.getGitHubStarPromptVisits() + GITHUB_STAR_PROMPT_SNOOZE_VISITS,
+    );
+  });
+}
+
+/**
+ * Non-blocking card in the lower-right corner that asks returning users to star the project.
+ * Render it only when recordGitHubStarPromptLoad() reports the prompt is due. Starring or
+ * closing hides it for good; "Later" snoozes it for a number of UI loads.
  */
 export function GitHubStarPrompt(): React.JSX.Element {
-  const [{ visit, open }, setState] = React.useState(loadPromptState);
+  const [open, setOpen] = React.useState(true);
 
-  // Persist this UI load. Writing the same count is idempotent, so a StrictMode re-run is harmless.
-  React.useEffect(() => {
-    LocalStorage.saveGitHubStarPromptVisits(visit);
-  }, [visit]);
-
-  const hide = (nextVisit: number | null) => {
-    LocalStorage.saveGitHubStarPromptNextVisit(nextVisit);
-    setState({ visit, open: false });
+  const hide = (persist: () => void) => {
+    persist();
+    setOpen(false);
   };
 
   return (
@@ -132,7 +161,7 @@ export function GitHubStarPrompt(): React.JSX.Element {
           className={css.close}
           aria-label='Close'
           size='small'
-          onClick={() => hide(null)}
+          onClick={() => hide(dismissForever)}
         >
           <CloseIcon fontSize='small' />
         </IconButton>
@@ -151,14 +180,11 @@ export function GitHubStarPrompt(): React.JSX.Element {
             target='_blank'
             rel='noopener'
             startIcon={<StarBorderIcon />}
-            onClick={() => hide(null)}
+            onClick={() => hide(dismissForever)}
           >
             Star on GitHub
           </Button>
-          <Button
-            className={classes(css.button, css.laterButton)}
-            onClick={() => hide(visit + GITHUB_STAR_PROMPT_SNOOZE_VISITS)}
-          >
+          <Button className={classes(css.button, css.laterButton)} onClick={() => hide(snooze)}>
             Later
           </Button>
         </div>

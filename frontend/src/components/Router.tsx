@@ -45,7 +45,7 @@ import PrivateAndSharedPipelines, {
 } from 'src/pages/PrivateAndSharedPipelines';
 import RecurringRunDetailsRouter from 'src/pages/RecurringRunDetailsRouter';
 import SideNavigation from './SideNav';
-import { GitHubStarPrompt } from './GitHubStarPrompt';
+import { GitHubStarPrompt, recordGitHubStarPromptLoad } from './GitHubStarPrompt';
 import Toolbar, { ToolbarProps } from './Toolbar';
 import { BuildInfoContext } from 'src/lib/BuildInfo';
 
@@ -471,6 +471,9 @@ class RoutedPage extends React.Component<
 
 export default Router;
 
+// One UI load per page load: record it here, once, rather than on every mount or render.
+const showGitHubStarPrompt = KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT && recordGitHubStarPromptLoad();
+
 const SideNavLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   // Allow route scroll regions to shrink even when navigation is taller than the viewport.
@@ -480,7 +483,7 @@ const SideNavLayout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <SideNavigation page={location.pathname} />
         {children}
       </div>
-      {KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT && <GitHubStarPrompt />}
+      {showGitHubStarPrompt && <GitHubStarPrompt />}
     </div>
   );
 };
