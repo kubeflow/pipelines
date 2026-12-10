@@ -167,6 +167,16 @@ class InventoryTest(unittest.TestCase):
             ),
             (
                 {
+                    helper: helper_content.replace(
+                        '}\n',
+                        '  kubectl apply -k "$base/another-install/base'
+                        '?ref=$KUBEFLOW_MANIFESTS_SHA"\n}\n',
+                    )
+                },
+                'installer location changed',
+            ),
+            (
+                {
                     installer: f'KUBEFLOW_MANIFESTS_SHA="{sha}"\n'
                     + captured['sources'][installer],
                     helper: helper_content,

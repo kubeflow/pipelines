@@ -154,6 +154,12 @@ PREREQUISITES = {
     'istio': 'common/istio/istio-install/base',
     'profiles': 'applications/dashboard/upstream/profile-controller/overlays/kubeflow',
 }
+CI_ISTIO_BASE = (
+    'local base=https://github.com/kubeflow/community-distribution/common/istio'
+)
+CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
+# Only istio-install deploys images; any other target needs inventory support.
+CI_ISTIO_TARGETS = ('istio-crds', 'istio-namespace', 'istio-install')
 
 
 def repository_name(image):
@@ -283,11 +289,18 @@ def _pins(sources):
             _local_istio(sources, sha)
             continue
         if name == 'istio' and istio_path == CI_ISTIO_INSTALLER:
-            lines = {line.strip() for line in istio_installer.splitlines()}
-            valid = {
-                'local base=https://github.com/kubeflow/community-distribution/common/istio',
-                'kubectl apply -k "$base/istio-install/base?ref=$KUBEFLOW_MANIFESTS_SHA"',
-            } <= lines
+            lines = [line.strip() for line in istio_installer.splitlines()]
+            commands = {
+                line
+                for line in lines
+                if 'kubectl' in line and not line.startswith('#')
+            }
+            valid = (
+                CI_ISTIO_BASE in lines
+                and CI_ISTIO_APPLY.format('istio-install') in commands
+                and commands
+                <= {CI_ISTIO_APPLY.format(t) for t in CI_ISTIO_TARGETS}
+            )
         else:
             valid = (
                 'https://github.com/kubeflow/community-distribution/'
