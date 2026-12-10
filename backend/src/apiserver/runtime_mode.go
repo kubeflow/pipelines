@@ -213,9 +213,6 @@ const (
 // held is this process's claim to the installation, from
 // claimKFPRuntimeInstallation.
 func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpoint string, held *kfpruntime.WorkerLock) (*kfpruntime.Worker, error) {
-	if held == nil {
-		return nil, errors.New("the KFP runtime worker needs the claim to its installation, which is taken before the database is opened")
-	}
 	localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, "")
 	stagingRoot := kfpRuntimeStagingRoot()
 	workspaceRoot := common.GetStringConfigWithDefault(runtimeWorkspaceRoot, "")
@@ -229,6 +226,12 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 	if stagingRoot == "" || pipelineRoot == "" || workspaceRoot == "" {
 		return nil, fmt.Errorf("the KFP runtime needs a staging directory, a workspace directory and a default pipeline root; set %s, or all of %s, %s and %s",
 			objectStoreLocalRoot, runtimeStagingRoot, runtimeWorkspaceRoot, runtimeDefaultPipelineRoot)
+	}
+	if held == nil {
+		// After the configuration is known to be complete: without a
+		// staging directory there is nothing to claim, and what is missing
+		// is what the operator has to be told.
+		return nil, errors.New("the KFP runtime worker needs the claim to its installation, which is taken before the database is opened")
 	}
 	workspaces, err := workspace.NewHostDirectory(workspaceRoot)
 	if err != nil {
@@ -294,12 +297,26 @@ func kfpRuntimeStagingRoot() string {
 	return stagingRoot
 }
 
+// useKFPRuntimeDatabase marks this process as having the installation's
+// SQLite database open, before it opens it: see kfpruntime.UseDatabase. It
+// returns nil when the KFP runtime is not used or the database is not a file.
+func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
+	if !common.UsesKFPRuntime() || common.GetStringConfigWithDefault("DBDriverName", "") != "sqlite" {
+		return nil, nil
+	}
+	path := kfpruntime.DatabaseUsePath(common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", ""))
+	if path == "" {
+		return nil, nil
+	}
+	return kfpruntime.UseDatabase(path)
+}
+
 // claimKFPRuntimeInstallation takes the lock that a process which executes
 // runs holds for as long as it lives: no second worker may execute the runs
 // of the installation meanwhile, whatever became of what started this one.
 // It returns nil for a process that executes no runs: one that does not use
 // the KFP runtime, or an API server whose runs an independent worker
-// executes.
+// executes; such a server is covered by useKFPRuntimeDatabase.
 //
 // It is taken before the database is opened. Whoever deletes an
 // installation's data holds this lock while it does, and a process that had

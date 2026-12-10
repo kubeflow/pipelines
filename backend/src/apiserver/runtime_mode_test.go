@@ -314,11 +314,18 @@ func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) 
 	server.Release()
 
 	// With an independent worker the server claims nothing, and the worker
-	// does.
+	// does. The server has the database open all the same, and says so
+	// before it opens it.
 	viper.Set(runtimeWorker, externalWorker)
 	held, err = claimKFPRuntimeInstallation(false)
 	require.NoError(t, err)
 	require.Nil(t, held)
+	use, err := useKFPRuntimeDatabase()
+	require.NoError(t, err)
+	require.NotNil(t, use)
+	assert.NoFileExists(t, database)
+	assert.FileExists(t, kfpruntime.DatabaseUsePath(database))
+	use.Release()
 	worker, err := claimKFPRuntimeInstallation(true)
 	require.NoError(t, err)
 	require.NotNil(t, worker)
@@ -327,4 +334,15 @@ func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) 
 	// The worker itself refuses to be built without the claim.
 	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", nil)
 	require.ErrorContains(t, err, "needs the claim to its installation")
+
+	// With a database server and no directories configured there is no
+	// lock to take. That is not the problem the operator is told about:
+	// the missing settings are.
+	viper.Set("DBDriverName", "mysql")
+	viper.Set(objectStoreLocalRoot, nil)
+	held, err = claimKFPRuntimeInstallation(true)
+	require.NoError(t, err)
+	require.Nil(t, held)
+	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", held)
+	require.ErrorContains(t, err, "needs a staging directory, a workspace directory and a default pipeline root")
 }
