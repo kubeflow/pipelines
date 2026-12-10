@@ -47,7 +47,9 @@ class ScheduleWriterRBACTest(unittest.TestCase):
                 )
                 container = next(
                     c
-                    for c in deployment['spec']['template']['spec']['containers']
+                    for c in deployment['spec']['template']['spec'][
+                        'containers'
+                    ]
                     if c['name'] == container_name
                 )
                 for name, path in (
