@@ -1207,6 +1207,31 @@ def _update_uv_package_versions(root: Path, sdk_version: str) -> None:
     )
 
 
+def _update_kfp_local_versions(root: Path, sdk_version: str) -> None:
+    """Move kfp-local, the package behind the SDK's "local" extra, to the SDK's
+    version.
+
+    The two are released together and pin each other exactly. An extra
+    left at the old version would ask for a kfp-local that asks for the
+    old SDK. Checkouts from before kfp-local have none of these files.
+    """
+    _replace(
+        root / 'local/src/kfp_local/__init__.py',
+        r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{sdk_version}'",
+    )
+    _replace(
+        root / 'local/pyproject.toml',
+        r'"kfp==[^"]+"',
+        f'"kfp=={sdk_version}"',
+    )
+    _replace(
+        root / 'sdk/python/pyproject.toml',
+        r'"kfp-local==[^"]+"',
+        f'"kfp-local=={sdk_version}"',
+    )
+
+
 def _refresh_uv_release_packages(
     context: ReleaseContext, verify_pins: Callable[[], None] | None = None
 ) -> None:
@@ -1313,6 +1338,7 @@ def _update_sdk_version_files(
             r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
             f"__version__ = '{metadata.tag}'",
         )
+        _update_kfp_local_versions(root, metadata.tag)
         if not consolidated:
             _replace(
                 root / 'kubernetes_platform/python/kfp/kubernetes/__init__.py',
