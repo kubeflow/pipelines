@@ -165,7 +165,8 @@ def exclusive(data_dir: pathlib.Path) -> Iterator[IO[str]]:
 # Run by sh with the file to record in, the launch ID and the command of the
 # server. The process ID is that of the server to be: exec keeps it. Where ps
 # cannot tell the start time, the record is without one, as the launcher's
-# is, and names nothing that a later start would stop.
+# is: a later start then cannot tell whether a process with the ID is the
+# server, and stops nothing.
 _RECORD_THEN_RUN = """\
 record=$1 launch=$2
 shift 2
@@ -238,7 +239,7 @@ def _self_recorded(
             pid, started, launch = (
                 line.strip() for line in record.read_text().split('\n')[:3]
             )
-            if launch == launch_id and started:
+            if launch == launch_id:
                 servers.append({'pid': int(pid), 'started': started})
         except (OSError, ValueError):
             # Not a record, or one that was not written to its end.
@@ -495,10 +496,13 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
 
     A launcher that is killed cannot stop its servers. They would keep the
     ports and, worse, the database, which a second set of servers must not
-    share. Only a process whose recorded start time matches is touched, and
-    that is looked at again before each signal: a server that has ended
-    leaves its ID to another process. Where it cannot be told whose the ID
-    is by then, the process is not killed, and the start is refused.
+    share. Only a process whose recorded start time matches is touched: a
+    server that has ended leaves its ID to another process. Where the
+    system has a handle on a process itself, the signals go through one
+    that was seen to be on the recorded process; elsewhere the start time
+    is looked at again before each signal. A process that has the ID of a
+    server and cannot be told to be it, or not to be it, is not sent
+    anything, and the start is refused.
 
     The record is not removed here. It is what the next start finds them
     by if one of them is still there, and it says which launch a server
@@ -509,7 +513,8 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
       The IDs of the processes that were stopped.
 
     Raises:
-      InstanceError: If a server is still there after it was killed.
+      InstanceError: If a server is still there after it was killed, or if
+        it cannot be told whether a process is one of the servers.
     """
     record = read_record(data_dir)
     if record is None or _is_process(record.pid, record.started):
@@ -517,8 +522,7 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     # Those the launcher recorded, and those it started and did not get to
     # record, which recorded themselves. A server is in both as a rule, and
     # then the entry with a start time counts: the launcher records a server
-    # without one where it could not read it, and that entry names nothing
-    # that could be stopped.
+    # without one where it could not read it.
     servers: Dict[int, Dict[str, Any]] = {}
     for server in (
         *_self_recorded(data_dir, record.launch_id),
@@ -526,40 +530,61 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     ):
         if server.get('started') or server['pid'] not in servers:
             servers[server['pid']] = server
-    orphans = [
-        (server['pid'], server['started'])
-        for server in servers.values()
-        if server.get('started')
-        and _is_process(server['pid'], server['started'])
-    ]
-    remaining = orphans
-    for signum, grace in (
-        (signal.SIGTERM, timeout),
-        (signal.SIGKILL, _KILL_GRACE_SECONDS),
-    ):
-        for pid, started in remaining:
-            if _is_still(pid, started):
-                try:
-                    os.kill(pid, signum)
-                except ProcessLookupError:
-                    pass
-        deadline = time.monotonic() + grace
-        while True:
-            remaining = [
-                (pid, started)
-                for pid, started in remaining
-                if _is_still(pid, started) is not False
-            ]
-            if not remaining or time.monotonic() > deadline:
-                break
-            time.sleep(0.1)
-    if remaining:
-        raise InstanceError(
-            f'Servers left by an earlier "kfp local" over {data_dir} '
-            f'(processes {", ".join(str(pid) for pid, _ in remaining)}) did '
-            'not stop. Stop them, then start again.'
+    # The handle of each is opened before the first look at whose the
+    # process is, so that what is seen is the process the handle is on.
+    recorded = [
+        _Orphan(
+            server['pid'],
+            server.get('started', ''),
+            _handle_on(server['pid']),
         )
-    return [pid for pid, _ in orphans]
+        for server in servers.values()
+    ]
+    try:
+        # Also those that cannot be told to be the servers: they are not
+        # sent anything, and are not taken for gone either.
+        orphans = [orphan for orphan in recorded if orphan.is_still_there()]
+        remaining = orphans
+        for signum, grace in (
+            (signal.SIGTERM, timeout),
+            (signal.SIGKILL, _KILL_GRACE_SECONDS),
+        ):
+            asked = [orphan for orphan in remaining if orphan.send(signum)]
+            deadline = time.monotonic() + grace
+            while True:
+                remaining = [
+                    orphan for orphan in remaining if orphan.is_still_there()
+                ]
+                # Only what was asked to stop is waited for.
+                if time.monotonic() > deadline or not any(
+                    orphan in remaining for orphan in asked
+                ):
+                    break
+                time.sleep(0.1)
+        problems = []
+        stuck = [orphan.pid for orphan in remaining if orphan.known]
+        if stuck:
+            problems.append(
+                f'Servers left by an earlier "kfp local" over {data_dir} '
+                f'(processes {", ".join(map(str, stuck))}) did not stop. '
+                'Stop them, then start again.'
+            )
+        unknown = [orphan.pid for orphan in remaining if not orphan.known]
+        if unknown:
+            problems.append(
+                f'An earlier "kfp local" over {data_dir} left servers with '
+                f'the IDs of processes {", ".join(map(str, unknown))}. Their '
+                'start times, which say whether these are the servers, are '
+                'not recorded or cannot be read, so they were not stopped. '
+                'Stop them if they are the servers, then start again. If '
+                f'they are not, remove {data_dir / INSTANCE_FILE}.'
+            )
+        if problems:
+            raise InstanceError(' '.join(problems))
+        return [orphan.pid for orphan in orphans]
+    finally:
+        for orphan in recorded:
+            orphan.close()
 
 
 def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
@@ -912,14 +937,90 @@ def _is_still(pid: int, started: str) -> Optional[bool]:
     Returns:
       True if it is. False if it is gone, also when another process has its
       ID by now. None if that cannot be told: a process has the ID, and its
-      start time cannot be read.
+      start time was not recorded or cannot be read.
     """
     if not _exists(pid):
         return False
+    if not started:
+        return None
     now = process_start_time(pid)
     if not now:
         return None
     return now == started
+
+
+# A handle on a process itself, which Linux has as a pidfd and macOS has
+# not: a signal sent through it reaches that process or none, whatever has
+# become of its ID.
+_pidfd_open = getattr(os, 'pidfd_open', None)
+_pidfd_send_signal = getattr(signal, 'pidfd_send_signal', None)
+
+
+def _handle_on(pid: int) -> Optional[int]:
+    """Returns a handle on the process that has the ID now, or None where the
+    system has none to give or the process is gone."""
+    if _pidfd_open is None or _pidfd_send_signal is None:
+        return None
+    try:
+        return _pidfd_open(pid)
+    except OSError:
+        # Gone, or a kernel that knows no such handle.
+        return None
+
+
+@dataclasses.dataclass(eq=False)
+class _Orphan:
+    """A server that a launcher which no longer exists recorded, or that
+    recorded itself."""
+
+    pid: int
+    # When it started, as recorded: with the ID, what it is told by.
+    started: str
+    # A handle on the process that had the ID when stop_orphans began, if
+    # the system has such handles.
+    handle: Optional[int]
+    # Whether the process was seen to be the recorded one. With a handle,
+    # that was the process the handle is on, and stays so.
+    known: bool = False
+
+    def is_still_there(self) -> bool:
+        """Says whether the server may still be there: False only when it is
+        gone, also when another process has its ID by now."""
+        still = _is_still(self.pid, self.started)
+        self.known = self.known or bool(still)
+        return still is not False
+
+    def send(self, signum: int) -> bool:
+        """Sends a signal to the server and to no other process.
+
+        With a handle, the signal goes through it once the process it is
+        on was seen to be the server. Without, the process that has the ID
+        is looked at right before the signal, which leaves the moment
+        between the two.
+
+        Returns:
+          Whether the signal was sent.
+        """
+        try:
+            if self.handle is None:
+                if not _is_still(self.pid, self.started):
+                    return False
+                os.kill(self.pid, signum)
+            else:
+                if not self.known:
+                    # Not seen to be the server so far; looked at again.
+                    self.is_still_there()
+                if not self.known:
+                    return False
+                _pidfd_send_signal(self.handle, signum)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def close(self) -> None:
+        if self.handle is not None:
+            os.close(self.handle)
+            self.handle = None
 
 
 def _bind(port: int) -> Optional[int]:

@@ -23,7 +23,7 @@ import socket
 import subprocess
 import sys
 import time
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 from kfp_local import instance
@@ -498,7 +498,8 @@ def test_a_server_that_cannot_record_itself_does_not_start(
 
 # The launcher has always started its servers on a machine without ps, where
 # a process cannot be told from another with its ID, and stopped none of them
-# for a later launcher. A server that records itself does the same.
+# for a later launcher. A server that records itself does the same: its
+# record is without a start time, and is a record all the same.
 def test_a_server_starts_where_its_start_time_cannot_be_read(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -519,8 +520,11 @@ def test_a_server_starts_where_its_start_time_cannot_be_read(
 
     assert server.returncode == 0
     assert ran.exists()
-    assert record.read_text().splitlines()[1:] == ['', 'the-launch']
-    assert instance._self_recorded(tmp_path, 'the-launch') == []
+    pid, started, launch = record.read_text().splitlines()
+    assert (started, launch) == ('', 'the-launch')
+    assert instance._self_recorded(tmp_path, 'the-launch') == [
+        {'pid': int(pid), 'started': ''}
+    ]
 
 
 # The launcher reads a server's start time once, and records the server
@@ -635,6 +639,9 @@ def test_stop_orphans_kills_only_the_process_that_was_recorded(
             instance, 'process_start_time', start_time_as_it_is_by_then
         )
         monkeypatch.setattr(instance, '_KILL_GRACE_SECONDS', 0.2)
+        # Where the system has no handle on a process itself, as on macOS:
+        # all there is to send a signal to is the ID.
+        monkeypatch.setattr(instance, '_pidfd_open', None)
 
         if stopped:
             # The orphan is gone; what has its ID is not this command's.
@@ -646,6 +653,146 @@ def test_stop_orphans_kills_only_the_process_that_was_recorded(
 
         assert sent == [signal.SIGTERM]
         assert process.poll() is None, 'a process nobody recorded was killed'
+    finally:
+        process.kill()
+        process.wait()
+
+
+# Looking at whose an ID is and then sending a signal to the ID leaves the
+# moment between the two, in which the ID can change hands. A handle on the
+# process itself, which Linux has, does not: opened first, and then seen to
+# be on the recorded process, it is what every signal goes through, also
+# when the start time can no longer be read by the time of the kill. The
+# handle here is a stand-in, so that this runs where there is none.
+@pytest.mark.parametrize(
+    'readable_later',
+    [True, False],
+    ids=['', 'the start time cannot be read later'],
+)
+def test_stop_orphans_signals_through_the_handle_it_looked_at(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    readable_later: bool,
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    process = _ignoring_requests_to_stop()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {
+                        'pid': process.pid,
+                        'started': instance.process_start_time(process.pid),
+                    }
+                ],
+            ),
+        )
+        events: List[str] = []
+        handles: Dict[int, int] = {}
+        kill = os.kill
+
+        def open_handle(pid: int) -> int:
+            assert pid == process.pid
+            events.append('handle opened')
+            handle = os.open(os.devnull, os.O_RDONLY)
+            handles[handle] = pid
+            return handle
+
+        def send_through(handle: int, signum: int) -> None:
+            events.append(signal.Signals(signum).name)
+            kill(handles[handle], signum)
+
+        def kill_and_note(pid: int, signum: int) -> None:
+            if signum:
+                events.append('a signal to an ID')
+            kill(pid, signum)
+
+        start_time = instance.process_start_time
+
+        def read_start_time(pid: int) -> str:
+            if pid == process.pid:
+                if 'SIGTERM' in events and not readable_later:
+                    return ''
+                events.append('start time read')
+            return start_time(pid)
+
+        monkeypatch.setattr(instance, '_pidfd_open', open_handle)
+        monkeypatch.setattr(instance, '_pidfd_send_signal', send_through)
+        monkeypatch.setattr(os, 'kill', kill_and_note)
+        monkeypatch.setattr(instance, 'process_start_time', read_start_time)
+
+        assert instance.stop_orphans(tmp_path, timeout=0.3) == [process.pid]
+
+        # The handle first, then the look, then the signals, all through it.
+        assert events[:2] == ['handle opened', 'start time read']
+        assert [event for event in events if event != 'start time read'] == [
+            'handle opened',
+            'SIGTERM',
+            'SIGKILL',
+        ]
+        assert process.wait(timeout=10) == -signal.SIGKILL
+        # And the handle is given back.
+        (handle,) = handles
+        with pytest.raises(OSError):
+            os.fstat(handle)
+    finally:
+        process.kill()
+        process.wait()
+
+
+# A recorded server whose start time could not be read at the first look was
+# taken for gone, and so was one that had been recorded without a start
+# time. Nothing was sent to it, the start went on, and the record that named
+# it was removed: the server was left with nothing a later start could find
+# it by.
+@pytest.mark.parametrize(
+    'recorded',
+    [True, False],
+    ids=['its start time cannot be read', 'no start time was recorded'],
+)
+def test_stop_orphans_refuses_where_it_cannot_tell_whose_a_process_is(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    process = _sleeper()
+    try:
+        started = instance.process_start_time(process.pid)
+        assert started
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {'pid': process.pid, 'started': started if recorded else ''}
+                ],
+            ),
+        )
+        if recorded:
+            start_time = instance.process_start_time
+            monkeypatch.setattr(
+                instance,
+                'process_start_time',
+                lambda pid: '' if pid == process.pid else start_time(pid),
+            )
+        before = time.monotonic()
+
+        with pytest.raises(instance.InstanceError) as refused:
+            instance.stop_orphans(tmp_path)
+
+        assert f'processes {process.pid}' in str(refused.value)
+        assert 'were not stopped' in str(refused.value)
+        # Nothing was sent that it would have had to wait for.
+        assert time.monotonic() - before < 5
+        assert process.poll() is None
+        assert instance.read_record(tmp_path) is not None
     finally:
         process.kill()
         process.wait()
