@@ -59,8 +59,9 @@ func verifyTaskSwapLockCheckIgnoresInnoDBPurge(t *testing.T, dsnVariable string,
 		JOIN performance_schema.threads t ON t.THREAD_ID=l.OWNER_THREAD_ID
 		WHERE l.OBJECT_TYPE='TABLE' AND l.OBJECT_SCHEMA=DATABASE() AND l.OBJECT_NAME='tasks'
 			AND t.TYPE='BACKGROUND' AND t.NAME LIKE 'thread/innodb/%'`
-	// The check and this test sample the lock table at different instants.
-	// Several sightings show that the check ran while purge held the lock.
+	// The check and this test sample the lock table at different instants, so
+	// a sighting needs purge to hold the lock in the samples on both sides of
+	// a check.
 	const wantSightings = 10
 	sightings := 0
 	for sightings < wantSightings {
@@ -69,15 +70,17 @@ func verifyTaskSwapLockCheckIgnoresInnoDBPurge(t *testing.T, dsnVariable string,
 		require.NoError(t, err, "InnoDB purge held the tasks metadata lock in only %d samples", sightings)
 		_, err = connection.ExecContext(ctx, "DELETE FROM tasks")
 		require.NoError(t, err)
+		heldBefore := false
 		for started := time.Now(); time.Since(started) < 300*time.Millisecond; {
 			lockedTable, err = dialect.findTaskSwapMetadataLock(ctx, db)
 			require.NoError(t, err)
 			require.Empty(t, lockedTable, "no client session holds a lock; InnoDB purge is not a blocking transaction")
 			var held int
 			require.NoError(t, connection.QueryRowContext(ctx, purgeLocks).Scan(&held))
-			if held > 0 {
+			if heldBefore && held > 0 {
 				sightings++
 			}
+			heldBefore = held > 0
 		}
 	}
 }
