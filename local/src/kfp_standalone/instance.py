@@ -526,15 +526,27 @@ def stop_unrecorded_server(
     )
 
 
+def _worker_locks(data_dir: pathlib.Path) -> List[pathlib.Path]:
+    """Returns every file an API server over the data directory can come to
+    hold while the data is deleted.
+
+    That is its lock as it is named now, and the lock beside the database's
+    own name in the data directory. The two differ when the database is a
+    link: the lock is beside what the link leads to, and once the link is
+    deleted a server that starts looks beside the name itself.
+    """
+    beside_the_name = data_dir / (DATABASE + _WORKER_LOCK_SUFFIX)
+    return list(dict.fromkeys((worker_lock_path(data_dir), beside_the_name)))
+
+
 @contextlib.contextmanager
-def _as_worker(data_dir: pathlib.Path) -> Iterator[None]:
-    """Holds the installation's worker lock, as the API server does while it
+def _as_worker(data_dir: pathlib.Path, lock: pathlib.Path) -> Iterator[None]:
+    """Holds a worker lock of the installation, as the API server does while it
     runs, so that none can start to execute runs over the database meanwhile.
 
     Raises:
       InstanceError: If a server holds it.
     """
-    lock = worker_lock_path(data_dir)
     with open(lock, 'a+') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -564,10 +576,13 @@ def delete_data(data_dir: pathlib.Path) -> None:
     have stopped, and the worker lock, which an API server holds while it
     executes runs, whoever started it. Both are held until everything is
     deleted, so that neither can start over data that is on its way out.
+    The worker lock is held under each name a server can know it by
+    meanwhile; see _worker_locks.
 
-    The two lock files are what that rests on, and they stay, in a directory
+    The lock files are what that rests on, and they stay, in a directory
     that is otherwise empty. Deleted, a lock no longer keeps out a process
     that opened the file a moment before, nor one that makes the file anew.
+    A database that is a link is deleted as that: what it leads to stays.
 
     Stopping the server leaves running tasks running, for the next start to
     pick up, and only the database says which containers and processes are
@@ -593,7 +608,12 @@ def delete_data(data_dir: pathlib.Path) -> None:
                 'servers, which may still be running. Start it again, which '
                 'stops them, and stop it. Then delete the data.'
             )
-        with _as_worker(data_dir):
+        # Named before the database goes, which the first is named by, and
+        # taken in this order by whoever deletes.
+        worker_locks = _worker_locks(data_dir)
+        with contextlib.ExitStack() as held:
+            for lock in worker_locks:
+                held.enter_context(_as_worker(data_dir, lock))
             try:
                 attempts = sorted(os.listdir(data_dir / STAGING))
             except (FileNotFoundError, NotADirectoryError):
@@ -607,9 +627,16 @@ def delete_data(data_dir: pathlib.Path) -> None:
                     'them, run "kfp local gc" and stop it. Then delete the '
                     'data.'
                 )
-            # Named before the database goes, which the second is named by.
-            locks = (data_dir / LOCK_FILE, worker_lock_path(data_dir))
-            for entry in data_dir.iterdir():
+            locks = (data_dir / LOCK_FILE, *worker_locks)
+            # The database goes first. Until then a server names its lock
+            # through it, and that lock is still where it was; afterwards
+            # only by the name in the data directory. Were a directory that
+            # a link leads into deleted before the link, the lock in it
+            # would go while a server still looked for it there.
+            database = data_dir / DATABASE
+            for entry in sorted(
+                data_dir.iterdir(), key=lambda entry: entry != database
+            ):
                 if entry in locks:
                     continue
                 if entry.is_dir() and not entry.is_symlink():

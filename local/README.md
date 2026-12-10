@@ -139,9 +139,11 @@ being deleted. It refuses, and deletes nothing:
 
 The two lock files, `lock` and `metadata.sqlite.worker.lock`, stay in the
 otherwise empty data directory: a lock that is deleted keeps nobody out. The
-next start begins from nothing all the same. The target uses the virtual
-environment's Python and, when `make -C local clean` has removed that,
-`python3` from `PATH`, which must be 3.11 or newer.
+next start begins from nothing all the same. When `metadata.sqlite` is a link,
+the worker lock beside its target is held as well as the one in the data
+directory, and the link is deleted, not the database it leads to. The target
+uses the virtual environment's Python and, when `make -C local clean` has
+removed that, `python3` from `PATH`, which must be 3.11 or newer.
 
 ### Test
 
