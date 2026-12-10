@@ -281,8 +281,13 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		return err
 	}
 	if executor != c.options.Executor.Type() {
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, fmt.Sprintf("executor-mismatch: the run was started with executor %q but this worker is configured with %q; nothing was resubmitted. Restore the original executor to continue the run",
-			executor, c.options.Executor.Type()))
+		// The run's workloads are the other executor's: this one cannot
+		// find, wait for or stop them. The run is left as it is, for a
+		// worker with that executor to continue. Failing it would be final,
+		// and is not this worker's to decide. A worker does not start over
+		// such runs in the first place.
+		return fmt.Errorf("executor-mismatch: run %s was started with executor %q but this worker is configured with %q; nothing was resubmitted and the run was left as it is. Restore the original executor to continue the run",
+			runID, executor, c.options.Executor.Type())
 	}
 	job, err := c.options.Runs.PipelineJob(ctx, runID)
 	if err != nil {

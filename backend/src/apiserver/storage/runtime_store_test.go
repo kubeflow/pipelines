@@ -102,6 +102,16 @@ func TestRuntimeStore_ClaimRunKeepsTheFirstExecutor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "docker", executor)
 
+	// Asking which executor a run belongs to claims nothing.
+	executor, err = store.Executor("run-2")
+	require.NoError(t, err)
+	assert.Empty(t, executor)
+	executor, err = store.Executor("run-1")
+	require.NoError(t, err)
+	assert.Equal(t, "docker", executor)
+	_, err = store.Executor("not-a-run")
+	require.ErrorContains(t, err, "was not created on the KFP runtime")
+
 	executor, err = store.ClaimRun("run-2", "subprocess")
 	require.NoError(t, err)
 	assert.Equal(t, "subprocess", executor)

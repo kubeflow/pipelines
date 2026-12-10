@@ -189,8 +189,10 @@ existing runtime row in the same transaction.
 Executor configuration is global in this proposal. Recording the selected executor in `run_details`
 makes it visible to users and accommodates future per-run selection without introducing that API
 now. The recorded selection remains fixed while the run has unfinished work. On restart, if the
-configured executor differs from a run's recorded executor, fail the unfinished run with an explicit
-executor-mismatch error rather than resume it through the new executor.
+configured executor differs from an unfinished run's recorded executor, the worker does not start:
+it reports an explicit executor-mismatch error that names the runs, and changes nothing about them.
+It neither resumes them through the new executor nor fails them, since a run that is failed cannot
+be continued by the executor it belongs to.
 
 Task outputs are provisional until the task succeeds: they are not eligible for downstream execution
 or cache reuse. Publication uses attempt-scoped artifact identities so repeating it does not create

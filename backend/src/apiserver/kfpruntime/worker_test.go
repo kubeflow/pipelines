@@ -43,6 +43,15 @@ type fakeQueue struct {
 	// staleAsPending lists runs that the list of pending runs still names
 	// although they are over.
 	staleAsPending []string
+	// executors names the executor that each run was started with, for
+	// those that were.
+	executors map[string]string
+}
+
+func (q *fakeQueue) Executor(runID string) (string, error) {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	return q.executors[runID], nil
 }
 
 func (q *fakeQueue) ListRunIDsWithAttempts() ([]string, error) {
@@ -199,9 +208,16 @@ type fakePlugin struct {
 	canceled  []string
 	cleaned   []string
 	shutDown  bool
+	// kind is the executor's type, "fake" when empty.
+	kind string
 }
 
-func (p *fakePlugin) Type() string { return "fake" }
+func (p *fakePlugin) Type() string {
+	if p.kind != "" {
+		return p.kind
+	}
+	return "fake"
+}
 func (p *fakePlugin) Capabilities() runtime.ExecutorCapabilities {
 	return runtime.ExecutorCapabilities{RecoverLostTasks: true}
 }
@@ -306,6 +322,52 @@ func TestWorker_DoesNotStartWithoutItsExecutor(t *testing.T) {
 	require.ErrorContains(t, err, "Docker daemon is not reachable")
 	assert.Empty(t, executor.startedRuns())
 	assert.Equal(t, model.RuntimeStatePending, queue.state("run-1"))
+}
+
+// A run that was interrupted belongs to the executor that started it: its
+// containers are not something a worker that runs host processes can find,
+// wait for or stop. A worker configured with another executor does not
+// start over such runs, and leaves them as they are: started again with the
+// executor they belong to, the installation continues them. Failing them
+// would be final, and a mistyped --executor would have cost every run that
+// was in flight.
+func TestWorker_DoesNotStartOverTheInterruptedRunsOfAnotherExecutor(t *testing.T) {
+	queue := newFakeQueue()
+	queue.add("interrupted", model.RuntimeStateRunning)
+	queue.add("stopping", model.RuntimeStateCancelling)
+	queue.add("mine", model.RuntimeStateRunning)
+	queue.add("new", model.RuntimeStatePending)
+	queue.add("done", model.RuntimeStateSucceeded)
+	queue.executors = map[string]string{"interrupted": "docker", "stopping": "docker", "mine": "fake", "done": "docker"}
+	executor := newFakeRunExecutor(queue)
+	plugin := &fakePlugin{}
+
+	err := NewWorker(queue, plugin, executor, time.Millisecond, 0).Run(context.Background())
+
+	require.ErrorContains(t, err, "2 unfinished runs were started with another executor")
+	require.ErrorContains(t, err, "interrupted (docker)")
+	require.ErrorContains(t, err, "stopping (docker)")
+	assert.NotContains(t, err.Error(), "mine")
+	assert.NotContains(t, err.Error(), "done", "a run that is over holds nobody back")
+	require.ErrorContains(t, err, "Start with the executor they belong to")
+	assert.Empty(t, executor.startedRuns())
+	for runID, state := range map[string]model.RuntimeState{
+		"interrupted": model.RuntimeStateRunning, "stopping": model.RuntimeStateCancelling,
+		"mine": model.RuntimeStateRunning, "new": model.RuntimeStatePending,
+	} {
+		assert.Equal(t, state, queue.state(runID), "run %s was changed by a worker that cannot execute it", runID)
+		assert.Empty(t, queue.messages[runID])
+	}
+
+	// With the executor they belong to, they are continued.
+	queue.executors["mine"] = "docker"
+	started := newFakeRunExecutor(queue)
+	startWorker(t, queue, &fakePlugin{kind: "docker"}, started, 1)
+	for range 4 {
+		started.release <- struct{}{}
+		<-started.finished
+	}
+	assert.Equal(t, []string{"interrupted", "stopping", "mine", "new"}, started.startedRuns())
 }
 
 func TestWorker_ContinuesInterruptedRunsBeforeNewOnes(t *testing.T) {

@@ -105,6 +105,11 @@ of component is rejected when the run is created, with the reason. Because the
 image is ignored, a component runs with your local Python version: packages it
 pins for another version may not install.
 
+A run stays with the executor that started it, and so does a cached result:
+a task that ran under `subprocess` is run again under `docker`, not answered
+from the cache. While runs are unfinished, the installation only starts with
+the executor they belong to.
+
 ## What is in the data directory
 
 | Path | Contents |
@@ -165,6 +170,12 @@ its process.
 `The UI needs Node.js`
 : Install Node.js 24 or newer, or run `kfp local server` and use the SDK
   without the UI.
+
+`unfinished runs were started with another executor`
+: The installation was stopped while runs were in flight, and is now started
+  with the other `--executor`. Nothing was changed. Start it with the
+  executor the message names, let the runs finish or terminate them, stop
+  it, and then start it with the executor you want.
 
 `A local installation is already running over ...`
 : Another `kfp local` uses the same data directory. Stop it, or pass a

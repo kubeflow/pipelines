@@ -1654,15 +1654,20 @@ func TestExecute_RejectsUnsupportedPipelinesBeforeStartingAnyTask(t *testing.T) 
 	assert.Empty(t, f.tasks(t))
 }
 
-func TestExecute_RefusesARunStartedWithAnotherExecutor(t *testing.T) {
+// A run that another executor started is neither executed nor failed: its
+// workloads are that executor's, and a worker with that executor continues
+// it. Failing it would be final.
+func TestExecute_LeavesARunStartedWithAnotherExecutorAsItIs(t *testing.T) {
 	f := newFixture(t, twoStepPipeline)
 	f.runs.claimedBy = "docker"
 
-	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	err := f.coordinator.Execute(context.Background(), "run-1")
 
-	require.Len(t, f.runs.transitions, 1)
-	assert.Contains(t, f.runs.transitions[0], "FAILED: executor-mismatch")
+	require.ErrorContains(t, err, "executor-mismatch")
+	require.ErrorContains(t, err, `started with executor "docker" but this worker is configured with "fake"`)
+	assert.Empty(t, f.runs.transitions, "a run that the executor it belongs to could continue was given another state")
 	assert.Empty(t, f.executor.submitted)
+	assert.Equal(t, "docker", f.runs.claimedBy)
 }
 
 // A task's cached result is reused by a later run on the same executor, and

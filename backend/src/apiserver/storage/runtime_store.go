@@ -69,6 +69,20 @@ func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
 	return stored.ExecutorType, nil
 }
 
+// Executor returns the type of the executor the run was claimed for, or ""
+// for a run that no worker has claimed. Unlike ClaimRun it records nothing.
+func (s *RuntimeStore) Executor(runID string) (string, error) {
+	var stored model.RuntimeRun
+	err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", fmt.Errorf("run %s was not created on the KFP runtime, or was deleted", runID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
+	}
+	return stored.ExecutorType, nil
+}
+
 // Workspace returns the provisioner the run requested a workspace from and
 // the provisioner's reference to it. Either is "" when there is none: a
 // request without a reference is a workspace not provisioned yet, or cleaned
