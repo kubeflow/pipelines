@@ -155,7 +155,7 @@ It refuses, and deletes nothing:
 
 | While | What to do |
 | --- | --- |
-| No `kfp local` has ever run over the directory: it has no file named `lock`, and is taken for something else, a mistyped `DATA_DIR` say | Check `DATA_DIR` |
+| No `kfp local` has set the directory up: it has no `kfp-local.installation` file, the launcher's mark, and is taken for something else, a mistyped `DATA_DIR` say. A file named `lock` is not enough | Check `DATA_DIR`. A data directory from before installations were marked is refused by the launcher too, with the one-line command that marks it |
 | The installation runs, or is starting or stopping | Stop it |
 | A `kfp local` that was killed has left `instance.json`, and maybe servers | Start it again, which stops them, and stop it |
 | An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
@@ -169,7 +169,9 @@ It refuses, and deletes nothing:
 Only what an installation keeps is deleted: `metadata.sqlite` and the files
 SQLite keeps beside it, `artifacts/`, `logs/` and `runtime/`. Anything else in
 the directory stays, so a project that was used as a data directory keeps its
-own files. The three lock files, `lock`, `metadata.sqlite.worker.lock` and
+own files. A launcher only sets up a directory that holds none of those names
+yet, and leaves its mark there, `kfp-local.installation`; the mark stays. The
+three lock files, `lock`, `metadata.sqlite.worker.lock` and
 `metadata.sqlite.use.lock`, stay as well: a lock that is deleted keeps nobody
 out. The next start begins from nothing all the same. When `metadata.sqlite`
 is a link, the two locks beside its target are held as well as those in the

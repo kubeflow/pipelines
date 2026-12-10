@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -692,6 +693,45 @@ def test_servers_of_a_killed_launcher_are_stopped_by_the_next(
 # Two launchers started at the same moment both found no installation
 # recorded, since each records its own only after looking, and both started
 # a worker over the same database.
+# A directory that holds somebody's logs or artifacts under the names an
+# installation uses is not started over: those would become the
+# installation's, to write into and to delete with its data. It is left
+# exactly as it is, without so much as a lock file. A directory without
+# such names is set up, and marked as the launcher's from then on.
+def test_a_directory_with_somebody_elses_data_is_not_started_over(
+    launcher: Launcher,
+) -> None:
+    (launcher.data_dir / instance.LOGS).mkdir(parents=True)
+    (launcher.data_dir / instance.LOGS / 'training.log').write_text('theirs')
+    (launcher.data_dir / 'train.py').write_text('print("training")')
+    before = sorted(entry.name for entry in launcher.data_dir.iterdir())
+
+    refused = launcher.run('server')
+
+    assert refused.returncode == 1
+    assert (
+        'was not set up by "kfp local" and already holds logs' in refused.stderr
+    )
+    assert 'Use an empty directory' in refused.stderr
+    assert 'Traceback' not in refused.stderr
+    assert launcher.servers() == []
+    assert sorted(entry.name for entry in launcher.data_dir.iterdir()) == before
+    assert (
+        launcher.data_dir / instance.LOGS / 'training.log'
+    ).read_text() == 'theirs'
+
+    # Without what an installation would take for its own, the same
+    # directory is set up, and other files in it are nobody's business.
+    shutil.rmtree(launcher.data_dir / instance.LOGS)
+    launcher.start('server')
+    assert instance.is_installation(launcher.data_dir)
+    assert launcher.interrupt() == 0
+    assert (launcher.data_dir / 'train.py').exists()
+    # And started again, with its own logs and database there by now.
+    launcher.start('server')
+    assert launcher.interrupt() == 0
+
+
 def test_a_second_launcher_over_the_same_data_starts_nothing(
     launcher: Launcher,
 ) -> None:
@@ -1068,6 +1108,9 @@ def test_no_server_is_started_over_a_database_whose_links_do_not_end(
     launcher: Launcher,
 ) -> None:
     launcher.data_dir.mkdir(parents=True)
+    # An installation's directory, in which the database was since made a
+    # link.
+    (launcher.data_dir / instance.MARKER_FILE).write_text(instance.MARKER_TEXT)
     database = launcher.data_dir / instance.DATABASE
     database.symlink_to(database)
 

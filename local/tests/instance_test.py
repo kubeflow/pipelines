@@ -1230,9 +1230,109 @@ def _installation(tmp_path: pathlib.Path) -> pathlib.Path:
     (data_dir / instance.ARTIFACTS / 'run' / 'model').write_text('weights')
     (data_dir / instance.LOGS).mkdir()
     (data_dir / instance.DATABASE).write_text('')
-    # What its launcher held while it ran.
+    # What its launcher left there: its mark, and what it held while it ran.
+    (data_dir / instance.MARKER_FILE).write_text(instance.MARKER_TEXT)
     (data_dir / instance.LOCK_FILE).touch()
     return data_dir
+
+
+# A file named "lock" was all it took for a directory to count as the data of
+# an installation: in a directory "kfp local" had never used, adding one was
+# enough for the deletion to remove logs/ with somebody else's files in it.
+# What counts is the mark a launcher leaves when it sets a directory up, and
+# it only sets up a directory that holds none of the names it would later
+# delete.
+def test_a_directory_that_kfp_local_did_not_set_up_is_not_deleted_from(
+    tmp_path: pathlib.Path,
+) -> None:
+    directory = instance.resolve_data_dir(str(tmp_path / 'theirs'))
+    (directory / instance.LOGS).mkdir(parents=True)
+    (directory / instance.LOGS / 'other-app.log').write_text('theirs')
+    (directory / instance.LOCK_FILE).touch()
+
+    with pytest.raises(
+        instance.InstanceError, match='is not the data directory'
+    ):
+        instance.delete_data(directory)
+    assert (directory / instance.LOGS / 'other-app.log').read_text() == 'theirs'
+
+    # Nor is it set up as one: what is there would become the installation's
+    # to delete.
+    with pytest.raises(instance.InstanceError) as refused:
+        instance.claim(directory)
+    assert 'already holds logs' in str(refused.value)
+    assert 'Use an empty directory' in str(refused.value)
+    assert not (directory / instance.MARKER_FILE).exists()
+    with pytest.raises(
+        instance.InstanceError, match='is not the data directory'
+    ):
+        instance.delete_data(directory)
+
+    # A mark that is something else than the launcher's file is none.
+    for make in (
+        lambda mark: mark.write_text('mine\n'),
+        lambda mark: mark.mkdir(),
+        lambda mark: mark.symlink_to(tmp_path / 'elsewhere'),
+    ):
+        mark = directory / instance.MARKER_FILE
+        make(mark)
+        assert not instance.is_installation(directory)
+        with pytest.raises(
+            instance.InstanceError, match='is not the data directory'
+        ):
+            instance.delete_data(directory)
+        if mark.is_dir() and not mark.is_symlink():
+            mark.rmdir()
+        else:
+            mark.unlink()
+    assert (directory / instance.LOGS / 'other-app.log').read_text() == 'theirs'
+
+
+def test_a_directory_is_set_up_once_and_only_while_it_holds_nothing_to_delete(
+    tmp_path: pathlib.Path,
+) -> None:
+    # Other things in it are fine: they are never the installation's.
+    directory = instance.resolve_data_dir(str(tmp_path / 'project'))
+    directory.mkdir()
+    (directory / 'train.py').write_text('print("training")')
+
+    assert not instance.is_installation(directory)
+    instance.claim(directory)
+    assert instance.is_installation(directory)
+    assert (
+        directory / instance.MARKER_FILE
+    ).read_text() == instance.MARKER_TEXT
+
+    # From then on what the installation keeps there is its own, and a
+    # later start finds the directory set up.
+    (directory / instance.ARTIFACTS).mkdir()
+    (directory / instance.DATABASE).write_text('')
+    instance.claim(directory)
+    instance.delete_data(directory)
+    assert sorted(entry.name for entry in directory.iterdir()) == sorted(
+        [
+            instance.MARKER_FILE,
+            instance.LOCK_FILE,
+            'metadata.sqlite.use.lock',
+            'metadata.sqlite.worker.lock',
+            'train.py',
+        ]
+    )
+    # The mark stays, as the locks do: the directory is still one that was
+    # set up for an installation.
+    assert instance.is_installation(directory)
+
+    # Every name that is deleted with the data keeps a directory from
+    # being set up, also a link by that name.
+    for name in instance._KEPT_BY_AN_INSTALLATION:
+        other = instance.resolve_data_dir(str(tmp_path / f'holds-{name}'))
+        other.mkdir()
+        (other / name).symlink_to(tmp_path / 'nowhere')
+        with pytest.raises(
+            instance.InstanceError, match=f'already holds {name}'
+        ):
+            instance.claim(other)
+        assert not (other / instance.MARKER_FILE).exists()
 
 
 # Deleting the data must not be something a start can get in between of: a
@@ -1263,11 +1363,14 @@ def test_the_data_is_held_by_its_deletion_until_it_is_deleted(
 
     assert sorted(deleted) == [instance.ARTIFACTS, instance.LOGS]
     # The locks stay: deleted, they would keep nobody out.
-    assert sorted(entry.name for entry in data_dir.iterdir()) == [
-        instance.LOCK_FILE,
-        'metadata.sqlite.use.lock',
-        'metadata.sqlite.worker.lock',
-    ]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == sorted(
+        [
+            instance.MARKER_FILE,
+            instance.LOCK_FILE,
+            'metadata.sqlite.use.lock',
+            'metadata.sqlite.worker.lock',
+        ]
+    )
     # And are free again, for an installation that starts from nothing.
     with instance.exclusive(data_dir):
         pass
@@ -1321,11 +1424,14 @@ def test_a_linked_database_is_held_under_both_names_while_it_is_deleted(
     instance.delete_data(data_dir)
 
     assert looked == [database]
-    assert sorted(entry.name for entry in data_dir.iterdir()) == [
-        instance.LOCK_FILE,
-        'metadata.sqlite.use.lock',
-        'metadata.sqlite.worker.lock',
-    ]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == sorted(
+        [
+            instance.MARKER_FILE,
+            instance.LOCK_FILE,
+            'metadata.sqlite.use.lock',
+            'metadata.sqlite.worker.lock',
+        ]
+    )
     assert (elsewhere / 'real.sqlite').exists()
     # Both are free again.
     for lock in (beside_the_target, beside_the_link):
@@ -1485,11 +1591,14 @@ def test_the_database_cannot_be_opened_while_the_data_is_deleted(
 
     assert instance.ARTIFACTS in under_way
     # The locks stay, and are free again.
-    assert sorted(entry.name for entry in data_dir.iterdir()) == [
-        instance.LOCK_FILE,
-        'metadata.sqlite.use.lock',
-        'metadata.sqlite.worker.lock',
-    ]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == sorted(
+        [
+            instance.MARKER_FILE,
+            instance.LOCK_FILE,
+            'metadata.sqlite.use.lock',
+            'metadata.sqlite.worker.lock',
+        ]
+    )
     assert all(_can_open_the_database(use_lock) for use_lock in use_locks)
 
 
@@ -1898,11 +2007,14 @@ def test_data_is_not_deleted_while_something_may_use_it(
         server.wait()
 
     instance.delete_data(data_dir)
-    assert sorted(entry.name for entry in data_dir.iterdir()) == [
-        instance.LOCK_FILE,
-        'metadata.sqlite.use.lock',
-        'metadata.sqlite.worker.lock',
-    ]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == sorted(
+        [
+            instance.MARKER_FILE,
+            instance.LOCK_FILE,
+            'metadata.sqlite.use.lock',
+            'metadata.sqlite.worker.lock',
+        ]
+    )
     # The link is deleted, not what it led to.
     assert (elsewhere / 'real.sqlite').exists()
 
