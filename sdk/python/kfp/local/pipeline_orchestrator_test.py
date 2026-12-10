@@ -651,6 +651,77 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         # ParallelFor detection should route to enhanced orchestrator
         # and execute tasks in parallel
 
+    def test_parallel_for_zero_iterations_collects_empty_parameter_list(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def get_items() -> List[int]:
+            return []
+
+        @dsl.component
+        def double(x: int) -> int:
+            return x * 2
+
+        @dsl.component
+        def summarize(items: List[int]) -> int:
+            return len(items)
+
+        @dsl.pipeline
+        def my_pipeline() -> int:
+            items = get_items()
+            with dsl.ParallelFor(items.output) as item:
+                step = double(x=item)
+            return summarize(items=dsl.Collected(step.output)).output
+
+        task = my_pipeline()
+        self.assertEqual(task.output, 0)
+
+    def test_parallel_for_zero_iterations_collects_empty_artifact_list(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def make_dataset(text: str, out: Output[Dataset]):
+            with open(out.path, 'w') as f:
+                f.write(text)
+
+        @dsl.component
+        def count(datasets: Input[List[Dataset]]) -> int:
+            return len(datasets)
+
+        @dsl.pipeline
+        def my_pipeline(texts: List[str]) -> int:
+            with dsl.ParallelFor(texts) as text:
+                step = make_dataset(text=text)
+            return count(datasets=dsl.Collected(step.outputs['out'])).output
+
+        task = my_pipeline(texts=[])
+        self.assertEqual(task.output, 0)
+
+    def test_parallel_for_zero_iterations_pipeline_returns_empty_list(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def double(x: int) -> int:
+            return x * 2
+
+        @dsl.pipeline
+        def my_pipeline(items: List[int]) -> List[int]:
+            with dsl.ParallelFor(items) as item:
+                step = double(x=item)
+            return dsl.Collected(step.output)
+
+        task = my_pipeline(items=[])
+        self.assertEqual(task.output, [])
+
     def test_parallel_for_uses_iterator_policy_parallelism_limit(self):
         local.init(
             local.SubprocessRunner(use_venv=False),

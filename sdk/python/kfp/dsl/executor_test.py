@@ -1734,6 +1734,29 @@ class ExecutorTest(parameterized.TestCase):
 
         self.assertDictEqual(output_metadata, {})
 
+    def test_empty_list_of_artifacts_input(self):
+        executor_input = """\
+    {
+      "inputs": {
+        "artifacts": {
+          "input_list": {}
+        }
+      },
+      "outputs": {
+        "outputFile": "%(test_dir)s/output_metadata.json"
+      }
+    }
+    """
+
+        def test_func(input_list: Input[List[Artifact]]):
+            self.assertEqual(input_list, [])
+
+        output_metadata = self.execute_and_load_output_metadata(
+            test_func, executor_input
+        )
+
+        self.assertDictEqual(output_metadata, {})
+
     def test_list_of_artifacts_input_pythonic(self):
         executor_input = """\
     {

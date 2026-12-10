@@ -112,6 +112,12 @@
 
 ## Bug fixes and other changes
 
+* In the local runner, a `dsl.ParallelFor` with zero iterations now succeeds, and
+  `dsl.Collected` of its outputs is an empty list. Previously a downstream task
+  failed with `Tried to get output ... but task 'for-loop-1' not found`. A
+  component input such as `Input[List[Dataset]]` that receives an empty list of
+  artifacts now gets `[]` instead of `None`.
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
