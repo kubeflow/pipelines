@@ -219,7 +219,10 @@ def ui_environment(data_dir: pathlib.Path, api_port: int) -> Dict[str, str]:
         'FRONTEND_SERVER_LISTEN_HOST': LOOPBACK,
         # Artifacts are files under this directory; nothing else is served.
         'ARTIFACTS_LOCAL_ROOT': str(data_dir / instance.ARTIFACTS),
-        # There is no cluster to ask about pods or a cloud project.
+        # There is no cluster to ask about pods or a cloud project, and the
+        # one that the kubeconfig of the user's shell selects is not this
+        # installation's: the UI server reads no kubeconfig.
+        'DISABLE_KUBERNETES': 'true',
         'DISABLE_GKE_METADATA': 'true',
         'STREAM_LOGS_FROM_SERVER_API': 'false',
         'NODE_ENV': 'production',
