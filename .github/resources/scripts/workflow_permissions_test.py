@@ -55,6 +55,7 @@ WRITE_PERMISSIONS = {
         'check_merge_group_status': {'statuses'},
         'queue_admission': {'contents', 'pull-requests', 'actions', 'statuses'},
     },
+    'ci-image-recovery.yml': {'recover': {'actions', 'statuses'}},
     'ci-publish-status.yml': {
         'publish': {'pull-requests', 'statuses'},
         'wake_admission': {'actions'},
@@ -166,6 +167,28 @@ class WorkflowPermissionsTest(unittest.TestCase):
         )
         for step in job['steps']:
             self.assertNotIn('${{ inputs.', step.get('run', ''))
+
+    def test_image_recovery_executes_default_branch_workflow_code(self):
+        workflow = self.workflows['ci-image-recovery.yml']
+        for job_name, job in workflow['jobs'].items():
+            with self.subTest(job=job_name):
+                checkouts = [
+                    step
+                    for step in job['steps']
+                    if step.get('uses', '').startswith('actions/checkout@')
+                ]
+                self.assertEqual(len(checkouts), 1)
+                self.assertEqual(
+                    checkouts[0]['with']['ref'], '${{ github.workflow_sha }}'
+                )
+                self.assertIs(
+                    checkouts[0]['with']['persist-credentials'], False
+                )
+                for step in job['steps']:
+                    code = step.get('run', '') + step.get('with', {}).get(
+                        'script', ''
+                    )
+                    self.assertNotIn('${{', code)
 
     def test_every_job_has_explicit_permissions_and_only_expected_writes(self):
         actual_writers = {}

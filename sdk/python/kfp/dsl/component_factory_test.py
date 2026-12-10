@@ -282,6 +282,14 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
             ),
         )
 
+    def test_lightweight_command_quotes_ipv6_trusted_host(self):
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['package1'],
+            pip_index_urls=['https://pypi.org/simple'],
+            pip_trusted_hosts=['[::1]:8443'],
+        )
+        self.assertIn("--trusted-host '[::1]:8443' ", command[2])
+
     def test_with_packages_to_install_with_pip_index_url_and_empty_trusted_host(
         self,
     ):

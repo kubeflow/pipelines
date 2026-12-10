@@ -145,6 +145,16 @@ describe('PipelineVersionList', () => {
     expect(screen.getByText('pipeline1')).toBeInTheDocument();
   });
 
+  it('retains the displayed pipeline version when reloading fails', async () => {
+    await mountWithNPipelineVersions(1);
+    listPipelineVersionsSpy.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => {
+      await (pipelineVersionListRef!.current as any)._loadPipelineVersions({});
+    });
+    expect(onErrorSpy).toHaveBeenCalled();
+    expect(screen.getByText('test pipeline version name0')).toBeVisible();
+  });
+
   it('calls Apis to list pipeline versions, sorted by creation time in descending order', async () => {
     await mountWithNPipelineVersions(2);
     // We call the internal load method directly via ref. This is how
