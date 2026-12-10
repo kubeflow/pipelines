@@ -115,6 +115,16 @@ func (a *Area) AttemptDirectory(identity runtime.TaskAttemptIdentity) string {
 	return filepath.Join(a.root, identity.AttemptID)
 }
 
+// Discard removes what was staged for an attempt. An attempt ID that Prepare
+// refuses names no attempt's directory: joined to the root it can name the
+// root itself or a directory beside it, so nothing is removed for it.
+func (a *Area) Discard(identity runtime.TaskAttemptIdentity) error {
+	if !safeAttemptID.MatchString(identity.AttemptID) {
+		return nil
+	}
+	return os.RemoveAll(a.AttemptDirectory(identity))
+}
+
 // HostPath returns where a path of the request is staged on the host.
 func (a *Area) HostPath(identity runtime.TaskAttemptIdentity, requestPath string) string {
 	// Cleaned as an absolute path first, so that no ".." in it can lead out

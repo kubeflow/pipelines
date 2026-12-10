@@ -388,7 +388,7 @@ func (e *Executor) Cleanup(ctx context.Context, reference runtime.ExecutionRefer
 // remove it; a failure is only logged, since the submission's own failure is
 // what the caller needs.
 func (e *Executor) discardStaging(identity runtime.TaskAttemptIdentity) {
-	if err := os.RemoveAll(e.staging.AttemptDirectory(identity)); err != nil {
+	if err := e.staging.Discard(identity); err != nil {
 		glog.Warningf("The files staged for attempt %s, which was not launched, could not be removed: %v", identity.AttemptID, err)
 	}
 }
