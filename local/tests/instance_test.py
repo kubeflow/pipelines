@@ -21,6 +21,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1495,6 +1496,169 @@ def test_the_locks_of_a_database_still_to_be_made_are_held_where_it_will_be(
     assert not database.is_symlink() and not target.exists()
     assert all(a_worker_can_start(lock) for lock in worker_locks)
     assert all(_can_open_the_database(lock) for lock in use_locks)
+
+
+def _database(path: pathlib.Path, attempts: Optional[int]) -> None:
+    """Makes a database as the API server keeps it, with a row for each task
+    attempt in flight, or without the table when attempts is None."""
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE runs (UUID TEXT)')
+        if attempts is not None:
+            connection.execute('CREATE TABLE runtime_tasks (UUID TEXT)')
+            connection.executemany(
+                'INSERT INTO runtime_tasks VALUES (?)',
+                [(f'attempt-{number}',) for number in range(attempts)],
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _beside(database: pathlib.Path) -> List[str]:
+    """Returns the database and the files SQLite has beside it, which the locks
+    are not among."""
+    return sorted(
+        entry.name
+        for entry in database.parent.iterdir()
+        if entry.name.startswith(database.name)
+        and not entry.name.endswith('.lock')
+    )
+
+
+# The staging directory under the data directory is where the launcher has
+# its server stage tasks, and where the deletion looked for tasks that may
+# still be running. A server that somebody starts by hand over the same
+# database can stage elsewhere. Stopped in the middle of a task, it left
+# nothing under the data directory, and the database that says how to take
+# the task up again was deleted. What says that a task is in flight,
+# wherever it is staged, is the database itself.
+def test_data_is_not_deleted_while_the_database_has_tasks_in_flight(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    _database(database, attempts=2)
+    (data_dir / instance.STAGING).mkdir(parents=True)
+    before = _beside(database)
+
+    with pytest.raises(instance.InstanceError) as refused:
+        instance.delete_data(data_dir)
+
+    assert '2 task attempts' in str(refused.value)
+    assert 'kfp local gc' in str(refused.value)
+    assert database.exists() and artifact.exists()
+    # Looking has left nothing beside the database.
+    assert _beside(database) == before
+
+    # Released, the rows are gone, and so is what kept the data.
+    connection = sqlite3.connect(database)
+    connection.execute('DELETE FROM runtime_tasks')
+    connection.commit()
+    connection.close()
+    instance.delete_data(data_dir)
+    assert not database.exists() and not artifact.exists()
+    assert _beside(database) == []
+
+
+# A server that was killed has rows that are not in the database file yet,
+# only in the log beside it. They count.
+def test_tasks_in_flight_are_seen_in_what_a_killed_server_left(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = tmp_path / 'live'
+    elsewhere.mkdir()
+    live = sqlite3.connect(elsewhere / instance.DATABASE)
+    try:
+        live.execute('PRAGMA journal_mode=WAL')
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        live.execute('CREATE TABLE runs (UUID TEXT)')
+        live.commit()
+        live.execute('CREATE TABLE runtime_tasks (UUID TEXT)')
+        live.execute("INSERT INTO runtime_tasks VALUES ('attempt')")
+        live.commit()
+        # As the files are when the server ends without closing them.
+        for suffix in ('', '-wal'):
+            shutil.copy(
+                elsewhere / (instance.DATABASE + suffix),
+                data_dir / (instance.DATABASE + suffix),
+            )
+    finally:
+        live.close()
+    before = _beside(database)
+    assert before == ['metadata.sqlite', 'metadata.sqlite-wal']
+
+    with pytest.raises(instance.InstanceError, match='1 task attempt'):
+        instance.delete_data(data_dir)
+
+    assert _beside(database) == before
+
+
+@pytest.mark.parametrize(
+    'content, deleted',
+    [
+        (None, True),
+        (0, True),
+        (b'', True),
+        (b'not a database, whatever it is named' * 64, False),
+    ],
+    ids=[
+        'no table of tasks',
+        'no task in flight',
+        'an empty file',
+        'a file that is no database',
+    ],
+)
+def test_a_database_without_tasks_in_flight_is_deleted_and_no_other(
+    tmp_path: pathlib.Path, content: Any, deleted: bool
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    if isinstance(content, bytes):
+        database.write_bytes(content)
+    else:
+        _database(database, attempts=content)
+
+    if deleted:
+        instance.delete_data(data_dir)
+        assert not database.exists()
+    else:
+        # What cannot be read does not say that nothing is in flight.
+        with pytest.raises(instance.InstanceError, match='could not be read'):
+            instance.delete_data(data_dir)
+        assert database.exists()
+        assert (data_dir / instance.ARTIFACTS / 'run' / 'model').exists()
+
+
+# The database of a link is read where the link leads, and SQLite makes its
+# own files beside a database it reads. Those are not among what the deletion
+# removes there, so the look removes what it made.
+def test_looking_for_tasks_in_flight_leaves_nothing_beside_a_linked_database(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    _database(elsewhere / 'real.sqlite', attempts=0)
+    database.symlink_to(elsewhere / 'real.sqlite')
+
+    instance.delete_data(data_dir)
+
+    assert not database.is_symlink()
+    assert sorted(entry.name for entry in elsewhere.iterdir()) == [
+        'real.sqlite',
+        'real.sqlite.use.lock',
+        'real.sqlite.worker.lock',
+    ]
 
 
 def test_data_is_not_deleted_while_something_may_use_it(
