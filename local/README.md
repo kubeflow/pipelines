@@ -142,6 +142,7 @@ being deleted. It refuses, and deletes nothing:
 | A `kfp local` that was killed has left `instance.json`, and maybe servers | Start it again, which stops them, and stop it |
 | An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
 | A task that was running when the server stopped has not been released: the database is what says which containers are that task's | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
+| `metadata.sqlite` is a link to a database inside `artifacts/`, `logs/` or `runtime/`: the database's lock would be deleted with the directory, and a deleted lock keeps no server out | Move the database out of that directory, or delete the data yourself |
 
 Only what an installation keeps is deleted: `metadata.sqlite` and the files
 SQLite keeps beside it, `artifacts/`, `logs/` and `runtime/`. Anything else in

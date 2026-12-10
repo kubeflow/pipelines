@@ -732,6 +732,68 @@ def test_a_linked_database_is_held_under_both_names_while_it_is_deleted(
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+# The lock of a database that a link leads to is beside the database. With
+# the database in a directory that the installation keeps in the data
+# directory, deleting that directory deleted the lock with it, held as it
+# was: a worker that had named its lock while the link was there made the
+# file anew, took it, and started over data that was still being deleted. A
+# held lock that has lost its name keeps nobody out.
+@pytest.mark.parametrize('directory', ['runtime/database', 'database'])
+def test_the_lock_of_a_database_in_the_data_directory_keeps_its_name(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    (data_dir / directory).mkdir(parents=True)
+    target = data_dir / directory / 'real.sqlite'
+    target.write_text('')
+    database.symlink_to(target)
+    # As a worker names it that starts while the link is there.
+    lock = instance.worker_lock_path(data_dir)
+    assert lock == data_dir / directory / 'real.sqlite.worker.lock'
+
+    def a_worker_takes_the_lock() -> bool:
+        # As the API server does, which makes the directory and the file.
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, 'a+') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            return True
+
+    rmtree = shutil.rmtree
+    under_way = []
+
+    def delete_and_look(path: pathlib.Path, *args: Any, **kwargs: Any) -> None:
+        rmtree(path, *args, **kwargs)
+        under_way.append(pathlib.Path(path).name)
+        assert not a_worker_takes_the_lock(), (
+            'a worker started over data that was being deleted'
+        )
+
+    monkeypatch.setattr(shutil, 'rmtree', delete_and_look)
+
+    if directory.startswith(instance.RUNTIME):
+        # The lock would go with the directory, so nothing is deleted.
+        with pytest.raises(instance.InstanceError) as refused:
+            instance.delete_data(data_dir)
+        assert str(lock) in str(refused.value)
+        assert not under_way
+        assert artifact.exists() and database.is_symlink()
+    else:
+        # The directory is not the installation's to delete, and the lock
+        # in it is held from the first deletion to the last.
+        instance.delete_data(data_dir)
+        assert instance.ARTIFACTS in under_way
+        assert not artifact.exists() and not database.is_symlink()
+    assert target.exists()
+    # Free again once the deletion is over, or was refused.
+    assert a_worker_takes_the_lock()
+
+
 def test_data_is_not_deleted_while_something_may_use_it(
     tmp_path: pathlib.Path,
 ) -> None:

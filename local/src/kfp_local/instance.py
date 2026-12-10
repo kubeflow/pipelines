@@ -625,7 +625,8 @@ def delete_data(data_dir: pathlib.Path) -> None:
     Raises:
       InstanceError: If no launcher has run over the directory, if a
         launcher or a server holds the data, if a launcher that was killed
-        may have left servers running, or if tasks have not been released.
+        may have left servers running, if tasks have not been released, or
+        if the database is a link into a directory that would be deleted.
     """
     if not data_dir.is_dir():
         return
@@ -648,6 +649,21 @@ def delete_data(data_dir: pathlib.Path) -> None:
         # Named before the database goes, which the first is named by, and
         # taken in this order by whoever deletes.
         worker_locks = _worker_locks(data_dir)
+        for lock in worker_locks:
+            for name in _KEPT_BY_AN_INSTALLATION:
+                if data_dir / name not in lock.parents:
+                    continue
+                # A lock keeps out who opens its file. Deleted with the
+                # directory, held or not, it would be made anew by a server
+                # that had named it before the link to the database went.
+                raise InstanceError(
+                    f'The database of the installation over {data_dir} is '
+                    f'a link into {data_dir / name}, which is deleted with '
+                    f'the data. With it would go {lock}, the lock that '
+                    'keeps a server from starting meanwhile. Move the '
+                    'database out of that directory, or delete the data '
+                    'yourself.'
+                )
         with contextlib.ExitStack() as held:
             for lock in worker_locks:
                 held.enter_context(_as_worker(data_dir, lock))
@@ -665,11 +681,9 @@ def delete_data(data_dir: pathlib.Path) -> None:
                     'data.'
                 )
             # The database goes first, as it is the first of them. Until
-            # then a server names its lock through it, and that lock is
-            # still where it was; afterwards only by the name in the data
-            # directory. Were a directory that a link leads into deleted
-            # before the link, the lock in it would go while a server still
-            # looked for it there.
+            # then a server names its lock through it; afterwards only by
+            # the name in the data directory. Both locks are held, and
+            # neither file is among what is deleted.
             for name in _KEPT_BY_AN_INSTALLATION:
                 entry = data_dir / name
                 if entry.is_dir() and not entry.is_symlink():
