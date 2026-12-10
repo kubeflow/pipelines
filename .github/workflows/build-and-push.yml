@@ -291,7 +291,7 @@ jobs:
         run: |
           if [ "$INPUT_PUSH" = "true" ]; then
             image="$IMAGE_NAME@$DIGEST"
-            docker pull --platform "$PLATFORM" "$image"
+            python3 "$GITHUB_WORKSPACE/.publication-tooling/.github/resources/scripts/ghcr_digest.py" "$PLATFORM" "$image"
           else
             docker load --input "$RUNNER_TEMP/publication-image.tar"
             config=$(tar -xOf "$RUNNER_TEMP/publication-image.tar" manifest.json | jq -r '.[0].Config' | sed 's/\.json$//; s|.*/||')
