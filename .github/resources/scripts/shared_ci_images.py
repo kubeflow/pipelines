@@ -399,7 +399,9 @@ def validate_run(run, identity, *, check_conclusion=True):
         )
 
 
-def may_hide_next_page(suffix: str, document, next_page: str | None) -> bool:
+def may_hide_next_page(
+    suffix: str, document: object, next_page: str | None
+) -> bool:
     """Tell whether a stored page could end a listing that has since grown.
 
     GitHub's ETag covers a page's body, not its Link header. A last page

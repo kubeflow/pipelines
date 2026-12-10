@@ -151,8 +151,10 @@ response and its ETag in a job-local sidecar of the resolver state
 (`<state>.revalidation.json`). The Argo manifest verify that follows in the same
 job rechecks the run with that ETag: GitHub still answers, an unchanged run is a
 304, and either response gets the same attempt validation. The sidecar entry
-carries a digest of the ETag and response; a missing, damaged or altered entry
-is an unconditional read. ETags are bound to the job's token, so the
+carries an unkeyed digest of the ETag and response, so a missing or damaged
+entry is an unconditional read. The digest does not authenticate the sidecar:
+a writer to the job's temp directory could recompute it, as it could rewrite
+the resolver state beside it. ETags are bound to the job's token, so the
 sidecar is never passed between jobs. These controls keep the handoff
 short while retaining source/attempt checks under the full consumer fanout.
 Benchmark elapsed image-ready time before runner-work savings: run baseline and
