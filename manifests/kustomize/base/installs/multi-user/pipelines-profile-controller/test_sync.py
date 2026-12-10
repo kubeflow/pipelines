@@ -7,6 +7,8 @@ import runpy
 import socket
 import ssl
 import threading
+from collections.abc import Callable, Iterator
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
@@ -126,10 +128,10 @@ def observed_attachments(proxy_enabled=False, ready=False, ca=False):
 
 
 @pytest.fixture
-def start_sync_server():
+def start_sync_server() -> Iterator[Callable[..., ThreadingHTTPServer]]:
     servers = []
 
-    def start(**settings):
+    def start(**settings: object) -> ThreadingHTTPServer:
         with mock.patch.dict(
             os.environ, {'WEBHOOK_AUTH_TOKEN': WEBHOOK_AUTH_TOKEN}
         ):
@@ -152,7 +154,9 @@ def sync_server(request, start_sync_server):
         return start_sync_server(**get_settings_from_env())
 
 
-def post_sync(server, parent, attachments):
+def post_sync(
+    server: ThreadingHTTPServer, parent: dict, attachments: dict
+) -> dict:
     host, port = server.server_address
     response = requests.post(
         f'http://{host}:{port}/sync',
@@ -734,7 +738,10 @@ def test_create_iam_client_uses_endpoint(monkeypatch):
     assert called['endpoint_url'] == 'http://seaweedfs.kubeflow:8111'
 
 
-def start_minimal_server(start_sync_server, **extra_settings):
+def start_minimal_server(
+    start_sync_server: Callable[..., ThreadingHTTPServer],
+    **extra_settings: object,
+) -> ThreadingHTTPServer:
     return start_sync_server(
         frontend_image='image',
         frontend_tag='tag',
@@ -784,7 +791,9 @@ def test_post_to_healthz_path_is_logged(start_sync_server, capsys):
     assert '"POST /healthz' in capsys.readouterr().err
 
 
-def test_webhook_rejects_forged_requests_before_sync(start_sync_server):
+def test_webhook_rejects_forged_requests_before_sync(
+    start_sync_server: Callable[..., ThreadingHTTPServer],
+) -> None:
     server = start_minimal_server(start_sync_server)
     host, port = server.server_address
     body = {'object': PARENT, 'attachments': observed_attachments()}
@@ -800,7 +809,9 @@ def test_webhook_rejects_forged_requests_before_sync(start_sync_server):
         assert sync_call.call_count == 0
 
 
-def test_webhook_rejects_missing_auth_configuration(monkeypatch):
+def test_webhook_rejects_missing_auth_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv('WEBHOOK_AUTH_TOKEN', raising=False)
     with pytest.raises(ValueError, match='WEBHOOK_AUTH_TOKEN'):
         server_factory(
@@ -813,7 +824,9 @@ def test_webhook_rejects_missing_auth_configuration(monkeypatch):
         )
 
 
-def test_webhook_secret_initializer_preserves_existing_key(tmp_path):
+def test_webhook_secret_initializer_preserves_existing_key(
+    tmp_path: Path,
+) -> None:
     encoded = base64.b64encode(WEBHOOK_AUTH_TOKEN.encode('ascii')).decode(
         'ascii'
     )
@@ -836,7 +849,9 @@ def test_webhook_secret_initializer_preserves_existing_key(tmp_path):
     assert secret['data']['token'] == encoded
 
 
-def test_token_only_upgrade_adds_verified_tls(tmp_path, start_sync_server):
+def test_token_only_upgrade_adds_verified_tls(
+    tmp_path: Path, start_sync_server: Callable[..., ThreadingHTTPServer]
+) -> None:
     encoded = base64.b64encode(WEBHOOK_AUTH_TOKEN.encode()).decode()
     secret = {'metadata': {'resourceVersion': '7'}, 'data': {'token': encoded}}
     request = mock.Mock(return_value=secret)
@@ -896,7 +911,9 @@ def test_token_only_upgrade_adds_verified_tls(tmp_path, start_sync_server):
         sync_call.assert_called_once()
 
 
-def test_webhook_secret_initializer_fills_stub_without_erasing_data(tmp_path):
+def test_webhook_secret_initializer_fills_stub_without_erasing_data(
+    tmp_path: Path,
+) -> None:
     secret = {
         'metadata': {'resourceVersion': '5', 'labels': {'preserve': 'yes'}},
         'data': {'other': 'value'},
@@ -921,7 +938,9 @@ def test_webhook_secret_initializer_fills_stub_without_erasing_data(tmp_path):
     assert len(token) >= 32
 
 
-def test_webhook_secret_initializer_rejects_invalid_existing_key(tmp_path):
+def test_webhook_secret_initializer_rejects_invalid_existing_key(
+    tmp_path: Path,
+) -> None:
     request = mock.Mock(
         return_value={
             'metadata': {'resourceVersion': '5'},
@@ -935,7 +954,9 @@ def test_webhook_secret_initializer_rejects_invalid_existing_key(tmp_path):
     request.assert_called_once_with('GET', None)
 
 
-def test_webhook_secret_initializer_uses_winner_after_conflict(tmp_path):
+def test_webhook_secret_initializer_uses_winner_after_conflict(
+    tmp_path: Path,
+) -> None:
     encoded = base64.b64encode(WEBHOOK_AUTH_TOKEN.encode('ascii')).decode(
         'ascii'
     )
