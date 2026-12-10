@@ -297,13 +297,13 @@ func main() {
 	// claimKFPRuntimeInstallation.
 	databaseUse, err := useKFPRuntimeDatabase()
 	if err != nil {
-		glog.Fatalf("Failed to open the database: %v", err)
+		refuseToStart("Failed to open the database: %v", err)
 	}
 	// Held for as long as this process lives.
 	defer databaseUse.Release()
 	kfpRuntimeClaim, err := claimKFPRuntimeInstallation(*runtimeWorkerOnly)
 	if err != nil {
-		glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+		refuseToStart("Failed to configure the KFP runtime worker: %v", err)
 	}
 
 	clientManager, err := cm.NewClientManager(options)
@@ -378,7 +378,7 @@ func main() {
 
 	if *runtimeWorkerOnly {
 		if err := runIndependentWorker(backgroundCtx, clientManager, tlsCfg, kfpRuntimeClaim); err != nil {
-			glog.Fatalf("The KFP runtime worker stopped: %v", err)
+			refuseToStart("The KFP runtime worker stopped: %v", err)
 		}
 		glog.Info("The KFP runtime worker stopped on a termination signal.")
 		glog.Flush()
@@ -418,22 +418,22 @@ func main() {
 	if common.UsesKFPRuntime() {
 		for flagName, address := range map[string]string{"rpcPortFlag": *rpcPortFlag, "httpPortFlag": *httpPortFlag} {
 			if err := requireLoopbackListener(flagName, address); err != nil {
-				glog.Fatalf("%v", err)
+				refuseToStart("%v", err)
 			}
 		}
 		layout, err := kfpRuntimeWorkerLayout()
 		if err != nil {
-			glog.Fatalf("%v", err)
+			refuseToStart("%v", err)
 		}
 		workerStopped := make(chan struct{})
 		if layout == embeddedWorker {
 			endpoint, err := loopbackEndpoint(*rpcPortFlag)
 			if err != nil {
-				glog.Fatalf("%v", err)
+				refuseToStart("%v", err)
 			}
 			worker, err := newKFPRuntimeWorker(clientManager, tlsCfg, endpoint, kfpRuntimeClaim)
 			if err != nil {
-				glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+				refuseToStart("Failed to configure the KFP runtime worker: %v", err)
 			}
 			kfpRuntimeGarbageCollector = worker
 			wg.Add(1)
@@ -441,7 +441,7 @@ func main() {
 				defer wg.Done()
 				defer close(workerStopped)
 				if err := worker.Run(backgroundCtx); err != nil {
-					glog.Fatalf("The KFP runtime worker stopped: %v", err)
+					refuseToStart("The KFP runtime worker stopped: %v", err)
 				}
 			}()
 		} else {

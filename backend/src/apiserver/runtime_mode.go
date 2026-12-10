@@ -57,6 +57,16 @@ const (
 	notPortedYet             = "The KFP runtime does not implement this operation yet."
 )
 
+// refuseToStart ends the process with a reason that the operator can act on:
+// a setting of the KFP runtime that cannot be used, or data that this server
+// must not execute over. The reason is the last thing the process prints.
+// glog.Fatalf would follow it with the stacks of every goroutine, which say
+// nothing about a refusal, and whoever started the server, such as "kfp
+// local", shows the end of what it printed.
+func refuseToStart(format string, arguments ...any) {
+	glog.Exitf(format, arguments...)
+}
+
 // kfpRuntimeMethods lists the "Service/Method" names that work without
 // Kubernetes.
 var kfpRuntimeMethods = map[string]bool{
