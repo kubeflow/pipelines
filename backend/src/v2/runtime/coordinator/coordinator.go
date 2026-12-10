@@ -141,6 +141,35 @@ type Coordinator struct {
 	// slots bounds the attempts in flight across all runs to the executor's
 	// capacity; nil means unlimited.
 	slots chan struct{}
+	// held names the attempts that kept their unit of capacity when their
+	// task ended, because their workload could not be confirmed stopped.
+	heldMutex sync.Mutex
+	held      map[string]bool
+}
+
+// holdSlot notes that an attempt keeps the unit of capacity it acquired.
+func (c *Coordinator) holdSlot(attemptID string) {
+	if c.slots == nil {
+		return
+	}
+	c.heldMutex.Lock()
+	defer c.heldMutex.Unlock()
+	if c.held == nil {
+		c.held = map[string]bool{}
+	}
+	c.held[attemptID] = true
+}
+
+// returnSlot returns the unit of capacity an attempt kept, once, when its
+// workload is known to be gone. An attempt that kept none returns none.
+func (c *Coordinator) returnSlot(attemptID string) {
+	c.heldMutex.Lock()
+	kept := c.held[attemptID]
+	delete(c.held, attemptID)
+	c.heldMutex.Unlock()
+	if kept {
+		<-c.slots
+	}
 }
 
 // New returns a Coordinator.

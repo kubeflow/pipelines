@@ -422,6 +422,10 @@ func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
 	transitions := f.transitions()
 	assert.Contains(t, transitions[len(transitions)-1], "had been prepared but not started when the worker stopped")
 	assert.Equal(t, []string{"produce"}, f.executor.ran())
+	// The task that could not be continued is over too, with the reason.
+	produce := f.tasks(t)["produce"]
+	assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState(), "the run was failed over a task that is still stored as running")
+	assert.Contains(t, produce.GetStatusMetadata().GetMessage(), "had been prepared but not started")
 	// The root is recorded as failed and stays that: its one task is still
 	// stored as running at that moment, and working the root's state out
 	// again from its tasks would make it succeeded.
