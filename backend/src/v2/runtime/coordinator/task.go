@@ -578,16 +578,29 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 
 func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
 	c := r.coordinator
-	reference, err := c.options.Executor.Submit(r.ctx, request)
+	// With the run's context, not the worker's: a submission can take as
+	// long as pulling an image takes, and a run that is stopped meanwhile
+	// does not wait for it. What a submission that was given up left
+	// behind, if anything, is looked for below like that of any other whose
+	// outcome is not known.
+	reference, err := c.options.Executor.Submit(r.active, request)
 	if err == nil {
 		return r.observe(request.Identity, reference, executorInput)
 	}
 	condition := runtime.ConditionOf(err)
 	// A terminal condition means nothing was launched.
 	unstarted := attemptOutcome{failure: fmt.Sprintf("the task could not be started: %v", err), condition: condition, resolved: condition.Terminal()}
+	// When the run was stopped, that is why: the task is one of a stopped
+	// run, not one that failed to start and might be retried.
+	givenUp := func(outcome attemptOutcome) attemptOutcome {
+		if outcome.resolved && r.ctx.Err() == nil && r.stopping() {
+			return attemptOutcome{failure: terminatedMessage, resolved: true}
+		}
+		return outcome
+	}
 	recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)
 	if condition != runtime.UncertainSubmission || !recovers {
-		return unstarted
+		return givenUp(unstarted)
 	}
 	// The executor does not know whether the workload was launched: its
 	// backend accepted the request, say, and the answer was lost. The
@@ -621,7 +634,7 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 		// Nothing of the attempt exists: the submission did not happen.
 		unstarted.resolved = true
 		unstarted.condition = runtime.RetryableInfrastructureFailure
-		return unstarted
+		return givenUp(unstarted)
 	case recovered.State == runtime.RecoveryCompleted && recovered.Result != nil:
 		return r.resultOf(recovered.Reference, *recovered.Result, executorInput)
 	case recovered.Reference == nil:
