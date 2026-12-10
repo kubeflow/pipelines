@@ -44,6 +44,15 @@ var compiledPipelineDirectories = []struct{ name, state string }{
 	{"failing", "FAILED"},
 }
 
+// compiledPipelineFiles are pipelines of the same collection that are in none
+// of those directories, and are run here as well, each with the state it must
+// end in.
+var compiledPipelineFiles = []struct{ name, state string }{
+	// Collects the artifacts of a loop inside a loop with dsl.Collected, and
+	// passes the lists on to components and out of a nested pipeline.
+	{"collected_artifacts.yaml", "SUCCEEDED"},
+}
+
 // outcome is what an executor does with a pipeline, where that is not what
 // the pipeline's directory says.
 type outcome struct {
@@ -258,6 +267,11 @@ func TestCompiledPipelines(t *testing.T) {
 			pipelines = append(pipelines, pipeline)
 			expectedState[pipeline] = directory.state
 		}
+	}
+	for _, file := range compiledPipelineFiles {
+		require.FileExists(t, filepath.Join(root, file.name))
+		pipelines = append(pipelines, file.name)
+		expectedState[file.name] = file.state
 	}
 	sort.Strings(pipelines)
 	for pipeline := range compiledPipelineExceptions {
