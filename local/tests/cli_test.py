@@ -725,7 +725,7 @@ def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
     import fcntl
 
     launcher.data_dir.mkdir(parents=True)
-    lock = launcher.data_dir / instance.WORKER_LOCK
+    lock = instance.worker_lock_path(launcher.data_dir)
     with open(lock, 'a+') as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         held.write(str(os.getpid()) + '\n\n')
