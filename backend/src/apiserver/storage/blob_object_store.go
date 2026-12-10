@@ -46,11 +46,14 @@ func (b *BlobObjectStore) AddFile(ctx context.Context, file []byte, filePath str
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create writer for file %v", filePath)
 	}
-	defer writer.Close()
-
-	_, err = writer.Write(file)
-	if err != nil {
+	if _, err = writer.Write(file); err != nil {
+		writer.Close()
 		return util.NewInternalServerError(err, "Failed to write file %v", filePath)
+	}
+	// The object is stored when the writer is closed: a store may accept
+	// every write and only then fail to commit them.
+	if err := writer.Close(); err != nil {
+		return util.NewInternalServerError(err, "Failed to store file %v", filePath)
 	}
 
 	return nil
