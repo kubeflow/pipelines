@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class UpgradeRuntimeTest(unittest.TestCase):
-    def test_upgrade_children_use_only_the_selected_kind_cluster(self):
+    def test_upgrade_children_use_only_the_selected_kind_cluster(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             kubectl = path / 'kubectl'
