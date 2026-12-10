@@ -30,6 +30,8 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 // openSQLite runs the API server's database initialization against path.
@@ -140,4 +142,36 @@ func TestSQLiteDataSourceName_RejectsRelativePath(t *testing.T) {
 	require.ErrorContains(t, err, "is not an absolute path")
 	_, err = sqliteDataSourceName("")
 	require.ErrorContains(t, err, "is not an absolute path")
+}
+
+// A server and a worker of one installation are two processes that start on
+// the same database, each with connections of its own.
+func TestMigrateSQLiteSchema_TwoProcessesStartingOnOneDatabase(t *testing.T) {
+	open := func(path string) *gorm.DB {
+		dataSourceName, err := sqliteDataSourceName(path)
+		require.NoError(t, err)
+		db, err := gorm.Open(sqlite.Open(dataSourceName), &gorm.Config{})
+		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { pool.Close() })
+		return db
+	}
+	for round := 0; round < 5; round++ {
+		path := filepath.Join(t.TempDir(), "metadata.sqlite")
+		starters := []*gorm.DB{open(path), open(path), open(path)}
+		failures := make(chan error, len(starters))
+		begin := make(chan struct{})
+		for _, db := range starters {
+			go func() {
+				<-begin
+				failures <- migrateSQLiteSchema(db)
+			}()
+		}
+		close(begin)
+		for range starters {
+			require.NoError(t, <-failures, "round %d: a process failed to start because another was creating the schema", round)
+		}
+		assert.True(t, starters[0].Migrator().HasTable("run_details"))
+	}
 }
