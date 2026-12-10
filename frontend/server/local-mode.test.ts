@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -48,11 +49,19 @@ describe('UI server without Kubernetes', () => {
   const { argv } = commonSetup();
   let app: UIServer | undefined;
   const scratch: string[] = [];
+  const pipes: string[] = [];
 
   function temporaryDirectory(): string {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kfp-local-ui-')));
     scratch.push(directory);
     return directory;
+  }
+
+  // A named pipe that nothing writes to: a plain open of it for reading waits for a writer.
+  function namedPipe(file: string): string {
+    execFileSync('mkfifo', [file]);
+    pipes.push(file);
+    return file;
   }
 
   function start(env: Record<string, string>): UIServer {
@@ -96,6 +105,14 @@ describe('UI server without Kubernetes', () => {
 
   afterEach(async () => {
     afterContainmentCheck.run = undefined;
+    for (const pipe of pipes.splice(0)) {
+      try {
+        // Lets go of a server that is still waiting to open the pipe.
+        fs.closeSync(fs.openSync(pipe, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK));
+      } catch {
+        // Nothing was waiting.
+      }
+    }
     await app?.close();
     app = undefined;
     for (const directory of scratch.splice(0)) {
@@ -244,6 +261,17 @@ describe('UI server without Kubernetes', () => {
       );
     });
 
+    it('answers a named pipe as missing instead of waiting for a writer', async () => {
+      const root = temporaryDirectory();
+      const pipe = namedPipe(path.join(root, 'pipe'));
+
+      const server = start({ ARTIFACTS_LOCAL_ROOT: root }).app;
+      for (const extra of ['', '&download=true']) {
+        const response = await requests(server).get(artifactUrl(pipe, extra));
+        expect(response.status, extra).toBe(404);
+      }
+    });
+
     it('is off unless a root is configured', async () => {
       const root = temporaryDirectory();
       fs.writeFileSync(path.join(root, 'file'), 'artifact');
@@ -359,6 +387,20 @@ describe('UI server without Kubernetes', () => {
         expect(response.text, artifact).toContain('The preview file is missing');
         expect(response.text, artifact).not.toContain('secret');
       }
+    });
+
+    it('reports a preview that is a named pipe as missing, without waiting for a writer', async () => {
+      const root = temporaryDirectory();
+      fs.mkdirSync(path.join(root, 'dataset'));
+      namedPipe(path.join(root, 'dataset.kfp-preview.json'));
+      register({
+        uri: `file://${path.join(root, 'dataset')}`,
+        metadata: { _kfp_preview: { version: 2, storage: 'sibling' } },
+      });
+
+      const response = await preview(root);
+      expect(response.status).toBe(404);
+      expect(response.text).toContain('The preview file is missing');
     });
 
     it('refuses a preview larger than the limit', async () => {
