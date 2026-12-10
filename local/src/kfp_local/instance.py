@@ -29,6 +29,7 @@ import socket
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from typing import (
@@ -162,13 +163,62 @@ def is_installation(data_dir: pathlib.Path) -> bool:
 
 
 def _held_already(data_dir: pathlib.Path) -> List[str]:
-    """Returns the names in the directory that an installation keeps its data
-    under, and that delete_data deletes."""
+    """Returns the names in the directory that an installation would write
+    under.
+
+    Those are the names it keeps its data under and delete_data deletes,
+    the record of its launcher, and the locks its server writes its
+    process into.
+    """
     return [
         name
-        for name in _KEPT_BY_AN_INSTALLATION
+        for name in (
+            *_KEPT_BY_AN_INSTALLATION,
+            INSTANCE_FILE,
+            DATABASE + _WORKER_LOCK_SUFFIX,
+            DATABASE + _USE_LOCK_SUFFIX,
+        )
         if os.path.lexists(data_dir / name)
     ]
+
+
+def _write_marker(data_dir: pathlib.Path) -> None:
+    """Writes the mark without writing to, or replacing, anything that is
+    there.
+
+    The text is written to a new file of a name of its own, which is then
+    given the mark's name as a second name: whole or not at all, and only
+    if nothing has that name.
+
+    Raises:
+      InstanceError: If something that is not the mark has its name.
+    """
+    marker = data_dir / MARKER_FILE
+    descriptor, written = tempfile.mkstemp(
+        dir=data_dir, prefix=MARKER_FILE + '.', suffix='.new'
+    )
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+            file.write(MARKER_TEXT)
+        try:
+            os.link(written, marker)
+        except FileExistsError:
+            pass
+        except OSError:
+            # A file system without second names for a file. Made under its
+            # own name then, and still only if nothing has it.
+            try:
+                with open(marker, 'x', encoding='utf-8') as file:
+                    file.write(MARKER_TEXT)
+            except FileExistsError:
+                pass
+    finally:
+        os.unlink(written)
+    if not is_installation(data_dir):
+        raise InstanceError(
+            f'{marker} exists and is not the mark of a "kfp local" '
+            'installation. Remove it, or use another --data-dir.'
+        )
 
 
 def claim(data_dir: pathlib.Path, mark: bool = True) -> None:
@@ -178,7 +228,7 @@ def claim(data_dir: pathlib.Path, mark: bool = True) -> None:
     What an installation keeps in its data directory is deleted with its
     data: the database and the directories named artifacts, logs and
     runtime. A directory is therefore only set up while it holds none of
-    those names. One that does, and was not set up by a launcher before,
+    those names, nor the few others an installation writes under. One that does, and was not set up by a launcher before,
     holds somebody else's files under them: a project that has a logs
     directory of its own, say. Setting it up would make those the
     installation's, to write into and later to delete.
@@ -202,26 +252,16 @@ def claim(data_dir: pathlib.Path, mark: bool = True) -> None:
         marker = data_dir / MARKER_FILE
         raise InstanceError(
             f'{data_dir} was not set up by "kfp local" and already holds '
-            f'{", ".join(held)}. An installation keeps its data under '
-            'those names and deletes them with it. Use an empty directory, '
-            'or another --data-dir. If this is the data of an installation '
+            f'{", ".join(held)}. An installation writes under those '
+            'names, and deletes most of them with its data. Use an empty '
+            'directory, or another --data-dir. If this is the data of an installation '
             'from before installations were marked, mark it yourself and '
             'start again:\n'
             f"  printf '%s\\n' '{_MARKER_LINE}' > {shlex.quote(str(marker))}"
         )
     if not mark:
         return
-    marker = data_dir / MARKER_FILE
-    if os.path.lexists(marker):
-        # Something else by that name, which is not ours to replace.
-        raise InstanceError(
-            f'{marker} exists and is not the mark of a "kfp local" '
-            'installation. Remove it, or use another --data-dir.'
-        )
-    # Whole or not at all: a mark that was half written would be none.
-    temporary = data_dir / (MARKER_FILE + '.tmp')
-    temporary.write_text(MARKER_TEXT, encoding='utf-8')
-    os.replace(temporary, marker)
+    _write_marker(data_dir)
 
 
 @contextlib.contextmanager
