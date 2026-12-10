@@ -512,11 +512,16 @@ func (s *JobStore) ListJobsForExperimentArchive(expID, afterID string, limit int
 func (s *ExperimentStore) disableArchivedJobs(ctx context.Context, tx *sql.Tx, expID string, generations map[string]int64, now int64) error {
 	statement, args, err := archiveJobQuery(s.dbDialect, expID, "UUID").ToSql()
 	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build archive job lock")
+		return util.NewInternalServerError(err, "Failed to build archive membership query")
 	}
-	rows, err := tx.QueryContext(ctx, s.dbDialect.SelectForUpdate(statement), args...)
+	// MySQL already locked the patched primary keys before taking a snapshot.
+	// Locking this membership scan would also lock rows from other experiments.
+	if s.dbDialect.Name() != "mysql" {
+		statement = s.dbDialect.SelectForUpdate(statement)
+	}
+	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
-		return util.NewInternalServerError(err, "Failed to lock jobs for experiment %s", expID)
+		return util.NewInternalServerError(err, "Failed to list jobs for experiment %s", expID)
 	}
 	defer rows.Close()
 	var ids []string

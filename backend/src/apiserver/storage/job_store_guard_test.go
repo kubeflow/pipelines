@@ -281,28 +281,35 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					require.NoError(t, err)
 
 					archive := operation == "archive" || operation == "stale-archive"
+					const legacyID = "a-legacy"
+					if operation == "stale-archive" {
+						// This older job sorts before the locked one and only has a
+						// legacy owner reference, forcing the membership subquery to run.
+						_, err = jobs.CreateJob(&model.Job{UUID: legacyID, DisplayName: legacyID, Namespace: "test", Enabled: true})
+						require.NoError(t, err)
+						tx, err := dbs[0].Begin()
+						require.NoError(t, err)
+						defer tx.Rollback()
+						require.NoError(t, NewResourceReferenceStore(dbs[0], nil, d).CreateResourceReferences(tx, []*model.ResourceReference{{
+							ResourceUUID: legacyID, ResourceType: model.JobResourceType, ReferenceUUID: expID,
+							ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship,
+						}}))
+						require.NoError(t, tx.Commit())
+					}
 					if operation == "stale-archive" && engine == "mysql" {
 						var logging bool
 						require.NoError(t, dbs[1].QueryRow("SELECT @@GLOBAL.log_bin AND @@SESSION.sql_log_bin").Scan(&logging))
-						if !logging {
-							t.Skip("STATEMENT archive regression requires enabled binary logging")
-						}
-						_, err = dbs[1].Exec("SET SESSION binlog_format = 'STATEMENT'")
-						require.NoError(t, err)
-						defer func() {
-							_, err := dbs[1].Exec("SET SESSION binlog_format = DEFAULT")
+						if logging {
+							_, err = dbs[1].Exec("SET SESSION binlog_format = 'STATEMENT'")
 							require.NoError(t, err)
-						}()
+							defer func() {
+								_, err := dbs[1].Exec("SET SESSION binlog_format = DEFAULT")
+								require.NoError(t, err)
+							}()
+						}
 					}
 
-					sessionQuery := "SELECT CONNECTION_ID()"
-					waitQuery := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
-					if engine == "pgx" {
-						sessionQuery = "SELECT pg_backend_pid()"
-						waitQuery = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`
-					}
-					var sessionID int64
-					require.NoError(t, dbs[1].QueryRow(sessionQuery).Scan(&sessionID))
+					waitingForLock := observeSessionLockWait(t, engine, dbs[1], dbs[2])
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					locked := make(chan struct{})
@@ -335,11 +342,12 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					modeDone := make(chan error, 1)
 					go func() {
 						if archive {
-							generation := report.Generation + 1
+							generations := map[string]int64{id: report.Generation + 1}
 							if operation == "stale-archive" {
-								generation = report.Generation - 1
+								generations[id] = report.Generation - 1
+								generations[legacyID] = 1
 							}
-							modeDone <- experiments.ArchiveExperiment(expID, map[string]int64{id: generation})
+							modeDone <- experiments.ArchiveExperiment(expID, generations)
 						} else {
 							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
@@ -353,13 +361,12 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 							return true
 						default:
 						}
-						var waiting int
-						err := dbs[2].QueryRowContext(ctx, waitQuery, sessionID).Scan(&waiting)
+						waiting, err := waitingForLock(ctx)
 						if err != nil {
 							t.Errorf("inspect row-lock wait: %v", err)
 							return false
 						}
-						return waiting > 0
+						return waiting
 					}, 10*time.Second, 10*time.Millisecond, "mode write did not reach the report's row lock")
 					require.False(t, completedEarly, "no-op %s returned before the locked report committed: %v", operation, modeErr)
 					releaseReport()
@@ -374,6 +381,11 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					job, err := jobs.GetJob(id)
 					require.NoError(t, err)
 					require.Equal(t, wantEnabled || operation == "stale-archive", job.Enabled, "the newest generation must win for %s", operation)
+					if operation == "stale-archive" {
+						legacy, err := jobs.GetJob(legacyID)
+						require.NoError(t, err)
+						require.False(t, legacy.Enabled)
+					}
 					if operation == "archive" {
 						// The earlier Enable patched Kubernetes before archive but
 						// returned to SQL only after the archive transaction committed.
@@ -383,6 +395,81 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 						require.False(t, job.Enabled, "archive must fence the delayed Enable")
 					}
 				})
+			}
+		})
+	}
+}
+
+// Capture the session ID before the operation takes its only connection.
+func observeSessionLockWait(t *testing.T, engine string, session, observer *sql.DB) func(context.Context) (bool, error) {
+	t.Helper()
+	sessionQuery := "SELECT CONNECTION_ID()"
+	waitQuery := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
+	if engine == "pgx" {
+		sessionQuery = "SELECT pg_backend_pid()"
+		waitQuery = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`
+	}
+	var sessionID int64
+	require.NoError(t, session.QueryRow(sessionQuery).Scan(&sessionID))
+	return func(ctx context.Context) (bool, error) {
+		var count int
+		err := observer.QueryRowContext(ctx, waitQuery, sessionID).Scan(&count)
+		return count > 0, err
+	}
+}
+
+func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
+	for _, engine := range []string{"mysql", "pgx"} {
+		t.Run(engine, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, engine)
+			jobs := NewJobStore(dbs[0], util.NewFakeTimeForEpoch(), nil, d)
+			jobIDs := []string{"job-a", "job-b"}
+			var experiments []*ExperimentStore
+			var expIDs []string
+			for i, id := range jobIDs {
+				expID := util.NewDeterministicUUID(id)
+				store, err := NewExperimentStore(dbs[i], util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(expID, nil), d)
+				require.NoError(t, err)
+				_, err = store.CreateExperiment(&model.Experiment{Name: expID, Namespace: "test"})
+				require.NoError(t, err)
+				_, err = jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", ExperimentId: expID, Enabled: true})
+				require.NoError(t, err)
+				experiments = append(experiments, store)
+				expIDs = append(expIDs, expID)
+			}
+
+			// Keep archive B waiting on its own job until archive A completes.
+			// A locking membership scan in A would wait for B's unrelated job.
+			blocker, err := dbs[2].Begin()
+			require.NoError(t, err)
+			defer blocker.Rollback()
+			q := d.QuoteIdentifier
+			lock, args, err := d.QueryBuilder().Select(q("UUID")).From(q("jobs")).Where(q("UUID")+" = ?", jobIDs[1]).ToSql()
+			require.NoError(t, err)
+			var lockedID string
+			require.NoError(t, blocker.QueryRow(d.SelectForUpdate(lock), args...).Scan(&lockedID))
+			waitingForLock := observeSessionLockWait(t, engine, dbs[1], dbs[3])
+			archiveB := make(chan error, 1)
+			go func() { archiveB <- experiments[1].ArchiveExperiment(expIDs[1], map[string]int64{jobIDs[1]: 1}) }()
+			require.Eventually(t, func() bool {
+				waiting, err := waitingForLock(t.Context())
+				if err != nil {
+					t.Errorf("inspect archive lock wait: %v", err)
+				}
+				return waiting
+			}, 10*time.Second, 10*time.Millisecond, "archive B did not reach its job lock")
+			archiveA := experiments[0].ArchiveExperiment(expIDs[0], map[string]int64{jobIDs[0]: 1})
+			require.NoError(t, blocker.Rollback())
+			archiveBErr := <-archiveB
+			require.NoError(t, archiveA)
+			require.NoError(t, archiveBErr)
+			for i, id := range jobIDs {
+				job, err := jobs.GetJob(id)
+				require.NoError(t, err)
+				require.False(t, job.Enabled)
+				exp, err := experiments[i].GetExperiment(expIDs[i])
+				require.NoError(t, err)
+				require.Equal(t, model.StorageStateArchived, exp.StorageState)
 			}
 		})
 	}
