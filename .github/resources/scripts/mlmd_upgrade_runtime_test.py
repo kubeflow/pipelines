@@ -21,6 +21,55 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class UpgradeRuntimeTest(unittest.TestCase):
+    def test_upgrade_children_use_only_the_selected_kind_cluster(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            kubectl = path / 'kubectl'
+            kubectl.write_text(
+                """#!/usr/bin/env bash
+set -eu
+if [[ "$*" == 'config view --minify --flatten --raw --context kind-credential-test' ]]; then
+  echo 'selected Kind config'
+elif [[ "$*" == '-n kubeflow get deployment ml-pipeline -o json' ]]; then
+  cat "$KUBECONFIG" > "$PROBE"
+  echo "${KUBERNETES_SERVICE_HOST-unset} ${KUBERNETES_SERVICE_PORT-unset}" >> "$PROBE"
+  exit 1  # Stop before fixture deployment.
+else
+  exit 2
+fi
+"""
+            )
+            kubectl.chmod(0o755)
+            probe = path / 'credentials'
+            result = subprocess.run(
+                [
+                    'bash',
+                    '.github/resources/scripts/run-mlmd-upgrade.sh',
+                    'cli-first',
+                    'fixture-image',
+                    '/usr/bin/true',
+                    str(path / 'evidence'),
+                ],
+                cwd=ROOT,
+                env={
+                    **os.environ,
+                    'PATH': f'{directory}:{os.environ["PATH"]}',
+                    'TMPDIR': directory,
+                    'CLUSTER_NAME': 'credential-test',
+                    'KUBERNETES_SERVICE_HOST': 'runner-cluster',
+                    'KUBERNETES_SERVICE_PORT': '443',
+                    'PROBE': str(probe),
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertTrue(probe.exists(), result.stderr)
+            self.assertEqual(
+                ['selected Kind config', 'unset unset'],
+                probe.read_text().splitlines(),
+            )
+
     def test_candidate_runtime_restarts_controllers_and_excludes_data_services(
         self,
     ):
