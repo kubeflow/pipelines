@@ -421,7 +421,17 @@ def write_instance(data_dir: pathlib.Path, instance: Instance) -> None:
         registration.write_text(str(data_dir))
 
 
-def remove_instance(data_dir: pathlib.Path) -> None:
+def remove_instance(data_dir: pathlib.Path) -> List[pathlib.Path]:
+    """Removes what a launcher recorded of the installation over the data
+    directory, and what its servers recorded of themselves.
+
+    Returns:
+      Records of servers that could not be removed from where a launcher
+      with another environment had them: a directory that is not where
+      this process has its own. Nothing looks for them once that
+      launcher's record is gone, so they are left, for the caller to say
+      so. Whatever else cannot be removed is an error.
+    """
     # Read before it goes: it says where the servers recorded themselves.
     launched = read_record(data_dir)
     for record in (data_dir / INSTANCE_FILE, _registration(data_dir)):
@@ -433,11 +443,18 @@ def remove_instance(data_dir: pathlib.Path) -> None:
     # record, which is what says that they are to be looked for. These are
     # files of this installation among the launcher's own, written by
     # nothing but its servers.
+    left = []
     for directory in _record_directories(launched):
         for server in SERVERS:
             record = server_record(data_dir, server, directory)
             for file in (record, record.with_name(record.name + '.tmp')):
-                file.unlink(missing_ok=True)
+                try:
+                    file.unlink(missing_ok=True)
+                except OSError:
+                    if directory == records_directory():
+                        raise
+                    left.append(file)
+    return left
 
 
 def read_record(data_dir: pathlib.Path) -> Optional[Instance]:
