@@ -29,6 +29,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -44,7 +45,7 @@ func guardedReport() *util.ScheduledWorkflow {
 func TestUpdateJobWithGuard_StaleReportPreservesDisabledMode(t *testing.T) {
 	db, _, store := initializeDBAndStore()
 	defer db.Close()
-	require.NoError(t, store.ChangeJobMode("1", false))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 0))
 	guardCalled := false
 	guard := func(context.Context) (bool, error) { guardCalled = true; return false, nil }
 	err := store.UpdateJobWithGuard(context.Background(), guardedReport(), guard)
@@ -53,6 +54,32 @@ func TestUpdateJobWithGuard_StaleReportPreservesDisabledMode(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, job.Enabled, "an old ENABLE report must not undo a completed Disable")
 	require.True(t, guardCalled)
+}
+
+func TestUpdateJobWithGuard_SkipsLiveReadForFencedReports(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fence int64
+	}{
+		{"older report", 3},
+		{"deleted workflow", DeletedScheduledWorkflowGeneration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _, store := initializeDBAndStore()
+			defer db.Close()
+			require.NoError(t, store.ChangeJobModeAtGeneration("1", false, tc.fence))
+			before, err := store.GetJob("1")
+			require.NoError(t, err)
+			err = store.UpdateJobWithGuard(context.Background(), guardedReport(), func(context.Context) (bool, error) {
+				t.Error("obsolete report reached Kubernetes")
+				return false, context.DeadlineExceeded
+			})
+			require.NoError(t, err)
+			after, err := store.GetJob("1")
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
 }
 
 func TestUpdateJobWithGuard_CurrentReportPreservesStandaloneEdits(t *testing.T) {
@@ -82,7 +109,8 @@ func TestUpdateJobWithGuard_GuardFailureAndMissingJob(t *testing.T) {
 	require.True(t, job.Enabled)
 	swf.UID = "missing"
 	called := false
-	require.Error(t, store.UpdateJobWithGuard(context.Background(), swf, func(context.Context) (bool, error) { called = true; return true, nil }))
+	err = store.UpdateJobWithGuard(context.Background(), swf, func(context.Context) (bool, error) { called = true; return true, nil })
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "%v", err)
 	require.False(t, called)
 	require.Error(t, store.UpdateJobWithGuard(context.Background(), guardedReport(), nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -135,6 +163,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 	if len(args) != 1 || args[0].Value != "1" {
 		return nil, errors.New("wrong job lock")
 	}
+	if strings.Contains(query, "recurring_run_report_states") {
+		c.state.events = append(c.state.events, "read-generation")
+		return &errStreamRows{cols: []string{"Generation"}}, nil
+	}
 	c.state.events = append(c.state.events, "lock")
 	c.state.lockQuery = query
 	if c.state.queryErr != nil {
@@ -149,6 +181,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 func (c *jobGuardConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	if ctx != c.state.ctx {
 		return nil, errors.New("write lost caller context")
+	}
+	if strings.HasPrefix(query, "INSERT ") {
+		c.state.events = append(c.state.events, "record-generation")
+		return driver.RowsAffected(1), nil
 	}
 	if !strings.HasPrefix(query, "UPDATE ") {
 		return nil, errors.New("unexpected write")
@@ -184,7 +220,7 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 					called := false
 					err := store.UpdateJobWithGuard(ctx, guardedReport(), func(got context.Context) (bool, error) {
 						called = true
-						require.Equal(t, []string{"begin", "lock"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation"}, state.events)
 						require.Equal(t, ctx, got)
 						state.events = append(state.events, "guard")
 						if scenario == "guard-error" {
@@ -200,23 +236,23 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 					switch scenario {
 					case "current":
 						require.NoError(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "commit"}, state.events)
 					case "stale":
 						require.NoError(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "rollback"}, state.events)
 					case "guard-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "rollback"}, state.events)
 					case "missing", "lock-error":
 						require.Error(t, err)
 						require.False(t, called)
 						require.Equal(t, []string{"begin", "lock", "rollback"}, state.events)
 					case "write-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "rollback"}, state.events)
 					case "commit-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "commit"}, state.events)
 					}
 				})
 			}
@@ -286,7 +322,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 						if operation == "archive" {
 							modeDone <- experiments.ArchiveExperiment(expID)
 						} else {
-							modeDone <- modeJobs.ChangeJobMode(id, wantEnabled)
+							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
 					}()
 					completedEarly := false
