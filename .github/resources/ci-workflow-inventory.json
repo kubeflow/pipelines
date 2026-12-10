@@ -1074,7 +1074,7 @@
     {
       "path": ".github/workflows/presubmit-backend.yml",
       "name": "KFP Backend Tests",
-      "header_sha256": "926d08e85577c98d475518efeccf21bb4a1f07c4495a1bfd35800b01a90370e8",
+      "header_sha256": "471407a0981f59c253825d440c2d06d57e008774e1f7b9a543586d26fc712c53",
       "pull_request": {
         "paths": [
           ".github/workflows/presubmit-backend.yml",
@@ -1086,7 +1086,7 @@
           "backend/**",
           "test/presubmit-backend-test.sh",
           "test_data/sdk_compiled_pipelines/valid/**",
-          "sdk/python/kfp/**"
+          "sdk/python/**"
         ]
       },
       "merge_group": {
