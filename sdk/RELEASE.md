@@ -183,6 +183,11 @@
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
   `AttributeError: 'Constant' object has no attribute 's'`.
 
+* Comparing a pipeline channel to `None` in `dsl.If`, `dsl.Elif` or
+  `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
+  the comparison is written, instead of failing with `AssertionError: None`
+  during compilation. Comparisons with the string `"None"` are unchanged.
+
 # 2.15.2
 
 ## Bug fixes and other changes
