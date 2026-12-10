@@ -254,6 +254,38 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'installer location changed'):
             inventory.discover(self.path)
 
+    def test_prerequisite_url_must_be_the_applied_target(self):
+        original = (self.path / 'inputs.json').read_text()
+        expected = (
+            'https://github.com/kubeflow/community-distribution/'
+            + inventory.PREREQUISITES['profiles']
+            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
+        )
+        changed = expected.replace('overlays/kubeflow', 'overlays/standalone')
+        for name, command in (
+            ('comment', f'kubectl apply -k "{changed}" # {expected}'),
+            (
+                'second target',
+                f'kubectl apply -k "{expected}"\nkubectl apply -k "{changed}"',
+            ),
+        ):
+            with self.subTest(name):
+                (self.path / 'inputs.json').write_text(original)
+                self.edit(
+                    'inputs.json',
+                    lambda data: data['sources'].update(
+                        {
+                            inventory.DEPLOY_INSTALLER: data['sources'][
+                                inventory.DEPLOY_INSTALLER
+                            ].replace(f'kubectl apply -k "{expected}"', command)
+                        }
+                    ),
+                )
+                with self.assertRaisesRegex(
+                    ValueError, 'installer location changed'
+                ):
+                    inventory.discover(self.path)
+
     def test_checked_in_installers_resolve_prerequisite_pins(self):
         # The scheduled inventory parses these scripts from each branch head.
         root = Path(__file__).resolve().parents[2]

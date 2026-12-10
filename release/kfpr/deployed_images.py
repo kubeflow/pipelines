@@ -159,6 +159,15 @@ CI_ISTIO_BASE = (
 )
 CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
 CI_ISTIO_INSTALL = CI_ISTIO_APPLY.format('istio-install')
+DISTRIBUTION_APPLY = (
+    'kubectl apply -k "https://github.com/kubeflow/community-distribution/'
+    '{}?ref=${{KUBEFLOW_MANIFESTS_SHA}}"'
+)
+# The deployment script may apply these inline; they deploy no images.
+INLINE_ISTIO_SETUP = frozenset(
+    DISTRIBUTION_APPLY.format('common/istio/' + target + '/base')
+    for target in ('istio-crds', 'istio-namespace')
+)
 INSTALLER_CHANGED = (
     'Prerequisite installer location changed; update the inventory parser'
 )
@@ -341,17 +350,20 @@ def _pins(sources):
         raise ValueError(INSTALLER_CHANGED)
     if local_istio:
         _local_istio(sources, sha)
-    commands = _kubectl_commands(installer)
-    for name, path in PREREQUISITES.items():
-        if name == 'istio' and (local_istio or sourced):
-            continue
-        url = (
-            'https://github.com/kubeflow/community-distribution/'
-            + path
-            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
-        )
-        if not any(url in command for command in commands):
-            raise ValueError(INSTALLER_CHANGED)
+    # Compare whole commands: a trailing comment can hold a URL that kubectl
+    # never receives, and an added distribution target would go unscanned.
+    required = {
+        DISTRIBUTION_APPLY.format(path)
+        for name, path in PREREQUISITES.items()
+        if not (name == 'istio' and (local_istio or sourced))
+    }
+    applied = {
+        command
+        for command in _kubectl_commands(installer)
+        if 'community-distribution' in command
+    }
+    if not required <= applied <= required | INLINE_ISTIO_SETUP:
+        raise ValueError(INSTALLER_CHANGED)
     certificate_url = (
         'https://github.com/cert-manager/cert-manager/releases/download/'
         '$(CERT_MANAGER_VERSION)/cert-manager.yaml'
