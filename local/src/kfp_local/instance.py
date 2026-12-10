@@ -71,6 +71,9 @@ _KEPT_BY_AN_INSTALLATION = (
 # for as long as it runs; see worker_lock_path. The lock holds the server's
 # process ID and, on the next line, the launch ID it was started with.
 _WORKER_LOCK_SUFFIX = '.worker.lock'
+# And for the lock that every process holds, shared, while it has the
+# database open; see use_lock_path.
+_USE_LOCK_SUFFIX = '.use.lock'
 # Tells the API server which launch it belongs to.
 LAUNCH_ID_ENV = 'KFP_RUNTIME_LAUNCH_ID'
 
@@ -560,7 +563,8 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
 
 
 def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
-    """Returns the file the API server over the data directory holds.
+    """Returns the file the API server over the data directory holds while it
+    executes runs.
 
     The lock is beside the database, which is what two servers must not
     share. The server follows the symbolic links in the database's name
@@ -574,6 +578,33 @@ def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
     Args:
       data_dir: The data directory, as resolve_data_dir returns it.
     """
+    return _beside_the_database(data_dir, _WORKER_LOCK_SUFFIX)
+
+
+def use_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
+    """Returns the file that every process with the installation's database
+    open holds a shared lock on.
+
+    A server takes that lock before it opens the database, and does not
+    start when it is refused. That is so while somebody holds the file
+    alone, which is what delete_data does: it gets the file only when no
+    process has the database open, and none opens it meanwhile. That
+    includes an API server that leaves its runs to an independent worker,
+    which holds no worker lock.
+
+    The file is beside the database and named as the worker lock is, by
+    DatabaseUsePath in backend/src/apiserver/kfpruntime; see
+    worker_lock_path.
+
+    Args:
+      data_dir: The data directory, as resolve_data_dir returns it.
+    """
+    return _beside_the_database(data_dir, _USE_LOCK_SUFFIX)
+
+
+def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
+    """Returns the name of the database, with the symbolic links in it followed
+    as the API server follows them, and the suffix added."""
     name = os.path.normpath(data_dir / DATABASE)
     rest: List[str] = []
     current = name
@@ -590,7 +621,7 @@ def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
                 break
             rest.insert(0, os.path.basename(current))
             current = parent
-    return pathlib.Path(resolved + _WORKER_LOCK_SUFFIX)
+    return pathlib.Path(resolved + suffix)
 
 
 def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
@@ -671,17 +702,22 @@ def stop_unrecorded_server(
     )
 
 
-def _worker_locks(data_dir: pathlib.Path) -> List[pathlib.Path]:
-    """Returns every file an API server over the data directory can come to
-    hold while the data is deleted.
+def _both_names(data_dir: pathlib.Path, suffix: str) -> List[pathlib.Path]:
+    """Returns every name a server over the data directory can come to know one
+    of its locks by while the data is deleted.
 
-    That is its lock as it is named now, and the lock beside the database's
+    That is the lock as it is named now, and the lock beside the database's
     own name in the data directory. The two differ when the database is a
     link: the lock is beside what the link leads to, and once the link is
     deleted a server that starts looks beside the name itself.
+
+    Args:
+      suffix: What the lock adds to the name of the database.
     """
-    beside_the_name = data_dir / (DATABASE + _WORKER_LOCK_SUFFIX)
-    return list(dict.fromkeys((worker_lock_path(data_dir), beside_the_name)))
+    beside_the_name = data_dir / (DATABASE + suffix)
+    return list(
+        dict.fromkeys((_beside_the_database(data_dir, suffix), beside_the_name))
+    )
 
 
 @contextlib.contextmanager
@@ -712,6 +748,31 @@ def _as_worker(data_dir: pathlib.Path, lock: pathlib.Path) -> Iterator[None]:
         yield
 
 
+@contextlib.contextmanager
+def _with_the_database_closed(
+    data_dir: pathlib.Path, lock: pathlib.Path
+) -> Iterator[None]:
+    """Holds a use lock of the installation alone, which is possible only while
+    no process has the database open, and keeps any from opening it; see
+    use_lock_path.
+
+    Raises:
+      InstanceError: If a process has the database open.
+    """
+    with open(lock, 'a+') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise InstanceError(
+                f'A server has the database of the installation over '
+                f'{data_dir} open: it holds {lock}. That can be an API '
+                'server that somebody started without "kfp local", also '
+                'one that executes no runs. Stop it first.'
+            ) from None
+        # Closing the file gives the lock back.
+        yield
+
+
 def delete_data(data_dir: pathlib.Path) -> None:
     """Deletes what an installation that is not running keeps: its database,
     artifacts and logs.
@@ -721,8 +782,11 @@ def delete_data(data_dir: pathlib.Path) -> None:
     have stopped, and the worker lock, which an API server holds while it
     executes runs, whoever started it. Both are held until everything is
     deleted, so that neither can start over data that is on its way out.
-    The worker lock is held under each name a server can know it by
-    meanwhile; see _worker_locks.
+    A server that executes no runs holds no worker lock and has the
+    database open all the same, so the lock that every process with the
+    database open shares is held as well, alone; see use_lock_path. These
+    locks are held under each name a server can know them by meanwhile;
+    see _both_names.
 
     The lock files are what that rests on, and they stay, in a directory
     that is otherwise empty. Deleted, a lock no longer keeps out a process
@@ -745,9 +809,10 @@ def delete_data(data_dir: pathlib.Path) -> None:
 
     Raises:
       InstanceError: If no launcher has run over the directory, if a
-        launcher or a server holds the data, if a launcher that was killed
-        may have left servers running, if tasks have not been released, or
-        if the database is a link into a directory that would be deleted.
+        launcher or a server holds the data or has its database open, if a
+        launcher that was killed may have left servers running, if tasks
+        have not been released, or if the database is a link into a
+        directory that would be deleted.
     """
     if not data_dir.is_dir():
         return
@@ -769,8 +834,9 @@ def delete_data(data_dir: pathlib.Path) -> None:
             )
         # Named before the database goes, which the first is named by, and
         # taken in this order by whoever deletes.
-        worker_locks = _worker_locks(data_dir)
-        for lock in worker_locks:
+        worker_locks = _both_names(data_dir, _WORKER_LOCK_SUFFIX)
+        use_locks = _both_names(data_dir, _USE_LOCK_SUFFIX)
+        for lock in (*worker_locks, *use_locks):
             for name in _KEPT_BY_AN_INSTALLATION:
                 if data_dir / name not in lock.parents:
                     continue
@@ -788,6 +854,8 @@ def delete_data(data_dir: pathlib.Path) -> None:
         with contextlib.ExitStack() as held:
             for lock in worker_locks:
                 held.enter_context(_as_worker(data_dir, lock))
+            for lock in use_locks:
+                held.enter_context(_with_the_database_closed(data_dir, lock))
             try:
                 attempts = sorted(os.listdir(data_dir / STAGING))
             except (FileNotFoundError, NotADirectoryError):

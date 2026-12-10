@@ -749,7 +749,13 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     (elsewhere / 'real.sqlite').write_text('')
 
     def lock_of(data_dir: pathlib.Path) -> str:
-        return os.path.relpath(instance.worker_lock_path(data_dir), root)
+        worker = os.path.relpath(instance.worker_lock_path(data_dir), root)
+        # The lock on the use of the database has the same name, by
+        # DatabaseUsePath, but for what it ends in.
+        assert os.path.relpath(instance.use_lock_path(data_dir), root) == (
+            worker.removesuffix('.worker.lock') + '.use.lock'
+        )
+        return worker
 
     # Before the database exists, and before its directory does.
     (root / 'new').mkdir()
@@ -828,6 +834,7 @@ def test_the_data_is_held_by_its_deletion_until_it_is_deleted(
     # The locks stay: deleted, they would keep nobody out.
     assert sorted(entry.name for entry in data_dir.iterdir()) == [
         instance.LOCK_FILE,
+        'metadata.sqlite.use.lock',
         'metadata.sqlite.worker.lock',
     ]
     # And are free again, for an installation that starts from nothing.
@@ -885,6 +892,7 @@ def test_a_linked_database_is_held_under_both_names_while_it_is_deleted(
     assert looked == [database]
     assert sorted(entry.name for entry in data_dir.iterdir()) == [
         instance.LOCK_FILE,
+        'metadata.sqlite.use.lock',
         'metadata.sqlite.worker.lock',
     ]
     assert (elsewhere / 'real.sqlite').exists()
@@ -956,6 +964,104 @@ def test_the_lock_of_a_database_in_the_data_directory_keeps_its_name(
     assert a_worker_takes_the_lock()
 
 
+# Has a database open the way every server does, whether or not it executes
+# runs: with a shared lock on the file beside it, for as long as it lives.
+_DATABASE_USER = """\
+import fcntl, sys, time
+held = open(sys.argv[1], 'a+')
+fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+print('open', flush=True)
+time.sleep(120)
+"""
+
+
+def _can_open_the_database(use_lock: pathlib.Path) -> bool:
+    """Says whether a server that starts now would get to open the database:
+    it takes the lock shared, and does not wait for it."""
+    with open(use_lock, 'a+') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+
+# An API server that leaves its runs to an independent worker executes none,
+# and holds no worker lock. It has the database open all the same, and the
+# database was deleted under it: nothing that the deletion looked at said
+# that the server was there.
+def test_data_is_not_deleted_under_a_server_that_has_the_database_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    use_lock = data_dir / 'metadata.sqlite.use.lock'
+    server = subprocess.Popen(
+        [sys.executable, '-c', _DATABASE_USER, str(use_lock)],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert server.stdout.readline() == b'open\n'
+
+        with pytest.raises(instance.InstanceError) as refused:
+            instance.delete_data(data_dir)
+
+        assert 'has the database' in str(refused.value)
+        assert str(use_lock) in str(refused.value)
+        assert (data_dir / instance.DATABASE).exists() and artifact.exists()
+        assert server.poll() is None
+    finally:
+        server.kill()
+        server.wait()
+
+    instance.delete_data(data_dir)
+    assert not (data_dir / instance.DATABASE).exists()
+
+
+# And a server that starts while the data is being deleted must not get to
+# open the database, under whichever name it knows the file by: beside what a
+# link leads to while the link is there, beside the name itself once it is
+# gone.
+@pytest.mark.parametrize('linked', [False, True], ids=['a file', 'a link'])
+def test_the_database_cannot_be_opened_while_the_data_is_deleted(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    data_dir = _installation(tmp_path)
+    use_locks = [data_dir / 'metadata.sqlite.use.lock']
+    if linked:
+        database = data_dir / instance.DATABASE
+        database.unlink()
+        elsewhere = data_dir.parent / 'elsewhere'
+        elsewhere.mkdir()
+        (elsewhere / 'real.sqlite').write_text('')
+        database.symlink_to(elsewhere / 'real.sqlite')
+        use_locks.append(elsewhere / 'real.sqlite.use.lock')
+    rmtree = shutil.rmtree
+    under_way = []
+
+    def look_and_delete(path: pathlib.Path, *args: Any, **kwargs: Any) -> None:
+        under_way.append(pathlib.Path(path).name)
+        for use_lock in use_locks:
+            assert not _can_open_the_database(use_lock), (
+                f'a server opened the database by {use_lock} while the '
+                'data was being deleted'
+            )
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', look_and_delete)
+
+    instance.delete_data(data_dir)
+
+    assert instance.ARTIFACTS in under_way
+    # The locks stay, and are free again.
+    assert sorted(entry.name for entry in data_dir.iterdir()) == [
+        instance.LOCK_FILE,
+        'metadata.sqlite.use.lock',
+        'metadata.sqlite.worker.lock',
+    ]
+    assert all(_can_open_the_database(use_lock) for use_lock in use_locks)
+
+
 def test_data_is_not_deleted_while_something_may_use_it(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1004,6 +1110,7 @@ def test_data_is_not_deleted_while_something_may_use_it(
     instance.delete_data(data_dir)
     assert sorted(entry.name for entry in data_dir.iterdir()) == [
         instance.LOCK_FILE,
+        'metadata.sqlite.use.lock',
         'metadata.sqlite.worker.lock',
     ]
     # The link is deleted, not what it led to.

@@ -132,9 +132,11 @@ the data.
 `make -C local clean-data` deletes the runs, artifacts and logs. The launcher
 does it (`delete_data` in `src/kfp_local/instance.py`), holding what a
 start holds: the lock on the data directory that `kfp local` takes, and the
-worker lock that an API server holds while it runs, whoever started it. Both
-are held until everything is deleted, so nothing can start over data that is
-being deleted. It refuses, and deletes nothing:
+worker lock that an API server holds while it executes runs, whoever started
+it. It also holds, alone, the lock that every process shares while it has the
+database open (`metadata.sqlite.use.lock`), which it only gets when none has.
+All are held until everything is deleted, so nothing can start over data that
+is being deleted. It refuses, and deletes nothing:
 
 | While | What to do |
 | --- | --- |
@@ -142,19 +144,20 @@ being deleted. It refuses, and deletes nothing:
 | The installation runs, or is starting or stopping | Stop it |
 | A `kfp local` that was killed has left `instance.json`, and maybe servers | Start it again, which stops them, and stop it |
 | An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
+| A server has the database open without executing runs: an API server started with `RUNTIME_WORKER=external`, say | Stop that server; the message names the lock it holds |
 | A task that was running when the server stopped has not been released: the database is what says which containers are that task's | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
 | `metadata.sqlite` is a link to a database inside `artifacts/`, `logs/` or `runtime/`: the database's lock would be deleted with the directory, and a deleted lock keeps no server out | Move the database out of that directory, or delete the data yourself |
 
 Only what an installation keeps is deleted: `metadata.sqlite` and the files
 SQLite keeps beside it, `artifacts/`, `logs/` and `runtime/`. Anything else in
 the directory stays, so a project that was used as a data directory keeps its
-own files. The two lock files, `lock` and `metadata.sqlite.worker.lock`, stay
-as well: a lock that is deleted keeps nobody out. The next start begins from
-nothing all the same. When `metadata.sqlite` is a link,
-the worker lock beside its target is held as well as the one in the data
-directory, and the link is deleted, not the database it leads to. The target
-uses the virtual environment's Python and, when `make -C local clean` has
-removed that, `python3` from `PATH`, which must be 3.11 or newer.
+own files. The three lock files, `lock`, `metadata.sqlite.worker.lock` and
+`metadata.sqlite.use.lock`, stay as well: a lock that is deleted keeps nobody
+out. The next start begins from nothing all the same. When `metadata.sqlite`
+is a link, the two locks beside its target are held as well as those in the
+data directory, and the link is deleted, not the database it leads to. The
+target uses the virtual environment's Python and, when `make -C local clean`
+has removed that, `python3` from `PATH`, which must be 3.11 or newer.
 
 ### Test
 
