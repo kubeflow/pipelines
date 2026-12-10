@@ -5,7 +5,7 @@ isort==6.1.0
 mypy==0.941
 nbformat==5.10.4
 pip-tools==6.0.0
-pre-commit==2.19.0
+pre-commit==4.7.0
 # Allow LibCST wheels on Python 3.13 without a Rust source build.
 pycln==2.6.1
 pydantic>=2.4.0
