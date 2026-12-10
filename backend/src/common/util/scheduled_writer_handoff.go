@@ -127,7 +127,10 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 		// status/metadata update invalidates our resourceVersion precondition.
 		if apierrors.IsInvalid(err) {
 			current, readErr := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
-			if readErr == nil && (current.UID != pod.UID || current.ResourceVersion != pod.ResourceVersion) {
+			if readErr != nil {
+				return fmt.Errorf("re-read schedule writer Pod after invalid patch: %w", readErr)
+			}
+			if current.UID != pod.UID || current.ResourceVersion != pod.ResourceVersion {
 				err = apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, podName, err)
 			}
 		}

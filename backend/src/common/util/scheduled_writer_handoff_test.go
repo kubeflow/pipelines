@@ -318,6 +318,20 @@ func TestManagedScheduleWriterRegistrationRaceRetries(t *testing.T) {
 	require.Equal(t, 1, waits)
 }
 
+func TestManagedScheduleWriterRetriesFailedDiagnosticRead(t *testing.T) {
+	deployments, pods := handoffFixtures()
+	pods[0].Annotations = nil
+	client := handoffClient(deployments, pods)
+	client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		client.PrependReactor("get", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewServiceUnavailable("temporarily unavailable")
+		})
+		return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, pods[0].Name, nil)
+	})
+	err := RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name)
+	require.True(t, apierrors.IsServiceUnavailable(err))
+}
+
 func TestManagedScheduleWriterInvalidPatchIsTerminal(t *testing.T) {
 	deployments, pods := handoffFixtures()
 	pods[0].Annotations = nil

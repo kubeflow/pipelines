@@ -24,7 +24,7 @@ ACCOUNTS = {'ml-pipeline', 'ml-pipeline-scheduledworkflow'}
 
 class ScheduleWriterRBACTest(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         remaining = sys.stdin.read().strip()
         cls.resources = []
         decoder = json.JSONDecoder()
@@ -33,7 +33,32 @@ class ScheduleWriterRBACTest(unittest.TestCase):
             cls.resources.append(resource)
             remaining = remaining[end:].lstrip()
 
-    def test_handoff_is_scoped_to_multi_user(self):
+    def test_scheduledworkflow_pod_identity_is_unambiguous(self) -> None:
+        deployment = next(
+            r
+            for r in self.resources
+            if r.get('kind') == 'Deployment'
+            and r['metadata']['name'] == 'ml-pipeline-scheduledworkflow'
+        )
+        container = next(
+            c
+            for c in deployment['spec']['template']['spec']['containers']
+            if c['name'] == 'ml-pipeline-scheduledworkflow'
+        )
+        for name, path in [
+            ('POD_NAME', 'metadata.name'),
+            ('POD_NAMESPACE', 'metadata.namespace'),
+        ]:
+            self.assertEqual(
+                [
+                    e['valueFrom']['fieldRef']['fieldPath']
+                    for e in container['env']
+                    if e['name'] == name
+                ],
+                [path],
+            )
+
+    def test_handoff_is_scoped_to_multi_user(self) -> None:
         roles = [
             r
             for r in self.resources
