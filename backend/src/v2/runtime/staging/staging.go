@@ -450,16 +450,135 @@ func failure(condition runtime.FailureCondition, format string, arguments ...any
 	return runtime.TaskExecutionResult{Failure: &runtime.TaskFailure{Condition: condition, Message: fmt.Sprintf(format, arguments...)}}, nil
 }
 
-// Fetch copies a file or directory that a workload wrote outside the staged
-// directories, at workloadPath, to destination on the host.
+// Fetch copies a file or directory of a workload, at the path workloadPath
+// has for the workload, to destination on the host, which does not exist. The
+// copy belongs to this process's user, whoever the workload ran as.
+//
+// It is how this process gets at what it cannot read where the workload left
+// it: a path outside the staged directories, or a file inside them that only
+// the workload's user may read.
 type Fetch func(ctx context.Context, workloadPath, destination string) error
 
 // fetchedDirectory holds, in an attempt's directory, what Fetch copied.
 const fetchedDirectory = "fetched"
 
+// collection is one pass of Collect over an attempt's outputs.
+type collection struct {
+	area     *Area
+	identity runtime.TaskAttemptIdentity
+	fetch    Fetch
+	// fetched counts the copies made, each of which gets a place of its own.
+	fetched int
+}
+
+// copyOut fetches what the workload has at workloadPath and returns where the
+// copy is.
+func (c *collection) copyOut(ctx context.Context, workloadPath string) (string, error) {
+	directory := filepath.Join(c.area.AttemptDirectory(c.identity), fetchedDirectory)
+	if c.fetched == 0 {
+		// Collection can be repeated: what an earlier pass fetched is not
+		// what this one reads.
+		if err := os.RemoveAll(directory); err != nil {
+			return "", err
+		}
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return "", err
+	}
+	c.fetched++
+	// Numbered, not named after the output: an output's name is the
+	// pipeline's to choose, and is not made part of a path here.
+	destination := filepath.Join(directory, fmt.Sprint(c.fetched))
+	if err := c.fetch(ctx, workloadPath, destination); err != nil {
+		return "", err
+	}
+	return destination, ownerReadable(destination)
+}
+
+// ownerReadable lets this process read everything in a copy it owns. A copy
+// keeps the modes its files have for the workload, which may deny them to
+// their owner too.
+func ownerReadable(name string) error {
+	return filepath.WalkDir(name, func(entry string, info fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.IsDir():
+			// Before the walk reads the directory.
+			return os.Chmod(entry, 0o700)
+		case info.Type().IsRegular():
+			return os.Chmod(entry, 0o600)
+		}
+		return nil
+	})
+}
+
+// unreadable reports whether err says that this process may not read what a
+// workload wrote, and the workload can be asked for a copy. A workload that
+// runs in place is a process of this user: it has nothing this process cannot
+// read, and no container to ask.
+func (c *collection) unreadable(err error) bool {
+	return c.fetch != nil && !c.area.inPlace && errors.Is(err, fs.ErrPermission)
+}
+
+// read returns the content of a file the workload wrote at requestPath, a
+// path inside the staged directories.
+func (c *collection) read(ctx context.Context, requestPath string) ([]byte, error) {
+	content, err := c.area.readContained(c.identity, c.area.HostPath(c.identity, requestPath))
+	if !c.unreadable(err) {
+		return content, err
+	}
+	copied, fetchErr := c.copyOut(ctx, requestPath)
+	if fetchErr != nil {
+		return nil, fmt.Errorf("%w, and it could not be copied out of the workload's container either: %v", err, fetchErr)
+	}
+	return c.area.readContained(c.identity, copied)
+}
+
+// publishable returns where the content of an output artifact can be read for
+// publication: staged, or a copy of it when this process may not read
+// everything in staged. workloadPath is the path the content has for the
+// workload.
+func (c *collection) publishable(ctx context.Context, staged, workloadPath string) (string, error) {
+	err := c.area.contained(c.identity, staged)
+	if err == nil && c.fetch != nil && !c.area.inPlace {
+		err = readable(staged)
+	}
+	if !c.unreadable(err) {
+		return staged, err
+	}
+	copied, fetchErr := c.copyOut(ctx, workloadPath)
+	if fetchErr != nil {
+		return "", fmt.Errorf("%w, and it could not be copied out of the workload's container either: %v", err, fetchErr)
+	}
+	// A link in the copy is followed on the host as one in staged is.
+	return copied, c.area.contained(c.identity, copied)
+}
+
+// readable reports an error unless this process can read name and, when it is
+// a directory, every file in it.
+func readable(name string) error {
+	root, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(entry string, info fs.DirEntry, err error) error {
+		if err != nil || !info.Type().IsRegular() {
+			return err
+		}
+		file, err := os.Open(entry)
+		if err != nil {
+			return err
+		}
+		return file.Close()
+	})
+}
+
 // customContent returns where on the host the content of an output artifact
 // is, when its component chose the path it wrote it to.
-func (a *Area) customContent(ctx context.Context, identity runtime.TaskAttemptIdentity, customPath, label string, fetch Fetch) (string, error) {
+func (c *collection) customContent(ctx context.Context, customPath string) (string, error) {
+	a, identity := c.area, c.identity
 	if !path.IsAbs(customPath) {
 		return "", fmt.Errorf("its custom path %q is not absolute", customPath)
 	}
@@ -474,21 +593,10 @@ func (a *Area) customContent(ctx context.Context, identity runtime.TaskAttemptId
 		// Inside one of the directories the workload shares with the host.
 		return staged, nil
 	}
-	if fetch == nil {
+	if c.fetch == nil {
 		return "", fmt.Errorf("its custom path %q is outside the directories this executor can read", customPath)
 	}
-	destination := filepath.Join(a.AttemptDirectory(identity), fetchedDirectory, label)
-	// Collection can be repeated.
-	if err := os.RemoveAll(destination); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return "", err
-	}
-	if err := fetch(ctx, customPath, destination); err != nil {
-		return "", err
-	}
-	return destination, nil
+	return c.copyOut(ctx, customPath)
 }
 
 // readContained reads a file a workload wrote, refusing a link that leads out
@@ -588,13 +696,17 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 	}
 	view := requestView(executorInput)
 	workload := a.workloadView(identity, executorInput, workspacePath)
+	outputs := &collection{area: a, identity: identity, fetch: fetch}
 
 	reported := &pipelinespec.ExecutorOutput{}
 	if outputFile := view.GetOutputs().GetOutputFile(); outputFile != "" {
-		content, err := a.readContained(identity, a.HostPath(identity, outputFile))
+		content, err := outputs.read(ctx, outputFile)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// Optional: components that report nothing do not write it.
+		case outputs.unreadable(err):
+			// The computation succeeded; see the artifacts below.
+			return failure(runtime.FatalInfrastructureFailure, "the executor output file could not be read: %v", err)
 		case err != nil:
 			return failure(runtime.RetryableInfrastructureFailure, "failed to read the executor output file: %v", err)
 		default:
@@ -618,7 +730,11 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		if !ok {
 			return failure(runtime.FatalInfrastructureFailure, "the request declares no type for output parameter %q", name)
 		}
-		text, err := a.readContained(identity, a.HostPath(identity, parameter.GetOutputFile()))
+		text, err := outputs.read(ctx, parameter.GetOutputFile())
+		if outputs.unreadable(err) {
+			// The component wrote it, and the computation succeeded.
+			return failure(runtime.FatalInfrastructureFailure, "output parameter %q could not be read from %q: %v", name, parameter.GetOutputFile(), err)
+		}
 		if err != nil {
 			return failure(runtime.InvalidDeclaredOutput, "the component did not write output parameter %q to %q: %v", name, parameter.GetOutputFile(), err)
 		}
@@ -663,14 +779,21 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 				staged, writtenTo := a.HostPath(identity, artifactRequestPath(viewArtifact)), artifactRequestPath(viewArtifact)
 				if customPath != "" {
 					writtenTo = customPath
-					if staged, err = a.customContent(ctx, identity, customPath, fmt.Sprintf("%s-%d", name, index), fetch); err != nil {
+					if staged, err = outputs.customContent(ctx, customPath); err != nil {
 						return failure(runtime.InvalidDeclaredOutput, "output artifact %q could not be read: %v", name, err)
 					}
 				}
 				if _, err := os.Lstat(staged); err != nil {
 					return failure(runtime.InvalidDeclaredOutput, "declared output artifact %q is missing at %q", name, writtenTo)
 				}
-				if err := a.contained(identity, staged); err != nil {
+				// The workload may have run as a user this process is not,
+				// and left content that only that user may read.
+				staged, err = outputs.publishable(ctx, staged, path.Clean(writtenTo))
+				if outputs.unreadable(err) {
+					// As below: the computation succeeded.
+					return failure(runtime.FatalInfrastructureFailure, "output artifact %q could not be read for publication: %v", name, err)
+				}
+				if err != nil {
 					return failure(runtime.InvalidDeclaredOutput, "output artifact %q cannot be published: %v", name, err)
 				}
 				if err := publish(ctx, staged, artifact.GetUri()); err != nil {
