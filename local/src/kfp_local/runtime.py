@@ -147,6 +147,11 @@ def api_server_process(
             # them: instance.delete_data looks here, and nowhere else, for
             # tasks that may still be running.
             'RUNTIME_STAGINGROOT': str(data_dir / instance.STAGING),
+            # The server executes the runs itself, which is also what it
+            # does when nothing is set. A RUNTIME_WORKER=external of the
+            # user's shell would leave that to a worker which nothing here
+            # starts, and every run pending.
+            'RUNTIME_WORKER': 'embedded',
             'RUNTIME_EXECUTOR': executor,
             'POD_NAMESPACE': NAMESPACE,
             'MULTIUSER': 'false',

@@ -816,6 +816,27 @@ def test_tasks_are_staged_under_the_data_directory_whatever_the_shell_says(
     assert not elsewhere.exists()
 
 
+# RUNTIME_WORKER=external tells an API server that an independent worker
+# executes its runs. The launcher starts no such worker, and handed the
+# setting of the user's shell on with the rest of the environment: the server
+# was healthy, accepted runs, and left every one of them pending.
+def test_the_server_executes_runs_itself_whatever_the_shell_says(
+    launcher: Launcher,
+) -> None:
+    launcher.environment['RUNTIME_WORKER'] = 'external'
+    launcher.start('server')
+    (server,) = launcher.servers()
+
+    log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
+    assert 'worker embedded' in log
+    # And holds the installation as its worker.
+    lock = instance.worker_lock_path(
+        instance.resolve_data_dir(str(launcher.data_dir))
+    )
+    assert lock.read_text().split()[0] == str(server)
+    assert launcher.interrupt() == 0
+
+
 def test_a_server_that_ignores_the_stop_request_is_killed(
     launcher: Launcher,
 ) -> None:
