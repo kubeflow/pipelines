@@ -409,7 +409,7 @@ def _serve(
             process,
             command=instance.recording(
                 process.command,
-                data_dir / instance.SERVERS / name,
+                instance.server_record(data_dir, name),
                 record.launch_id,
             ),
             stdin=held,
@@ -419,7 +419,6 @@ def _serve(
     processes.handle_signals()
     try:
         instance.write_instance(data_dir, record)
-        (data_dir / instance.SERVERS).mkdir(exist_ok=True)
         out.write('Starting Kubeflow Pipelines...\n')
         out.flush()
         processes.start(
@@ -432,7 +431,7 @@ def _serve(
                     options.executor,
                     record.launch_id,
                 ),
-                'apiserver',
+                instance.API_SERVER,
             ),
             on_started=started,
         )
@@ -440,7 +439,7 @@ def _serve(
             processes.start(
                 recording(
                     ui_process(payload, node, data_dir, api_port, ui_port),
-                    'ui',
+                    instance.UI_SERVER,
                 ),
                 on_started=started,
             )

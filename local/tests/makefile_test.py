@@ -162,6 +162,8 @@ def test_clean_data_deletes_only_what_an_installation_keeps(
     (data_dir / 'notebooks').mkdir(parents=True)
     (data_dir / 'notebooks' / 'explore.ipynb').write_text('{}')
     (data_dir / 'train.py').write_text('print("training")')
+    (data_dir / 'servers').mkdir()
+    (data_dir / 'servers' / 'inventory.yaml').write_text('hosts: []')
     # As a launcher and its servers leave it.
     (data_dir / 'lock').touch()
     for name in (
@@ -182,8 +184,9 @@ def test_clean_data_deletes_only_what_an_installation_keeps(
     cleaned = _clean_data(data_dir)
 
     assert cleaned.returncode == 0, cleaned.stderr
-    assert _left(data_dir) == [*_LOCKS, 'notebooks', 'train.py']
+    assert _left(data_dir) == [*_LOCKS, 'notebooks', 'servers', 'train.py']
     assert (data_dir / 'notebooks' / 'explore.ipynb').exists()
+    assert (data_dir / 'servers' / 'inventory.yaml').exists()
 
 
 def test_clean_data_of_no_data_does_nothing(tmp_path: pathlib.Path) -> None:
