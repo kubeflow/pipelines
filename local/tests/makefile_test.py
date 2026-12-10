@@ -53,7 +53,7 @@ def _left(data_dir: pathlib.Path) -> List[str]:
 
 # What stays in a data directory that was cleaned: the locks that a launcher
 # and an API server take, and nothing of the installation.
-_LOCKS = ['lock', 'metadata.sqlite.worker.lock']
+_LOCKS = ['lock', 'metadata.sqlite.use.lock', 'metadata.sqlite.worker.lock']
 
 
 # Stopping the server leaves a running task's container running, and only
