@@ -122,7 +122,7 @@ be picked up by another server.
 | A task's log and artifacts | `local/.data/artifacts/`, and in the UI |
 | Files of tasks that are running | `local/.data/runtime/staging/` |
 | The database | `local/.data/metadata.sqlite`; open it with `sqlite3`, and close it again before `make -C local clean-data` |
-| The launcher and its server processes, while it runs | `local/.data/instance.json`. Each server's process also records itself before it becomes the server, outside the data directory: in `$XDG_STATE_HOME/kfp-local/instances/` (by default `~/.local/state/kfp-local/instances/`), in a file named after the installation's registration there, with `.apiserver` or `.ui` added |
+| The launcher and its server processes, while it runs | `local/.data/instance.json`. Each server's process also records itself before it becomes the server, outside the data directory: in `$XDG_STATE_HOME/kfp-local/instances/` (by default `~/.local/state/kfp-local/instances/`), in a file named after the installation's registration there, with `.apiserver` or `.ui` added. `instance.json` says which directory that is (`records`), so the next start finds the files also from a shell with another `XDG_STATE_HOME` |
 | Containers of running tasks | `docker ps --filter name=kfp-` |
 
 `make -C local gc` releases what finished runs still hold. `make -C local

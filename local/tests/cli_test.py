@@ -817,6 +817,41 @@ def test_a_ui_server_that_was_not_recorded_is_stopped_by_the_next_start(
     assert launcher.interrupt() == 0
 
 
+# The servers record themselves outside the data directory, where this
+# user's installations are listed, and where that is depends on
+# XDG_STATE_HOME. A launcher started from a shell with another one looked
+# for the records of the launcher before it in another place, found none,
+# and took the old launch for over with a server of it still on its port.
+# Where the records of a launch are is recorded with the launch.
+def test_servers_that_recorded_themselves_are_found_from_another_state_home(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
+    ui_port = _free_port()
+    launcher.start('ui', '--no-browser', '--ui-port', str(ui_port))
+    unrecorded = launcher.servers()
+    assert len(unrecorded) == 2
+    launcher.started_servers.extend(unrecorded)
+    launcher.process.kill()
+    launcher.process.wait()
+    _as_if_no_server_was_recorded(launcher)
+    data_dir = instance.resolve_data_dir(str(launcher.data_dir))
+    records = [
+        instance.server_record(data_dir, server) for server in instance.SERVERS
+    ]
+    assert all(record.exists() for record in records)
+
+    launcher.environment['XDG_STATE_HOME'] = str(tmp_path / 'another-state')
+    launcher.start('server')
+
+    assert 'Stopped 2 server processes' in launcher.text()
+    assert all(_gone(pid) for pid in unrecorded)
+    with pytest.raises(OSError):
+        _get(f'http://127.0.0.1:{ui_port}/')
+    # The records of the old launch are removed where they were.
+    assert not any(record.exists() for record in records)
+    assert launcher.interrupt() == 0
+
+
 # The record of the dead launcher is all that says which launch that was.
 # It was deleted once the recorded servers were stopped, before the server
 # that was not recorded. A restart that was interrupted in between, with

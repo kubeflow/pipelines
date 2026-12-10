@@ -526,7 +526,10 @@ def test_a_server_starts_where_its_start_time_cannot_be_read(
     assert ran.exists()
     pid, started, launch = record.read_text().splitlines()
     assert (started, launch) == ('', 'the-launch')
-    assert instance._self_recorded(tmp_path, 'the-launch') == [
+    launched = dataclasses.replace(
+        _record(tmp_path, os.getpid()), launch_id='the-launch'
+    )
+    assert instance._self_recorded(tmp_path, launched) == [
         {'pid': int(pid), 'started': ''}
     ]
 
