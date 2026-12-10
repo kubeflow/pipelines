@@ -409,8 +409,33 @@ def validate_run(run, identity, *, check_conclusion=True):
         )
 
 
+def may_hide_next_page(
+    suffix: str, document: object, next_page: str | None
+) -> bool:
+    """Tell whether a stored page could end a listing that has since grown.
+
+    GitHub's ETag covers a page's body, not its Link header. A last page
+    that gains a successor without changing itself still returns 304,
+    and the stored page would end pagination before the new one. Such a
+    page is read unconditionally. A bare array shows nothing about being
+    full. A counted listing has total_count in every page, so growth
+    changes the body; its last page is still read again when it is full.
+    """
+    if next_page is not None:
+        return False
+    if isinstance(document, list):
+        return True
+    if not isinstance(document, dict) or 'total_count' not in document:
+        return False
+    size = re.search(r'[?&]per_page=([0-9]+)', suffix)
+    return size is None or any(
+        isinstance(value, list) and len(value) >= int(size[1])
+        for value in document.values()
+    )
+
+
 class GitHub:
-    def __init__(self, repository):
+    def __init__(self, repository, revalidation: Path | None = None):
         require(
             matches(r'[\w.-]+/[\w.-]+', repository), 'Invalid API repository'
         )
@@ -419,6 +444,8 @@ class GitHub:
         self.polling = False
         self.pages = {}
         self.run_cache = {}
+        # Job-local file that lets a later step revalidate this step's run read.
+        self.revalidation = revalidation
         self.accounting = RequestAccounting()
 
     def request(self, suffix, pages=False, binary=False):
@@ -502,6 +529,8 @@ class GitHub:
 
     def page(self, suffix, cache):
         cached = self.pages.get(suffix) if cache else None
+        if cached and may_hide_next_page(suffix, cached[1], cached[2]):
+            cached = None
         status, headers, body = self.response(
             suffix, cached[0] if cached else None
         )
@@ -580,7 +609,41 @@ class GitHub:
             run, _ = self.conditional_page(f'actions/runs/{run_id}')
             self.run_cache[run_id] = (time.monotonic(), run)
             return run
-        return self.request(f'actions/runs/{run_id}')
+        if self.revalidation is None:
+            return self.request(f'actions/runs/{run_id}')
+        return self.revalidated(f'actions/runs/{run_id}')
+
+    def revalidated(self, suffix: str) -> dict:
+        """Read with the ETag an earlier step of this job stored for the URL.
+
+        GitHub answers every call. A 304 confirms the response that step
+        read with the same token, and is not charged to the hourly
+        request limit. Callers validate the returned document exactly
+        like a new response.
+        """
+        path = self.revalidation
+        try:
+            require(not path.is_symlink(), 'Unsafe revalidation path')
+            etag, document, digest = json.loads(path.read_text())[suffix]
+            require(
+                isinstance(etag, str)
+                and etag
+                and isinstance(document, dict)
+                and revalidation_entry(etag, document)[2] == digest,
+                'Malformed revalidation entry',
+            )
+            self.pages[suffix] = (etag, document, None)
+        except (OSError, ValueError, KeyError, TypeError):
+            # A missing or damaged entry is a miss, never a response.
+            self.pages.pop(suffix, None)
+        document, _ = self.page(suffix, cache=True)
+        etag = self.pages.pop(suffix)[0]
+        if etag:
+            try:
+                write_json(path, {suffix: revalidation_entry(etag, document)})
+            except OSError:
+                pass  # The next read is simply unconditional.
+        return document
 
     def artifacts(self, run_id, *, require_complete=False):
         require(positive(run_id), 'Invalid run ID')
@@ -853,6 +916,17 @@ def make_manifest(identity, architecture, records, api, artifacts=None):
         'architecture': architecture,
         'records': ordered,
     }
+
+
+def revalidation_path(state: Path) -> Path:
+    """Sidecar of the resolver state, in the same job-local directory."""
+    return state.with_name(state.name + '.revalidation.json')
+
+
+def revalidation_entry(etag: str, document: dict) -> list:
+    """Bind a stored response to its ETag so damage is a miss, not a 304."""
+    content = json.dumps([etag, document], sort_keys=True).encode()
+    return [etag, document, hashlib.sha256(content).hexdigest()]
 
 
 def write_json(path, value):
@@ -1683,6 +1757,7 @@ def main():
             architecture = json.loads(args.state.read_text())['architecture']
             state = load_state(args.state, identity, architecture)
             require(state is not None, 'Missing resolver state')
+            api.revalidation = revalidation_path(args.state)
             verify(api, state, identity, args.directory, args.layout, args.kind)
             write_json(args.state, state)
     except (
