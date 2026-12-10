@@ -1164,6 +1164,47 @@ func TestSubmitAndObserve_AStoppedRunsUncertainSubmissionIsOnlyLookedFor(t *test
 	assert.Equal(t, terminatedMessage, outcome.failure)
 }
 
+// A stop can also arrive while the backend is being asked, again and again,
+// what became of an uncertain submission. The workload is then looked for
+// once more, to be stopped: a run that was stopped must not keep a workload,
+// and the executor capacity held for it, that one more question would have
+// found.
+func TestSubmitAndObserve_AStopDuringTheSearchForAnUncertainSubmissionStopsWhatIsFound(t *testing.T) {
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, options *Options) {
+		executor.answersLost = map[string]bool{"produce": true}
+		executor.locateFailures = 1
+		// The pause between two searches ends with the stop only.
+		options.ReconcileInterval = time.Hour
+	})
+	active, stop := context.WithCancel(context.Background())
+	defer stop()
+	execution := &run{coordinator: f.coordinator, ctx: context.Background(), active: active, id: "run-1"}
+	request := runtime.TaskExecutionRequest{
+		Identity:  runtime.TaskAttemptIdentity{RunID: "run-1", TaskID: "task", AttemptID: "attempt"},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "produce", Command: []string{"produce"}},
+	}
+	go func() {
+		// Once the first search has failed, the run is stopped.
+		for {
+			f.executor.mutex.Lock()
+			searched := len(f.executor.recovered) == 1
+			f.executor.mutex.Unlock()
+			if searched {
+				stop()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	outcome := execution.submitAndObserve(request, &pipelinespec.ExecutorInput{})
+
+	assert.Equal(t, []string{"attempt"}, f.executor.located, "the workload of the stopped run was not looked for")
+	assert.Equal(t, []string{"attempt"}, f.executor.canceled, "what was found is stopped")
+	assert.Equal(t, terminatedMessage, outcome.failure)
+	assert.True(t, outcome.resolved, "the capacity of a workload that was stopped is kept")
+}
+
 // A workload that was launched runs whether or not its reference could be
 // written down. The write is tried again, and if it keeps failing the
 // workload is waited for all the same, by an executor that could find it

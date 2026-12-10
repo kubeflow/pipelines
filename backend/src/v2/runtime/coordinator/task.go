@@ -601,11 +601,16 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 	// asked again until it says what became of the workload: until then the
 	// workload may run, and the task must not be failed over it. Only a
 	// worker that stops gives up, and leaves the attempt for the next one.
-	for pause := c.options.ReconcileInterval; recoverErr != nil || recovered.State == runtime.RecoveryUnknown; {
-		if r.ctx.Err() != nil || !r.sleep(pause) {
+	// A run that is stopped meanwhile asks once more, to stop what it finds.
+	for pause, asked := c.options.ReconcileInterval, r.stopping(); recoverErr != nil || recovered.State == runtime.RecoveryUnknown; {
+		if r.ctx.Err() != nil || asked {
 			return unstarted
 		}
 		glog.Warningf("Run %s: the workload of attempt %s, whose submission was uncertain, cannot be looked for and is looked for again in %s: %v", r.id, request.Identity.AttemptID, pause, recoverErr)
+		asked = !r.sleep(pause)
+		if r.ctx.Err() != nil {
+			return unstarted
+		}
 		if pause *= 2; pause > maxReconcileInterval {
 			pause = maxReconcileInterval
 		}
