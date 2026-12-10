@@ -285,18 +285,28 @@ def running_instances() -> List[Instance]:
         return found
     for registration in registrations:
         try:
-            data_dir = pathlib.Path(registration.read_text())
+            registered = registration.read_text()
         except OSError:
             continue
-        running = read_instance(data_dir)
+        # A registration is written in place, and read here without holding
+        # the list, so it can be empty: its launcher is writing it. An empty
+        # one names no directory. As a path it would name the current one,
+        # which can be the data of another installation.
+        running = (
+            read_instance(pathlib.Path(registered)) if registered else None
+        )
         if running is None:
-            # Left by a launcher that could not clean up.
+            # Left by a launcher that could not clean up, or read while it
+            # was written: looked at again holding the list.
             running = _unregister_unless_running(registration)
         if running is None:
             continue
         # Registered under a second name, through a symbolic link, it is
-        # still one installation.
-        directory = os.path.realpath(data_dir)
+        # still one installation. It is told apart by where it was found
+        # to be, not by what the registration said above: read while it
+        # was being written, that was empty, and the same for every
+        # installation read so.
+        directory = os.path.realpath(running.data_dir)
         if directory not in listed:
             listed.add(directory)
             found.append(running)

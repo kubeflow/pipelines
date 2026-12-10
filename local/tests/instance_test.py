@@ -208,6 +208,53 @@ def test_an_installation_registered_under_two_names_is_listed_once(
     assert instance.find_instance(None) == running
 
 
+# A registration is written in place, so a reader can find it empty for a
+# moment. The installation is then looked up again holding the list, and
+# found. It was still listed under the name the empty registration gave,
+# which is the current directory for every one of them: of two installations
+# read that way one was dropped, and "kfp local env" pointed the SDK at the
+# other without asking which was meant. From inside the data directory of
+# one of them, the empty registration of the other was read as that one.
+@pytest.mark.parametrize('current_directory', ['.', 'first'])
+def test_installations_whose_registrations_were_read_empty_are_all_listed(
+    tmp_path: pathlib.Path,
+    own_state: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    current_directory: str,
+) -> None:
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    for data_dir, port in ((first, 3002), (second, 3003)):
+        data_dir.mkdir()
+        instance.write_instance(
+            data_dir,
+            _record(
+                data_dir, os.getpid(), api_endpoint=f'http://127.0.0.1:{port}'
+            ),
+        )
+    registrations = own_state / 'kfp-local' / 'instances'
+    read_text = pathlib.Path.read_text
+    read_empty = set()
+
+    def empty_at_first(path: pathlib.Path, *args: Any, **kwargs: Any) -> str:
+        if path.parent == registrations and path not in read_empty:
+            read_empty.add(path)
+            return ''
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, 'read_text', empty_at_first)
+    # Where an empty registration would point.
+    monkeypatch.chdir(tmp_path / current_directory)
+
+    listed = sorted(found.data_dir for found in instance.running_instances())
+    assert listed == [str(first), str(second)]
+    assert len(read_empty) == 2
+
+    read_empty.clear()
+    with pytest.raises(instance.InstanceError) as ambiguous:
+        instance.find_instance(None)
+    assert '2 local installations are running' in str(ambiguous.value)
+
+
 def test_an_installation_that_is_still_starting_is_not_handed_out(
     tmp_path: pathlib.Path,
 ) -> None:
