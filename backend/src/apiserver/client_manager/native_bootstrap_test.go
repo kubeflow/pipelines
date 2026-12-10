@@ -38,6 +38,7 @@ func TestMLMDNativeBootstrapRecoversInterruptedMySQL(t *testing.T) {
 		name  string
 		model any
 	}{
+		{name: "after adoption receipts", model: &model.RecurringRunAdoption{}},
 		{name: "before tasks", model: &model.Run{}},
 		{name: "before artifact tasks", model: &model.Artifact{}},
 	} {

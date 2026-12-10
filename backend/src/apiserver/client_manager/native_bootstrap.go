@@ -92,7 +92,7 @@ func bootstrapNativeSchema(ctx context.Context, database *gorm.DB, dialect strin
 		}
 		marked := slices.Contains(tables, nativeBootstrapMarker)
 		for _, object := range []string{"tasks_pre_migration", "tasks_migration_tmp", "mlmd_migration_state",
-			"mlmd_migration_complete", "transfer_identities_pre_migration", "transfer_identities_migration_tmp", "recurring_run_adoptions"} {
+			"mlmd_migration_complete", "transfer_identities_pre_migration", "transfer_identities_migration_tmp"} {
 			if slices.Contains(tables, object) {
 				return fmt.Errorf("existing KFP table %s prevents native bootstrap; inspect or restore the database", object)
 			}
