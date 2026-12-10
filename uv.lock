@@ -1238,6 +1238,9 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+pyopenssl = [
+    { name = "cryptography" },
+]
 requests = [
     { name = "requests" },
 ]
@@ -1267,21 +1270,20 @@ wheels = [
 
 [[package]]
 name = "google-cloud-bigquery"
-version = "2.28.1"
+version = "3.47.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-api-core", extra = ["grpc"] },
+    { name = "google-auth", extra = ["pyopenssl"] },
     { name = "google-cloud-core" },
     { name = "google-resumable-media" },
-    { name = "grpcio" },
     { name = "packaging" },
-    { name = "proto-plus" },
-    { name = "protobuf" },
+    { name = "python-dateutil" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/9d/a6d34e4fd545b07696cd6fa6a3015eebfb58acf164b891d6d87a312d303c/google-cloud-bigquery-2.28.1.tar.gz", hash = "sha256:0e2353d97e5292dc8ce54447b712fb9e89496e714b5cacfc3d536614d1c461dc", size = 369666, upload-time = "2021-10-07T17:25:27.405Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/a4/0907cfdef384dc4fc3fb828c876212ff2075702030996a3f0ac98ec10ec5/google_cloud_bigquery-3.47.1.tar.gz", hash = "sha256:b8ff7ecdb16a3897fceaa972b164ee772a303442fb413e65703ce8d378e54db2", size = 553681, upload-time = "2026-12-03T20:37:24.277Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/7d/5a45b856ae1a1651a48045dd3818bde28ca644cb8c2f90802ba1524f7494/google_cloud_bigquery-2.28.1-py2.py3-none-any.whl", hash = "sha256:910d9a44aa684cb91782c55e2c60cd4d059eb4b4f405002280b9da307ee76afe", size = 202483, upload-time = "2021-10-07T17:25:24.453Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/9e/3500a9cad5a9f5fad6fc7d34f0c6f10a116e3e5277bdad7192d9fea984e9/google_cloud_bigquery-3.47.1-py3-none-any.whl", hash = "sha256:f1affd88fa5822674af9f20a36ded054d693e0973e34fba142ff4dd9917be7c0", size = 275131, upload-time = "2026-12-03T20:37:22.459Z" },
 ]
 
 [[package]]
