@@ -1191,9 +1191,16 @@ def delete_data(data_dir: pathlib.Path) -> None:
                     f'{in_flight} task attempt{"s" if in_flight > 1 else ""} '
                     'in flight, which may still be running and which only '
                     'the database says how to take up again. They have to '
-                    'be released first: start the installation again, wait '
-                    'for its runs to end or terminate them, run "kfp local '
-                    'gc" and stop it. Then delete the data.'
+                    'be released first, by a server that finds their '
+                    'files. For what "kfp local" started: start the '
+                    'installation again, wait for its runs to end or '
+                    'terminate them, run "kfp local gc" and stop it. For '
+                    'what a server or worker started that somebody ran by '
+                    'hand with a staging root of its own '
+                    '(Runtime.StagingRoot): start that one again the same '
+                    'way, with the same staging root, which is where the '
+                    'files of its attempts are, and let it release them. '
+                    'Then delete the data.'
                 )
             # The database goes first, as it is the first of them. Until
             # then a server names its lock through it; afterwards only by
