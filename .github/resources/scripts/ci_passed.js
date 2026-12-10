@@ -18,6 +18,7 @@ const {hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns} = require('./ci
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {recoveryPreflight, idleFailedHead} = require('./ci_recovery_preflight');
 const {discoveryPolicy, queueEnabled} = require('./merge_queue_policy');
+const {withConditionalRequests} = require('./github_conditional_requests');
 
 async function settleAll(promises) {
   // Keep the request-accounting scope alive until sibling reads and their
@@ -781,4 +782,10 @@ async function finalizeMergedRecovery({github, context, core, number, head, befo
   }
 }
 
-module.exports = {prepareMergedRecovery, finalizeMergedRecovery, recoveryCandidates, revokeStaleGreens, snapshot, resolve, freshAfter, prepare, finalize};
+// Discovery and both publisher steps repeat reads of resources that rarely
+// change between them. Each read still reaches GitHub at its boundary; an
+// unchanged answer is a 304 and is not charged to the hourly request limit.
+const revalidating = operation => options => withConditionalRequests(options.github, () => operation(options));
+
+module.exports = {prepareMergedRecovery, finalizeMergedRecovery, revokeStaleGreens, snapshot, resolve, freshAfter,
+  recoveryCandidates: revalidating(recoveryCandidates), prepare: revalidating(prepare), finalize: revalidating(finalize)};

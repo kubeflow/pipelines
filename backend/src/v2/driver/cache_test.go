@@ -16,6 +16,9 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -23,9 +26,114 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"sigs.k8s.io/yaml"
 )
+
+func TestNativeCacheKeyForMigrated218ArtifactConsumer(t *testing.T) {
+	fixtureDir := "../../apiserver/migration/mlmd/testdata/release_218"
+	raw, err := os.ReadFile(filepath.Join(fixtureDir, "migration_fixture.json"))
+	require.NoError(t, err)
+	type capturedRun struct {
+		UUID                 string
+		PipelineSpecManifest string
+	}
+	var fixture struct {
+		Source struct {
+			KFP struct {
+				Runs []capturedRun `json:"run_details"`
+			}
+		}
+		Expected struct {
+			Tasks []struct {
+				Source     string
+				TargetUUID string `json:"target_uuid"`
+				Fields     struct {
+					RunUUID, Name   string
+					InputParameters []struct {
+						ParameterKey string
+						Value        any
+					}
+				}
+			}
+			ArtifactTasks []struct {
+				Fields struct {
+					TaskID, ArtifactID, ArtifactKey string
+					Type                            apiv2.IOType
+				}
+			} `json:"artifact_tasks"`
+			CacheBackfill []struct {
+				Source            string
+				NativeFingerprint string `json:"native_fingerprint"`
+			} `json:"cache_backfill"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	const producer = "mlmd.executions[id=4]"
+	var runID, taskID, taskName, expectedFingerprint string
+	parameters := map[string]any{}
+	for _, task := range fixture.Expected.Tasks {
+		if task.Source == producer {
+			runID = task.Fields.RunUUID
+			taskID = task.TargetUUID
+			taskName = task.Fields.Name
+			for _, input := range task.Fields.InputParameters {
+				parameters[input.ParameterKey] = input.Value
+			}
+			break
+		}
+	}
+	for _, candidate := range fixture.Expected.CacheBackfill {
+		if candidate.Source == producer {
+			expectedFingerprint = candidate.NativeFingerprint
+			break
+		}
+	}
+	require.NotEmpty(t, runID)
+	require.NotEmpty(t, expectedFingerprint)
+	inputArtifacts := map[string]*pipelinespec.ArtifactList{}
+	for _, link := range fixture.Expected.ArtifactTasks {
+		fields := link.Fields
+		if fields.TaskID == taskID && fields.Type == apiv2.IOType_TASK_OUTPUT_INPUT {
+			inputArtifacts[fields.ArtifactKey] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{ArtifactId: fields.ArtifactID}}}
+		}
+	}
+	require.Contains(t, inputArtifacts, "dataset")
+	var run capturedRun
+	for _, candidate := range fixture.Source.KFP.Runs {
+		if candidate.UUID == runID {
+			run = candidate
+			break
+		}
+	}
+	require.NotEmpty(t, run.PipelineSpecManifest)
+	specJSON, err := yaml.YAMLToJSON([]byte(run.PipelineSpecManifest))
+	require.NoError(t, err)
+	var spec pipelinespec.PipelineSpec
+	require.NoError(t, protojson.Unmarshal(specJSON, &spec))
+	deploymentJSON, err := protojson.Marshal(spec.GetDeploymentSpec())
+	require.NoError(t, err)
+	var deployment pipelinespec.PipelineDeploymentConfig
+	require.NoError(t, protojson.Unmarshal(deploymentJSON, &deployment))
+	task := spec.GetRoot().GetDag().GetTasks()[taskName]
+	require.NotNil(t, task)
+	component := spec.GetComponents()[task.GetComponentRef().GetName()]
+	container := deployment.GetExecutors()[component.GetExecutorLabel()].GetContainer()
+	require.NotNil(t, container)
+	resolvedParameters, err := structpb.NewStruct(parameters)
+	require.NoError(t, err)
+	input := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{ParameterValues: resolvedParameters.GetFields(), Artifacts: inputArtifacts},
+		// The captured Workflow enables log publishing.
+		Outputs: provisionOutputs("s3://fixture", taskName, component.GetOutputDefinitions(), "cache-parity", "true"),
+	}
+	opts := common.Options{Task: task, Component: component, Container: container, PipelineName: spec.GetPipelineInfo().GetName()}
+	key, err := getFingerPrint(opts, input, nil)
+	require.NoError(t, err)
+	require.Equal(t, expectedFingerprint, key)
+}
 
 func TestGetFingerPrintIsDeterministicForEquivalentPVCSets(t *testing.T) {
 	opts := common.Options{

@@ -553,7 +553,7 @@ jobs:
 
       - name: Deploy MLflow with Kubernetes auth
         id: deploy-mlflow
-        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@2764c445ab928adca51a1c17601007c0db5c008b
+        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@f4cb1822bc06094065d276a3b4362c7bc55699c6
         if: ${{ steps.create-cluster.outcome == 'success' && matrix.mlflow_auth_type == 'kubernetes' }}
         with:
           namespace: 'opendatahub'
