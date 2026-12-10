@@ -42,6 +42,8 @@ func verifyTaskSwapLockCheckIgnoresInnoDBPurge(t *testing.T, dsnVariable string,
 	// A client session can hold a lock of the same type and duration as purge.
 	handler, err := connection.Conn(ctx)
 	require.NoError(t, err)
+	// A session left checked out would keep its lock and block the schema cleanup.
+	defer handler.Close()
 	_, err = handler.ExecContext(ctx, "HANDLER tasks OPEN")
 	require.NoError(t, err)
 	lockedTable, err := dialect.findTaskSwapMetadataLock(ctx, db)
