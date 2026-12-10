@@ -18,6 +18,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
@@ -403,10 +405,14 @@ func (s *ExperimentStore) ArchiveExperiment(expID string, jobGenerations map[str
 		return util.NewInternalServerError(err, "Failed to create query to archive runs by ExperimentUUID")
 	}
 
-	// Read the current fence after locking each job, even when this multi-job
-	// transaction has already read another fence (MySQL defaults to REPEATABLE READ).
 	ctx := context.Background()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	mysql := s.dbDialect.Name() == "mysql"
+	txOptions := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	if mysql {
+		// InnoDB's STATEMENT binlog cannot write at READ COMMITTED.
+		txOptions = nil
+	}
+	tx, err := s.db.BeginTx(ctx, txOptions)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create transaction to archive experiment")
 	}
@@ -416,6 +422,23 @@ func (s *ExperimentStore) ArchiveExperiment(expID string, jobGenerations map[str
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to archive experiment")
+	}
+
+	// At InnoDB's default REPEATABLE READ, lock every patched job before a
+	// subquery or ordinary SELECT can establish the fence read's snapshot.
+	if mysql {
+		const lockBatchSize = 100
+		for ids := range slices.Chunk(slices.Sorted(maps.Keys(jobGenerations)), lockBatchSize) {
+			lock, lockArgs, err := qb.Select(q("UUID")).From(q("jobs")).
+				Where(sq.Eq{q("UUID"): ids}).OrderBy(q("UUID")).ToSql()
+			if err != nil {
+				return util.NewInternalServerError(err, "Failed to build archive job lock")
+			}
+			// Only the row locks are needed. Membership is checked below.
+			if _, err := tx.ExecContext(ctx, s.dbDialect.SelectForUpdate(lock), lockArgs...); err != nil {
+				return util.NewInternalServerError(err, "Failed to lock patched jobs for experiment %s", expID)
+			}
+		}
 	}
 
 	_, err = tx.Exec(updateRunsSQL, updateRunsArgs...)

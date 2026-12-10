@@ -266,7 +266,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 	for _, engine := range []string{"mysql", "pgx"} {
 		t.Run(engine, func(t *testing.T) {
 			dbs, d := recurringIntegrationDatabases(t, engine)
-			for _, operation := range []string{"disable", "enable", "archive"} {
+			for _, operation := range []string{"disable", "enable", "archive", "stale-archive"} {
 				t.Run(operation, func(t *testing.T) {
 					id := "mode-" + operation
 					expID := util.NewDeterministicUUID("experiment-" + operation)
@@ -279,6 +279,21 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					require.NoError(t, err)
 					_, err = jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", Enabled: wantEnabled, ExperimentId: expID})
 					require.NoError(t, err)
+
+					archive := operation == "archive" || operation == "stale-archive"
+					if operation == "stale-archive" && engine == "mysql" {
+						var logging bool
+						require.NoError(t, dbs[1].QueryRow("SELECT @@GLOBAL.log_bin AND @@SESSION.sql_log_bin").Scan(&logging))
+						if !logging {
+							t.Skip("STATEMENT archive regression requires enabled binary logging")
+						}
+						_, err = dbs[1].Exec("SET SESSION binlog_format = 'STATEMENT'")
+						require.NoError(t, err)
+						defer func() {
+							_, err := dbs[1].Exec("SET SESSION binlog_format = DEFAULT")
+							require.NoError(t, err)
+						}()
+					}
 
 					sessionQuery := "SELECT CONNECTION_ID()"
 					waitQuery := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
@@ -319,8 +334,12 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					}
 					modeDone := make(chan error, 1)
 					go func() {
-						if operation == "archive" {
-							modeDone <- experiments.ArchiveExperiment(expID, map[string]int64{id: report.Generation + 1})
+						if archive {
+							generation := report.Generation + 1
+							if operation == "stale-archive" {
+								generation = report.Generation - 1
+							}
+							modeDone <- experiments.ArchiveExperiment(expID, map[string]int64{id: generation})
 						} else {
 							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
@@ -354,7 +373,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					}
 					job, err := jobs.GetJob(id)
 					require.NoError(t, err)
-					require.Equal(t, wantEnabled, job.Enabled, "%s must win over the earlier report", operation)
+					require.Equal(t, wantEnabled || operation == "stale-archive", job.Enabled, "the newest generation must win for %s", operation)
 					if operation == "archive" {
 						// The earlier Enable patched Kubernetes before archive but
 						// returned to SQL only after the archive transaction committed.
