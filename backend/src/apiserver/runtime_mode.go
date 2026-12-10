@@ -304,11 +304,40 @@ func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
 	if !common.UsesKFPRuntime() || common.GetStringConfigWithDefault("DBDriverName", "") != "sqlite" {
 		return nil, nil
 	}
-	path := kfpruntime.DatabaseUsePath(common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", ""))
-	if path == "" {
+	database := common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", "")
+	if kfpruntime.DatabaseUsePath(database) == "" {
 		return nil, nil
 	}
-	return kfpruntime.UseDatabase(path)
+	return holdByName(func() string { return kfpruntime.DatabaseUsePath(database) }, kfpruntime.UseDatabase)
+}
+
+// holdByName takes a lock whose file is named after where the database is,
+// and returns it only if that is still the database's name once it is held.
+//
+// The name follows the links the database is reached through, and a link
+// can go between the moment the name is worked out and the moment the lock
+// is taken: whoever deletes an installation's data removes it, under the
+// locks of the old name, and lets them go when it is done. A process that
+// took one of them just then would hold a lock for a database it does not
+// open, and open one that nothing locks. The name is therefore worked out
+// again with the lock held, and the lock taken anew if it changed.
+func holdByName[L interface{ Release() }](name func() string, hold func(path string) (L, error)) (L, error) {
+	const tries = 3
+	var none L
+	for try := 1; ; try++ {
+		path := name()
+		held, err := hold(path)
+		if err != nil {
+			return none, err
+		}
+		if name() == path {
+			return held, nil
+		}
+		held.Release()
+		if try == tries {
+			return none, fmt.Errorf("where the database is kept changing while it was being locked (last %q); start again", path)
+		}
+	}
 }
 
 // claimKFPRuntimeInstallation takes the lock that a process which executes
@@ -344,7 +373,11 @@ func claimKFPRuntimeInstallation(workerOnly bool) (*kfpruntime.WorkerLock, error
 		// Reported with what else the worker needs, where it is built.
 		return nil, nil
 	}
-	return kfpruntime.HoldWorkerLock(kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot), os.Getenv(kfpruntime.LaunchIDEnv))
+	return holdByName(
+		func() string { return kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot) },
+		func(path string) (*kfpruntime.WorkerLock, error) {
+			return kfpruntime.HoldWorkerLock(path, os.Getenv(kfpruntime.LaunchIDEnv))
+		})
 }
 
 // exitAfterTermination exits once a termination signal has canceled ctx and
