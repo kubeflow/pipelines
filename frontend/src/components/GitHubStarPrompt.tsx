@@ -112,16 +112,22 @@ function withStorage<T>(fallback: T, access: () => T): T {
   }
 }
 
+/** Whether the prompt is due on the current load. Reads storage only; does not count a load. */
+function isGitHubStarPromptDue(): boolean {
+  return withStorage(false, () => {
+    const nextVisit = LocalStorage.getGitHubStarPromptNextVisit(GITHUB_STAR_PROMPT_FIRST_VISIT);
+    return nextVisit !== null && LocalStorage.getGitHubStarPromptVisits() >= nextVisit;
+  });
+}
+
 /**
  * Counts this UI load and returns whether the prompt is due. Call it once per page load, not per
  * render or mount, so StrictMode and remounts do not count extra loads.
  */
 export function recordGitHubStarPromptLoad(): boolean {
   return withStorage(false, () => {
-    const visit = LocalStorage.getGitHubStarPromptVisits() + 1;
-    LocalStorage.saveGitHubStarPromptVisits(visit);
-    const nextVisit = LocalStorage.getGitHubStarPromptNextVisit(GITHUB_STAR_PROMPT_FIRST_VISIT);
-    return nextVisit !== null && visit >= nextVisit;
+    LocalStorage.saveGitHubStarPromptVisits(LocalStorage.getGitHubStarPromptVisits() + 1);
+    return isGitHubStarPromptDue();
   });
 }
 
@@ -147,7 +153,8 @@ function snooze(): void {
  * closing hides it for good; "Later" snoozes it for a number of UI loads.
  */
 export function GitHubStarPrompt(): React.JSX.Element {
-  const [open, setOpen] = React.useState(true);
+  // Re-read the saved choice so a remount, such as error-boundary recovery, keeps it closed.
+  const [open, setOpen] = React.useState(isGitHubStarPromptDue);
 
   const hide = (persist: () => void) => {
     persist();

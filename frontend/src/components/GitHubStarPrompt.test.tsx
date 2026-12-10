@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
 import { LocalStorage } from 'src/lib/LocalStorage';
 import {
@@ -140,5 +140,17 @@ describe('GitHubStarPrompt', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Star on GitHub' }));
 
     await expectClosed();
+  });
+
+  it.each(['Close', 'Later'])('stays closed after %s when the page remounts', async (name) => {
+    showPrompt();
+    fireEvent.click(screen.getByRole('button', { name }));
+    await expectClosed();
+
+    // Error-boundary recovery remounts the prompt without a new page load.
+    cleanup();
+    render(<GitHubStarPrompt />);
+
+    expect(screen.queryByText(TITLE)).toBeNull();
   });
 });
