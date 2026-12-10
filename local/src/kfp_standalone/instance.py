@@ -34,7 +34,7 @@ DATABASE = 'metadata.sqlite'
 ARTIFACTS = 'artifacts'
 LOGS = 'logs'
 # Holds a directory for each task attempt, from its start until it is
-# released. The API server makes it.
+# released. The API server makes it, here because the launcher tells it to.
 STAGING = os.path.join('runtime', 'staging')
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'

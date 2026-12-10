@@ -27,7 +27,8 @@ from kfp_standalone import payload as payload_lib
 # Serves the readiness URL on the port given the way the real server takes
 # it. FAKE_API_SERVER=fail makes it exit during startup instead, slow makes
 # it take a minute to start, stubborn makes it ignore a request to stop, and
-# brief makes it exit shortly after it said it was ready.
+# brief makes it exit shortly after it said it was ready. FAKE_TASK=running
+# makes it stage a task that it leaves running.
 _API_SERVER = """\
 import http.server, json, os, sys
 import signal, threading, time
@@ -53,6 +54,14 @@ except OSError:
 held.truncate(0)
 held.write(str(os.getpid()) + '\\n' + os.environ.get('KFP_RUNTIME_LAUNCH_ID', '') + '\\n')
 held.flush()
+# As the real server: each task attempt has a directory under the staging
+# root, which is beside the artifacts unless the server is told another one.
+# FAKE_TASK=running leaves one there, as a task does that is still running
+# when the server is stopped.
+if os.environ.get('FAKE_TASK') == 'running':
+    staging = os.environ.get('RUNTIME_STAGINGROOT') or os.path.join(
+        os.path.dirname(os.environ['OBJECTSTORECONFIG_LOCALROOT']), 'runtime', 'staging')
+    os.makedirs(os.path.join(staging, 'attempt-of-a-running-task'))
 port = next(int(a.rsplit(':', 1)[1]) for a in sys.argv if a.startswith('--httpPortFlag='))
 # The real server has a second listener, for gRPC. Nothing is served on this
 # one. It takes the port, so that a launcher which gives both listeners the
