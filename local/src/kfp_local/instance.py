@@ -26,8 +26,10 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import time
+import urllib.parse
 from typing import (
     IO,
     Any,
@@ -80,6 +82,16 @@ LAUNCH_ID_ENV = 'KFP_RUNTIME_LAUNCH_ID'
 # How long a process may take to be gone after it was killed. A kill cannot
 # be refused, but the process is not gone the moment it is sent.
 _KILL_GRACE_SECONDS = 5.0
+
+# The table in which the API server has a row for each task attempt that is
+# in flight: launched, and not released yet. RuntimeTask in
+# backend/src/apiserver/model/runtime.go.
+_ATTEMPTS_IN_FLIGHT = 'runtime_tasks'
+# What SQLite keeps beside a database while it is open, and makes also to
+# read one.
+_SQLITE_FILES = ('-wal', '-shm')
+# How long a read of the database waits for another program that has it.
+_DATABASE_READ_SECONDS = 2.0
 
 # Characters the API server cannot carry in a file:// artifact URI.
 _UNSUPPORTED_PATH_CHARACTERS = '%#?'
@@ -930,6 +942,65 @@ def _with_the_database_closed(
         yield
 
 
+def _attempts_in_flight(data_dir: pathlib.Path) -> int:
+    """Returns how many task attempts the database has in flight.
+
+    The API server keeps a row for each attempt from its launch until it is
+    released, in the table _ATTEMPTS_IN_FLIGHT. A database without the
+    table, or no database at all, has none.
+
+    The database is opened for reading only, and closed again before this
+    returns. SQLite makes files of its own beside a database that it reads,
+    which for a database that a link leads to is not in the data directory;
+    those that this look made are removed after it.
+
+    Args:
+      data_dir: The data directory, held as delete_data holds it: no
+        process of Kubeflow Pipelines has the database open.
+
+    Raises:
+      InstanceError: If the database cannot be read. That it is there says
+        that tasks may be in flight, and nothing says that they are not.
+    """
+    database = data_dir / DATABASE
+    if not database.exists():
+        return 0
+    # Where the links in its name lead, which is where SQLite puts its files.
+    real = os.path.realpath(database)
+    made = [
+        beside
+        for beside in (pathlib.Path(real + suffix) for suffix in _SQLITE_FILES)
+        if not beside.exists()
+    ]
+    try:
+        connection = sqlite3.connect(
+            f'file:{urllib.parse.quote(real)}?mode=ro',
+            uri=True,
+            timeout=_DATABASE_READ_SECONDS,
+        )
+        try:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (_ATTEMPTS_IN_FLIGHT,),
+            ).fetchone():
+                return 0
+            return connection.execute(
+                f'SELECT COUNT(*) FROM "{_ATTEMPTS_IN_FLIGHT}"'
+            ).fetchone()[0]
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        raise InstanceError(
+            f'The database of the installation over {data_dir}, {database}, '
+            'could not be read to see whether it has tasks in flight: '
+            f'{error}. Nothing is deleted. If another program has it open, '
+            'close that; if it is damaged, delete the data yourself.'
+        ) from error
+    finally:
+        for beside in made:
+            beside.unlink(missing_ok=True)
+
+
 def delete_data(data_dir: pathlib.Path) -> None:
     """Deletes what an installation that is not running keeps: its database,
     artifacts and logs.
@@ -953,7 +1024,10 @@ def delete_data(data_dir: pathlib.Path) -> None:
     Stopping the server leaves running tasks running, for the next start to
     pick up, and only the database says which containers and processes are
     theirs. Each task attempt has a directory under runtime/staging from its
-    start until it is released; while there is one, nothing is deleted.
+    start until it is released; while there is one, nothing is deleted. Nor
+    while the database itself has an attempt in flight, which it also has
+    for a server that stages its tasks somewhere else; see
+    _attempts_in_flight.
 
     A directory is only taken for a data directory when a launcher has run
     over it, which leaves its lock file there for good. And only what an
@@ -968,8 +1042,9 @@ def delete_data(data_dir: pathlib.Path) -> None:
       InstanceError: If no launcher has run over the directory, if a
         launcher or a server holds the data or has its database open, if a
         launcher that was killed may have left servers running, if tasks
-        have not been released, or if the database is a link into a
-        directory that would be deleted.
+        have not been released or the database cannot be read to see
+        that, or if the database is a link into a directory that would be
+        deleted.
     """
     if not data_dir.is_dir():
         return
@@ -1025,6 +1100,21 @@ def delete_data(data_dir: pathlib.Path) -> None:
                     + 'Start it again, wait for its runs to end or terminate '
                     'them, run "kfp local gc" and stop it. Then delete the '
                     'data.'
+                )
+            # That directory is where a server of the launcher stages its
+            # tasks. A server that somebody else started over the database
+            # can stage them anywhere; what it has in flight is in the
+            # database all the same.
+            in_flight = _attempts_in_flight(data_dir)
+            if in_flight:
+                raise InstanceError(
+                    f'The database of the installation over {data_dir} has '
+                    f'{in_flight} task attempt{"s" if in_flight > 1 else ""} '
+                    'in flight, which may still be running and which only '
+                    'the database says how to take up again. They have to '
+                    'be released first: start the installation again, wait '
+                    'for its runs to end or terminate them, run "kfp local '
+                    'gc" and stop it. Then delete the data.'
                 )
             # The database goes first, as it is the first of them. Until
             # then a server names its lock through it; afterwards only by
