@@ -44,11 +44,6 @@ INSTANCE_FILE = 'instance.json'
 API_SERVER = 'apiserver'
 UI_SERVER = 'ui'
 SERVERS = (API_SERVER, UI_SERVER)
-# The file, for each of them, in which the server's process recorded itself
-# before it became the server; see recording. They are files beside the
-# launcher's record, named after it: the data directory can be one that
-# holds other things as well, under names of its own.
-_SERVER_RECORD = 'instance.{}'
 LOCK_FILE = 'lock'
 # What an installation keeps in its data directory, besides the launcher's
 # record and the locks: the database first, then the files SQLite keeps
@@ -63,10 +58,6 @@ _KEPT_BY_AN_INSTALLATION = (
     LOGS,
     RUNTIME,
     INSTANCE_FILE + '.tmp',
-    # Left where the launcher's record was removed by hand; the launcher
-    # removes them with it.
-    *(_SERVER_RECORD.format(server) for server in SERVERS),
-    *(_SERVER_RECORD.format(server) + '.tmp' for server in SERVERS),
 )
 # What the API server adds to the name of its database for the lock it holds
 # for as long as it runs; see worker_lock_path. The lock holds the server's
@@ -220,11 +211,19 @@ def recording(
 def server_record(data_dir: pathlib.Path, server: str) -> pathlib.Path:
     """Returns the file in which a server of the installation records itself.
 
+    It is not in the data directory, which can be a directory that holds
+    other things as well, under any name: a file there could be somebody
+    else's. It is where this user's running installations are listed,
+    which is the launcher's alone, beside the registration of the
+    installation and named after it, so that the records of one
+    installation are not taken for those of another.
+
     Args:
-      data_dir: The data directory.
+      data_dir: The data directory, as resolve_data_dir returns it.
       server: One of SERVERS.
     """
-    return data_dir / _SERVER_RECORD.format(server)
+    registration = _registration(data_dir)
+    return registration.with_name(f'{registration.name}.{server}')
 
 
 def _self_recorded(
@@ -357,8 +356,9 @@ def remove_instance(data_dir: pathlib.Path) -> None:
         except FileNotFoundError:
             pass
     # What the servers recorded of themselves goes with the launcher's
-    # record, which is what says that they are to be looked for. These
-    # files and no others: nothing else in the directory is the launcher's.
+    # record, which is what says that they are to be looked for. These are
+    # files of this installation among the launcher's own, written by
+    # nothing but its servers.
     for server in SERVERS:
         record = server_record(data_dir, server)
         for file in (record, record.with_name(record.name + '.tmp')):
@@ -418,6 +418,12 @@ def running_instances() -> List[Instance]:
     except FileNotFoundError:
         return found
     for registration in registrations:
+        # Beside the registrations are the records that servers make of
+        # themselves, each named after its installation's registration with
+        # the server added; see server_record. Read as a registration, one
+        # would name no installation, and be removed for it.
+        if '.' in registration.name:
+            continue
         try:
             registered = registration.read_text()
         except OSError:

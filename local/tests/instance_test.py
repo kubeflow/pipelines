@@ -414,6 +414,8 @@ def test_a_server_holds_the_data_directory_until_it_has_recorded_itself(
     data_dir = instance.resolve_data_dir(str(tmp_path / 'data'))
     data_dir.mkdir()
     record = instance.server_record(data_dir, instance.API_SERVER)
+    # Where the launcher has registered the installation by then.
+    record.parent.mkdir(parents=True)
     # A ps that waits to be let go: the moment between the start of the
     # process and its record, for as long as the test needs it.
     asked, let_go = tmp_path / 'asked', tmp_path / 'let-go'
@@ -506,6 +508,7 @@ def test_a_server_starts_where_its_start_time_cannot_be_read(
 ) -> None:
     ran = tmp_path / 'ran'
     record = instance.server_record(tmp_path, instance.API_SERVER)
+    record.parent.mkdir(parents=True)
     # A PATH with what the record takes, and no ps.
     tools = tmp_path / 'tools'
     tools.mkdir()

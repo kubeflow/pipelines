@@ -162,10 +162,9 @@ def _gone(pid: int, timeout: float = 10) -> bool:
 def _remove_what_the_servers_recorded(launcher: Launcher) -> None:
     """Leaves the servers of a launcher as those of an older "kfp local", which
     did not record themselves."""
+    data_dir = instance.resolve_data_dir(str(launcher.data_dir))
     for server in instance.SERVERS:
-        instance.server_record(launcher.data_dir, server).unlink(
-            missing_ok=True
-        )
+        instance.server_record(data_dir, server).unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -561,32 +560,54 @@ def test_an_api_server_that_exits_while_the_ui_starts_is_not_announced(
 
 
 # The data directory can be a project's, with "kfp local ui --data-dir .",
-# and a project can have a directory named servers. The launcher's servers
-# recorded themselves in a directory of that name, and the launcher deleted
-# the directory whenever it stopped: with it went what the project kept
-# there, without a word.
-def test_a_directory_named_servers_in_the_data_directory_is_left_alone(
+# and whatever name the launcher's servers record themselves under in it, a
+# project can have a file or a directory of that name. Under servers/ the
+# launcher deleted the directory whenever it stopped. As instance.apiserver
+# and instance.ui it deleted both files whenever it stopped, also the one of
+# a server it had not started, and a record moved onto a directory of the
+# name went inside it. The records are not in the data directory any more.
+def test_nothing_in_the_data_directory_is_taken_for_a_record_of_a_server(
     launcher: Launcher,
 ) -> None:
-    # Under the names the servers' own records had, too.
+    # Under every name the servers' own records ever had.
     theirs = [
         launcher.data_dir / 'servers' / 'inventory.yaml',
         launcher.data_dir / 'servers' / 'apiserver',
         launcher.data_dir / 'servers' / 'ui' / 'hosts.yaml',
+        launcher.data_dir / 'instance.ui',
+        launcher.data_dir / 'instance.apiserver' / 'notes.txt',
     ]
     for file in theirs:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text('theirs')
 
-    launcher.start('ui', '--no-browser')
-    servers = launcher.servers()
-    assert len(servers) == 2
-    assert launcher.interrupt() == 0
+    def untouched() -> bool:
+        return [file.read_text() for file in theirs] == ['theirs'] * 5
 
-    assert all(_gone(pid) for pid in servers)
-    assert [file.read_text() for file in theirs] == ['theirs'] * 3
-    # What the launcher and its servers recorded is gone with them.
-    assert not list(launcher.data_dir.glob('instance.*'))
+    for command, count in (('server', 1), ('ui', 2)):
+        launcher.start(command, *(['--no-browser'] if command == 'ui' else []))
+        servers = launcher.servers()
+        assert len(servers) == count
+        assert untouched(), f'while "kfp local {command}" ran'
+        # Each of them recorded itself, somewhere else.
+        data_dir = instance.resolve_data_dir(str(launcher.data_dir))
+        records = [
+            instance.server_record(data_dir, server)
+            for server in instance.SERVERS[:count]
+        ]
+        assert launcher.data_dir not in records[0].parents
+        assert [int(record.read_text().split()[0]) for record in records] == (
+            servers
+        )
+        assert launcher.interrupt() == 0
+        assert all(_gone(pid) for pid in servers)
+        assert untouched(), f'after "kfp local {command}" stopped'
+        # What the servers recorded is gone with them.
+        assert not any(record.exists() for record in records)
+
+    instance.delete_data(data_dir)
+    assert untouched(), 'after the data was deleted'
+    assert not (launcher.data_dir / instance.LOGS).exists()
 
 
 # Closing the terminal ends the launcher with SIGHUP. Its servers run in
@@ -773,6 +794,19 @@ def test_a_ui_server_that_was_not_recorded_is_stopped_by_the_next_start(
     launcher.process.kill()
     launcher.process.wait()
     _as_if_no_server_was_recorded(launcher)
+    # Another command reads the list of installations meanwhile, and takes
+    # this one off it. What the servers recorded is beside the list, and
+    # not a part of it.
+    listing = subprocess.run(
+        [sys.executable, '-m', 'kfp_local', 'env'],
+        env=launcher.environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert listing.returncode == 1
+    assert 'No local installation is running' in listing.stderr
 
     launcher.start('server')
 
