@@ -42,6 +42,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver"
 	drivercommon "github.com/kubeflow/pipelines/backend/src/v2/driver/common"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/client-go/kubernetes"
@@ -551,6 +552,16 @@ func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 	}
 	if current.GetNamespace() == "" {
 		return r.fail("the run has no namespace; set POD_NAMESPACE on the API server")
+	}
+	// Every task would run, and then have nowhere to publish what it
+	// produced. The server rejects such a root when the run is submitted;
+	// this run was stored before it did, or the root was usable then.
+	pipelineRoot := current.GetRuntimeConfig().GetPipelineRoot()
+	if pipelineRoot == "" {
+		pipelineRoot = c.options.DefaultPipelineRoot
+	}
+	if err := objectstore.CheckRoot(pipelineRoot); err != nil {
+		return r.fail("the run's pipeline root cannot be used: %v", err)
 	}
 	scope, err := util.ScopePathFromDotNotationParsed(r.plan.spec, r.plan.specStruct, rootScope)
 	if err != nil {
