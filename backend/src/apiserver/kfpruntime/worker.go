@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +51,9 @@ type RunQueue interface {
 	// ListRunIDsWithAttempts returns the runs with attempts that were not
 	// finished.
 	ListRunIDsWithAttempts() ([]string, error)
+	// Executor returns the type of the executor the run was started with,
+	// or "" for a run that no worker has started.
+	Executor(runID string) (string, error)
 }
 
 // Worker executes the pending runs it finds in the database. Exactly one
@@ -118,6 +122,33 @@ func (w *Worker) dueAgain() []string {
 	return due
 }
 
+// othersRuns returns an error that names those of the unfinished runs that
+// another executor started, or nil when there are none.
+//
+// Such a run's workloads are that executor's: this one cannot find them,
+// wait for them or stop them, so it can neither continue the run nor end
+// it. The worker does not start over them, and changes nothing about them.
+// Started again with the executor they belong to, the installation
+// continues them; a worker that failed them instead would make a mistyped
+// executor setting cost every run that was in flight.
+func (w *Worker) othersRuns(unfinished []string) error {
+	var others []string
+	for _, runID := range unfinished {
+		started, err := w.runs.Executor(runID)
+		if err != nil {
+			return err
+		}
+		if started != "" && started != w.executor.Type() {
+			others = append(others, fmt.Sprintf("%s (%s)", runID, started))
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d unfinished runs were started with another executor than %s, which cannot continue or stop them: %s. Start with the executor they belong to, let them finish or terminate them there, and then start with %s. Nothing about them was changed",
+		len(others), w.executor.Type(), strings.Join(others, ", "), w.executor.Type())
+}
+
 // NewWorker returns a Worker that polls for pending runs every interval and
 // executes at most maxRuns at a time.
 func NewWorker(runs RunQueue, executor runtime.WorkloadExecutorPlugin, execute RunExecutor, interval time.Duration, maxRuns int) *Worker {
@@ -137,15 +168,25 @@ func (w *Worker) Run(ctx context.Context) error {
 	// The claim to the installation is given up when the worker has let go
 	// of its runs, and not before.
 	defer w.lock.Release()
-	if err := w.executor.Start(ctx); err != nil {
-		return fmt.Errorf("the %s executor cannot start: %w", w.executor.Type(), err)
-	}
 	// The runs a previous worker was executing when it stopped are
 	// continued from where they are, before any new run is admitted: their
 	// workloads may still be running and already use the executor's capacity.
 	interrupted, err := w.runs.ListRunIDsInState(model.RuntimeStateRunning, model.RuntimeStateCancelling)
 	if err != nil {
 		return err
+	}
+	// Before anything is started or changed: see othersRuns. A pending run
+	// can have been started as well, by a worker that stopped before it
+	// recorded the run as running.
+	pending, err := w.runs.ListRunIDsInState(model.RuntimeStatePending)
+	if err != nil {
+		return err
+	}
+	if err := w.othersRuns(append(append([]string{}, interrupted...), pending...)); err != nil {
+		return err
+	}
+	if err := w.executor.Start(ctx); err != nil {
+		return fmt.Errorf("the %s executor cannot start: %w", w.executor.Type(), err)
 	}
 	// With nothing executing yet, what finished runs still hold can only be
 	// left over.
