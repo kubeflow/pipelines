@@ -3,7 +3,7 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "kfp-standalone"
+name = "kfp-local"
 dynamic = ["version"]
 description = "Run Kubeflow Pipelines on one machine, without Kubernetes."
 readme = "README.md"
@@ -15,7 +15,7 @@ classifiers = [
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
 ]
-# kfp-standalone is what the SDK's "local" extra installs: users run
+# kfp-local is what the SDK's "local" extra installs: users run
 # pip install "kfp[local]" and never name this package. It is released with
 # the SDK under the same version, and each pins the other exactly, so that
 # the "kfp local" command and the server it starts always come from the same
@@ -27,10 +27,10 @@ Documentation = "https://www.kubeflow.org/docs/components/pipelines/"
 Source = "https://github.com/kubeflow/pipelines"
 
 [tool.hatch.version]
-path = "src/kfp_standalone/__init__.py"
+path = "src/kfp_local/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/kfp_standalone"]
+packages = ["src/kfp_local"]
 
 # Adds the native server and the UI to the wheel and tags it for the platform
 # they were built for. See hatch_build.py.

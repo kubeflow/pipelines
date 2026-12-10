@@ -1,4 +1,4 @@
-# kfp-standalone
+# kfp-local
 
 The package behind `kfp local`: the Kubeflow Pipelines API server and UI for
 one machine, without Kubernetes, and the launcher that starts them. It
@@ -11,6 +11,11 @@ pip install "kfp[local]"
 kfp local ui
 ```
 
+The 1.x releases of `kfp-local` on PyPI come from an earlier, unrelated project
+for the v1 SDK, whose owner handed the name over. This package starts at the
+SDK's version; `kfp local` refuses to drive an installed 1.x and says how to
+install the matching package.
+
 **How to use it is documented with the rest of Kubeflow Pipelines, in
 [Run pipelines locally](../docs/user-guides/run-locally.md).** This file is
 for working on the package.
@@ -20,8 +25,8 @@ for working on the package.
 | Piece | Where | What it is |
 | --- | --- | --- |
 | `kfp local` | `sdk/python/kfp/cli/local.py` | The SDK's command. It forwards to this package and says how to install it when it is missing |
-| `local` extra | `sdk/python/pyproject.toml` | `kfp-standalone==<SDK version>`; nothing else installs this package |
-| Launcher | `local/src/kfp_standalone` | Starts and supervises the API server and the UI server |
+| `local` extra | `sdk/python/pyproject.toml` | `kfp-local==<SDK version>`; nothing else installs this package |
+| Launcher | `local/src/kfp_local` | Starts and supervises the API server and the UI server |
 | Payload | built into the wheel | The compiled API server and the built UI |
 
 The SDK and this package are released together under one version and pin each
@@ -97,7 +102,7 @@ reload the browser tab too.
 | The backend (`backend/`) | `make -C local apiserver` | Under a minute |
 | The browser application (`frontend/src`) | `make -C local client` | About a minute |
 | The UI server (`frontend/server`) | `make -C local payload` | A few minutes; rebuilds everything |
-| The launcher (`local/src/kfp_standalone`) | nothing | It is installed editable |
+| The launcher (`local/src/kfp_local`) | nothing | It is installed editable |
 | The SDK (`sdk/python`) | nothing | It is installed editable |
 | `local/pyproject.toml` or the SDK's | `make -C local venv` | Seconds |
 
@@ -124,7 +129,7 @@ clean` removes the virtual environment, the payload and built wheels and keeps
 the data.
 
 `make -C local clean-data` deletes the runs, artifacts and logs. The launcher
-does it (`delete_data` in `src/kfp_standalone/instance.py`), holding what a
+does it (`delete_data` in `src/kfp_local/instance.py`), holding what a
 start holds: the lock on the data directory that `kfp local` takes, and the
 worker lock that an API server holds while it runs, whoever started it. Both
 are held until everything is deleted, so nothing can start over data that is
@@ -195,9 +200,9 @@ uv run --frozen --extra dev pre-commit run --from-ref upstream/main --to-ref HEA
 Build only the payload and point an editable install at it:
 
 ```shell
-python local/build.py --payload-only /tmp/kfp-standalone-payload
+python local/build.py --payload-only /tmp/kfp-local-payload
 pip install -e local -e sdk/python
-KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-standalone-payload kfp local ui
+KFP_LOCAL_PAYLOAD_DIR=/tmp/kfp-local-payload kfp local ui
 ```
 
 ## Build the wheel
@@ -208,7 +213,7 @@ above.
 
 ```shell
 make -C local wheel              # or: python local/build.py
-pip install local/dist/kfp_standalone-*.whl ./sdk/python
+pip install local/dist/kfp_local-*.whl ./sdk/python
 ```
 
 A macOS wheel runs on macOS 13 and newer; set `MACOSX_DEPLOYMENT_TARGET` to

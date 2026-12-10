@@ -25,8 +25,8 @@ import uuid
 import webbrowser
 from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from kfp_standalone import instance, supervisor
-from kfp_standalone import payload as payload_lib
+from kfp_local import instance, supervisor
+from kfp_local import payload as payload_lib
 
 DEFAULT_UI_PORT = 3000
 DEFAULT_API_PORT = 3002

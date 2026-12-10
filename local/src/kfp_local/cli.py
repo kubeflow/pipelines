@@ -19,8 +19,8 @@ from typing import Callable, Optional, ParamSpec, Sequence
 
 import click
 
-import kfp_standalone
-from kfp_standalone import instance, runtime
+import kfp_local
+from kfp_local import instance, runtime
 
 _DATA_DIR_HELP = (
     'Directory for the database, artifacts and logs. Defaults '
@@ -65,7 +65,7 @@ _EXECUTOR_OPTION = click.option(
 
 
 @click.group(name='local')
-@click.version_option(version=kfp_standalone.__version__, prog_name='kfp local')
+@click.version_option(version=kfp_local.__version__, prog_name='kfp local')
 def local() -> None:
     """Run Kubeflow Pipelines on this machine, without Kubernetes.
 

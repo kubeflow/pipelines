@@ -22,7 +22,7 @@ import shutil
 import subprocess
 from typing import Optional
 
-from kfp_standalone import instance
+from kfp_local import instance
 
 # Set to a directory produced by ``local/build.py --payload-only`` to run
 # from a source checkout without building a wheel.
@@ -65,8 +65,7 @@ def current_platform() -> str:
 def _read_manifest(path: pathlib.Path) -> dict:
     """Returns the payload's manifest, or says that the payload is broken."""
     again = (
-        'Build the payload again with local/build.py, or reinstall '
-        'kfp-standalone.'
+        'Build the payload again with local/build.py, or reinstall kfp-local.'
     )
     try:
         manifest = json.loads(path.read_text())
@@ -89,11 +88,11 @@ def locate() -> Payload:
     if not manifest_path.is_file():
         if override:
             raise instance.InstanceError(
-                f'{PAYLOAD_ENV}={override!r} is not a kfp-standalone payload. '
+                f'{PAYLOAD_ENV}={override!r} is not a kfp-local payload. '
                 'Build one with: python local/build.py --payload-only <dir>'
             )
         raise instance.InstanceError(
-            'This kfp-standalone installation contains no server. It was '
+            'This kfp-local installation contains no server. It was '
             'installed from source rather than from a built wheel. Build a '
             'wheel with: python local/build.py'
         )
@@ -101,7 +100,7 @@ def locate() -> Payload:
     built_for = payload.manifest.get('platform')
     if built_for != current_platform():
         raise instance.InstanceError(
-            f'This kfp-standalone installation was built for {built_for}, but '
+            f'This kfp-local installation was built for {built_for}, but '
             f'this machine is {current_platform()}. Install the wheel for '
             'this platform.'
         )
@@ -111,7 +110,7 @@ def locate() -> Payload:
     ):
         raise instance.InstanceError(
             f'The API server at {payload.api_server} is missing or not '
-            'executable; reinstall kfp-standalone.'
+            'executable; reinstall kfp-local.'
         )
     return payload
 

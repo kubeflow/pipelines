@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-from kfp_standalone import instance
+from kfp_local import instance
 
 # How long a process may take to become ready, and to exit when asked.
 READY_TIMEOUT_SECONDS = 120.0

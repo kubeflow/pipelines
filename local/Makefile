@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Development tasks for kfp-standalone. Everything they create stays in this
+# Development tasks for kfp-local. Everything they create stays in this
 # directory and is ignored by git:
 #
-#   .venv/     a virtual environment with kfp-standalone and the SDK, both editable
+#   .venv/     a virtual environment with kfp-local and the SDK, both editable
 #   .payload/  the compiled API server and the built UI
 #   .data/     the installation's database, artifacts and logs
 #
@@ -155,7 +155,7 @@ clean: ## Remove the virtual environment, the payload and built wheels; keeps th
 	rm -rf $(VENV) $(PAYLOAD) $(LOCAL)/dist
 
 # The launcher deletes the data, since it is the launcher that knows when that
-# is safe: delete_data in src/kfp_standalone/instance.py holds what a launcher
+# is safe: delete_data in src/kfp_local/instance.py holds what a launcher
 # and an API server hold while they run, and refuses while tasks that were
 # running when the server stopped have not been released. Looking first and
 # deleting afterwards, as a shell command does, leaves room for either to
@@ -166,4 +166,4 @@ clean: ## Remove the virtual environment, the payload and built wheels; keeps th
 .PHONY: clean-data
 clean-data: ## Delete the installation's runs, artifacts and logs
 	@python="$(PYTHON)"; [ -x "$$python" ] || python=python3; \
-	PYTHONPATH="$(LOCAL)/src" "$$python" -c 'import sys; from kfp_standalone import runtime; sys.exit(runtime.delete_data(sys.argv[1]))' "$(DATA_DIR)"
+	PYTHONPATH="$(LOCAL)/src" "$$python" -c 'import sys; from kfp_local import runtime; sys.exit(runtime.delete_data(sys.argv[1]))' "$(DATA_DIR)"
