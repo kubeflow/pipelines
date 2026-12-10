@@ -2942,7 +2942,7 @@ type PipelineTask_LogHistory struct {
 	Pods                  []*PipelineTask_TaskPod `protobuf:"bytes,6,rep,name=pods,proto3" json:"pods,omitempty"`
 	// Log artifacts only; never includes task outputs used by downstream tasks.
 	LogArtifacts []*PipelineTask_InputOutputs_IOArtifact `protobuf:"bytes,7,rep,name=log_artifacts,json=logArtifacts,proto3" json:"log_artifacts,omitempty"`
-	// Legacy driver log reference, when not represented by a log artifact.
+	// Driver log URI from task status metadata. The same URI can also appear in log_artifacts.
 	DriverLogsUri string `protobuf:"bytes,8,opt,name=driver_logs_uri,json=driverLogsUri,proto3" json:"driver_logs_uri,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

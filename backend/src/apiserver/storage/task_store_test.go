@@ -2585,6 +2585,36 @@ func TestRetryLogHistoryResetRollsBackAtomically(t *testing.T) {
 
 // Uses the same disposable database configuration as the recurring-run tests so
 // retry history exercises real MySQL and PostgreSQL transactions in backend CI.
+// pgx cannot issue the hydration query on the snapshot connection while a
+// previous count result is still open. An empty page bypasses hydration.
+func TestTaskListHydrationPostgreSQL(t *testing.T) {
+	dbs, d := recurringIntegrationDatabases(t, "pgx")
+	clock := util.NewFakeTimeForEpoch()
+	runs := NewRunStore(dbs[0], clock, d)
+	run, err := runs.CreateRun(&model.Run{UUID: "listing-run", Namespace: "test", DisplayName: "listing", RunDetails: model.RunDetails{State: model.RuntimeStateFailed}})
+	require.NoError(t, err)
+	store := NewTaskStore(dbs[0], clock, util.NewUUIDGenerator(), d)
+	parent, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: run.UUID, Name: "parent", TypeAttrs: model.JSONData{}})
+	require.NoError(t, err)
+	child, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: run.UUID, Name: "child", ParentTaskUUID: &parent.UUID, TypeAttrs: model.JSONData{}})
+	require.NoError(t, err)
+	opts, err := list.NewOptions(&model.Task{}, 10, "", nil)
+	require.NoError(t, err)
+	t.Run("run tasks", func(t *testing.T) {
+		tasks, total, _, err := store.ListTasks(&model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.RunResourceType, ID: run.UUID}}, opts)
+		require.NoError(t, err)
+		require.Equal(t, 2, total)
+		require.Len(t, tasks, 2)
+	})
+	t.Run("child tasks", func(t *testing.T) {
+		tasks, total, _, err := store.ListChildTasksByParentAndRun(parent.UUID, run.UUID, opts)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, tasks, 1)
+		require.Equal(t, child.UUID, tasks[0].UUID)
+	})
+}
+
 func TestRetryLogHistoryProductionDatabases(t *testing.T) {
 	for _, driver := range []string{"mysql", "pgx"} {
 		t.Run(driver, func(t *testing.T) {

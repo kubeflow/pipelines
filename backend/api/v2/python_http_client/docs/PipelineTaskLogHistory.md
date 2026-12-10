@@ -11,7 +11,7 @@ Name | Type | Description | Notes
 **state** | [**PipelineTaskTaskState**](PipelineTaskTaskState.md) |  | [optional] 
 **pods** | [**list[PipelineTaskTaskPod]**](PipelineTaskTaskPod.md) |  | [optional] 
 **log_artifacts** | [**list[InputOutputsIOArtifact]**](InputOutputsIOArtifact.md) | Log artifacts only; never includes task outputs used by downstream tasks. | [optional] 
-**driver_logs_uri** | **str** | Legacy driver log reference, when not represented by a log artifact. | [optional] 
+**driver_logs_uri** | **str** | Driver log URI from task status metadata. The same URI can also appear in log_artifacts. | [optional] 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)
 

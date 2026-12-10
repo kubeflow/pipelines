@@ -933,19 +933,8 @@ func (s *TaskStore) ListTasks(filterContext *model.FilterContext, opts *list.Opt
 		return errorF(err)
 	}
 
-	sizeRow, err := tx.Query(sizeSQL, sizeArgs...)
-	if err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	defer sizeRow.Close()
-	if err := sizeRow.Err(); err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	total_size, err := list.ScanRowToTotalSize(sizeRow)
-	if err != nil {
-		tx.Rollback()
+	var totalSize int
+	if err := tx.QueryRow(sizeSQL, sizeArgs...).Scan(&totalSize); err != nil {
 		return errorF(err)
 	}
 
@@ -963,7 +952,7 @@ func (s *TaskStore) ListTasks(filterContext *model.FilterContext, opts *list.Opt
 	if err := tx.Commit(); err != nil {
 		return errorF(err)
 	}
-	return exps, total_size, next, nil
+	return exps, totalSize, next, nil
 }
 
 func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opts *list.Options) ([]*model.Task, int, string, error) {
@@ -1014,19 +1003,8 @@ func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opt
 		return errorF(err)
 	}
 
-	sizeRow, err := tx.Query(sizeSQL, sizeArgs...)
-	if err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	defer sizeRow.Close()
-	if err := sizeRow.Err(); err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	totalSize, err := list.ScanRowToTotalSize(sizeRow)
-	if err != nil {
-		tx.Rollback()
+	var totalSize int
+	if err := tx.QueryRow(sizeSQL, sizeArgs...).Scan(&totalSize); err != nil {
 		return errorF(err)
 	}
 

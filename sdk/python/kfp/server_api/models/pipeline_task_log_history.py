@@ -242,7 +242,7 @@ class PipelineTaskLogHistory(object):
     def driver_logs_uri(self):
         """Gets the driver_logs_uri of this PipelineTaskLogHistory.  # noqa: E501
 
-        Legacy driver log reference, when not represented by a log artifact.  # noqa: E501
+        Driver log URI from task status metadata. The same URI can also appear in log_artifacts.  # noqa: E501
 
         :return: The driver_logs_uri of this PipelineTaskLogHistory.  # noqa: E501
         :rtype: str
@@ -253,7 +253,7 @@ class PipelineTaskLogHistory(object):
     def driver_logs_uri(self, driver_logs_uri):
         """Sets the driver_logs_uri of this PipelineTaskLogHistory.
 
-        Legacy driver log reference, when not represented by a log artifact.  # noqa: E501
+        Driver log URI from task status metadata. The same URI can also appear in log_artifacts.  # noqa: E501
 
         :param driver_logs_uri: The driver_logs_uri of this PipelineTaskLogHistory.  # noqa: E501
         :type driver_logs_uri: str

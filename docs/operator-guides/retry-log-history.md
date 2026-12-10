@@ -6,6 +6,9 @@ artifact references in `task_log_history`. Successful, cached, and skipped tasks
 are retained without a reset. The current task continues to describe only its
 current execution; historical output is available through its log history.
 
+The `driver_logs_uri` field and a `driver-logs` entry in `log_artifacts`
+can point to the same driver log.
+
 Each record identifies the manual retry generation that caused the snapshot.
 Automatic retry attempts remain distinguishable by their executor pods and log
 artifacts within that generation. A generation is an identity, not a guarantee

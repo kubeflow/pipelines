@@ -3404,7 +3404,7 @@
         },
         "driver_logs_uri": {
           "type": "string",
-          "description": "Legacy driver log reference, when not represented by a log artifact."
+          "description": "Driver log URI from task status metadata. The same URI can also appear in log_artifacts."
         }
       },
       "description": "Log references from an execution archived before a manual run retry.\nReferences can outlive pods or archived objects and do not guarantee availability."

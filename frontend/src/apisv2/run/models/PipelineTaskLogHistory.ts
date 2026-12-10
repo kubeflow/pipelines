@@ -86,7 +86,7 @@ export interface PipelineTaskLogHistory {
    */
   log_artifacts?: Array<InputOutputsIOArtifact>;
   /**
-   * Legacy driver log reference, when not represented by a log artifact.
+   * Driver log URI from task status metadata. The same URI can also appear in log_artifacts.
    * @type {string}
    * @memberof PipelineTaskLogHistory
    */
