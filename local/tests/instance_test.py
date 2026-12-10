@@ -1108,6 +1108,20 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     (root / 'chain' / instance.DATABASE).symlink_to('second')
     assert lock_of(root / 'chain') == 'elsewhere/absent.worker.lock'
 
+    # A ".." in what a link names is taken from where the links before it
+    # lead, as the operating system takes it, and not from how the name is
+    # written: after a part that is a link to elsewhere/inner it is
+    # elsewhere. The lock used to be put beside the link here. With the
+    # database there, the name is the one the system has for it.
+    (elsewhere / 'inner').mkdir()
+    for name, target in (('to-be-made', 'new'), ('made', 'real.sqlite')):
+        data_dir = dangling(name, f'pivot/../{target}')
+        (data_dir / 'pivot').symlink_to('../elsewhere/inner')
+        assert lock_of(data_dir) == f'elsewhere/{target}.worker.lock'
+    assert instance._one_name(str(root / 'made' / instance.DATABASE)) == (
+        os.path.realpath(root / 'made' / instance.DATABASE)
+    )
+
     # Links that lead back to themselves are not followed.
     assert lock_of(dangling('loop', root / 'loop' / instance.DATABASE)) == (
         'loop/metadata.sqlite.worker.lock'
@@ -1117,6 +1131,46 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     (root / 'loop-of-two' / instance.DATABASE).symlink_to('second')
     assert lock_of(root / 'loop-of-two') == (
         'loop-of-two/metadata.sqlite.worker.lock'
+    )
+
+
+# The server names its locks from the path it is configured with, which can
+# be relative and can have "." and ".." in it. A name is walked from the
+# working directory, one part at a time.
+def test_a_name_is_walked_as_the_operating_system_walks_it(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = instance.resolve_data_dir(str(tmp_path))
+    (root / 'elsewhere' / 'inner').mkdir(parents=True)
+    (root / 'elsewhere' / 'real.sqlite').write_text('')
+    (root / 'data').mkdir()
+    (root / 'data' / 'pivot').symlink_to('../elsewhere/inner')
+    (root / 'data' / 'made').symlink_to('pivot/../real.sqlite')
+    (root / 'data' / 'to-be-made').symlink_to('pivot/../new.sqlite')
+    (root / 'data' / 'loop').symlink_to('loop')
+    monkeypatch.chdir(root)
+
+    for name, walked in (
+        ('data/made', 'elsewhere/real.sqlite'),
+        ('./data/./made', 'elsewhere/real.sqlite'),
+        ('data/to-be-made', 'elsewhere/new.sqlite'),
+        ('data/pivot/../../data/to-be-made', 'elsewhere/new.sqlite'),
+        ('elsewhere/../data/to-be-made', 'elsewhere/new.sqlite'),
+        ('nothing/../here', 'here'),
+        (f'../{root.name}/data/made', 'elsewhere/real.sqlite'),
+        (f'{root}//data/./made', 'elsewhere/real.sqlite'),
+    ):
+        assert instance._one_name(name) == str(root / walked), name
+        if os.path.exists(name):
+            assert instance._one_name(name) == os.path.realpath(name), name
+    # A link that leads back to itself leaves the name as it was written.
+    assert instance._one_name('data/./loop') == 'data/loop'
+    # A ".." written in the name itself is taken as written, before the
+    # walk: the name is made absolute first, which the server does the same
+    # way. After a part that is a link this is not what the system opens,
+    # and the two agree on it all the same, which is what a lock needs.
+    assert instance._one_name('data/pivot/../new.sqlite') == str(
+        root / 'data' / 'new.sqlite'
     )
 
 
