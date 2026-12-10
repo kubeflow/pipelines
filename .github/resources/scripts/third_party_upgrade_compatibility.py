@@ -27,7 +27,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,18 +59,27 @@ ROLLOUT_TIMEOUT = '360s'
 PAYLOAD = b'KFP persistent upgrade compatibility\x00\xff\n' * 128
 
 
-def run(*args: str, data: str | None = None) -> str:
+def run(
+    *args: str, data: str | None = None, timeout: float | None = None
+) -> str:
     """Run a command and retain its diagnostic output on failure."""
     try:
         return subprocess.run(
-            args, input=data, text=True, capture_output=True, check=True
+            args,
+            input=data,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=timeout,
         ).stdout
     except subprocess.CalledProcessError as error:
         print(error.stderr or error.stdout or str(error), file=sys.stderr)
         raise
 
 
-def kubectl(*args: str, data: str | None = None) -> str:
+def kubectl(
+    *args: str, data: str | None = None, timeout: float | None = None
+) -> str:
     return run(
         'kubectl',
         '--context',
@@ -79,6 +88,7 @@ def kubectl(*args: str, data: str | None = None) -> str:
         'kubeflow',
         *args,
         data=data,
+        timeout=timeout,
     )
 
 
@@ -375,30 +385,30 @@ def upgrade_store(storage: list[dict]) -> None:
         wait_migration_complete()
 
 
+def poll_resource(deadline: float, *args: str) -> dict:
+    """Bound a polling read and disregard responses received after the deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('Credential migration polling deadline expired')
+    response = kubectl('get', *args, '-o', 'json', timeout=remaining)
+    if time.monotonic() >= deadline:
+        raise TimeoutError('Credential migration polling deadline expired')
+    return json.loads(response)
+
+
 def wait_migration_complete() -> None:
     """Wait for revocation separately from controller readiness."""
     deadline = time.monotonic() + 360
     while time.monotonic() < deadline:
-        state = json.loads(
-            kubectl(
-                'get', 'secret', 'seaweedfs-admin-credentials', '-o', 'json'
-            )
-        )
+        state = poll_resource(deadline, 'secret', 'seaweedfs-admin-credentials')
         if (
             state['metadata']
             .get('annotations', {})
             .get('pipelines.kubeflow.org/storage-credential-phase')
             == 'DefaultRevoked'
         ):
-            jobs = json.loads(
-                kubectl(
-                    'get',
-                    'jobs',
-                    '-l',
-                    'app=seaweedfs-credential-rotation',
-                    '-o',
-                    'json',
-                )
+            jobs = poll_resource(
+                deadline, 'jobs', '-l', 'app=seaweedfs-credential-rotation'
             )['items']
             if jobs and all(
                 job.get('status', {}).get('succeeded', 0) == 1 for job in jobs
@@ -408,7 +418,9 @@ def wait_migration_complete() -> None:
     raise AssertionError('Credential migration did not complete')
 
 
-def require_authentication_rejection(request: Callable[[], object]) -> None:
+def require_authentication_rejection(
+    request: str | urllib.request.Request,
+) -> None:
     """Require an explicit authentication rejection."""
     try:
         with urllib.request.urlopen(request, timeout=10):
@@ -510,7 +522,7 @@ def verify_manifest_reapply(storage: list[dict]) -> None:
     """Check that manifest reapply preserves runtime credentials."""
     names = ('seaweedfs-admin-credentials', 'mlpipeline-minio-artifact')
 
-    def snapshot():
+    def snapshot() -> list[tuple[str, dict[str, str]]]:
         result = []
         for name in names:
             secret = json.loads(kubectl('get', 'secret', name, '-o', 'json'))
@@ -586,11 +598,7 @@ def verify_workload_drain(
     apply(storage)
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
-        state = json.loads(
-            kubectl(
-                'get', 'secret', 'seaweedfs-admin-credentials', '-o', 'json'
-            )
-        )
+        state = poll_resource(deadline, 'secret', 'seaweedfs-admin-credentials')
         phase = (
             state['metadata']
             .get('annotations', {})
@@ -726,6 +734,7 @@ def exercise_profile_rollback(
     admin_credentials: tuple[str, str],
     evidence: Path,
     namespace: str = 'compat-user',
+    retained_keys: tuple[str, ...] = (),
 ) -> None:
     """Change only the runtime image and prove data/credential continuity both
     ways."""
@@ -748,7 +757,7 @@ def exercise_profile_rollback(
         )
         run('kind', 'load', 'image-archive', '--name', CLUSTER, archive)
     receipts = []
-    keys = [f'private-artifacts/{namespace}/after-upgrade']
+    keys = [f'private-artifacts/{namespace}/after-upgrade', *retained_keys]
     for phase, image in [
         ('rollback', PROFILE_ROLLBACK_IMAGE),
         ('restore', candidate),
@@ -792,6 +801,8 @@ def exercise_profile(
     admin_credentials: Credentials,
     evidence: Path,
     namespace: str = 'compat-user',
+    *,
+    retained_secret: dict | None = None,
 ) -> dict:
     """Check retained data and issue reusable credentials through the
     webhook."""
@@ -867,12 +878,22 @@ def exercise_profile(
             raise AssertionError(
                 'Profile restart replaced existing credentials'
             )
+    # Keep both runtime transitions as evidence. After rotation, the new
+    # tenant above proves provisioning; rollback exercises the original tenant.
+    rollback_evidence = evidence / namespace
+    rollback_evidence.mkdir()
     exercise_profile_rollback(
         build['image'] if build else reference,
-        secret,
+        secret if retained_secret is None else retained_secret,
         admin_credentials,
-        evidence,
-        namespace,
+        rollback_evidence,
+        namespace if retained_secret is None else 'compat-user',
+        ()
+        if retained_secret is None
+        else (
+            'private-artifacts/compat-user/after-rollback',
+            'private-artifacts/compat-user/after-restore',
+        ),
     )
     return secret
 
@@ -1008,10 +1029,17 @@ def exercise(
     verify_workload_drain(storage, old_credentials, evidence)
     credentials = current_admin_credentials()
     verify_manifest_reapply(storage)
-    exercise_profile(credentials, evidence, namespace='compat-after-upgrade')
+    exercise_profile(
+        credentials,
+        evidence,
+        namespace='compat-after-upgrade',
+        retained_secret=secret,
+    )
     verify_old_credentials_rejected(old_credentials, credentials, evidence)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
-    verify_old_credentials_rejected(old_credentials, credentials, evidence)
+    verify_old_credentials_rejected(
+        ('minio', 'minio123'), credentials, evidence
+    )
     write_result(evidence, baseline_image, target, pvc_uid)
 
 

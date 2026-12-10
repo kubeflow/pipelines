@@ -535,13 +535,17 @@ class CompatibilityTest(unittest.TestCase):
             ) as seed,
             patch.object(compatibility, 'verify_workload_drain') as upgrade,
             patch.object(compatibility, 'verify_manifest_reapply'),
-            patch.object(compatibility, 'exercise_profile', return_value={}),
+            patch.object(
+                compatibility,
+                'exercise_profile',
+                side_effect=[{'tenant': 'original'}, {'tenant': 'new'}],
+            ) as profile,
             patch.object(compatibility, 'verify_after_restart'),
             patch.object(compatibility, 'write_result') as result,
             patch.object(
                 compatibility,
                 'current_admin_credentials',
-                return_value=('replacement', 'new-key'),
+                return_value=('user', 'key'),
             ),
             patch.object(
                 compatibility, 'verify_old_credentials_rejected'
@@ -559,13 +563,21 @@ class CompatibilityTest(unittest.TestCase):
         )
         self.assertEqual(seed.call_args.args[0], store('baseline:4.49'))
         self.assertEqual(rejected.call_count, 2)
+        self.assertEqual(rejected.call_args.args[0], ('minio', 'minio123'))
+        self.assertEqual(
+            profile.call_args.kwargs,
+            {
+                'namespace': 'compat-after-upgrade',
+                'retained_secret': {'tenant': 'original'},
+            },
+        )
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
         )
 
     def test_migration_wait_does_not_treat_draining_as_completion(self) -> None:
 
-        def state(phase):
+        def state(phase: str) -> str:
             return json.dumps(
                 {
                     'metadata': {
@@ -591,6 +603,34 @@ class CompatibilityTest(unittest.TestCase):
             compatibility.wait_migration_complete()
         self.assertEqual(get.call_count, 3)
         sleep.assert_called_once_with(2)
+
+    def test_late_job_completion_cannot_pass_migration(self) -> None:
+        state = json.dumps(
+            {
+                'metadata': {
+                    'annotations': {
+                        'pipelines.kubeflow.org/storage-credential-phase': 'DefaultRevoked'
+                    }
+                }
+            }
+        )
+        with (
+            patch.object(
+                compatibility.time,
+                'monotonic',
+                side_effect=[0, 1, 2, 3, 4, 361],
+            ),
+            patch.object(
+                compatibility,
+                'kubectl',
+                side_effect=[state, '{"items":[{"status":{"succeeded":1}}]}'],
+            ) as get,
+        ):
+            with self.assertRaises(TimeoutError):
+                compatibility.wait_migration_complete()
+        self.assertEqual(
+            [call.kwargs['timeout'] for call in get.call_args_list], [358, 356]
+        )
 
     def test_iam_reachability_accepts_method_not_allowed(self) -> None:
         process = Mock()
@@ -749,6 +789,7 @@ class CompatibilityTest(unittest.TestCase):
                     ('admin', 'key'),
                     Path(directory),
                     namespace='compat-after-upgrade',
+                    retained_secret={'tenant': 'original'},
                 ),
                 secret,
             )
@@ -774,10 +815,14 @@ class CompatibilityTest(unittest.TestCase):
         )
         rollback.assert_called_once_with(
             receipt['image'],
-            secret,
+            {'tenant': 'original'},
             ('admin', 'key'),
-            Path(directory),
-            'compat-after-upgrade',
+            Path(directory) / 'compat-after-upgrade',
+            'compat-user',
+            (
+                'private-artifacts/compat-user/after-rollback',
+                'private-artifacts/compat-user/after-restore',
+            ),
         )
         self.assertEqual(sync.call_count, 3)
         self.assertEqual(
