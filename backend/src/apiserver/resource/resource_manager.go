@@ -381,7 +381,52 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	if err := r.unfinishedKFPRuntimeRuns(experimentId); err != nil {
+		return err
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses the deletion of an experiment that has
+// runs the KFP runtime is still to execute, is executing or is stopping.
+//
+// The runtime's worker records a run's tasks through this server as the run
+// executes, and those writes need the run's experiment. Without it every one
+// of them fails, for good: the run could neither go on nor be recorded as
+// over, and was taken up again and again until somebody terminated it.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(experimentID string) error {
+	if r.runtimeStore == nil || !common.UsesKFPRuntime() {
+		return nil
+	}
+	candidates, err := r.runtimeStore.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	var unfinished []string
+	for _, runID := range candidates {
+		run, err := r.runStore.GetRun(runID, false)
+		if err != nil {
+			if util.IsUserErrorCodeMatch(err, codes.NotFound) {
+				// Deleted since it was listed.
+				continue
+			}
+			return util.Wrapf(err, "Failed to delete experiment %v: run %v could not be read", experimentID, runID)
+		}
+		if run.ExperimentId == experimentID {
+			unfinished = append(unfinished, runID)
+		}
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs %s not finished (%s). A run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
