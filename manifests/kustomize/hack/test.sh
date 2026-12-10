@@ -28,8 +28,8 @@ kustomize version
 kpt version
 
 # These kustomization.yaml folders expect using kubectl kustomize (kustomize v2).
+kubectl kustomize "${MANIFESTS_DIR}/cluster-scoped-resources" >/dev/null
 kustomization_yamls=(
-  "cluster-scoped-resources"
   "base/installs/generic"
   "env/aws"
   "env/dev"

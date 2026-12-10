@@ -33,30 +33,35 @@ class ScheduleWriterRBACTest(unittest.TestCase):
             cls.resources.append(resource)
             remaining = remaining[end:].lstrip()
 
-    def test_scheduledworkflow_pod_identity_is_unambiguous(self) -> None:
-        deployment = next(
-            r
-            for r in self.resources
-            if r.get('kind') == 'Deployment'
-            and r['metadata']['name'] == 'ml-pipeline-scheduledworkflow'
-        )
-        container = next(
-            c
-            for c in deployment['spec']['template']['spec']['containers']
-            if c['name'] == 'ml-pipeline-scheduledworkflow'
-        )
-        for name, path in [
-            ('POD_NAME', 'metadata.name'),
-            ('POD_NAMESPACE', 'metadata.namespace'),
-        ]:
-            self.assertEqual(
-                [
-                    e['valueFrom']['fieldRef']['fieldPath']
-                    for e in container['env']
-                    if e['name'] == name
-                ],
-                [path],
-            )
+    def test_pod_identity_is_unambiguous(self) -> None:
+        for deployment_name, container_name in (
+            ('ml-pipeline', 'ml-pipeline-api-server'),
+            ('ml-pipeline-scheduledworkflow', 'ml-pipeline-scheduledworkflow'),
+        ):
+            with self.subTest(deployment=deployment_name):
+                deployment = next(
+                    r
+                    for r in self.resources
+                    if r.get('kind') == 'Deployment'
+                    and r['metadata']['name'] == deployment_name
+                )
+                container = next(
+                    c
+                    for c in deployment['spec']['template']['spec']['containers']
+                    if c['name'] == container_name
+                )
+                for name, path in (
+                    ('POD_NAME', 'metadata.name'),
+                    ('POD_NAMESPACE', 'metadata.namespace'),
+                ):
+                    self.assertEqual(
+                        [
+                            e['valueFrom']['fieldRef']['fieldPath']
+                            for e in container['env']
+                            if e['name'] == name
+                        ],
+                        [path],
+                    )
 
     def test_handoff_is_scoped_to_multi_user(self) -> None:
         roles = [

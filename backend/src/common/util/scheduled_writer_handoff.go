@@ -121,7 +121,7 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 	if err != nil {
 		return err
 	}
-	_, err = client.CoreV1().Pods(namespace).Patch(ctx, podName, types.JSONPatchType, patch, metav1.PatchOptions{})
+	updated, err := client.CoreV1().Pods(namespace).Patch(ctx, podName, types.JSONPatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		// JSON Patch test failures use HTTP 422, not 409. A concurrent Pod
 		// status/metadata update invalidates our resourceVersion precondition.
@@ -135,6 +135,16 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 			}
 		}
 		return fmt.Errorf("register schedule writer Pod: %w", err)
+	}
+	updatedClaim, err := scheduleWriterClaim(updated)
+	if err != nil {
+		return fmt.Errorf("verify patched schedule writer Pod: %w", err)
+	}
+	if updatedClaim != claim {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, podName, fmt.Errorf("schedule writer identity changed during registration"))
+	}
+	if updated.Annotations[scheduleWriterAnnotation] != claim {
+		return fmt.Errorf("patched schedule writer Pod is missing the expected claim")
 	}
 	return nil
 }

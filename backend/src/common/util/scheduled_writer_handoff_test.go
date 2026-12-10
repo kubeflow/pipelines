@@ -149,6 +149,31 @@ func TestManagedScheduleWritersRechecksDeployment(t *testing.T) {
 	require.ErrorContains(t, ManagedScheduleWritersReady(context.Background(), client, "kubeflow"), "changed during handoff")
 }
 
+func TestRegisterManagedScheduleWriterVerifiesPatchedPod(t *testing.T) {
+	for _, identityChanged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("identityChanged=%t", identityChanged), func(t *testing.T) {
+			deployments, pods := handoffFixtures()
+			updated := pods[0].DeepCopy()
+			pods[0].Annotations = nil
+			if identityChanged {
+				updated.Status.ContainerStatuses[0].RestartCount++
+			} else {
+				delete(updated.Annotations, scheduleWriterAnnotation)
+			}
+			client := handoffClient(deployments, pods)
+			client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+				return true, updated, nil
+			})
+			err := RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name)
+			if identityChanged {
+				require.True(t, apierrors.IsConflict(err))
+			} else {
+				require.ErrorContains(t, err, "missing the expected claim")
+			}
+		})
+	}
+}
+
 func TestRegisterManagedScheduleWriterUsesUIDAndVersionTests(t *testing.T) {
 	deployments, pods := handoffFixtures()
 	pods[0].Annotations = map[string]string{"unrelated": "preserved"}
