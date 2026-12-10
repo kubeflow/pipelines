@@ -159,6 +159,9 @@ CI_ISTIO_BASE = (
 )
 CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
 CI_ISTIO_INSTALL = CI_ISTIO_APPLY.format('istio-install')
+INSTALLER_CHANGED = (
+    'Prerequisite installer location changed; update the inventory parser'
+)
 # These targets deploy no images; any other target needs inventory support.
 CI_ISTIO_SETUP = frozenset(
     CI_ISTIO_APPLY.format(target)
@@ -269,8 +272,41 @@ def _kubectl_commands(installer):
 
 
 def _applies_local_istio(installer):
-    # Text in a comment must not select the overlay.
-    return ISTIO_LOCAL_APPLY in _kubectl_commands(installer)
+    """Report whether an executable command applies the local overlay."""
+    commands = {
+        command
+        for command in _kubectl_commands(installer)
+        if ISTIO_OVERLAY in command
+    }
+    # Any other form could be read as a remote install the shell never runs.
+    if commands - {ISTIO_LOCAL_APPLY}:
+        raise ValueError(INSTALLER_CHANGED)
+    return bool(commands)
+
+
+def _known_istio_helper(helper, install):
+    """Accept only statements the inventory accounts for, in a fixed shape.
+
+    Any other statement could change what the known commands deploy.
+    """
+    statements = [
+        line.strip()
+        for line in helper.splitlines()
+        if line.strip() and not line.strip().startswith('#')
+    ]
+    if len(statements) < 4:
+        return False
+    pin, opener, *body, closer = statements
+    allowed = {ISTIO_LOCAL_APPLY}
+    if body[0] == CI_ISTIO_BASE:
+        body = body[1:]
+        allowed = CI_ISTIO_SETUP | {install}
+    return (
+        pin.startswith('KUBEFLOW_MANIFESTS_SHA=')
+        and (opener, closer) == ('apply_ci_istio() {', '}')
+        and install in body
+        and set(body) <= allowed
+    )
 
 
 def _pins(sources):
@@ -294,36 +330,28 @@ def _pins(sources):
         'cert-manager version',
     )
     local_istio = _applies_local_istio(istio_installer)
-    changed = (
-        'Prerequisite installer location changed; update the inventory parser'
-    )
-    if istio_path == CI_ISTIO_INSTALLER:
-        # The helper may run only its one install and the setup targets.
-        commands = _kubectl_commands(istio_installer)
-        install = ISTIO_LOCAL_APPLY if local_istio else CI_ISTIO_INSTALL
-        lines = {line.strip() for line in istio_installer.splitlines()}
-        if (
-            not re.search(
-                r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE
-            )
-            or install not in commands
-            or not commands <= CI_ISTIO_SETUP | {install}
-            or (commands - {ISTIO_LOCAL_APPLY} and CI_ISTIO_BASE not in lines)
-        ):
-            raise ValueError(changed)
+    sourced = istio_path == CI_ISTIO_INSTALLER
+    if sourced and not (
+        re.search(r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE)
+        and _known_istio_helper(
+            istio_installer,
+            ISTIO_LOCAL_APPLY if local_istio else CI_ISTIO_INSTALL,
+        )
+    ):
+        raise ValueError(INSTALLER_CHANGED)
     if local_istio:
         _local_istio(sources, sha)
+    commands = _kubectl_commands(installer)
     for name, path in PREREQUISITES.items():
-        if name == 'istio' and (
-            local_istio or istio_path == CI_ISTIO_INSTALLER
-        ):
+        if name == 'istio' and (local_istio or sourced):
             continue
-        if (
+        url = (
             'https://github.com/kubeflow/community-distribution/'
             + path
             + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
-        ) not in installer:
-            raise ValueError(changed)
+        )
+        if not any(url in command for command in commands):
+            raise ValueError(INSTALLER_CHANGED)
     certificate_url = (
         'https://github.com/cert-manager/cert-manager/releases/download/'
         '$(CERT_MANAGER_VERSION)/cert-manager.yaml'
