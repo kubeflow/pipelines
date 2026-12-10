@@ -624,9 +624,8 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 		// initialize or convert one are written for MySQL and PostgreSQL:
 		// they take a server's advisory lock and read its
 		// information_schema. The current schema is created and kept up to
-		// date directly; SQLite's own lock on the file keeps two processes
-		// from doing that at once.
-		util.TerminateIfError(autoMigrate(db))
+		// date directly.
+		util.TerminateIfError(migrateSQLiteSchema(db))
 		bootstrapped = true
 	} else {
 		bootstrapped, err = bootstrapNativeSchema(ctx, db, driverName)
@@ -1012,6 +1011,16 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 // autoMigrate runs the standard reconciliation for non-legacy schemas:
 // it is used for first-time installs on >=2.15 and for upgrades between
 // >=2.15 versions. Legacy upgrades call this after cleanup/shrinks.
+// migrateSQLiteSchema creates the schema in a SQLite database, or brings it
+// up to date, as one transaction. A transaction on SQLite takes the file's
+// write lock when it begins (see sqliteDataSourceName), so a second process
+// that starts on the same database, such as a worker beside a server, waits
+// here and then finds the tables made. Without it, both can find a table
+// missing, and the one that creates it second fails.
+func migrateSQLiteSchema(db *gorm.DB) error {
+	return db.Transaction(autoMigrate)
+}
+
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 
