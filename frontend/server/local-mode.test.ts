@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CoreV1Api, CustomObjectsApi, KubeConfig } from '@kubernetes/client-node';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -24,6 +25,7 @@ import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
 import { isLoopbackHost } from './helpers/loopback.js';
 import { commonSetup } from './integration-tests/test-helper.js';
+import { getK8sSecret } from './k8s-helper.js';
 
 // Stands in for another process that changes the directory tree at the worst
 // moment: right after a file:// artifact has passed its containment check, and
@@ -152,6 +154,7 @@ describe('UI server without Kubernetes', () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -536,6 +539,133 @@ describe('UI server without Kubernetes', () => {
       for (const host of [undefined, '', '0.0.0.0', '10.0.0.1', 'localhost.example', '::']) {
         expect(isLoopbackHost(host), String(host)).toBe(false);
       }
+    });
+  });
+
+  // "kfp local ui" has no cluster. The user's shell may well have one selected, in a
+  // kubeconfig: that cluster is not the installation's, and nothing is asked of it.
+  describe('what needs a cluster', () => {
+    // Every call the server makes to a cluster. One that is reached fails the test.
+    function clusterCalls() {
+      const reached = () => Promise.reject(new Error('the cluster was asked'));
+      return [
+        vi.spyOn(CoreV1Api.prototype, 'readNamespacedPod').mockImplementation(reached),
+        vi.spyOn(CoreV1Api.prototype, 'readNamespacedPodLog').mockImplementation(reached),
+        vi.spyOn(CoreV1Api.prototype, 'listNamespacedEvent').mockImplementation(reached),
+        vi.spyOn(CoreV1Api.prototype, 'readNamespacedConfigMap').mockImplementation(reached),
+        vi.spyOn(CoreV1Api.prototype, 'readNamespacedSecret').mockImplementation(reached),
+        vi
+          .spyOn(CustomObjectsApi.prototype, 'getNamespacedCustomObject')
+          .mockImplementation(reached),
+        vi
+          .spyOn(CustomObjectsApi.prototype, 'createNamespacedCustomObject')
+          .mockImplementation(reached),
+        vi
+          .spyOn(CustomObjectsApi.prototype, 'deleteNamespacedCustomObject')
+          .mockImplementation(reached),
+      ];
+    }
+
+    // A kubeconfig that selects a cluster, at an address where nothing listens.
+    function kubeconfig(): string {
+      const file = path.join(temporaryDirectory(), 'config');
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          apiVersion: 'v1',
+          kind: 'Config',
+          'current-context': 'selected',
+          clusters: [{ name: 'selected', cluster: { server: 'https://127.0.0.1:1' } }],
+          users: [{ name: 'selected', user: { token: 'token' } }],
+          contexts: [{ name: 'selected', context: { cluster: 'selected', user: 'selected' } }],
+        }),
+      );
+      return file;
+    }
+
+    // The server as a new process with this environment loads it: a kubeconfig is
+    // read when the server's modules are.
+    async function startAfresh(env: Record<string, string>): Promise<UIServer> {
+      for (const [name, value] of Object.entries(env)) {
+        vi.stubEnv(name, value);
+      }
+      vi.resetModules();
+      const server = await import('./app.js');
+      const configs = await import('./configs.js');
+      app = new server.UIServer(configs.loadConfigs(argv, env)) as UIServer;
+      return app;
+    }
+
+    const logdir = encodeURIComponent('gs://bucket/logs');
+    const routes: Array<['get' | 'post' | 'delete', string]> = [
+      ['get', '/k8s/pod?podname=pod&podnamespace=kubeflow'],
+      ['get', '/k8s/pod/events?podname=pod&podnamespace=kubeflow'],
+      ['get', '/k8s/pod/logs?podname=pod&runid=run&podnamespace=kubeflow'],
+      ['get', `/apps/tensorboard?logdir=${logdir}&namespace=kubeflow`],
+      ['post', `/apps/tensorboard?logdir=${logdir}&namespace=kubeflow&tfversion=2.16.1`],
+      ['delete', `/apps/tensorboard?logdir=${logdir}&namespace=kubeflow`],
+      ['get', '/apps/tensorboard/proxy/token/'],
+      ['get', '/pipeline/k8s/pod?podname=pod&podnamespace=kubeflow'],
+    ];
+
+    it('reads no kubeconfig, and starts with one that names a missing file', async () => {
+      const read = vi.spyOn(KubeConfig.prototype, 'loadFromDefault');
+      vi.stubEnv('KUBECONFIG', path.join(temporaryDirectory(), 'missing', 'config'));
+
+      const server = await startAfresh({ DISABLE_KUBERNETES: 'true' });
+
+      expect(read).not.toHaveBeenCalled();
+      const response = await requests(server.app).get('/apis/v2/healthz');
+      expect(response.status).toBe(200);
+    });
+
+    it('answers that pods and TensorBoard need a cluster, without asking one', async () => {
+      vi.stubEnv('KUBECONFIG', kubeconfig());
+      const calls = clusterCalls();
+      const server = await startAfresh({ DISABLE_KUBERNETES: 'true', BASEPATH: '/pipeline' });
+
+      for (const [method, route] of routes) {
+        const response = await requests(server.app)[method](route);
+        expect(response.status, `${method} ${route}: ${response.text}`).toBe(501);
+        expect(response.text, `${method} ${route}`).toMatch(
+          /needs? a Kubernetes cluster, and this server runs without one/,
+        );
+      }
+      for (const call of calls) {
+        expect(call).not.toHaveBeenCalled();
+      }
+    });
+
+    it('reaches no cluster from anywhere else in the server either', async () => {
+      vi.stubEnv('KUBECONFIG', kubeconfig());
+      const calls = clusterCalls();
+      start({ DISABLE_KUBERNETES: 'true' });
+
+      await expect(
+        getK8sSecret('mlpipeline-minio-artifact', 'accesskey', 'kubeflow'),
+      ).rejects.toThrow(/needs a Kubernetes cluster, and this server runs without one/);
+      for (const call of calls) {
+        expect(call).not.toHaveBeenCalled();
+      }
+    });
+
+    it('still reads the kubeconfig of a server for a cluster as it starts', async () => {
+      const read = vi.spyOn(KubeConfig.prototype, 'loadFromDefault');
+      vi.stubEnv('KUBECONFIG', kubeconfig());
+      const calls = clusterCalls();
+
+      const server = await startAfresh({});
+
+      expect(read).toHaveBeenCalledTimes(1);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const response = await requests(server.app).get('/k8s/pod?podname=pod&podnamespace=kubeflow');
+      expect(response.status).toBe(500);
+      expect(response.text).toBe('Could not get pod pod in namespace kubeflow');
+      expect(calls[0]).toHaveBeenCalledWith({ name: 'pod', namespace: 'kubeflow' });
+
+      // And does not start with a kubeconfig that cannot be read.
+      vi.stubEnv('KUBECONFIG', path.join(temporaryDirectory(), 'missing', 'config'));
+      await expect(startAfresh({})).rejects.toThrow(/ENOENT/);
     });
   });
 

@@ -267,6 +267,12 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     POD_LOG_CONTAINER_NAME = 'main',
     /** Disables GKE metadata endpoint. */
     DISABLE_GKE_METADATA = 'true',
+    /**
+     * Set to true for a server that has no cluster, as "kfp local ui" starts it. It
+     * reads no kubeconfig and asks no cluster for anything; the routes for pods and
+     * TensorBoard answer that they need one.
+     */
+    DISABLE_KUBERNETES = 'false',
     /** Enable authorization checks for multi user mode. */
     ENABLE_AUTHZ = 'false',
     /** Deployment type. */
@@ -410,6 +416,9 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     gkeMetadata: {
       disabled: asBool(DISABLE_GKE_METADATA),
     },
+    kubernetes: {
+      disabled: asBool(DISABLE_KUBERNETES),
+    },
     auth: {
       enabled: asBool(ENABLE_AUTHZ),
       kubeflowUserIdHeader: KUBEFLOW_USERID_HEADER,
@@ -493,6 +502,10 @@ export interface ServerConfigs {
 export interface GkeMetadataConfigs {
   disabled: boolean;
 }
+export interface KubernetesConfigs {
+  /** The server has no cluster: it reads no kubeconfig and asks no cluster for anything. */
+  disabled: boolean;
+}
 export interface AuthConfigs {
   enabled: boolean;
   kubeflowUserIdHeader: string;
@@ -522,5 +535,7 @@ export interface UIConfigs {
   viewer: ViewerConfigs;
   pipeline: PipelineConfigs;
   gkeMetadata: GkeMetadataConfigs;
+  /** Absent, the server has a cluster. */
+  kubernetes?: KubernetesConfigs;
   auth: AuthConfigs;
 }

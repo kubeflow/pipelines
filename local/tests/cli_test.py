@@ -30,7 +30,7 @@ import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
-from kfp_local import instance
+from kfp_local import instance, runtime
 from kfp_local import payload as payload_lib
 
 _STARTED = 'Press Ctrl+C to stop.'
@@ -202,6 +202,18 @@ def _exports(output: str) -> Dict[str, str]:
         for line in shell.stdout.splitlines()
         if line.startswith('KF_PIPELINES_')
     )
+
+
+# The UI server asks a cluster for pods and for TensorBoard viewers, and finds
+# that cluster in the kubeconfig of the user's shell. An installation without
+# a cluster is not to ask the one the user happens to have selected, nor to
+# fail over a KUBECONFIG that names no file.
+def test_the_ui_server_is_started_without_a_cluster(
+    tmp_path: pathlib.Path,
+) -> None:
+    environment = runtime.ui_environment(tmp_path, 8888)
+
+    assert environment['DISABLE_KUBERNETES'] == 'true'
 
 
 def test_ui_serves_until_interrupted(launcher: Launcher) -> None:
