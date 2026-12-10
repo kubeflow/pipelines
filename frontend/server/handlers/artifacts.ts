@@ -2070,6 +2070,17 @@ function getVolumeArtifactsHandler(options: { bucket: string; key: string }, pee
   };
 }
 
+/** A file or directory that an archive of the directory above it cannot name. */
+class UnarchivableNameError extends Error {
+  constructor(shownAs: string) {
+    super(
+      `Cannot archive this directory: the name of the entry shown as ${JSON.stringify(shownAs)} ` +
+        'is not valid UTF-8. Rename the entry and download again.',
+    );
+    this.name = 'UnarchivableNameError';
+  }
+}
+
 /**
  * Presents the files under an open local directory as an artifact store, so
  * that the directory downloads as the same archive as a directory in an object
@@ -2098,17 +2109,26 @@ function createLocalDirectoryStore(
     prefix: string,
     signal?: AbortSignal,
   ): AsyncGenerator<{ key: string; size: number }> {
-    const entries = await readDirectoryOfHandle(parent);
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      signal?.throwIfAborted();
+    const names: string[] = [];
+    for (const entry of await readDirectoryOfHandle(parent)) {
       // A link may name anything, and devices, sockets and pipes are not content.
       if (!entry.isFile() && !entry.isDirectory()) {
         continue;
       }
+      const name = entry.name.toString();
+      if (!Buffer.from(name).equals(entry.name)) {
+        // The decoded name is neither the entry's nor one an archive can record
+        // for it. Leaving the entry out would pass an incomplete archive as whole.
+        throw new UnarchivableNameError(`/${prefix}${name}`);
+      }
+      names.push(name);
+    }
+    names.sort();
+    for (const name of names) {
+      signal?.throwIfAborted();
       let handle: FileHandle;
       try {
-        handle = await openEntryOfDirectoryHandle(parent, entry.name);
+        handle = await openEntryOfDirectoryHandle(parent, name);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT' || code === 'ELOOP') {
@@ -2118,7 +2138,7 @@ function createLocalDirectoryStore(
         throw error;
       }
       unreleased.add(handle);
-      const key = `${prefix}${entry.name}`;
+      const key = `${prefix}${name}`;
       try {
         const stat = await handle.stat();
         if (stat.isDirectory()) {
@@ -2251,7 +2271,7 @@ function getLocalArtifactsHandler(
         const entries = await readDirectoryOfHandle(fileHandle);
         await fileHandle.close();
         const listing = entries
-          .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
+          .map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`)
           .sort()
           .join('\n');
         res.type('text/plain').send(`This artifact is a directory:\n${filePath}\n\n${listing}\n`);
@@ -2270,6 +2290,10 @@ function getLocalArtifactsHandler(
     } catch (error) {
       await fileHandle.close().catch(() => undefined);
       console.log(`Failed to read local artifact: ${error}`);
+      if (error instanceof UnarchivableNameError) {
+        sendArtifactError(res, 422, error.message);
+        return;
+      }
       sendArtifactError(res, 500, 'Failed to read the artifact file.');
     }
   };

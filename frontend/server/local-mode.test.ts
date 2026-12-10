@@ -64,6 +64,39 @@ describe('UI server without Kubernetes', () => {
     return file;
   }
 
+  // Puts a file whose name is the single byte 0x80, which is not UTF-8, beside the
+  // file `sibling`. Where the filesystem refuses such a name, as that of macOS
+  // does, directories are listed as they would be if the file were there.
+  function fileWithUndecodableNameBeside(sibling: string): void {
+    const name = Buffer.from([0x80]);
+    try {
+      fs.writeFileSync(Buffer.concat([Buffer.from(`${path.dirname(sibling)}/`), name]), 'bytes');
+      return;
+    } catch {
+      // Fall through to the listing.
+    }
+    type Listing = (
+      directory: fs.PathLike,
+      options?: { encoding?: string; withFileTypes?: boolean },
+    ) => Promise<Array<{ name: string | Buffer }>>;
+    const readdir = fs.promises.readdir.bind(fs.promises) as Listing;
+    const listing: Listing = async (directory, options) => {
+      const entries = await readdir(directory, options);
+      const file = options?.withFileTypes
+        ? entries.find((entry) => String(entry.name) === path.basename(sibling))
+        : undefined;
+      if (file) {
+        entries.push(
+          Object.assign(Object.create(Object.getPrototypeOf(file)), file, {
+            name: options?.encoding === 'buffer' ? name : name.toString(),
+          }),
+        );
+      }
+      return entries;
+    };
+    vi.spyOn(fs.promises, 'readdir').mockImplementation(listing as typeof fs.promises.readdir);
+  }
+
   function start(env: Record<string, string>): UIServer {
     app = new UIServer(loadConfigs(argv, env));
     return app;
@@ -119,6 +152,7 @@ describe('UI server without Kubernetes', () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   describe('file:// artifacts', () => {
@@ -201,6 +235,37 @@ describe('UI server without Kubernetes', () => {
       expect(fs.readdirSync(model)).toEqual(['secret']);
       expect(response.status).toBe(200);
       expect(await readTarGz(response.body)).toEqual({ 'config.json': '{}' });
+    });
+
+    it('refuses to archive a directory that holds a file whose name is not UTF-8', async () => {
+      const root = temporaryDirectory();
+      const model = path.join(root, 'model');
+      fs.mkdirSync(model);
+      fs.writeFileSync(path.join(model, 'config.json'), '{}');
+      fileWithUndecodableNameBeside(path.join(model, 'config.json'));
+
+      const response = await requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+        artifactUrl(model, '&download=true'),
+      );
+      expect(response.status).toBe(422);
+      expect(response.text).toContain('is not valid UTF-8');
+      expect(response.text).toContain(`${model}/\ufffd`);
+    });
+
+    it('breaks off an archive that cannot hold a file found after it has started', async () => {
+      const root = temporaryDirectory();
+      const model = path.join(root, 'model');
+      fs.mkdirSync(path.join(model, 'weights'), { recursive: true });
+      fs.writeFileSync(path.join(model, 'config.json'), '{}');
+      fs.writeFileSync(path.join(model, 'weights', 'part-0'), 'weights');
+      fileWithUndecodableNameBeside(path.join(model, 'weights', 'part-0'));
+
+      // config.json is on its way by the time the subdirectory is listed.
+      await expect(
+        requests(start({ ARTIFACTS_LOCAL_ROOT: root }).app).get(
+          artifactUrl(model, '&download=true'),
+        ),
+      ).rejects.toThrow(/aborted|socket hang up/);
     });
 
     it('answers a download of an empty directory artifact with 404', async () => {
