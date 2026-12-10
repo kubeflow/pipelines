@@ -183,6 +183,7 @@ has removed that, `python3` from `PATH`, which must be 3.11 or newer.
 make -C local test           # the launcher and the SDK's "kfp local" command; seconds, needs no Docker
 make -C local test-backend   # the runtime and the API server; needs Docker and python3
 make -C local test-e2e       # pipelines on a real server, on both executors; ten to twenty minutes
+make -C local smoke          # the wheel, installed: "kfp local ui" for real, one pipeline; a few minutes, needs no Docker
 ```
 
 The launcher's tests start stand-in servers in place of the API server and

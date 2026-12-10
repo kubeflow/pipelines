@@ -148,6 +148,10 @@ test-backend: ## Test the runtime and the API server; needs Docker and python3
 test-e2e: ## Run pipelines on a real server, end to end, on both executors (about ten minutes)
 	cd $(ROOT) && KFP_RUNTIME_E2E=1 go test ./backend/test/kfp_runtime -count=1 -timeout 60m
 
+.PHONY: smoke
+smoke: check-node ## Build the wheel, install it, start "kfp local ui", run a pipeline and stop (a few minutes; needs no Docker)
+	cd $(ROOT) && $(NODE_RUN) python3 $(LOCAL)/smoke.py $(NPM_INSTALL)
+
 # ---- Cleaning ---------------------------------------------------------------
 
 .PHONY: clean
