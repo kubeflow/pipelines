@@ -110,6 +110,24 @@ class LocalRunnerEnvironmentTestCase(parameterized.TestCase):
         docker_task_handler.DockerTaskHandler.get_volumes_to_mount = self.original_get_volumes_to_mount
 
 
+class LocalPipelineSpecTestCase(LocalRunnerEnvironmentTestCase):
+    """Install the checked-out pipeline spec from a test-private build tree."""
+
+    def setUp(self):
+        super().setUp()
+        source = pathlib.Path(
+            __file__).resolve().parents[4] / 'api/v2alpha1/python'
+        self.pipeline_spec_path = os.path.join(self.isolated_kfp_dir,
+                                               'pipeline_spec')
+        shutil.copytree(
+            source,
+            self.pipeline_spec_path,
+            ignore=shutil.ignore_patterns('*.pyc', '__pycache__', '.git',
+                                          'build', 'dist', '*.egg-info'))
+        dsl.component = functools.partial(
+            dsl.component, packages_to_install=[self.pipeline_spec_path])
+
+
 class MockedDatetimeTestCase(unittest.TestCase):
 
     def setUp(self):
