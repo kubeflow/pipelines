@@ -2307,6 +2307,57 @@ func TestDeleteExpiredArchivedRuns_KeepsWhatTheKFPRuntimeStillHolds(t *testing.T
 	assert.Empty(t, remaining("runtime_runs", "RunUUID"))
 }
 
+// A run that is kept takes no place in a batch: the oldest expired runs being
+// held by the runtime must not keep every later one from being deleted.
+func TestDeleteExpiredArchivedRuns_RunsTheKFPRuntimeHoldsDoNotFillTheBatch(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), testDialect)
+	require.NoError(t, err)
+	expStore.CreateExperiment(&model.Experiment{Name: "exp1"})
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	archived := func(uuid string, finishedAt int64) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: finishedAt, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	// The two oldest are held, one by a workspace and one by an attempt.
+	_, err = runStore.CreateRuntimeRun(archived("has-workspace", 10), "")
+	require.NoError(t, err)
+	_, err = runStore.CreateRuntimeRun(archived("has-attempt", 20), "")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = runStore.CreateRun(archived("argo-run-1", 100))
+	require.NoError(t, err)
+	_, err = runStore.CreateRun(archived("argo-run-2", 110))
+	require.NoError(t, err)
+
+	for _, pass := range []string{"first", "second"} {
+		deleted, err := runStore.DeleteExpiredArchivedRuns(200, 1)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), deleted, "the %s pass must reach a run behind those that are kept", pass)
+	}
+	deleted, err := runStore.DeleteExpiredArchivedRuns(200, 1)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+
+	rows, err := db.Query("SELECT UUID FROM run_details ORDER BY UUID")
+	require.NoError(t, err)
+	defer rows.Close()
+	var remaining []string
+	for rows.Next() {
+		var uuid string
+		require.NoError(t, rows.Scan(&uuid))
+		remaining = append(remaining, uuid)
+	}
+	assert.Equal(t, []string{"has-attempt", "has-workspace"}, remaining)
+}
+
 func TestDeleteExpiredArchivedRuns_NoCandidates(t *testing.T) {
 	db, testDialect := NewFakeDBOrFatal()
 	defer db.Close()
