@@ -27,7 +27,7 @@ import signal
 import socket
 import subprocess
 import time
-from typing import Any, Collection, Dict, Iterator, List, Optional
+from typing import IO, Any, Collection, Dict, Iterator, List, Optional
 
 # Names within the data directory.
 DATABASE = 'metadata.sqlite'
@@ -39,6 +39,10 @@ RUNTIME = 'runtime'
 # released. The API server makes it, here because the launcher tells it to.
 STAGING = os.path.join(RUNTIME, 'staging')
 INSTANCE_FILE = 'instance.json'
+# Holds a file for each server of the running installation, in which the
+# server's process recorded itself before it became the server; see
+# recording.
+SERVERS = 'servers'
 LOCK_FILE = 'lock'
 # What an installation keeps in its data directory, besides the launcher's
 # record and the locks: the database first, then the files SQLite keeps
@@ -52,6 +56,7 @@ _KEPT_BY_AN_INSTALLATION = (
     ARTIFACTS,
     LOGS,
     RUNTIME,
+    SERVERS,
     INSTANCE_FILE + '.tmp',
 )
 # What the API server adds to the name of its database for the lock it holds
@@ -108,7 +113,7 @@ def resolve_data_dir(data_dir: Optional[str]) -> pathlib.Path:
 
 
 @contextlib.contextmanager
-def exclusive(data_dir: pathlib.Path) -> Iterator[None]:
+def exclusive(data_dir: pathlib.Path) -> Iterator[IO[str]]:
     """Holds the data directory for one launcher, from before it looks at what
     is there until its servers have stopped.
 
@@ -116,6 +121,11 @@ def exclusive(data_dir: pathlib.Path) -> Iterator[None]:
     both find no installation recorded, and both start a worker over the
     same database. The operating system releases the lock when the
     launcher ends, however it ends.
+
+    Yields:
+      The open file the lock is on. A process that is started with it holds
+      the directory as well, for as long as it keeps the file open; see
+      recording.
 
     Raises:
       InstanceError: If another launcher holds the directory.
@@ -135,10 +145,89 @@ def exclusive(data_dir: pathlib.Path) -> Iterator[None]:
                 f'A local installation is already running over {data_dir} '
                 f'({which}). Stop it first, or use another --data-dir.'
             ) from None
-        yield
+        yield handle
     finally:
         # Closing the file releases the lock.
         handle.close()
+
+
+# Run by sh with the file to record in, the launch ID and the command of the
+# server. The process ID is that of the server to be: exec keeps it. Where ps
+# cannot tell the start time, the record is without one, as the launcher's
+# is, and names nothing that a later start would stop.
+_RECORD_THEN_RUN = """\
+record=$1 launch=$2
+shift 2
+started=$(ps -o lstart= -p $$ 2>/dev/null)
+printf '%s\\n%s\\n%s\\n' $$ "$started" "$launch" > "$record.tmp" &&
+    mv -f "$record.tmp" "$record" || {
+    echo "kfp local: this process could not record itself in $record," \\
+        "so the server was not started." >&2
+    exit 70
+}
+exec "$@" < /dev/null
+"""
+
+
+def recording(
+    command: List[str], record: pathlib.Path, launch_id: str
+) -> List[str]:
+    """Returns a command that runs a server in a process that has recorded
+    itself first.
+
+    A launcher records each server once it has started it, and can die in
+    between. The server would then run with nothing that says whose it is.
+    So the process records itself, its ID, its start time and the launch it
+    belongs to, and only then becomes the server; if it cannot, it ends. A
+    server that runs is one the next start can find, whatever became of the
+    launcher: see stop_orphans.
+
+    That leaves the moment in which the process exists and has not recorded
+    itself yet. It is to be started with the file from exclusive as its
+    standard input. It then holds the data directory itself until it has
+    made its record, which is when it turns to the server and lets go of
+    the file: until then no other launcher gets to look at the directory.
+
+    Args:
+      command: The command of the server.
+      record: The file the process records itself in, under SERVERS in the
+        data directory. Its directory has to exist.
+      launch_id: The launch ID of the launcher that starts the server.
+    """
+    return [
+        '/bin/sh',
+        '-c',
+        _RECORD_THEN_RUN,
+        'kfp-local',
+        str(record),
+        launch_id,
+        *command,
+    ]
+
+
+def _self_recorded(
+    data_dir: pathlib.Path, launch_id: str
+) -> List[Dict[str, Any]]:
+    """Returns the servers of a launch as they recorded themselves, each as
+    {'pid': ..., 'started': ...}; see recording."""
+    servers: List[Dict[str, Any]] = []
+    if not launch_id:
+        return servers
+    try:
+        records = sorted((data_dir / SERVERS).iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return servers
+    for record in records:
+        try:
+            pid, started, launch = (
+                line.strip() for line in record.read_text().split('\n')[:3]
+            )
+            if launch == launch_id and started:
+                servers.append({'pid': int(pid), 'started': started})
+        except (OSError, ValueError):
+            # Not a record, or one that was not written to its end.
+            continue
+    return servers
 
 
 def process_start_time(pid: int) -> str:
@@ -249,6 +338,9 @@ def remove_instance(data_dir: pathlib.Path) -> None:
             record.unlink()
         except FileNotFoundError:
             pass
+    # What the servers recorded of themselves goes with the launcher's
+    # record, which is what says that they are to be looked for.
+    shutil.rmtree(data_dir / SERVERS, ignore_errors=True)
 
 
 def read_record(data_dir: pathlib.Path) -> Optional[Instance]:
@@ -402,9 +494,18 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     record = read_record(data_dir)
     if record is None or _is_process(record.pid, record.started):
         return []
+    # Those the launcher recorded, and those it started and did not get to
+    # record, which recorded themselves.
+    servers = {
+        server['pid']: server
+        for server in (
+            *_self_recorded(data_dir, record.launch_id),
+            *record.servers,
+        )
+    }
     orphans = [
         (server['pid'], server['started'])
-        for server in record.servers
+        for server in servers.values()
         if server.get('started')
         and _is_process(server['pid'], server['started'])
     ]

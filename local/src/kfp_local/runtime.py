@@ -24,7 +24,16 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
-from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple
+from typing import (
+    IO,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    TextIO,
+    Tuple,
+)
 
 from kfp_local import instance, supervisor
 from kfp_local import payload as payload_lib
@@ -301,18 +310,23 @@ def serve(
     # Held for as long as this launcher lives: no second one may look at
     # the directory, stop what it takes for orphans, or start servers over
     # the same database meanwhile.
-    with instance.exclusive(data_dir):
-        return _serve(options, payload, data_dir, out, browser)
+    with instance.exclusive(data_dir) as held:
+        return _serve(options, payload, data_dir, held, out, browser)
 
 
 def _serve(
     options: Options,
     payload: payload_lib.Payload,
     data_dir: pathlib.Path,
+    held: IO[str],
     out: TextIO,
     browser: Callable[[str], bool],
 ) -> int:
-    """Runs the installation over a data directory this launcher holds."""
+    """Runs the installation over a data directory this launcher holds.
+
+    Args:
+      held: The file this launcher holds the data directory by.
+    """
     running = instance.read_instance(data_dir)
     if running is not None:
         raise instance.InstanceError(
@@ -325,10 +339,14 @@ def _serve(
         check_docker(payload_lib.find_docker())
 
     # What a launcher that no longer runs left behind. Its record says which
-    # launch that was.
+    # launch that was. Its servers are those it recorded and those that
+    # recorded themselves, which is every one of them that got to run: a
+    # process it had started that was not that far yet held the directory,
+    # and this launcher would not hold it now.
     left = instance.read_record(data_dir)
     stopped = instance.stop_orphans(data_dir)
-    # And the API server it started without getting to record it. Only a
+    # And an API server that is known by its lock alone, as one that an
+    # older "kfp local" started without getting to record it. Only a
     # server of that launch: anything else that executes pipelines over
     # this data was not started by "kfp local", and refuses the start.
     unrecorded = instance.stop_unrecorded_server(
@@ -382,26 +400,48 @@ def _serve(
         )
         instance.write_instance(data_dir, record)
 
+    def recording(process: supervisor.Process, name: str) -> supervisor.Process:
+        # This launcher can die between starting a server and recording it
+        # above. The server's process records itself before it is the
+        # server, holding the directory until it has; see
+        # instance.recording.
+        return dataclasses.replace(
+            process,
+            command=instance.recording(
+                process.command,
+                data_dir / instance.SERVERS / name,
+                record.launch_id,
+            ),
+            stdin=held,
+        )
+
     processes = supervisor.Supervisor()
     processes.handle_signals()
     try:
         instance.write_instance(data_dir, record)
+        (data_dir / instance.SERVERS).mkdir(exist_ok=True)
         out.write('Starting Kubeflow Pipelines...\n')
         out.flush()
         processes.start(
-            api_server_process(
-                payload,
-                data_dir,
-                api_port,
-                rpc_port,
-                options.executor,
-                record.launch_id,
+            recording(
+                api_server_process(
+                    payload,
+                    data_dir,
+                    api_port,
+                    rpc_port,
+                    options.executor,
+                    record.launch_id,
+                ),
+                'apiserver',
             ),
             on_started=started,
         )
         if node is not None:
             processes.start(
-                ui_process(payload, node, data_dir, api_port, ui_port),
+                recording(
+                    ui_process(payload, node, data_dir, api_port, ui_port),
+                    'ui',
+                ),
                 on_started=started,
             )
         record = dataclasses.replace(record, ready=True)
