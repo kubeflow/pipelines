@@ -185,6 +185,24 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(real, "absent"), directory))
 	assert.Equal(t, filepath.Join(real, "absent", "metadata.sqlite"), oneName(filepath.Join(directory, "metadata.sqlite")))
 
+	// A ".." after a link is taken from where the link led, as SQLite will
+	// take it when it creates the database, not from where the link is.
+	data := filepath.Join(alias, "data")
+	inner := filepath.Join(real, "elsewhere", "inner")
+	require.NoError(t, os.MkdirAll(data, 0o700))
+	require.NoError(t, os.MkdirAll(inner, 0o700))
+	require.NoError(t, os.Symlink(inner, filepath.Join(data, "pivot")))
+	climbing := filepath.Join(data, "metadata.sqlite")
+	// Written out: joining the parts would take the ".." away.
+	require.NoError(t, os.Symlink("pivot/../new.sqlite", climbing))
+	created := filepath.Join(real, "elsewhere", "new.sqlite")
+	assert.Equal(t, created, oneName(climbing), "the lock of a database still to be created is not where the database will be")
+	require.NoError(t, os.WriteFile(created, nil, 0o600))
+	assert.Equal(t, created, oneName(climbing), "the lock moved when the database was created")
+	opened, err := filepath.EvalSymlinks(climbing)
+	require.NoError(t, err)
+	assert.Equal(t, opened, oneName(climbing))
+
 	// What is simply missing stays where it is named, and links that lead
 	// back to themselves leave the name as it is.
 	assert.Equal(t, filepath.Join(real, "no", "such", "metadata.sqlite"), oneName(filepath.Join(real, "no", "such", "metadata.sqlite")))

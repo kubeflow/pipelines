@@ -56,53 +56,66 @@ func WorkerLockPath(sqlitePath, stagingRoot string) string {
 //
 // The file need not exist yet, and neither need what a link leads to: a link
 // to a database that is still to be created is followed to where the database
-// will be, so that its lock is in one place before and after. What does not
-// exist and is no link is kept as it is. Links that lead back to themselves
-// leave the name unchanged.
+// will be, so that its lock is in one place before and after. The name is
+// walked one part at a time, as the operating system walks it: a ".." is
+// taken from where the links before it led, not from how the name was
+// written. What does not exist is kept as it is named. Links that lead back
+// to themselves leave the name unchanged.
 func oneName(name string) string {
-	name = filepath.Clean(name)
-	original := name
-	for hops := 0; hops < maxLinkHops; hops++ {
-		resolved, rest, found := longestResolvable(name)
-		if !found {
-			return original
+	original := filepath.Clean(name)
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return original
+	}
+	volume := filepath.VolumeName(absolute)
+	root := volume + string(filepath.Separator)
+	pending := parts(absolute[len(volume):])
+	resolved := root
+	for hops := 0; len(pending) > 0; {
+		part := pending[0]
+		pending = pending[1:]
+		if part == ".." {
+			resolved = filepath.Dir(resolved)
+			continue
 		}
-		if len(rest) == 0 {
-			return resolved
+		next := filepath.Join(resolved, part)
+		info, err := os.Lstat(next)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			// A file or directory, or nothing yet.
+			resolved = next
+			continue
 		}
-		// The first part that does not resolve is missing, or is a link to
-		// something missing.
-		next := filepath.Join(resolved, rest[0])
 		target, err := os.Readlink(next)
 		if err != nil {
-			return filepath.Join(append([]string{resolved}, rest...)...)
+			return original
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(resolved, target)
+		if hops++; hops > maxLinkHops {
+			return original
 		}
-		name = filepath.Clean(filepath.Join(append([]string{target}, rest[1:]...)...))
+		if filepath.IsAbs(target) {
+			volume = filepath.VolumeName(target)
+			resolved = volume + string(filepath.Separator)
+			target = target[len(volume):]
+		}
+		pending = append(parts(target), pending...)
 	}
-	return original
+	return resolved
 }
 
-// maxLinkHops bounds how many links that lead nowhere are followed in one
-// name, as the operating system bounds the links it follows.
+// maxLinkHops bounds how many links are followed in one name, as the
+// operating system bounds them.
 const maxLinkHops = 40
 
-// longestResolvable returns the resolution of the longest leading part of
-// name that exists, and the components after it.
-func longestResolvable(name string) (resolved string, rest []string, found bool) {
-	for current := name; ; {
-		if resolved, err := filepath.EvalSymlinks(current); err == nil {
-			return resolved, rest, true
+// parts returns the parts of a path between its separators, without the
+// empty ones and the ones that mean "here".
+func parts(path string) []string {
+	var found []string
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part != "" && part != "." {
+			found = append(found, part)
 		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", nil, false
-		}
-		rest = append([]string{filepath.Base(current)}, rest...)
-		current = parent
 	}
+	return found
 }
 
 // HoldWorkerLock claims the installation for this process by locking path,
