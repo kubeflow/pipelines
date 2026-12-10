@@ -1658,6 +1658,92 @@ func TestExecute_RefusesARunStartedWithAnotherExecutor(t *testing.T) {
 	assert.Empty(t, f.executor.submitted)
 }
 
+// A task that takes a list of other tasks' outputs waits for each of them,
+// whether or not the pipeline names them as dependencies as well: the SDK
+// does, and a pipeline spec need not. The Argo compiler derives the same
+// dependencies from the list.
+func TestExecute_AFanInWaitsForTheProducersInItsLists(t *testing.T) {
+	fanIn := `
+components:
+  comp-train:
+    executorLabel: exec-train
+    outputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model}}
+      parameters:
+        score: {parameterType: NUMBER_DOUBLE}
+  comp-also-train:
+    executorLabel: exec-also-train
+    outputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model}}
+      parameters:
+        score: {parameterType: NUMBER_DOUBLE}
+  comp-assess:
+    executorLabel: exec-assess
+    inputDefinitions:
+      artifacts:
+        models: {artifactType: {schemaTitle: system.Model}, isArtifactList: true}
+      parameters:
+        scores: {parameterType: LIST}
+deploymentSpec:
+  executors:
+    exec-train:
+      container: {image: train, command: [train]}
+    exec-also-train:
+      container: {image: also-train, command: [also-train]}
+    exec-assess:
+      container: {image: assess, command: [assess, "{{$.inputs.parameters['scores']}}"]}
+pipelineInfo: {name: fan-in}
+root:
+  dag:
+    tasks:
+      assess:
+        componentRef: {name: comp-assess}
+        inputs:
+          artifacts:
+            models:
+              artifactList:
+                items:
+                - taskOutputArtifact: {outputArtifactKey: model, producerTask: train}
+          parameters:
+            scores:
+              parameterList:
+                items:
+                - taskOutputParameter: {outputParameterKey: score, producerTask: also-train}
+                - constant: 0.8
+        taskInfo: {name: assess}
+      train:
+        componentRef: {name: comp-train}
+        taskInfo: {name: train}
+      also-train:
+        componentRef: {name: comp-also-train}
+        taskInfo: {name: also-train}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6
+`
+	job := jobFromYAML(t, fanIn)
+	spec := &pipelinespec.PipelineSpec{}
+	encoded, err := protojson.Marshal(job.GetPipelineSpec())
+	require.NoError(t, err)
+	require.NoError(t, protojson.Unmarshal(encoded, spec))
+	assert.Equal(t, []string{"also-train", "train"}, dependencies(spec.GetRoot().GetDag().GetTasks()["assess"]),
+		"the producers in a task's list inputs are not among what it waits for")
+
+	f := newFixtureForJob(t, job, nil)
+	scored := succeedWith(map[string]*structpb.Value{"score": structpb.NewNumberValue(0.9)})
+	f.executor.behaviors["train"] = scored
+	f.executor.behaviors["also-train"] = scored
+	f.executor.behaviors["assess"] = succeedWith(nil)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions(), "%v", f.transitions())
+	ran := f.executor.ran()
+	require.Len(t, ran, 3, "%v", ran)
+	assert.Equal(t, "assess", ran[2], "the task that takes the lists started before the tasks that fill them: %v", ran)
+}
+
 func TestNewPlan_ReportsDependencyProblems(t *testing.T) {
 	cyclic := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
 		"        taskInfo: {name: produce}\n        dependentTasks: [consume]", 1)
