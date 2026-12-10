@@ -1386,7 +1386,7 @@ of the input file used when generating it. This code is not
 standalone and requires a support library to be linked with it. This
 support library is itself covered by the above license.
 
-## re-resizable - 6.11.2 (MIT)
+## re-resizable - 6.11.3 (MIT)
 
 The MIT License (MIT)
 

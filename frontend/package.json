@@ -24,7 +24,7 @@
     "markdown-to-jsx": "^9.11.0",
     "proto3-json-serializer": "^4.1.0",
     "protobufjs": "~8.8.1",
-    "re-resizable": "^6.11.2",
+    "re-resizable": "^6.11.3",
     "react": "^19.3.1",
     "react-ace": "^15.0.0",
     "react-dom": "^19.3.1",
