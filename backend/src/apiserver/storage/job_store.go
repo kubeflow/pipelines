@@ -117,15 +117,21 @@ type JobStore struct {
 func (s *JobStore) ListJobs(
 	filterContext *model.FilterContext, opts *list.Options,
 ) ([]*model.Job, int, string, error) {
+	return s.listJobs(filterContext, opts, true)
+}
+
+func (s *JobStore) listJobs(
+	filterContext *model.FilterContext, opts *list.Options, includeReportStates bool,
+) ([]*model.Job, int, string, error) {
 	errorF := func(err error) ([]*model.Job, int, string, error) {
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to list jobs: %v", err)
 	}
 
-	rowsSql, rowsArgs, err := s.buildSelectJobsQuery(false, opts, filterContext)
+	rowsSQL, rowsArgs, err := s.buildSelectJobsQueryWithReportStates(false, opts, filterContext, includeReportStates)
 	if err != nil {
 		return errorF(err)
 	}
-	sizeSql, sizeArgs, err := s.buildSelectJobsQuery(true, opts, filterContext)
+	sizeSQL, sizeArgs, err := s.buildSelectJobsQueryWithReportStates(true, opts, filterContext, includeReportStates)
 	if err != nil {
 		return errorF(err)
 	}
@@ -137,8 +143,12 @@ func (s *JobStore) ListJobs(
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(rowsSql, rowsArgs...)
+	rows, err := tx.Query(rowsSQL, rowsArgs...)
 	if err != nil {
+		if includeReportStates && isMissingReportStateTableError(err) {
+			tx.Rollback()
+			return s.listJobs(filterContext, opts, false)
+		}
 		return errorF(err)
 	}
 	defer rows.Close()
@@ -151,7 +161,7 @@ func (s *JobStore) ListJobs(
 		return errorF(err)
 	}
 
-	sizeRow, err := tx.Query(sizeSql, sizeArgs...)
+	sizeRow, err := tx.Query(sizeSQL, sizeArgs...)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
@@ -184,6 +194,12 @@ func (s *JobStore) ListJobs(
 func (s *JobStore) buildSelectJobsQuery(selectCount bool, opts *list.Options,
 	filterContext *model.FilterContext,
 ) (string, []interface{}, error) {
+	return s.buildSelectJobsQueryWithReportStates(selectCount, opts, filterContext, true)
+}
+
+func (s *JobStore) buildSelectJobsQueryWithReportStates(selectCount bool, opts *list.Options,
+	filterContext *model.FilterContext, includeReportStates bool,
+) (string, []interface{}, error) {
 	var filteredSelectBuilder sq.SelectBuilder
 	var err error
 
@@ -206,7 +222,7 @@ func (s *JobStore) buildSelectJobsQuery(selectCount bool, opts *list.Options,
 	// If we're not just counting, then also add select columns and perform a left join
 	// to get resource reference information. Also add pagination.
 	if !selectCount {
-		sqlBuilder = s.addResourceReferences(sqlBuilder)
+		sqlBuilder = s.addResourceReferences(sqlBuilder, includeReportStates)
 		sqlBuilder = opts.AddPaginationToSelect(sqlBuilder, q, s.dbDialect.StringCollation())
 	}
 	sql, args, err := s.dbDialect.FinalizeSelect(sqlBuilder)
@@ -221,11 +237,16 @@ func (s *JobStore) GetJob(id string) (*model.Job, error) {
 }
 
 func (s *JobStore) GetJobWithContext(ctx context.Context, id string) (*model.Job, error) {
+	return s.getJobWithContext(ctx, id, true)
+}
+
+func (s *JobStore) getJobWithContext(ctx context.Context, id string, includeReportStates bool) (*model.Job, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	getJobBuilder := s.addResourceReferences(
 		qb.Select(dialect.QuoteAll(q, jobColumns)...).From(q("jobs")),
-	).Where(sq.Eq{q("UUID"): id}).Limit(1)
+		includeReportStates,
+	).Where(sq.Eq{filter.QualifyIdentifier(q, "jobs.UUID"): id}).Limit(1)
 	sql, args, err := s.dbDialect.FinalizeSelect(getJobBuilder)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create query to get job: %v",
@@ -233,6 +254,9 @@ func (s *JobStore) GetJobWithContext(ctx context.Context, id string) (*model.Job
 	}
 	row, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
+		if includeReportStates && isMissingReportStateTableError(err) {
+			return s.getJobWithContext(ctx, id, false)
+		}
 		return nil, util.NewInternalServerError(err, "Failed to get job: %v",
 			err.Error())
 	}
@@ -247,7 +271,7 @@ func (s *JobStore) GetJobWithContext(ctx context.Context, id string) (*model.Job
 	return jobs[0], nil
 }
 
-func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder) sq.SelectBuilder {
+func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder, includeReportStates bool) sq.SelectBuilder {
 	q := s.dbDialect.QuoteIdentifier
 	qb := sq.StatementBuilder.PlaceholderFormat(sq.Question)
 	filteredSelectBuilder = filteredSelectBuilder.PlaceholderFormat(sq.Question)
@@ -266,9 +290,21 @@ func (s *JobStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder)
 		[]string{"'['", "COALESCE((" + sub + "), '')", "']'"},
 		"",
 	)
+	if !includeReportStates {
+		return qb.
+			Select(q("jobs")+`.*`, refsExpr+" AS "+q("refs")).
+			FromSelect(filteredSelectBuilder, q("jobs"))
+	}
 	return qb.
-		Select(q("jobs")+`.*`, refsExpr+" AS "+q("refs")).
-		FromSelect(filteredSelectBuilder, q("jobs"))
+		Select(
+			q("jobs")+`.*`,
+			refsExpr+" AS "+q("refs"),
+			filter.QualifyIdentifier(q, "rrs.Generation")+" AS "+q("DesiredGeneration"),
+			filter.QualifyIdentifier(q, "rrs.ObservedGeneration")+" AS "+q("ObservedGeneration"),
+			filter.QualifyIdentifier(q, "rrs.ObservedEnabled")+" AS "+q("ObservedEnabled"),
+		).
+		FromSelect(filteredSelectBuilder, q("jobs")).
+		LeftJoin(q("recurring_run_report_states") + " AS " + q("rrs") + " ON " + filter.QualifyIdentifier(q, "rrs.JobUUID") + " = " + filter.QualifyIdentifier(q, "jobs.UUID"))
 }
 
 // jobListRow preserves the nullable database timestamp used for pagination.
@@ -290,6 +326,11 @@ func (s *JobStore) scanRows(rows *sql.Rows) ([]*model.Job, error) {
 }
 
 func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, error) {
+	cols, err := r.Columns()
+	if err != nil {
+		return nil, nil, err
+	}
+	hasReportState := len(cols) >= len(jobColumns)+4
 	var jobs []*model.Job
 	var updatedAts []*int64
 	for r.Next() {
@@ -302,14 +343,22 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 		var enableCaching sql.NullBool
 		var enabled, noCatchup bool
 		var maxConcurrency int64
-		err := r.Scan(
+		var desiredGen, observedGen sql.NullInt64
+		var observedEnabled sql.NullBool
+		dest := []interface{}{
 			&uuid, &displayName, &name, &namespace, &serviceAccount, &description,
 			&maxConcurrency, &noCatchup, &createdAtInSec, &updatedAtInSec, &enabled,
 			&cronScheduleStartTimeInSec, &cronScheduleEndTimeInSec, &cron,
 			&periodicScheduleStartTimeInSec, &periodicScheduleEndTimeInSec, &intervalSecond,
 			&pipelineId, &pipelineName, &pipelineSpecManifest, &workflowSpecManifest, &parameters,
 			&conditions, &runtimeParameters, &pipelineRoot, &enableCaching, &experimentID,
-			&pipelineVersionID, &pluginsInput, &resourceReferencesInString)
+			&pipelineVersionID, &pluginsInput,
+			&resourceReferencesInString,
+		}
+		if hasReportState {
+			dest = append(dest, &desiredGen, &observedGen, &observedEnabled)
+		}
+		err := r.Scan(dest...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -373,6 +422,11 @@ func (s *JobStore) scanRowsWithUpdatedAt(r *sql.Rows) ([]*model.Job, []*int64, e
 			job.PluginsInputString = &lt
 		}
 		job = job.ToV2()
+		if hasReportState {
+			job.DesiredGeneration = desiredGen.Int64
+			job.ObservedGeneration = observedGen.Int64
+			job.ObservedEnabled = NullBoolToPointer(observedEnabled)
+		}
 		jobs = append(jobs, job)
 		updatedAts = append(updatedAts, NullInt64ToPointer(updatedAtInSec))
 	}
@@ -494,6 +548,17 @@ func (s *JobStore) CreateJob(j *model.Job) (*model.Job, error) {
 	if _, err = tx.Exec(stateSQL, stateArgs...); err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to initialize scheduling state for recurring run %s", j.UUID)
 	}
+	if j.DesiredGeneration > 0 || j.ObservedGeneration > 0 || j.ObservedEnabled != nil {
+		reportSQL, reportArgs, err := qb.Insert(q("recurring_run_report_states")).
+			Columns(q("JobUUID"), q("Generation"), q("ObservedGeneration"), q("ObservedEnabled")).
+			Values(j.UUID, j.DesiredGeneration, j.ObservedGeneration, PointerToNullBool(j.ObservedEnabled)).ToSql()
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to build report-state initialization for recurring run %s", j.UUID)
+		}
+		if _, err = tx.Exec(reportSQL, reportArgs...); err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to initialize report state for recurring run %s", j.UUID)
+		}
+	}
 
 	// Seal native scheduling provenance in the same transaction. Tag a confirmed
 	// rollback so the caller can clean up its ScheduledWorkflow. A commit error
@@ -552,7 +617,7 @@ func (s *JobStore) updateReportedJob(ctx context.Context, swf *util.ScheduledWor
 	if swf.Generation < 0 {
 		return util.NewInvalidInputError("ScheduledWorkflow generation must not be negative")
 	}
-	return s.updateJobAtGeneration(ctx, string(swf.UID), swf.Generation, func() (sq.UpdateBuilder, error) {
+	return s.updateReportedJobState(ctx, string(swf.UID), swf.Generation, observedFromScheduledWorkflow(swf), func() (sq.UpdateBuilder, error) {
 		return s.jobUpdateQuery(swf)
 	}, guard)
 }
@@ -565,24 +630,25 @@ func (s *JobStore) jobUpdateQuery(swf *util.ScheduledWorkflow) (sq.UpdateBuilder
 	}
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
+	setMap := sq.Eq{
+		q("Name"): swf.Name,
+		// Namespace changes for recurring runs is forbidden
+		// q(\"Namespace\"):                   swf.Namespace,
+		q("Enabled"):                        swf.Spec.Enabled,
+		q("Conditions"):                     model.StatusState(swf.ConditionSummary()).ToString(),
+		q("MaxConcurrency"):                 swf.MaxConcurrencyOr0(),
+		q("NoCatchup"):                      swf.NoCatchupOrFalse(),
+		q("UpdatedAtInSec"):                 now,
+		q("CronScheduleStartTimeInSec"):     PointerToNullInt64(swf.CronScheduleStartTimeInSecOrNull()),
+		q("CronScheduleEndTimeInSec"):       PointerToNullInt64(swf.CronScheduleEndTimeInSecOrNull()),
+		q("Schedule"):                       swf.CronOrEmpty(),
+		q("PeriodicScheduleStartTimeInSec"): PointerToNullInt64(swf.PeriodicScheduleStartTimeInSecOrNull()),
+		q("PeriodicScheduleEndTimeInSec"):   PointerToNullInt64(swf.PeriodicScheduleEndTimeInSecOrNull()),
+		q("IntervalSecond"):                 swf.IntervalSecondOr0(),
+	}
 	updateSQL := qb.
 		Update(q("jobs")).
-		SetMap(sq.Eq{
-			q("Name"): swf.Name,
-			// Namespace changes for recurring runs is forbidden
-			// q(\"Namespace\"):                   swf.Namespace,
-			q("Enabled"):                        swf.Spec.Enabled,
-			q("Conditions"):                     model.StatusState(swf.ConditionSummary()).ToString(),
-			q("MaxConcurrency"):                 swf.MaxConcurrencyOr0(),
-			q("NoCatchup"):                      swf.NoCatchupOrFalse(),
-			q("UpdatedAtInSec"):                 now,
-			q("CronScheduleStartTimeInSec"):     PointerToNullInt64(swf.CronScheduleStartTimeInSecOrNull()),
-			q("CronScheduleEndTimeInSec"):       PointerToNullInt64(swf.CronScheduleEndTimeInSecOrNull()),
-			q("Schedule"):                       swf.CronOrEmpty(),
-			q("PeriodicScheduleStartTimeInSec"): PointerToNullInt64(swf.PeriodicScheduleStartTimeInSecOrNull()),
-			q("PeriodicScheduleEndTimeInSec"):   PointerToNullInt64(swf.PeriodicScheduleEndTimeInSecOrNull()),
-			q("IntervalSecond"):                 swf.IntervalSecondOr0(),
-		})
+		SetMap(setMap)
 	if len(parameters) > 0 {
 		if swf.GetVersion() == util.SWFv1 {
 			updateSQL = updateSQL.SetMap(sq.Eq{q("Parameters"): parameters})
@@ -599,11 +665,15 @@ func (s *JobStore) jobUpdateQuery(swf *util.ScheduledWorkflow) (sq.UpdateBuilder
 // reporting a ScheduledWorkflow that namespace users may be able to modify.
 func (s *JobStore) UpdateJobStatus(swf *util.ScheduledWorkflow) error {
 	q := s.dbDialect.QuoteIdentifier
-	updateSQL := s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(sq.Eq{
+	setMap := sq.Eq{
 		q("Conditions"):     model.StatusState(swf.ConditionSummary()).ToString(),
 		q("UpdatedAtInSec"): s.time.Now().Unix(),
-	})
-	return s.updateJob(swf, updateSQL)
+	}
+	updateSQL := s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(setMap)
+	if err := s.updateJob(swf, updateSQL); err != nil {
+		return err
+	}
+	return s.recordObservedReportState(context.Background(), swf)
 }
 
 func (s *JobStore) updateJob(swf *util.ScheduledWorkflow, updateSQL sq.UpdateBuilder) error {

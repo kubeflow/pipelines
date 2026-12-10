@@ -165,6 +165,13 @@ jobs:
             exit 1
           }
         done
+        KFP_RECURRING_MYSQL_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
+          go test ./backend/src/apiserver/client_manager \
+          -run '^TestReportStateColumnUpgradeProductionDatabases$/^mysql$' -count=1 -v | tee "$RUNNER_TEMP/mariadb-report-state.log"
+        grep -q "^[[:space:]]*--- PASS: TestReportStateColumnUpgradeProductionDatabases/mysql " "$RUNNER_TEMP/mariadb-report-state.log" || {
+          echo "::error::MariaDB TestReportStateColumnUpgradeProductionDatabases/mysql did not pass"
+          exit 1
+        }
         docker stop "$mariadb_id" >/dev/null
         mariadb_id=
 
