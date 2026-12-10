@@ -20,6 +20,7 @@ import (
 	"errors"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
@@ -35,13 +36,17 @@ func (s *JobStore) ChangeJobModeAtGeneration(id string, enabled bool, generation
 		return util.NewInvalidInputError("Invalid ScheduledWorkflow generation %d", generation)
 	}
 	buildUpdate := func() (sq.UpdateBuilder, error) {
-		q := s.dbDialect.QuoteIdentifier
-		return s.dbDialect.QueryBuilder().Update(q("jobs")).SetMap(sq.Eq{
-			q("Enabled"):        enabled,
-			q("UpdatedAtInSec"): s.time.Now().Unix(),
-		}), nil
+		return jobModeUpdate(s.dbDialect, enabled, s.time.Now().Unix()), nil
 	}
 	return s.updateJobAtGeneration(context.Background(), id, generation, buildUpdate, nil)
+}
+
+func jobModeUpdate(d dialect.DBDialect, enabled bool, updatedAt int64) sq.UpdateBuilder {
+	q := d.QuoteIdentifier
+	return d.QueryBuilder().Update(q("jobs")).SetMap(sq.Eq{
+		q("Enabled"):        enabled,
+		q("UpdatedAtInSec"): updatedAt,
+	})
 }
 
 // updateJobAtGeneration serializes reports and mode changes across API-server
@@ -67,48 +72,57 @@ func (s *JobStore) updateJobAtGeneration(ctx context.Context, id string, generat
 		}
 		return util.NewInternalServerError(err, "Failed to lock recurring run %s", id)
 	}
-	query, args, err = qb.Select(q("Generation")).From(q("recurring_run_report_states")).Where(sq.Eq{q("JobUUID"): id}).ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build recurring-run report-state query")
-	}
-	var current int64
-	// This is the first consistent read after the jobs lock, so MySQL's
-	// REPEATABLE READ snapshot includes the preceding writer's fence. A
-	// locking read here would gap-lock absent state rows across different jobs.
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&current)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return util.NewInternalServerError(err, "Failed to read recurring-run report state %s", id)
-	}
-	if current == DeletedScheduledWorkflowGeneration || (generation != DeletedScheduledWorkflowGeneration && generation < current) {
-		return nil
-	}
-	if guard != nil {
-		matches, err := guard(ctx)
-		if err != nil || !matches {
-			return err
-		}
-	}
-	update, err := buildUpdate()
-	if err != nil {
+	if updated, err := updateLockedJobAtGeneration(ctx, tx, s.dbDialect, id, generation, buildUpdate, guard); !updated || err != nil {
 		return err
-	}
-	query, args, err = s.dbDialect.Upsert("recurring_run_report_states", []string{"JobUUID"}, true, []string{"Generation"}).
-		Columns(q("JobUUID"), q("Generation")).Values(id, generation).ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build recurring-run report-state update")
-	}
-	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to save recurring-run report state %s", id)
-	}
-	query, args, err = update.Where(sq.Eq{q("UUID"): id}).ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build recurring-run update")
-	}
-	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to update recurring run %s", id)
 	}
 	if err = tx.Commit(); err != nil {
 		return util.NewInternalServerError(err, "Failed to commit recurring-run report %s", id)
 	}
 	return nil
+}
+
+// updateLockedJobAtGeneration requires the caller to hold the jobs row lock
+// and to read the fence at or after acquiring that lock.
+func updateLockedJobAtGeneration(ctx context.Context, tx *sql.Tx, d dialect.DBDialect, id string, generation int64, buildUpdate func() (sq.UpdateBuilder, error), guard func(context.Context) (bool, error)) (bool, error) {
+	q := d.QuoteIdentifier
+	qb := d.QueryBuilder()
+	query, args, err := qb.Select(q("Generation")).From(q("recurring_run_report_states")).Where(sq.Eq{q("JobUUID"): id}).ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build recurring-run report-state query")
+	}
+	var current int64
+	// A locking read here would gap-lock absent state rows across different jobs.
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&current)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, util.NewInternalServerError(err, "Failed to read recurring-run report state %s", id)
+	}
+	if current == DeletedScheduledWorkflowGeneration || (generation != DeletedScheduledWorkflowGeneration && generation < current) {
+		return false, nil
+	}
+	if guard != nil {
+		matches, err := guard(ctx)
+		if err != nil || !matches {
+			return false, err
+		}
+	}
+	update, err := buildUpdate()
+	if err != nil {
+		return false, err
+	}
+	query, args, err = d.Upsert("recurring_run_report_states", []string{"JobUUID"}, true, []string{"Generation"}).
+		Columns(q("JobUUID"), q("Generation")).Values(id, generation).ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build recurring-run report-state update")
+	}
+	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
+		return false, util.NewInternalServerError(err, "Failed to save recurring-run report state %s", id)
+	}
+	query, args, err = update.Where(sq.Eq{q("UUID"): id}).ToSql()
+	if err != nil {
+		return false, util.NewInternalServerError(err, "Failed to build recurring-run update")
+	}
+	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
+		return false, util.NewInternalServerError(err, "Failed to update recurring run %s", id)
+	}
+	return true, nil
 }

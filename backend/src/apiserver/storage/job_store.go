@@ -72,6 +72,8 @@ type JobStoreInterface interface {
 	// Fetches recurring runs from the database with the specified filtering and listing options.
 	ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error)
 
+	ListJobsForExperimentArchive(expID, afterID string, limit int) ([]*model.Job, error)
+
 	// Change mode only if its ScheduledWorkflow generation has not been superseded.
 	ChangeJobModeAtGeneration(id string, enabled bool, generation int64) error
 

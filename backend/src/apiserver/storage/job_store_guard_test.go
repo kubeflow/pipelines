@@ -320,7 +320,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					modeDone := make(chan error, 1)
 					go func() {
 						if operation == "archive" {
-							modeDone <- experiments.ArchiveExperiment(expID)
+							modeDone <- experiments.ArchiveExperiment(expID, map[string]int64{id: report.Generation + 1})
 						} else {
 							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
@@ -355,6 +355,14 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					job, err := jobs.GetJob(id)
 					require.NoError(t, err)
 					require.Equal(t, wantEnabled, job.Enabled, "%s must win over the earlier report", operation)
+					if operation == "archive" {
+						// The earlier Enable patched Kubernetes before archive but
+						// returned to SQL only after the archive transaction committed.
+						require.NoError(t, modeJobs.ChangeJobModeAtGeneration(id, true, report.Generation))
+						job, err := jobs.GetJob(id)
+						require.NoError(t, err)
+						require.False(t, job.Enabled, "archive must fence the delayed Enable")
+					}
 				})
 			}
 		})
