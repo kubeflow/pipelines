@@ -602,6 +602,55 @@ func TestGetRun(t *testing.T) {
 	assert.Equal(t, expectedRun.ToV2(), runDetail.ToV2())
 }
 
+func TestFullRunReadsWithoutCacheProvenance(t *testing.T) {
+	db, testDialect, _ := initializeRunStore()
+	defer db.Close()
+	_, err := db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID")
+	require.NoError(t, err)
+	store := NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+
+	producer := "cached-producer"
+	cached, err := store.taskStore.CreateTask(&model.Task{
+		RunUUID: "3", Namespace: "n3", Name: "cache-hit",
+		State: model.TaskStatus(api.PipelineTask_CACHED), CachedTaskUUID: &producer,
+	})
+	require.NoError(t, err)
+
+	run, err := store.GetRun("3", true)
+	require.NoError(t, err)
+	require.Len(t, run.Tasks, 1)
+	require.Equal(t, cached.UUID, run.Tasks[0].UUID)
+	require.Equal(t, model.TaskStatus(api.PipelineTask_CACHED), run.Tasks[0].State)
+	require.Nil(t, run.Tasks[0].CachedTaskUUID)
+
+	opts, err := list.NewOptions(&model.Run{}, 4, "", nil)
+	require.NoError(t, err)
+	filter := &model.FilterContext{ReferenceKey: &model.ReferenceKey{
+		Type: model.ExperimentResourceType, ID: defaultFakeExpIdTwo,
+	}}
+	runs, _, _, err := store.ListRuns(filter, opts, true)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, run.Tasks, runs[0].Tasks)
+
+	_, err = db.Exec("ALTER TABLE tasks ADD COLUMN CachedTaskUUID varchar(191)")
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE tasks SET CachedTaskUUID = ? WHERE UUID = ?", producer, cached.UUID)
+	require.NoError(t, err)
+	store = NewRunStore(db, util.NewFakeTimeForEpoch(), testDialect)
+	task, err := store.taskStore.GetTask(cached.UUID)
+	require.NoError(t, err)
+	require.Equal(t, &producer, task.CachedTaskUUID)
+
+	upgradedRun, err := store.GetRun("3", true)
+	require.NoError(t, err)
+	require.Equal(t, run.Tasks, upgradedRun.Tasks)
+	upgradedRuns, _, _, err := store.ListRuns(filter, opts, true)
+	require.NoError(t, err)
+	require.Len(t, upgradedRuns, 1)
+	require.Equal(t, run.Tasks, upgradedRuns[0].Tasks)
+}
+
 func TestGetRun_NotFoundError(t *testing.T) {
 	db, _, runStore := initializeRunStore()
 	defer db.Close()

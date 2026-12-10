@@ -34,7 +34,6 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/metadata"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -382,10 +381,6 @@ func TestReadArtifact_Unauthorized(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	defer viper.Set(common.MultiUserMode, "false")
 
-	userIdentity := "user@google.com"
-	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + userIdentity})
-	ctx := metadata.NewIncomingContext(context.Background(), md)
-
 	clientManager, manager, run := initWithOneTimeRun(t)
 	require.NotNil(t, clientManager, "Failed to create client manager")
 	require.NotNil(t, manager, "Failed to create manager")
@@ -408,7 +403,9 @@ func TestReadArtifact_Unauthorized(t *testing.T) {
 	runArtifactServer := NewRunArtifactServer(resourceManager)
 
 	url := fmt.Sprintf("/apis/v2/runs/%s/nodes/node-1/artifacts/artifact-1:read", run.UUID)
-	req := httptest.NewRequest("GET", url, nil).WithContext(ctx)
+	req := httptest.NewRequest("GET", url, nil)
+	// Identity arrives as an HTTP header, as it does in a real deployment.
+	req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
 
 	req = mux.SetURLVars(req, map[string]string{
 		"run_id":        run.UUID,
@@ -428,4 +425,45 @@ func TestReadArtifact_Unauthorized(t *testing.T) {
 
 	require.Contains(t, errorResponse.ErrorMessage, "User 'user@google.com' is not authorized")
 	require.Contains(t, errorResponse.ErrorMessage, "this is not allowed")
+}
+
+// ReadArtifact is registered directly on the HTTP mux, so the caller identity
+// arrives in the request headers rather than in gRPC metadata. An authorized
+// caller must be able to read the artifact in multi-user mode.
+func TestReadArtifact_AuthorizedOverPlainHTTP(t *testing.T) {
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	clientManager, manager, run := initWithOneTimeRun(t) // default SAR fake authorizes
+	defer clientManager.Close()
+
+	expectedContent := "test artifact content"
+	filePath := "test/artifact.txt"
+	err := clientManager.ObjectStore().AddFile(context.TODO(), []byte(expectedContent), filePath)
+	require.NoError(t, err, "Failed to add file to object store")
+
+	workflow := createWorkflowWithArtifact(run.UUID, "node-1", "artifact-1", filePath)
+	syncArtifactWorkflowWithFakeCluster(t, clientManager, workflow)
+	_, err = manager.ReportWorkflowResource(context.Background(), workflow)
+	require.NoError(t, err, "Failed to report workflow resource")
+
+	url := fmt.Sprintf("/apis/v2/runs/%s/nodes/node-1/artifacts/artifact-1:read", run.UUID)
+	req := httptest.NewRequest("GET", url, nil)
+	req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+	req = mux.SetURLVars(req, map[string]string{
+		"run_id":        run.UUID,
+		"node_id":       "node-1",
+		"artifact_name": "artifact-1",
+	})
+
+	rr := httptest.NewRecorder()
+	NewRunArtifactServer(manager).ReadArtifact(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	var jsonResponse map[string]string
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &jsonResponse))
+	decodedData, err := base64.StdEncoding.DecodeString(jsonResponse["data"])
+	require.NoError(t, err)
+	require.Equal(t, expectedContent, string(decodedData))
 }

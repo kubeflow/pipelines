@@ -71,7 +71,7 @@ class DependabotConfigTest(unittest.TestCase):
         image = 'tfx-oss-public/ml_metadata_store_server'
         rules = docker.get('ignore', [])
         self.assertIn({'dependency-name': image}, rules)
-        for other_image in ('mysql', 'postgres', 'argoproj/argoexec'):
+        for other_image in ('postgres', 'argoproj/argoexec'):
             self.assertFalse(
                 any(
                     fnmatchcase(other_image, rule['dependency-name'])
@@ -80,25 +80,27 @@ class DependabotConfigTest(unittest.TestCase):
             )
 
     def test_mysql_updates_stay_on_lts_without_blocking_patches(self):
-        docker = next(
-            update
+        docker_updates = {
+            update.get('target-branch', 'main'): update
             for update in yaml.safe_load(self.config)['updates']
             if update['package-ecosystem'] == 'docker'
-        )
-        rules = [
-            rule
-            for rule in docker['ignore']
-            if fnmatchcase('mysql', rule['dependency-name'])
-        ]
-        self.assertEqual(
-            rules,
-            [
-                {
-                    'dependency-name': 'mysql',
-                    'versions': ['<8.4', '>=8.5'],
-                }
-            ],
-        )
+        }
+        for branch in ('main', 'release-2.18'):
+            with self.subTest(branch=branch):
+                rules = [
+                    rule
+                    for rule in docker_updates[branch]['ignore']
+                    if fnmatchcase('mysql', rule['dependency-name'])
+                ]
+                self.assertEqual(
+                    rules,
+                    [
+                        {
+                            'dependency-name': 'mysql',
+                            'versions': ['<8.4', '>=8.5'],
+                        }
+                    ],
+                )
 
     def test_go_generators_are_separate_from_runtime_batches(self):
         gomod = next(
@@ -392,6 +394,13 @@ class DependabotConfigTest(unittest.TestCase):
                 {'dependency-name': 'protobuf', 'versions': ['>=7']},
                 job['ignore'],
             )
+        for job in self.release_pip_updates():
+            sdk_job = '/sdk/python' in job['directories']
+            for rule in (
+                {'dependency-name': 'docformatter', 'versions': ['1.7.8']},
+                {'dependency-name': 'isort', 'versions': ['>=7']},
+            ):
+                self.assertEqual(rule in job['ignore'], sdk_job)
         self.assertIn(
             {
                 'dependency-name': 'https://github.com/pycqa/docformatter',
@@ -414,14 +423,11 @@ class DependabotConfigTest(unittest.TestCase):
             )
         )
 
-    def test_release_docker_does_not_inherit_master_only_mysql_policy(self):
+    def test_release_docker_excludes_only_the_legacy_mlmd_database(self):
         docker = self.release_update('docker')
-        self.assertNotIn('exclude-paths', docker)
-        self.assertFalse(
-            any(
-                fnmatchcase('mysql', rule['dependency-name'])
-                for rule in docker.get('ignore', [])
-            )
+        self.assertEqual(
+            docker.get('exclude-paths', []),
+            ['manifests/kustomize/base/metadata/overlays/db/**'],
         )
         self.assertEqual(
             docker['groups']['docker-images'], {'group-by': 'dependency-name'}

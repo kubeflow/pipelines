@@ -198,10 +198,9 @@ class TestCliNounAliases(unittest.TestCase):
 
 
 class TestAliases(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
+    def setUp(self):
         runner = testing.CliRunner()
-        cls.invoke = functools.partial(
+        self.invoke = functools.partial(
             runner.invoke, cli=cli.cli, catch_exceptions=True, obj={}
         )
 

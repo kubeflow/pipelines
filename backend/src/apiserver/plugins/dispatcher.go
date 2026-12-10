@@ -16,14 +16,18 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"syscall"
 
 	"github.com/golang/glog"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // RunPluginOutputStore abstracts the DB write needed to persist plugin output.
@@ -47,6 +51,11 @@ type RunPluginDispatcher interface {
 	// not persist the losing request's plugin output.
 	OnRunCreationDiscarded(ctx context.Context, run *PendingRun, existing util.ExecutionSpec) error
 
+	// OnRunCreationRejected cleans up resources created by a request whose run
+	// creation failed before a Workflow existed. It must not persist the
+	// request's plugin output.
+	OnRunCreationRejected(ctx context.Context, run *PendingRun) error
+
 	// OnRunEnd is called when a run reaches a terminal state. Returns
 	// true if all plugin syncs succeeded.
 	OnRunEnd(ctx context.Context, run *PersistedRun) bool
@@ -68,6 +77,9 @@ func (NoOpDispatcher) OnBeforeRunCreation(context.Context, *PendingRun, util.Exe
 	return nil
 }
 func (NoOpDispatcher) OnRunCreationDiscarded(context.Context, *PendingRun, util.ExecutionSpec) error {
+	return nil
+}
+func (NoOpDispatcher) OnRunCreationRejected(context.Context, *PendingRun) error {
 	return nil
 }
 func (NoOpDispatcher) OnRunEnd(context.Context, *PersistedRun) bool { return true }
@@ -108,6 +120,8 @@ func (d *RunPluginDispatcherImpl) PluginsRegistered() bool { return true }
 // OnBeforeRunCreation parses plugin input, resolves namespace-level plugin config,
 // and creates the parent run and injects env vars
 // into the execution for each registered handler. On success it writes run.PluginsOutput.
+// A runtime env injection failure is returned so run creation fails; outputs of
+// handlers that already ran stay in run.PluginsOutput for cleanup.
 func (d *RunPluginDispatcherImpl) OnBeforeRunCreation(ctx context.Context, run *PendingRun, executionSpec util.ExecutionSpec) error {
 	if d == nil || run == nil || executionSpec == nil {
 		return fmt.Errorf("dispatcher, run, and executionSpec must be non-nil")
@@ -133,7 +147,7 @@ func (d *RunPluginDispatcherImpl) OnBeforeRunCreation(ctx context.Context, run *
 		return fmt.Errorf("failed to retrieve launcher namespace plugin configs for run %q: %v", run.RunID, err)
 	}
 	for _, handler := range d.handlers {
-		func(ctx context.Context, run *PendingRun, executionSpec util.ExecutionSpec, handler RunPluginHandler) {
+		if err := func(ctx context.Context, run *PendingRun, executionSpec util.ExecutionSpec, handler RunPluginHandler) error {
 			input := pluginInputs[handler.Name()]
 
 			launcherNamespacePluginCfgStr := launcherNamespacePluginCfgs[handler.Name()]
@@ -145,10 +159,10 @@ func (d *RunPluginDispatcherImpl) OnBeforeRunCreation(ctx context.Context, run *
 				if outputErr := SetPendingRunPluginOutput(run, handler.Name(), pluginOutput); outputErr != nil {
 					glog.Warningf("Failed to persist %s plugin output for run %q: %v", handler.Name(), run.RunID, outputErr)
 				}
-				return
+				return nil
 			}
 			if resolvedRunPluginCfg == nil {
-				return
+				return nil
 			}
 			// Size the context to several per-call timeouts so the idempotent create
 			// retries in the client can fit within the budget, while still honoring
@@ -161,17 +175,20 @@ func (d *RunPluginDispatcherImpl) OnBeforeRunCreation(ctx context.Context, run *
 				glog.Warningf("%s OnBeforeRunCreation failed for run %q (run creation will continue): %v", handler.Name(), run.RunID, pluginErr)
 			}
 			if pluginOutput == nil {
-				return
+				return nil
 			}
 			if err := SetPendingRunPluginOutput(run, handler.Name(), pluginOutput); err != nil {
 				glog.Warningf("failed to persist %s plugin output for run %q: %v", handler.Name(), run.RunID, err)
 			}
 			if len(pluginRuntimeEnv) != 0 {
 				if err := InjectPluginRuntimeEnv(executionSpec, pluginRuntimeEnv); err != nil {
-					glog.Warningf("Failed to inject %s runtime env for run %q: %v", handler.Name(), run.RunID, err)
+					return fmt.Errorf("failed to inject %s runtime env for run %q: %w", handler.Name(), run.RunID, err)
 				}
 			}
-		}(ctx, run, executionSpec, handler)
+			return nil
+		}(ctx, run, executionSpec, handler); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -201,13 +218,17 @@ func (d *RunPluginDispatcherImpl) OnRunEnd(ctx context.Context, run *PersistedRu
 				return true
 			}
 
+			hasParentRun := GetParentRunID(pluginOutput) != ""
 			launcherNamespacePluginCfgStr := launcherNamespacePluginCfgs[handler.Name()]
 			runPluginCfg, err := handler.ResolveRunPluginConfig(ctx, d.kubeClients.GetClientSet(), launcherNamespacePluginCfgStr, run.Namespace)
 			if err != nil {
+				if hasParentRun && isTransientConfigError(err) {
+					glog.Warningf("transient error resolving %s config for run %q; requesting retry: %v", handler.Name(), run.RunID, err)
+					return false
+				}
 				glog.Warningf("failed to resolve plugin config for %s on run %q (run creation will continue): %v", handler.Name(), run.RunID, err)
 			}
 
-			hasParentRun := GetParentRunID(pluginOutput) != ""
 			pluginOperationBudget := handler.GetPluginOperationTimeout(runPluginCfg)
 			pluginCtx, cancel := context.WithTimeout(ctx, pluginOperationBudget)
 			defer cancel()
@@ -306,6 +327,23 @@ func (d *RunPluginDispatcherImpl) executePostAction(
 		return syncOK, retryRequested, false
 	}
 	return syncOK, retryRequested, true
+}
+
+// isTransientConfigError reports whether a config resolution error came from a
+// temporary Kubernetes API or network condition, as opposed to config that is
+// missing or invalid. A 500 counts as permanent: a deferred terminal report is
+// requeued without limit, so a persistent 500 would retry forever.
+func isTransientConfigError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return apierrors.IsServiceUnavailable(err) || apierrors.IsServerTimeout(err) ||
+		apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err)
 }
 
 func (d *RunPluginDispatcherImpl) RetrieveMultiUserModeConfigOverrides(ctx context.Context, runID string, namespace string) (map[string]string, error) {
