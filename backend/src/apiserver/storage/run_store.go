@@ -1836,6 +1836,17 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
+	// Runs the KFP runtime (KEP-15214) still holds a workload or a workspace
+	// for are kept, see releaseRuntimeRuns. They are left out here already,
+	// before the batch is cut: a kept run that took a place in the batch
+	// would take it again on every pass, and once a batch's worth of them
+	// were the oldest, nothing behind them would ever be deleted.
+	runOfRow := q("run_details") + "." + q("UUID")
+	notHeldByRuntime := sq.Expr(
+		"NOT EXISTS (SELECT 1 FROM " + q("runtime_runs") + " WHERE " + q("runtime_runs") + "." + q("RunUUID") + " = " + runOfRow +
+			" AND " + q("runtime_runs") + "." + q("WorkspaceReference") + " IS NOT NULL AND " + q("runtime_runs") + "." + q("WorkspaceReference") + " <> '')" +
+			" AND NOT EXISTS (SELECT 1 FROM " + q("runtime_tasks") + " WHERE " + q("runtime_tasks") + "." + q("RunUUID") + " = " + runOfRow + ")")
+
 	currentSQL, currentArgs, err := qb.
 		Select(q("UUID")).
 		From(q("run_details")).
@@ -1849,6 +1860,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 			// while still running). Filter only; ArchivedAtInSec drives.
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
+			notHeldByRuntime,
 		}).
 		OrderBy(q("ArchivedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
@@ -1866,6 +1878,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 			sq.Eq{q("ArchivedAtInSec"): 0},
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
+			notHeldByRuntime,
 		}).
 		OrderBy(q("FinishedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
