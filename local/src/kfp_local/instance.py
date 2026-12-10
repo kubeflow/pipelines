@@ -39,10 +39,15 @@ RUNTIME = 'runtime'
 # released. The API server makes it, here because the launcher tells it to.
 STAGING = os.path.join(RUNTIME, 'staging')
 INSTANCE_FILE = 'instance.json'
-# Holds a file for each server of the running installation, in which the
-# server's process recorded itself before it became the server; see
-# recording.
-SERVERS = 'servers'
+# The servers a launcher starts.
+API_SERVER = 'apiserver'
+UI_SERVER = 'ui'
+SERVERS = (API_SERVER, UI_SERVER)
+# The file, for each of them, in which the server's process recorded itself
+# before it became the server; see recording. They are files beside the
+# launcher's record, named after it: the data directory can be one that
+# holds other things as well, under names of its own.
+_SERVER_RECORD = 'instance.{}'
 LOCK_FILE = 'lock'
 # What an installation keeps in its data directory, besides the launcher's
 # record and the locks: the database first, then the files SQLite keeps
@@ -56,8 +61,11 @@ _KEPT_BY_AN_INSTALLATION = (
     ARTIFACTS,
     LOGS,
     RUNTIME,
-    SERVERS,
     INSTANCE_FILE + '.tmp',
+    # Left where the launcher's record was removed by hand; the launcher
+    # removes them with it.
+    *(_SERVER_RECORD.format(server) for server in SERVERS),
+    *(_SERVER_RECORD.format(server) + '.tmp' for server in SERVERS),
 )
 # What the API server adds to the name of its database for the lock it holds
 # for as long as it runs; see worker_lock_path. The lock holds the server's
@@ -190,8 +198,7 @@ def recording(
 
     Args:
       command: The command of the server.
-      record: The file the process records itself in, under SERVERS in the
-        data directory. Its directory has to exist.
+      record: The file the process records itself in; see server_record.
       launch_id: The launch ID of the launcher that starts the server.
     """
     return [
@@ -205,6 +212,16 @@ def recording(
     ]
 
 
+def server_record(data_dir: pathlib.Path, server: str) -> pathlib.Path:
+    """Returns the file in which a server of the installation records itself.
+
+    Args:
+      data_dir: The data directory.
+      server: One of SERVERS.
+    """
+    return data_dir / _SERVER_RECORD.format(server)
+
+
 def _self_recorded(
     data_dir: pathlib.Path, launch_id: str
 ) -> List[Dict[str, Any]]:
@@ -213,11 +230,7 @@ def _self_recorded(
     servers: List[Dict[str, Any]] = []
     if not launch_id:
         return servers
-    try:
-        records = sorted((data_dir / SERVERS).iterdir())
-    except (FileNotFoundError, NotADirectoryError):
-        return servers
-    for record in records:
+    for record in (server_record(data_dir, server) for server in SERVERS):
         try:
             pid, started, launch = (
                 line.strip() for line in record.read_text().split('\n')[:3]
@@ -339,8 +352,12 @@ def remove_instance(data_dir: pathlib.Path) -> None:
         except FileNotFoundError:
             pass
     # What the servers recorded of themselves goes with the launcher's
-    # record, which is what says that they are to be looked for.
-    shutil.rmtree(data_dir / SERVERS, ignore_errors=True)
+    # record, which is what says that they are to be looked for. These
+    # files and no others: nothing else in the directory is the launcher's.
+    for server in SERVERS:
+        record = server_record(data_dir, server)
+        for file in (record, record.with_name(record.name + '.tmp')):
+            file.unlink(missing_ok=True)
 
 
 def read_record(data_dir: pathlib.Path) -> Optional[Instance]:

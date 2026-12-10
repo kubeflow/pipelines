@@ -20,7 +20,6 @@ import json
 import os
 import pathlib
 import shlex
-import shutil
 import signal
 import socket
 import subprocess
@@ -158,6 +157,15 @@ def _gone(pid: int, timeout: float = 10) -> bool:
             return False
         time.sleep(0.05)
     return True
+
+
+def _remove_what_the_servers_recorded(launcher: Launcher) -> None:
+    """Leaves the servers of a launcher as those of an older "kfp local", which
+    did not record themselves."""
+    for server in instance.SERVERS:
+        instance.server_record(launcher.data_dir, server).unlink(
+            missing_ok=True
+        )
 
 
 @pytest.fixture
@@ -552,6 +560,35 @@ def test_an_api_server_that_exits_while_the_ui_starts_is_not_announced(
     assert not (launcher.data_dir / instance.INSTANCE_FILE).exists()
 
 
+# The data directory can be a project's, with "kfp local ui --data-dir .",
+# and a project can have a directory named servers. The launcher's servers
+# recorded themselves in a directory of that name, and the launcher deleted
+# the directory whenever it stopped: with it went what the project kept
+# there, without a word.
+def test_a_directory_named_servers_in_the_data_directory_is_left_alone(
+    launcher: Launcher,
+) -> None:
+    # Under the names the servers' own records had, too.
+    theirs = [
+        launcher.data_dir / 'servers' / 'inventory.yaml',
+        launcher.data_dir / 'servers' / 'apiserver',
+        launcher.data_dir / 'servers' / 'ui' / 'hosts.yaml',
+    ]
+    for file in theirs:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('theirs')
+
+    launcher.start('ui', '--no-browser')
+    servers = launcher.servers()
+    assert len(servers) == 2
+    assert launcher.interrupt() == 0
+
+    assert all(_gone(pid) for pid in servers)
+    assert [file.read_text() for file in theirs] == ['theirs'] * 3
+    # What the launcher and its servers recorded is gone with them.
+    assert not list(launcher.data_dir.glob('instance.*'))
+
+
 # Closing the terminal ends the launcher with SIGHUP. Its servers run in
 # sessions of their own and would stay behind.
 def test_closing_the_terminal_stops_the_servers(launcher: Launcher) -> None:
@@ -669,7 +706,7 @@ def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     assert record['launch_id']
     record['servers'] = []
     record_file.write_text(json.dumps(record))
-    shutil.rmtree(launcher.data_dir / instance.SERVERS)
+    _remove_what_the_servers_recorded(launcher)
     assert _exists(unrecorded)
 
     # Other ports, so nothing but the lock stands in the way of a second
@@ -769,7 +806,7 @@ def test_an_interrupted_restart_still_knows_the_server_it_was_stopping(
     record['servers'] = []
     record_file.write_text(json.dumps(record))
     # Known by its lock alone.
-    shutil.rmtree(launcher.data_dir / instance.SERVERS)
+    _remove_what_the_servers_recorded(launcher)
 
     def interrupted(*args: Any, **kwargs: Any) -> Optional[int]:
         raise KeyboardInterrupt

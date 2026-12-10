@@ -122,7 +122,7 @@ be picked up by another server.
 | A task's log and artifacts | `local/.data/artifacts/`, and in the UI |
 | Files of tasks that are running | `local/.data/runtime/staging/` |
 | The database | `local/.data/metadata.sqlite`; open it with `sqlite3` |
-| The launcher and its server processes, while it runs | `local/.data/instance.json`, and `local/.data/servers/`, where each server's process records itself before it becomes the server |
+| The launcher and its server processes, while it runs | `local/.data/instance.json`, and beside it `instance.apiserver` and `instance.ui`, in which each server's process records itself before it becomes the server |
 | Containers of running tasks | `docker ps --filter name=kfp-` |
 
 `make -C local gc` releases what finished runs still hold. `make -C local
