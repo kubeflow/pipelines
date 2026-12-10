@@ -1925,7 +1925,16 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 	job.K8SName = swf.Name
 	job.Conditions = model.StatusState(swf.ConditionSummary()).ToString()
 
-	return r.jobStore.CreateJob(job)
+	created, err := r.jobStore.CreateJob(job)
+	if errors.Is(err, storage.ErrJobCreateRolledBack) && swf.UID != "" {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		options := &v1.DeleteOptions{Preconditions: &v1.Preconditions{UID: &swf.UID}}
+		if cleanupErr := r.getScheduledWorkflowClient(k8sNamespace).Delete(cleanupCtx, swf.Name, options); cleanupErr != nil && !apierrors.IsNotFound(cleanupErr) {
+			return nil, util.Wrapf(err, "Failed to clean up ScheduledWorkflow %s/%s after job rollback: %v", k8sNamespace, swf.Name, cleanupErr)
+		}
+	}
+	return created, err
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.

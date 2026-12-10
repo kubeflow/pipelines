@@ -31,6 +31,10 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 )
 
+// ErrJobCreateRolledBack means the new job insert was rolled back before commit.
+// The API may remove the Kubernetes object it created for this transaction.
+var ErrJobCreateRolledBack = errors.New("recurring-run creation rolled back")
+
 var jobColumns = []string{
 	"UUID",
 	"DisplayName",
@@ -475,19 +479,13 @@ func (s *JobStore) CreateJob(j *model.Job) (*model.Job, error) {
 		return nil, util.NewInternalServerError(err, "Failed to initialize scheduling state for recurring run %s", j.UUID)
 	}
 
-	// Seal native scheduling provenance in the same transaction. Missing state
-	// must never turn a previously initialized schedule into an import candidate.
-	ids, err := json.Marshal([]string{j.UUID})
-	if err != nil {
-		return nil, err
-	}
-	receiptSQL, receiptArgs, err := qb.Insert(q("recurring_run_adoptions")).
-		Columns(q("ID"), q("AdoptedCount"), q("CompletedAt"), q("JobIDs"), q("Ready")).
-		Values(legacyRecurringRunRecordPrefix+j.UUID, 1, j.CreatedAtInSec, string(ids), true).ToSql()
-	if err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(receiptSQL, receiptArgs...); err != nil {
+	// Seal native scheduling provenance in the same transaction. Tag a confirmed
+	// rollback so the caller can clean up its ScheduledWorkflow. A commit error
+	// below is ambiguous and deliberately carries no rollback marker.
+	if err := insertNativeRecurringRunReceipt(tx, s.dbDialect, j); err != nil {
+		if tx.Rollback() == nil {
+			err = errors.Join(ErrJobCreateRolledBack, err)
+		}
 		return nil, util.NewInternalServerError(err, "Failed to seal scheduling state for recurring run %s", j.UUID)
 	}
 
@@ -497,6 +495,22 @@ func (s *JobStore) CreateJob(j *model.Job) (*model.Job, error) {
 		return nil, util.NewInternalServerError(err, "Failed to store job %v and its scheduling state to table", j.DisplayName)
 	}
 	return j, nil
+}
+
+func insertNativeRecurringRunReceipt(tx *sql.Tx, d dialect.DBDialect, job *model.Job) error {
+	ids, err := json.Marshal([]string{job.UUID})
+	if err != nil {
+		return err
+	}
+	q := d.QuoteIdentifier
+	query, args, err := d.QueryBuilder().Insert(q("recurring_run_adoptions")).
+		Columns(q("ID"), q("AdoptedCount"), q("CompletedAt"), q("JobIDs"), q("Ready")).
+		Values(legacyRecurringRunRecordPrefix+job.UUID, 1, job.CreatedAtInSec, string(ids), true).ToSql()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(query, args...)
+	return err
 }
 
 func (s *JobStore) ChangeJobMode(id string, enabled bool) error {
