@@ -1,4 +1,4 @@
-# 135 of 157 compiled test pipelines accepted by the KFP runtime.
+# 136 of 158 compiled test pipelines accepted by the KFP runtime.
 # Regenerate: go test ./backend/src/v2/runtime/coordinator -run TestConformance -update-conformance
 arguments_parameters.yaml: accepted
 artifacts_complex.yaml: accepted
@@ -48,6 +48,7 @@ critical/pipeline_with_volume_long_name.yaml: rejected: task "createpvc" uses a 
 critical/pipeline_with_workspace.yaml: accepted
 critical/producer_consumer_param_pipeline.yaml: accepted
 critical/pythonic_artifacts_test_pipeline.yaml: accepted
+critical/static_fan_in.yaml: accepted
 critical/two_step_pipeline_containerized.yaml: accepted
 cross_loop_after_topology.yaml: accepted
 dra/dra_json_input_check.yaml: rejected: task "verify-dra-json" uses Kubernetes-specific settings, such as a Secret, volume or node selector
