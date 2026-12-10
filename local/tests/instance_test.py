@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import fcntl
 import os
 import pathlib
 import shlex
@@ -583,6 +584,64 @@ def test_the_data_is_held_by_its_deletion_until_it_is_deleted(
     assert instance.stop_unrecorded_server(data_dir, '') is None
 
 
+# The lock is beside the database a link leads to for as long as the link is
+# there. Deleting the data deletes the link, and from then on a server names
+# its lock by the name in the data directory. Only the first was held: a
+# server started by hand found the second free, and started while the
+# artifacts and logs were still being deleted.
+def test_a_linked_database_is_held_under_both_names_while_it_is_deleted(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'real.sqlite').write_text('')
+    database.symlink_to(elsewhere / 'real.sqlite')
+    beside_the_target = elsewhere / 'real.sqlite.worker.lock'
+    beside_the_link = data_dir / 'metadata.sqlite.worker.lock'
+    assert instance.worker_lock_path(data_dir) == beside_the_target
+    unlink = pathlib.Path.unlink
+    looked = []
+
+    def unlink_and_look(path: pathlib.Path, *args: Any, **kwargs: Any) -> None:
+        unlink(path, *args, **kwargs)
+        if path != database:
+            return
+        # The link is gone. This is the lock of a server that starts now,
+        # and what the next launcher would be told of that server.
+        assert instance.worker_lock_path(data_dir) == beside_the_link
+        with pytest.raises(instance.InstanceError) as held:
+            instance.stop_unrecorded_server(data_dir, '')
+        assert f'by process {os.getpid()}' in str(held.value)
+        assert str(beside_the_link) in str(held.value)
+        # The lock of a server that started before is not let go either.
+        with open(beside_the_target) as other:
+            with pytest.raises(OSError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The link goes first: with the rest there is nothing left to
+        # delete under a server that got in before it.
+        assert artifact.exists()
+        looked.append(path)
+
+    monkeypatch.setattr(pathlib.Path, 'unlink', unlink_and_look)
+
+    instance.delete_data(data_dir)
+
+    assert looked == [database]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == [
+        instance.LOCK_FILE,
+        'metadata.sqlite.worker.lock',
+    ]
+    assert (elsewhere / 'real.sqlite').exists()
+    # Both are free again.
+    for lock in (beside_the_target, beside_the_link):
+        with open(lock) as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_data_is_not_deleted_while_something_may_use_it(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -629,7 +688,10 @@ def test_data_is_not_deleted_while_something_may_use_it(
         server.wait()
 
     instance.delete_data(data_dir)
-    assert [entry.name for entry in data_dir.iterdir()] == [instance.LOCK_FILE]
+    assert sorted(entry.name for entry in data_dir.iterdir()) == [
+        instance.LOCK_FILE,
+        'metadata.sqlite.worker.lock',
+    ]
     # The link is deleted, not what it led to.
     assert (elsewhere / 'real.sqlite').exists()
 
