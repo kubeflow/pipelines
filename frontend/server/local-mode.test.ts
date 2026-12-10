@@ -23,6 +23,7 @@ import * as zlib from 'zlib';
 
 import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
+import { getLauncherProviderInfo } from './helpers/launcher-config.js';
 import { isLoopbackHost } from './helpers/loopback.js';
 import { commonSetup } from './integration-tests/test-helper.js';
 import { getK8sSecret } from './k8s-helper.js';
@@ -644,6 +645,26 @@ describe('UI server without Kubernetes', () => {
       await expect(
         getK8sSecret('mlpipeline-minio-artifact', 'accesskey', 'kubeflow'),
       ).rejects.toThrow(/needs a Kubernetes cluster, and this server runs without one/);
+      for (const call of calls) {
+        expect(call).not.toHaveBeenCalled();
+      }
+    });
+
+    // Without a cluster there is no kfp-launcher ConfigMap to say where the
+    // credentials of an object store are. They are the server's own, as they are in
+    // a cluster that has no such ConfigMap: an S3 or GCS artifact was answered with
+    // "Could not get configMap kfp-launcher in namespace kubeflow" instead.
+    it('reads an object store with its own credentials, not with those of a ConfigMap', async () => {
+      vi.stubEnv('KUBECONFIG', kubeconfig());
+      const calls = clusterCalls();
+      start({ DISABLE_KUBERNETES: 'true' });
+
+      for (const source of ['s3', 'gcs', 'minio'] as const) {
+        await expect(
+          getLauncherProviderInfo({ source, bucket: 'bucket', key: 'v2/model' }, 'kubeflow'),
+          source,
+        ).resolves.toBeUndefined();
+      }
       for (const call of calls) {
         expect(call).not.toHaveBeenCalled();
       }
