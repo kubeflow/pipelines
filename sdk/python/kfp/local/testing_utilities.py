@@ -72,10 +72,13 @@ class LocalRunnerEnvironmentTestCase(parameterized.TestCase):
         # ENTER: use tempdir for all tests
         self.working_dir = pathlib.Path.cwd()
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
         os.chdir(self.temp_dir.name)
+        self.addCleanup(os.chdir, self.working_dir)
 
         # ENTER: create isolated KFP source copy for this test to prevent build conflicts
         self.isolated_kfp_dir = tempfile.mkdtemp(prefix='kfp_test_')
+        self.addCleanup(shutil.rmtree, self.isolated_kfp_dir)
         shutil.copytree(
             _LOCAL_KFP_PACKAGE_PATH,
             os.path.join(self.isolated_kfp_dir, 'kfp_source'),
@@ -85,29 +88,40 @@ class LocalRunnerEnvironmentTestCase(parameterized.TestCase):
                                                       'kfp_source')
 
         # ENTER: use isolated KFP package path for this test
-        self.original_component, dsl.component = dsl.component, functools.partial(
-            dsl.component, kfp_package_path=self.isolated_kfp_package_path)
+        component_patch = mock.patch.object(
+            dsl, 'component',
+            functools.partial(
+                dsl.component, kfp_package_path=self.isolated_kfp_package_path))
+        component_patch.start()
+        self.addCleanup(component_patch.stop)
 
         # ENTER: mount isolated KFP dir to enable install from source for docker runner
-        self.original_get_volumes_to_mount = docker_task_handler.DockerTaskHandler.get_volumes_to_mount
-        modify_volumes_decorator = create_modify_volumes_decorator(
+        handler = docker_task_handler.DockerTaskHandler
+        decorate_volumes = create_modify_volumes_decorator(
             self.isolated_kfp_package_path)
-        docker_task_handler.DockerTaskHandler.get_volumes_to_mount = modify_volumes_decorator(
-            docker_task_handler.DockerTaskHandler.get_volumes_to_mount)
+        volumes_patch = mock.patch.object(
+            handler, 'get_volumes_to_mount',
+            decorate_volumes(handler.get_volumes_to_mount))
+        volumes_patch.start()
+        self.addCleanup(volumes_patch.stop)
 
-    def tearDown(self):
-        # EXIT: restore original component decorator
-        dsl.component = self.original_component
 
-        # EXIT: clean up isolated KFP source directory
-        shutil.rmtree(self.isolated_kfp_dir, ignore_errors=True)
+class LocalPipelineSpecTestCase(LocalRunnerEnvironmentTestCase):
+    """Install the checked-out pipeline spec from a test-private build tree."""
 
-        # EXIT: use tempdir for all tests
-        self.temp_dir.cleanup()
-        os.chdir(self.working_dir)
-
-        # EXIT: mount KFP dir to enable install from source for docker runner
-        docker_task_handler.DockerTaskHandler.get_volumes_to_mount = self.original_get_volumes_to_mount
+    def setUp(self):
+        super().setUp()
+        source = pathlib.Path(
+            __file__).resolve().parents[4] / 'api/v2alpha1/python'
+        self.pipeline_spec_path = os.path.join(self.isolated_kfp_dir,
+                                               'pipeline_spec')
+        shutil.copytree(
+            source,
+            self.pipeline_spec_path,
+            ignore=shutil.ignore_patterns('*.pyc', '__pycache__', '.git',
+                                          'build', 'dist', '*.egg-info'))
+        dsl.component = functools.partial(
+            dsl.component, packages_to_install=[self.pipeline_spec_path])
 
 
 class MockedDatetimeTestCase(unittest.TestCase):
