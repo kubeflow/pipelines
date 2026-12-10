@@ -17,6 +17,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
@@ -1818,6 +1819,73 @@ func (s *RunStore) releaseRuntimeRuns(tx *sql.Tx, uuids []string) ([]string, err
 	return deletable, nil
 }
 
+// archivedRunsHeldByRuntime returns the archived runs the KFP runtime still
+// holds a workload or a workspace for. Each table is read by itself: see
+// DeleteExpiredArchivedRuns for why no query spans the runtime's tables and
+// run_details.
+func (s *RunStore) archivedRunsHeldByRuntime() ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	collect := func(builder sq.SelectBuilder, into map[string]bool) error {
+		query, args, err := builder.ToSql()
+		if err != nil {
+			return err
+		}
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var uuid string
+			if err := rows.Scan(&uuid); err != nil {
+				return err
+			}
+			into[uuid] = true
+		}
+		return rows.Err()
+	}
+	holding := map[string]bool{}
+	if err := collect(qb.Select(q("RunUUID")).Distinct().From(q("runtime_tasks")), holding); err != nil {
+		return nil, err
+	}
+	if err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.And{
+		sq.NotEq{q("WorkspaceReference"): nil},
+		sq.NotEq{q("WorkspaceReference"): ""},
+	}), holding); err != nil {
+		return nil, err
+	}
+	if len(holding) == 0 {
+		return nil, nil
+	}
+	// Most of what the runtime holds belongs to runs that are executing,
+	// which are no candidates. Only the archived ones are named in the
+	// candidate queries.
+	uuids := make([]string, 0, len(holding))
+	for uuid := range holding {
+		uuids = append(uuids, uuid)
+	}
+	sort.Strings(uuids)
+	const chunk = 500
+	archived := map[string]bool{}
+	for start := 0; start < len(uuids); start += chunk {
+		end := min(start+chunk, len(uuids))
+		if err := collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+			sq.Eq{q("UUID"): uuids[start:end]},
+			sq.Eq{q("StorageState"): archivedStorageStateStrings},
+		}), archived); err != nil {
+			return nil, err
+		}
+	}
+	held := make([]string, 0, len(archived))
+	for _, uuid := range uuids {
+		if archived[uuid] {
+			held = append(held, uuid)
+		}
+	}
+	return held, nil
+}
+
 func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize int) (int64, error) {
 	if batchSize <= 0 {
 		batchSize = 100
@@ -1841,16 +1909,29 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	// before the batch is cut: a kept run that took a place in the batch
 	// would take it again on every pass, and once a batch's worth of them
 	// were the oldest, nothing behind them would ever be deleted.
-	runOfRow := q("run_details") + "." + q("UUID")
-	notHeldByRuntime := sq.Expr(
-		"NOT EXISTS (SELECT 1 FROM " + q("runtime_runs") + " WHERE " + q("runtime_runs") + "." + q("RunUUID") + " = " + runOfRow +
-			" AND " + q("runtime_runs") + "." + q("WorkspaceReference") + " IS NOT NULL AND " + q("runtime_runs") + "." + q("WorkspaceReference") + " <> '')" +
-			" AND NOT EXISTS (SELECT 1 FROM " + q("runtime_tasks") + " WHERE " + q("runtime_tasks") + "." + q("RunUUID") + " = " + runOfRow + ")")
+	//
+	// They are read first and left out by their IDs. A subquery that
+	// compared a column of the runtime's tables with one of run_details
+	// would be refused by MySQL wherever the two were created with
+	// different collations, which is any database older than the runtime's
+	// tables whose default has changed since. Where the runtime holds
+	// nothing, which is every cluster that runs pipelines on Argo Workflows,
+	// the candidate queries are what they were without it.
+	held, err := s.archivedRunsHeldByRuntime()
+	if err != nil {
+		return 0, util.NewInternalServerError(err, "Failed to read the runs the KFP runtime still holds")
+	}
+	candidates := func(conditions sq.And) sq.And {
+		if len(held) > 0 {
+			conditions = append(conditions, sq.NotEq{q("UUID"): held})
+		}
+		return conditions
+	}
 
 	currentSQL, currentArgs, err := qb.
 		Select(q("UUID")).
 		From(q("run_details")).
-		Where(sq.And{
+		Where(candidates(sq.And{
 			sq.Eq{q("StorageState"): archivedStorageStateStrings},
 			// Observation window measured from archival time.
 			sq.Gt{q("ArchivedAtInSec"): 0},
@@ -1860,8 +1941,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 			// while still running). Filter only; ArchivedAtInSec drives.
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
-			notHeldByRuntime,
-		}).
+		})).
 		OrderBy(q("ArchivedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
 		ToSql()
@@ -1871,15 +1951,14 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	legacySQL, legacyArgs, err := qb.
 		Select(q("UUID")).
 		From(q("run_details")).
-		Where(sq.And{
+		Where(candidates(sq.And{
 			sq.Eq{q("StorageState"): archivedStorageStateStrings},
 			// Rows archived before ArchivedAtInSec existed carry 0 and fall
 			// back to the finish-time bound.
 			sq.Eq{q("ArchivedAtInSec"): 0},
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
-			notHeldByRuntime,
-		}).
+		})).
 		OrderBy(q("FinishedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
 		ToSql()

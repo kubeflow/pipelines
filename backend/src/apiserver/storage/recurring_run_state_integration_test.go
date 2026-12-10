@@ -281,6 +281,62 @@ func recurringConcurrent(n int, fn func(int) error) []error {
 	return errs
 }
 
+// The tables of the KFP runtime are created by the release that introduces
+// them, with the collation the database has by then. run_details may be
+// years older and have another: on MySQL, comparing a column of the one with
+// a column of the other is then refused ("Illegal mix of collations").
+// Deleting expired archived runs must work on such a database, which is every
+// long-lived cluster, whether or not it uses the KFP runtime.
+func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T) {
+	dbs, d := recurringIntegrationDatabases(t, "mysql")
+	db := dbs[0]
+	// Which of the two has which collation makes no difference to MySQL,
+	// and run_details cannot be converted under its foreign keys.
+	for _, table := range []string{"runtime_runs", "runtime_tasks"} {
+		_, err := db.Exec("ALTER TABLE " + table + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
+		require.NoError(t, err)
+	}
+	var collation string
+	require.NoError(t, db.QueryRow("SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'run_details' AND COLUMN_NAME = 'UUID'").Scan(&collation))
+	require.NotEqual(t, "utf8mb4_general_ci", collation, "the tables have one collation, and the test shows nothing")
+	clock := util.NewFakeTimeForEpoch()
+	experiments, err := NewExperimentStore(db, clock, util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), d)
+	require.NoError(t, err)
+	_, err = experiments.CreateExperiment(&model.Experiment{Name: "exp1", Namespace: "ns1"})
+	require.NoError(t, err)
+	runs := NewRunStore(db, clock, d)
+	archived := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: 100, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	_, err = runs.CreateRun(archived("argo-run"))
+	require.NoError(t, err)
+	for _, uuid := range []string{"settled", "has-attempt", "has-workspace"} {
+		_, err = runs.CreateRuntimeRun(archived(uuid), "")
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+
+	// One at a time, so that a kept run would have to be passed over.
+	for range 2 {
+		deleted, err := runs.DeleteExpiredArchivedRuns(200, 1)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), deleted)
+	}
+	deleted, err := runs.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	require.Zero(t, deleted, "what the runtime still holds is kept")
+	var kept int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM run_details WHERE UUID IN ('has-attempt', 'has-workspace')").Scan(&kept))
+	require.Equal(t, 2, kept)
+}
+
 func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dialect.DBDialect) {
 	t.Helper()
 	env := "KFP_RECURRING_MYSQL_TEST_DSN"
