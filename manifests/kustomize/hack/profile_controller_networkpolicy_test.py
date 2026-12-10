@@ -81,7 +81,7 @@ class ProfileControllerNetworkPolicyTest(unittest.TestCase):
             ],
         )
 
-    def test_webhook_uses_a_distinct_preserved_secret(self):
+    def test_webhook_uses_a_distinct_preserved_secret(self) -> None:
         secret_name = 'kubeflow-pipelines-profile-webhook-auth'
         controller_name = 'kubeflow-pipelines-profile-controller'
         secret = self.resource('Secret', secret_name)

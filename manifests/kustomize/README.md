@@ -31,9 +31,11 @@ Account for the complete policy set before relying on this component-local rule.
 The policy restricts network callers, while the token authenticates webhook
 requests even when another policy allows more sources. Keep the Secret, init
 container, scoped RBAC, and `DecoratorController` authorization together in
-custom overlays. Existing token data is preserved on upgrades; if an operator
-intentionally rotates it, restart the profile-controller pod and update the
-`DecoratorController` spec so Metacontroller reloads the credential.
+custom overlays. Upgrades preserve the existing token. To rotate it, generate
+a new random token of at least 32 ASCII characters with no whitespace. Update
+the Secret, restart the profile-controller pod, and update the
+`DecoratorController` spec so Metacontroller reloads the credential. Update
+any direct callers to use the new token.
 Kustomize namespace overrides update both the webhook Service and Secret
 references.
 
@@ -53,15 +55,18 @@ bundle for direct calls. The generated certificate also covers the Service's
 The initializer preserves an existing token and TLS credentials. The default
 self-signed certificate is valid for one year. Operators can supply their own
 certificate and key in `tls.crt` and `tls.key`, with the issuing CA in
-`ca.crt`. Monitor expiration and renew before expiry. To rotate trust without
-interrupting reconciliation:
+`ca.crt`. Monitor expiration and renew before expiry. Schedule rotation for
+a maintenance window. The stock Metacontroller StatefulSet has one replica,
+so reconciliation pauses during each of its two restarts.
 
 1. Add the new trusted certificate or CA to `ca.crt` alongside the old one.
-   Restart the Metacontroller StatefulSet to reload the trust bundle.
+   Restart Metacontroller and wait for it to become ready. Reload this combined
+   bundle in every direct client before replacing the serving certificate.
 2. Replace `tls.crt` and `tls.key` in the Secret, retaining the bearer token.
-   Roll out the profile-controller Deployment and verify profile reconciliation.
-3. Remove the retired certificate from `ca.crt` and restart
-   Metacontroller again. Direct clients must also reload trust.
+   Roll out the profile-controller Deployment. Verify profile reconciliation
+   and direct-client access with the new serving certificate.
+3. Remove the retired certificate or CA from `ca.crt`. Restart Metacontroller
+   and wait for readiness, then reload the final bundle in each direct client.
 
 The manifest test suite checks the rendered selectors, namespace placement and
 port across the four multi-user entrypoints. Rendering is not enforcement
