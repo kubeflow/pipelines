@@ -426,17 +426,18 @@ func (s *ExperimentStore) ArchiveExperiment(expID string, jobGenerations map[str
 
 	// At InnoDB's default REPEATABLE READ, lock every patched job before a
 	// subquery or ordinary SELECT can establish the fence read's snapshot.
-	if mysql {
-		const lockBatchSize = 100
-		for ids := range slices.Chunk(slices.Sorted(maps.Keys(jobGenerations)), lockBatchSize) {
-			lock, lockArgs, err := qb.Select(q("UUID")).From(q("jobs")).
-				Where(sq.Eq{q("UUID"): ids}).OrderBy(q("UUID")).ToSql()
-			if err != nil {
-				return util.NewInternalServerError(err, "Failed to build archive job lock")
-			}
-			// Only the row locks are needed. Membership is checked below.
-			if _, err := tx.ExecContext(ctx, s.dbDialect.SelectForUpdate(lock), lockArgs...); err != nil {
-				return util.NewInternalServerError(err, "Failed to lock patched jobs for experiment %s", expID)
+	if mysql && len(jobGenerations) > 0 {
+		// An IN list can turn into a locking index scan on a dense experiment,
+		// even with FORCE INDEX (PRIMARY). Equality on the unique key locks
+		// only that job. Use the same acquisition order for overlapping requests.
+		lock, _, err := qb.Select(q("UUID")).From(q("jobs")).Where(q("UUID") + " = ?").ToSql()
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to build archive job lock")
+		}
+		lock = s.dbDialect.SelectForUpdate(lock)
+		for _, id := range slices.Sorted(maps.Keys(jobGenerations)) {
+			if _, err := tx.ExecContext(ctx, lock, id); err != nil {
+				return util.NewInternalServerError(err, "Failed to lock patched job %s for experiment %s", id, expID)
 			}
 		}
 	}

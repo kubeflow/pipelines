@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -281,6 +282,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					require.NoError(t, err)
 
 					archive := operation == "archive" || operation == "stale-archive"
+					generations := make(map[string]int64)
 					const legacyID = "a-legacy"
 					if operation == "stale-archive" {
 						// This older job sorts before the locked one and only has a
@@ -295,6 +297,9 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 							ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship,
 						}}))
 						require.NoError(t, tx.Commit())
+						generations[legacyID] = 1
+						// Put the contested job beyond the original 100-key batch.
+						addArchiveJobs(t, jobs, expID, 100, generations)
 					}
 					if operation == "stale-archive" && engine == "mysql" {
 						var logging bool
@@ -342,10 +347,9 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					modeDone := make(chan error, 1)
 					go func() {
 						if archive {
-							generations := map[string]int64{id: report.Generation + 1}
+							generations[id] = report.Generation + 1
 							if operation == "stale-archive" {
 								generations[id] = report.Generation - 1
-								generations[legacyID] = 1
 							}
 							modeDone <- experiments.ArchiveExperiment(expID, generations)
 						} else {
@@ -418,6 +422,16 @@ func observeSessionLockWait(t *testing.T, engine string, session, observer *sql.
 	}
 }
 
+func addArchiveJobs(t *testing.T, jobs *JobStore, expID string, count int, generations map[string]int64) {
+	t.Helper()
+	for i := range count {
+		id := fmt.Sprintf("extra-job-%03d", i)
+		_, err := jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", ExperimentId: expID, Enabled: true})
+		require.NoError(t, err)
+		generations[id] = 1
+	}
+}
+
 func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
 	for _, engine := range []string{"mysql", "pgx"} {
 		t.Run(engine, func(t *testing.T) {
@@ -437,6 +451,10 @@ func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
 				experiments = append(experiments, store)
 				expIDs = append(expIDs, expID)
 			}
+
+			// A dense IN list can make MySQL scan unrelated primary keys.
+			generationsA := map[string]int64{jobIDs[0]: 1}
+			addArchiveJobs(t, jobs, expIDs[0], 101, generationsA)
 
 			// Keep archive B waiting on its own job until archive A completes.
 			// A locking membership scan in A would wait for B's unrelated job.
@@ -458,7 +476,7 @@ func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
 				}
 				return waiting
 			}, 10*time.Second, 10*time.Millisecond, "archive B did not reach its job lock")
-			archiveA := experiments[0].ArchiveExperiment(expIDs[0], map[string]int64{jobIDs[0]: 1})
+			archiveA := experiments[0].ArchiveExperiment(expIDs[0], generationsA)
 			require.NoError(t, blocker.Rollback())
 			archiveBErr := <-archiveB
 			require.NoError(t, archiveA)
