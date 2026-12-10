@@ -38,13 +38,19 @@ on:
       - '.github/workflows/kfp-kubernetes-native-migration-tests.yaml'
       - '.github/workflows/kfp-sdk-client-tests.yml'
       - '.github/workflows/kfp-webhooks.yml'
+      - '.github/workflows/upgrade-test.yml'
       - '.github/workflows/legacy-v2-api-integration-tests.yml'
       - 'api/**'
       - 'api/v2alpha1/**'
       - 'backend/**'
+      - 'backend/Dockerfile'
+      - 'backend/api/v2/**'
+      - 'backend/api/v2beta1/**'
+      - 'backend/src/**'
       - 'backend/src/apiserver/**'
       - 'backend/src/common/**'
       - 'backend/test/constants/**'
+      - 'backend/test/v2/api/**'
       - 'frontend/**'
       - 'frontend/server/handlers/artifacts.ts'
       - 'go.mod'
@@ -52,6 +58,8 @@ on:
       - 'kubernetes_platform/**'
       - 'manifests/kustomize/**'
       - 'proxy/**'
+      - 'release/kfpr/go_build_provenance.py'
+      - 'release/kfpr/read_go_buildinfo.go'
       - 'pyproject.toml'
       - 'samples/**'
       - 'sdk/**'
@@ -67,13 +75,22 @@ on:
       - 'third_party/**'
       - 'tools/k8s-native/**'
       - 'uv.lock'
+      - 'backend/Dockerfile.tensorboard'
+      - 'backend/src/tensorboard/**'
+      - 'backend/src/crd/controller/viewer/**'
+      - 'frontend/src/components/viewers/Tensorboard*'
+      - 'frontend/server/handlers/tensorboard*'
+      - 'test/tensorboard/**'
+      - 'hack/update_tensorboard_image.py'
+      - '.github/workflows/tensorboard-acceptance.yml'
+      - '.github/resources/scripts/load-tensorboard-image.sh'
+      - '.github/resources/scripts/shared_ci_images.py'
       - 'manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/**'
       - 'manifests/kustomize/third-party/seaweedfs/**'
       - 'manifests/kustomize/third-party/argo/**'
       - '.github/resources/scripts/third_party_upgrade_*.py'
       - '.github/workflows/third-party-image-upgrades.yml'
       - 'backend/src/agent/credentialrotation/**'
-      - 'backend/Dockerfile'
       - '!**/*.md'
       - '!**/OWNERS'
   workflow_dispatch:
@@ -115,7 +132,7 @@ jobs:
 
   source:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
@@ -133,6 +150,17 @@ jobs:
         with:
           name: ci-image-source-attempt-${{ github.run_attempt }}
           path: source.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Prepare pinned Argo manifests
+        run: python3 .github/resources/scripts/argo_manifest_artifacts.py prepare --output argo-manifests
+      - name: Publish pinned Argo manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: argo-manifests-attempt-${{ github.run_attempt }}
+          path: |
+            argo-manifests/argo-manifests.tar
+            argo-manifests/argo-manifests.json
           if-no-files-found: error
           retention-days: 1
       - name: Select required architectures

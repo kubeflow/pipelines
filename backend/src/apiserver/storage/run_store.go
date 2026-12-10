@@ -50,6 +50,7 @@ var runColumns = []string{
 	"Parameters",
 	"RuntimeParameters",
 	"PipelineRoot",
+	"EnableCaching",
 	"PipelineRuntimeManifest",
 	"WorkflowRuntimeManifest",
 	"JobUUID",
@@ -91,6 +92,7 @@ var runListColumns = []string{
 	"Parameters",
 	"RuntimeParameters",
 	"PipelineRoot",
+	"EnableCaching",
 	"'' AS PipelineRuntimeManifest",
 	"'' AS WorkflowRuntimeManifest",
 	"JobUUID",
@@ -295,7 +297,7 @@ func (s *RunStore) ListRuns(
 	if err := rows.Err(); err != nil {
 		return errorF(err)
 	}
-	runs, err := s.scanRowsToRuns(rows)
+	runs, sortFields, err := s.scanRowsToRunsWithSortFields(rows)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
@@ -348,7 +350,7 @@ func (s *RunStore) ListRuns(
 		return runs, totalSize, "", nil
 	}
 
-	npt, err := opts.NextPageToken(runs[opts.PageSize])
+	npt, err := opts.NextPageToken(&runListRow{Run: runs[opts.PageSize], sortFields: sortFields[opts.PageSize]})
 	if err != nil {
 		return errorF(err)
 	}
@@ -365,14 +367,41 @@ func (s *RunStore) ListRuns(
 	return page, totalSize, npt, nil
 }
 
-func getRunListColumns(opts *list.Options) []string {
+// Use the same pipeline ID for display, filtering and pagination while the
+// worker repairs legacy rows. Old reporters can also insert version-only runs
+// after completion. Explicit stored IDs take precedence over legacy references.
+func effectiveRunPipelineID(q dialect.QuoteFunction, table string) string {
+	run := dialect.QualifiedColumn(q, table)
+	ref := dialect.QualifiedColumn(q, "resource_references")
+	referenceID := func(kind model.ResourceType) string {
+		return fmt.Sprintf("(SELECT %s FROM %s WHERE %s = %s AND %s = '%s' AND %s = '%s' AND %s <> '')",
+			ref("ReferenceUUID"), q("resource_references"), ref("ResourceUUID"), run("UUID"),
+			ref("ResourceType"), model.RunResourceType, ref("ReferenceType"), kind, ref("ReferenceUUID"))
+	}
+	version := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s)", run("PipelineVersionId"), referenceID(model.PipelineVersionResourceType))
+	pv := dialect.QualifiedColumn(q, "pipeline_versions")
+	versionParent := fmt.Sprintf("(SELECT %s FROM %s WHERE %s = %s AND %s <> '')",
+		pv("PipelineId"), q("pipeline_versions"), pv("UUID"), version, pv("PipelineId"))
+	// A deleted version's repaired source job is usable only if the job still
+	// identifies the same version as the run.
+	job := dialect.QualifiedColumn(q, "jobs")
+	jobParent := fmt.Sprintf("(SELECT %s FROM %s WHERE %s = %s AND %s = %s)",
+		job("PipelineId"), q("jobs"), job("UUID"), run("JobUUID"), job("PipelineVersionId"), version)
+	return fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s, %s, %s, '')",
+		run("PipelineId"), referenceID(model.PipelineResourceType), versionParent, jobParent)
+}
+
+func getRunListColumns(opts *list.Options, q dialect.QuoteFunction) []string {
 	columns := make([]string, len(runListColumns))
 	copy(columns, runListColumns)
 
-	if opts != nil && opts.SortByFieldName == "PipelineRuntimeManifest" {
+	if opts != nil {
 		for i, col := range columns {
-			if col == "'' AS PipelineRuntimeManifest" {
+			switch {
+			case col == "'' AS PipelineRuntimeManifest" && opts.SortByFieldName == "PipelineRuntimeManifest":
 				columns[i] = "PipelineRuntimeManifest"
+			case col == "PipelineId" && opts.SortBySQLColumn == "PipelineId":
+				columns[i] = effectiveRunPipelineID(q, "run_details") + " AS " + q(col)
 			}
 		}
 	}
@@ -392,19 +421,24 @@ func (s *RunStore) buildSelectRunsQuery(selectCount bool, opts *list.Options,
 	if refKey != nil && refKey.Type == model.ExperimentResourceType && (refKey.ID != "" || common.IsMultiUserMode()) {
 		// for performance reasons need to special treat experiment ID filter on runs
 		// currently only the run table have experiment UUID column
-		filteredSelectBuilder, err = FilterByExperiment(qb, q, "run_details", getRunListColumns(opts), selectCount, refKey.ID)
+		filteredSelectBuilder, err = FilterByExperiment(qb, q, "run_details", getRunListColumns(opts, q), selectCount, refKey.ID)
 	} else if refKey != nil && refKey.Type == model.NamespaceResourceType && (refKey.ID != "" || common.IsMultiUserMode()) {
-		filteredSelectBuilder, err = FilterByNamespace(qb, q, "run_details", getRunListColumns(opts),
+		filteredSelectBuilder, err = FilterByNamespace(qb, q, "run_details", getRunListColumns(opts, q),
 			selectCount, refKey.ID)
 	} else {
-		filteredSelectBuilder, err = FilterByResourceReference(qb, q, "run_details", getRunListColumns(opts),
+		filteredSelectBuilder, err = FilterByResourceReference(qb, q, "run_details", getRunListColumns(opts, q),
 			model.RunResourceType, selectCount, filterContext)
 	}
 	if err != nil {
 		return "", nil, util.NewInternalServerError(err, "Failed to list runs: %v", err)
 	}
 
-	sqlBuilder := opts.AddFilterToSelect(filteredSelectBuilder, q)
+	sqlBuilder := opts.AddFilterToSelect(filteredSelectBuilder, func(column string) string {
+		if column == "PipelineId" {
+			return effectiveRunPipelineID(q, "run_details")
+		}
+		return q(column)
+	})
 
 	if !selectCount {
 		// Paginate-then-aggregate: build a lightweight subquery that pages by UUID
@@ -620,7 +654,12 @@ func (s *RunStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder)
 	// Final layer: JOIN back to run_details to get all runColumns
 	// We wrap this in a subquery to avoid column ambiguity issues with ORDER BY
 	joinedColumns := append(
-		dialect.QuoteAll(func(column string) string { return fmt.Sprintf("rd.%s", q(column)) }, runColumns),
+		dialect.QuoteAll(func(column string) string {
+			if column == "PipelineId" {
+				return effectiveRunPipelineID(q, "rd") + " AS " + q(column)
+			}
+			return "rd." + q(column)
+		}, runColumns),
 		"withrefs."+q("refs"))
 
 	joinedSubQ := qb.
@@ -639,14 +678,34 @@ func (s *RunStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder)
 		FromSelect(joinedSubQ, "final")
 }
 
+// runListRow keeps database cursor values separate from API normalization.
+type runListRow struct {
+	*model.Run
+	sortFields map[string]interface{}
+}
+
+func (r *runListRow) GetFieldValue(name string) interface{} {
+	if value, ok := r.sortFields[name]; ok {
+		return value
+	}
+	return r.Run.GetFieldValue(name)
+}
+
 func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
+	runs, _, err := s.scanRowsToRunsWithSortFields(rows)
+	return runs, err
+}
+
+func (s *RunStore) scanRowsToRunsWithSortFields(rows *sql.Rows) ([]*model.Run, []map[string]interface{}, error) {
 	var runs []*model.Run
+	var sortFields []map[string]interface{}
 	for rows.Next() {
 		var uuid, experimentUUID, displayName, name, storageState, namespace, serviceAccount, conditions, description, pipelineId,
 			pipelineName, pipelineSpecManifest, workflowSpecManifest, parameters, pipelineRuntimeManifest,
 			workflowRuntimeManifest string
 		var createdAtInSec, scheduledAtInSec, finishedAtInSec, pipelineContextID, pipelineRunContextID, retryGeneration, retryClaimedAtInSec, archivedAtInSec sql.NullInt64
 		var resourceReferencesInString, runtimeParameters, pipelineRoot, jobID, state, stateHistory, pluginsInput, pluginsOutput, pipelineVersionID, importedFrom, importDigest sql.NullString
+		var enableCaching sql.NullBool
 
 		// Scan the run columns and historical reference aggregate.
 		scanDest := []interface{}{
@@ -670,6 +729,7 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 			&parameters,
 			&runtimeParameters,
 			&pipelineRoot,
+			&enableCaching,
 			&pipelineRuntimeManifest,
 			&workflowRuntimeManifest,
 			&jobID,
@@ -690,12 +750,23 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 		err := rows.Scan(scanDest...)
 		if err != nil {
 			glog.Errorf("Failed to scan row into a run: %v", err)
-			return nil, err
+			return nil, nil, err
 		}
 		resourceReferences, err := parseResourceReferences(resourceReferencesInString)
 		if err != nil {
 			// throw internal exception if failed to parse the resource reference.
-			return nil, util.NewInternalServerError(err, "Failed to parse resource reference")
+			return nil, nil, util.NewInternalServerError(err, "Failed to parse resource reference")
+		}
+		// Keep the values used by SQL before legacy reference fallback and ToV2.
+		rawSortFields := map[string]interface{}{
+			"State":            NullStringToPointer(state),
+			"StateHistory":     NullStringToPointer(stateHistory),
+			"StorageState":     storageState,
+			"ExperimentUUID":   experimentUUID,
+			"Namespace":        namespace,
+			"JobUUID":          NullStringToPointer(jobID),
+			"ScheduledAtInSec": NullInt64ToPointer(scheduledAtInSec),
+			"FinishedAtInSec":  NullInt64ToPointer(finishedAtInSec),
 		}
 		jID := jobID.String
 		pvID := pipelineVersionID.String
@@ -716,12 +787,12 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 				jID = model.GetRefIdFromResourceReferences(resourceReferences, model.JobResourceType)
 			}
 		}
-		runtimeConfig := parseRuntimeConfig(runtimeParameters, pipelineRoot)
+		runtimeConfig := parseRuntimeConfig(runtimeParameters, pipelineRoot, enableCaching)
 		var stateHistoryNew []*model.RuntimeStatus
 		if stateHistory.Valid {
 			err := json.Unmarshal([]byte(stateHistory.String), &stateHistoryNew)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		run := &model.Run{
@@ -771,14 +842,15 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 		}
 		run = run.ToV2()
 		runs = append(runs, run)
+		sortFields = append(sortFields, rawSortFields)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return runs, nil
+	return runs, sortFields, nil
 }
 
-func parseRuntimeConfig(runtimeParameters sql.NullString, pipelineRoot sql.NullString) model.RuntimeConfig {
+func parseRuntimeConfig(runtimeParameters sql.NullString, pipelineRoot sql.NullString, enableCaching sql.NullBool) model.RuntimeConfig {
 	var runtimeParametersString, pipelineRootString string
 	if runtimeParameters.Valid {
 		runtimeParametersString = runtimeParameters.String
@@ -786,7 +858,11 @@ func parseRuntimeConfig(runtimeParameters sql.NullString, pipelineRoot sql.NullS
 	if pipelineRoot.Valid {
 		pipelineRootString = pipelineRoot.String
 	}
-	return model.RuntimeConfig{Parameters: model.LargeText(runtimeParametersString), PipelineRoot: model.LargeText(pipelineRootString)}
+	config := model.RuntimeConfig{Parameters: model.LargeText(runtimeParametersString), PipelineRoot: model.LargeText(pipelineRootString)}
+	if enableCaching.Valid {
+		config.EnableCaching = &enableCaching.Bool
+	}
+	return config
 }
 
 func parseResourceReferences(resourceRefString sql.NullString) ([]*model.ResourceReference, error) {
@@ -850,6 +926,7 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 			q("Parameters"):              r.PipelineSpec.Parameters,
 			q("RuntimeParameters"):       r.PipelineSpec.RuntimeConfig.Parameters,
 			q("PipelineRoot"):            r.PipelineSpec.RuntimeConfig.PipelineRoot,
+			q("EnableCaching"):           r.PipelineSpec.RuntimeConfig.EnableCaching,
 			q("PipelineVersionId"):       r.PipelineSpec.PipelineVersionId,
 			q("JobUUID"):                 r.RecurringRunId,
 			q("ImportedFrom"):            r.ImportedFrom,
@@ -881,6 +958,15 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 			existingRun, getErr := s.GetRun(r.UUID, true)
 			if getErr != nil {
 				return nil, util.NewInternalServerError(err, "Failed to fetch existing run %v after duplicate key conflict", r.UUID)
+			}
+			// Only the same recurring run can be the concurrent creator. A record
+			// that another owner holds under this ID is a conflict, not a replay.
+			// Namespaces are a tenant boundary only in multi-user mode; a
+			// standalone replay is identified by its recurring run alone.
+			if existingRun.RecurringRunId != r.RecurringRunId ||
+				(common.IsMultiUserMode() && existingRun.Namespace != r.Namespace) {
+				return nil, util.NewAlreadyExistError(
+					"Failed to create a new run. Run %v already exists and does not belong to recurring run %v", r.UUID, r.RecurringRunId)
 			}
 			return existingRun, nil
 		}

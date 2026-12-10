@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from artifact_workflow_test_support import evaluate, render
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,7 +29,22 @@ class AdmissionWorkflowTest(unittest.TestCase):
             (ROOT / '.github/workflows/ci-checks.yml').read_text(),
             Loader=yaml.BaseLoader,
         )
-        cls.job = cls.workflow['jobs']['queue_admission']
+        cls.caller = cls.workflow['jobs']['queue_admission']
+        cls.writer = yaml.load(
+            (ROOT / '.github/workflows/merge-queue-admission.yml').read_text(),
+            Loader=yaml.BaseLoader,
+        )
+        cls.job = cls.writer['jobs']['reconcile']
+
+    def test_queue_writer_only_runs_through_trusted_local_workflow_call(self):
+        self.assertEqual(
+            self.caller['uses'], './.github/workflows/merge-queue-admission.yml'
+        )
+        self.assertEqual(set(self.writer['on']), {'workflow_call'})
+        self.assertEqual(self.writer['permissions'], {})
+        self.assertEqual(self.caller['permissions'], self.job['permissions'])
+        self.assertNotIn('secrets', self.caller)
+        self.assertNotIn('concurrency', self.caller)
 
     def test_default_branch_activation_retains_trusted_policy_guard(self):
         policy = json.loads(
@@ -80,7 +96,44 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(recovery['on']['schedule'], [{'cron': '*/5 * * * *'}])
         job = recovery['jobs']['queue_recovery']
-        self.assertEqual(job['concurrency'], self.job['concurrency'])
+        writer = job['concurrency']['group']
+        self.assertEqual(job['concurrency']['cancel-in-progress'], 'false')
+        self.assertEqual(writer, 'merge-queue-admission')
+        group = self.job['concurrency']['group']
+
+        def group_for(event_name, origin='', branch='', sha=''):
+            return render(
+                group,
+                {
+                    'github': {
+                        'event_name': event_name,
+                        'event': {
+                            'workflow_run': {
+                                'event': origin,
+                                'head_sha': sha,
+                                'head_branch': branch,
+                            }
+                        },
+                    }
+                },
+            )
+
+        for event_name, origin in [
+            ('schedule', ''),
+            ('pull_request_target', ''),
+            ('workflow_run', 'pull_request'),
+        ]:
+            self.assertEqual(group_for(event_name, origin), writer)
+        for base in ['main', 'release-2.18']:
+            ref = f'gh-readonly-queue/{base}/pr-7-abcdef'
+            first = group_for('workflow_run', 'merge_group', ref, 'a' * 40)
+            duplicate = group_for(
+                'workflow_run', 'workflow_dispatch', ref, 'a' * 40
+            )
+            rebuilt = group_for('workflow_run', 'merge_group', ref, 'b' * 40)
+            self.assertNotEqual(first, writer)
+            self.assertEqual(duplicate, first)
+            self.assertNotEqual(rebuilt, first)
         self.assertNotIn('needs', job)
         self.assertEqual(job['permissions'], self.job['permissions'])
         self.assertEqual(
@@ -97,17 +150,82 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
 
     def test_verified_publisher_wakes_admission_with_accounting(self) -> None:
-        publisher = self.workflow['jobs']['check_ci_status']
-        self.assertEqual(publisher['permissions']['actions'], 'write')
-        script = publisher['steps'][-1]['with']['script']
-        self.assertIn('const pr = await finalize(', script)
-        self.assertIn(
-            'await wakeAdmission({github, context, core, pr})', script
+        jobs = yaml.load(
+            (ROOT / '.github/workflows/ci-publish-status.yml').read_text(),
+            Loader=yaml.BaseLoader,
+        )['jobs']
+        publisher = jobs['publish']
+        wake = jobs['wake_admission']
+        self.assertEqual(publisher['permissions']['actions'], 'read')
+        self.assertEqual(wake['needs'], 'publish')
+        for step in wake['steps']:
+            self.assertEqual(step['continue-on-error'], 'true')
+        self.assertEqual(wake['steps'][0]['id'], 'checkout')
+        self.assertEqual(
+            wake['steps'][1]['if'], "steps.checkout.outcome == 'success'"
         )
-        self.assertLess(
-            script.index('withRequestAccounting({'),
-            script.index('await wakeAdmission('),
+        for name in ('pr_number', 'head_sha'):
+            self.assertEqual(
+                publisher['outputs'][name],
+                '${{ steps.finalize.outputs.' + name + ' }}',
+            )
+            self.assertIn('needs.publish.outputs.' + name, wake['if'])
+            self.assertEqual(
+                wake['steps'][-1]['env']['CI_' + name.upper()],
+                '${{ needs.publish.outputs.' + name + ' }}',
+            )
+        self.assertEqual(
+            wake['permissions'], {'actions': 'write', 'contents': 'read'}
         )
+        self.assertNotIn(
+            'wakeAdmission(', publisher['steps'][-1]['with']['script']
+        )
+        checkout = wake['steps'][0]['with']
+        self.assertEqual(checkout['ref'], '${{ github.workflow_sha }}')
+        self.assertEqual(checkout['persist-credentials'], 'false')
+
+    def test_queue_writer_filters_completion_events_before_runner_start(self):
+        upstream = 'kubeflow/pipelines'
+        queue_ref = 'gh-readonly-queue/release-2.18/pr-7-abc'
+        for event, action, branch, repo, expected in [
+            ('pull_request', 'completed', 'feature', 'fork/repo', True),
+            ('merge_group', 'completed', queue_ref, upstream, True),
+            ('workflow_dispatch', 'completed', queue_ref, upstream, True),
+            ('merge_group', 'in_progress', queue_ref, upstream, False),
+            ('merge_group', 'completed', queue_ref, 'fork/repo', False),
+            ('workflow_dispatch', 'completed', 'main', upstream, False),
+            ('workflow_dispatch', 'completed', queue_ref, 'fork/repo', False),
+            (
+                'workflow_dispatch',
+                'completed',
+                'gh-readonly-queue/dev/pr-7-abc',
+                upstream,
+                False,
+            ),
+        ]:
+            with self.subTest(
+                event=event, action=action, branch=branch, repo=repo
+            ):
+                github = {
+                    'repository': upstream,
+                    'event_name': 'workflow_run',
+                    'event': {
+                        'action': action,
+                        'workflow_run': {
+                            'event': event,
+                            'head_branch': branch,
+                            'head_repository': {'full_name': repo},
+                        },
+                    },
+                }
+                self.assertEqual(
+                    evaluate(
+                        self.caller['if'],
+                        {'github': github},
+                        {'always': lambda: True, 'cancelled': lambda: False},
+                    ),
+                    expected,
+                )
 
     def test_revocation_events_and_sweep_do_not_deadlock_ci(self):
         events = self.workflow['on']['pull_request_target']['types']
@@ -122,27 +240,31 @@ class AdmissionWorkflowTest(unittest.TestCase):
         ]:
             self.assertIn(event, events)
         self.assertIn('schedule', self.workflow['on'])
-        self.assertNotIn('needs', self.job)
+        self.assertNotIn('needs', self.caller)
         self.assertEqual(self.job['concurrency']['cancel-in-progress'], 'false')
-        self.assertIn('always()', self.job['if'])
-        self.assertIn("github.event.action == 'completed'", self.job['if'])
+        self.assertIn('always()', self.caller['if'])
+        self.assertIn("github.event.action == 'completed'", self.caller['if'])
         checker = (
             ROOT / '.github/resources/scripts/ci_check_runs.js'
         ).read_text()
         pattern = re.search(r'const EXCLUDED = /(.+)/;', checker).group(1)
         self.assertIsNotNone(re.fullmatch(pattern, 'queue_admission'))
         self.assertIsNone(re.fullmatch(pattern, 'queue_admission_unrelated'))
+        publisher = yaml.load(
+            (ROOT / '.github/workflows/ci-publish-status.yml').read_text(),
+            Loader=yaml.BaseLoader,
+        )['jobs']['publish']
         for job, function in [
-            ('check_ci_status', 'finalize'),
-            ('recover_merged_release', 'finalizeMergedRecovery'),
+            (publisher, 'finalize'),
+            (
+                self.workflow['jobs']['recover_merged_release'],
+                'finalizeMergedRecovery',
+            ),
         ]:
-            finalizer = self.workflow['jobs'][job]['steps'][-1]
+            finalizer = job['steps'][-1]
             self.assertIn(function + '({github', finalizer['with']['script'])
             self.assertFalse(
-                any(
-                    step.get('id') == 'poll'
-                    for step in self.workflow['jobs'][job]['steps']
-                )
+                any(step.get('id') == 'poll' for step in job['steps'])
             )
 
 

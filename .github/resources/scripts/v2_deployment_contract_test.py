@@ -15,6 +15,7 @@
 """Deployment and generation wiring for the supported KFP API."""
 
 import importlib
+import json
 import os
 import re
 import subprocess
@@ -39,7 +40,7 @@ def release_command_builder():
 class V2DeploymentContractTest(unittest.TestCase):
     def test_api_and_ui_probes_use_v2_healthz(self):
         for filename, count in (
-            ('ml-pipeline-apiserver-deployment.yaml', 3),
+            ('ml-pipeline-apiserver-deployment.yaml', 1),
             ('ml-pipeline-ui-deployment.yaml', 2),
         ):
             with self.subTest(deployment=filename):
@@ -126,34 +127,270 @@ class V2DeploymentContractTest(unittest.TestCase):
                 )
                 self.assertTrue(source.is_file(), source)
 
-    def test_upgrade_preparation_uses_legacy_prefix_and_gates_verification(
-        self,
-    ):
+    def test_native_backfill_rollout_uses_one_standalone_mysql_lane(self):
         workflow = yaml.safe_load(
-            (ROOT / '.github/workflows/upgrade-test.yml').read_text()
+            (ROOT / '.github/workflows/api-server-tests.yml').read_text()
         )
-        for job in workflow['jobs'].values():
-            self.assertEqual(job['if'], '${{ false }}')
-        steps = {
-            step['name']: step
-            for step in workflow['jobs']['upgrade-test']['steps']
-        }
-        prepare = steps['Prepare for Upgrade']
-        self.assertIn('-- -useLegacyAPIPrefix=true', prepare['run'])
-        self.assertFalse(prepare.get('continue-on-error', False))
+        job = workflow['jobs']['api-test-standalone']
+        steps = job['steps']
+        script = '.github/resources/scripts/native-backfill-rollout.sh'
+        index, step = next(
+            (index, step)
+            for index, step in enumerate(steps)
+            if step.get('run') == f'bash {script}'
+        )
+        self.assertEqual(
+            steps[index - 1].get('uses'), './.github/actions/test-and-report'
+        )
+        # Every dimension that varies across the matrix must be pinned to
+        # one supported value, so other API suites keep their cluster intact.
+        selectors = dict(re.findall(r"matrix\.(\w+) == '([^']+)'", step['if']))
+        matrix = job['strategy']['matrix']
+        for key, options in matrix.items():
+            if key not in ('include', 'exclude') and len(options) > 1:
+                self.assertIn(selectors.get(key), options)
+        self.assertEqual(selectors['db_type'], 'mysql')
+        self.assertEqual(selectors['proxy'], 'false')
+        self.assertEqual(selectors['pod_to_pod_tls_enabled'], 'false')
+        self.assertNotIn(selectors, matrix['exclude'])
+        for extra in matrix['include']:
+            self.assertFalse(
+                all(extra.get(key) == value for key, value in selectors.items())
+            )
+
+    def test_native_backfill_source_probes_match_the_pinned_api(self):
+        manifest = (
+            ROOT
+            / 'manifests/kustomize/base/pipeline/ml-pipeline-apiserver-deployment.yaml'
+        )
+        candidate = yaml.safe_load(manifest.read_text())
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'candidate.json').write_text(json.dumps(candidate))
+            kubectl = directory / 'kubectl'
+            # Stop at rollout after capturing the deployment sent to apply.
+            kubectl.write_text(
+                '#!/usr/bin/env bash\n'
+                'case "$3" in\n'
+                '  get) cat "$RUNNER_TEMP/candidate.json" ;;\n'
+                '  apply) cat > "$RUNNER_TEMP/source.json" ;;\n'
+                '  rollout) exit 42 ;;\n'
+                '  exec|scale|delete) exit 0 ;;\n'
+                '  *) exit 1 ;;\n'
+                'esac\n'
+            )
+            kubectl.chmod(0o755)
+            result = subprocess.run(
+                [
+                    'bash',
+                    '.github/resources/scripts/native-backfill-rollout.sh',
+                ],
+                cwd=ROOT,
+                env={
+                    **os.environ,
+                    'PATH': f'{directory}{os.pathsep}{os.environ["PATH"]}',
+                    'RUNNER_TEMP': temporary,
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 42, result.stderr)
+            source = json.loads((directory / 'source.json').read_text())
+        api = next(
+            container
+            for container in source['spec']['template']['spec']['containers']
+            if container['name'] == 'ml-pipeline-api-server'
+        )
+        for probe in ('startupProbe', 'livenessProbe', 'readinessProbe'):
+            with self.subTest(probe=probe):
+                self.assertEqual(
+                    api[probe]['httpGet'],
+                    {'path': '/apis/v2/healthz', 'port': 8888},
+                )
+
+    def test_migrating_api_uses_liveness_port_in_the_tls_overlay(self) -> None:
+        base_path = ROOT / 'manifests/kustomize/base/pipeline'
+        tls_path = ROOT / (
+            'manifests/kustomize/env/cert-manager/'
+            'platform-agnostic-standalone-tls/patches'
+        )
+        filename = 'ml-pipeline-apiserver-deployment.yaml'
+        base = yaml.safe_load((base_path / filename).read_text())
+        patch = yaml.safe_load((tls_path / filename).read_text())
+        api = base['spec']['template']['spec']['containers'][0]
+        tls = patch['spec']['template']['spec']['containers'][0]
+        self.assertEqual(tls['readinessProbe']['httpGet']['scheme'], 'HTTPS')
+        for probe in ('livenessProbe', 'startupProbe'):
+            self.assertEqual(
+                api[probe]['httpGet'], {'path': '/livez', 'port': 'live'}
+            )
+            self.assertNotIn(probe, tls)
+
+    def test_base_api_role_excludes_mlmd_migration_permissions(self):
+        base = ROOT / 'manifests/kustomize/base/pipeline'
+        role = yaml.safe_load(
+            (base / 'ml-pipeline-apiserver-role.yaml').read_text()
+        )
         self.assertFalse(
-            steps['Forward API port'].get('continue-on-error', False)
+            any('deployments' in rule['resources'] for rule in role['rules'])
         )
-        self.assertIn(
-            "steps.prepare-upgrade.outcome == 'success'",
-            steps['Deploy from Branch']['if'],
+        kustomization = yaml.safe_load(
+            (base / 'kustomization.yaml').read_text()
         )
-        self.assertIn(
-            "steps.prepare-upgrade.outcome == 'success'",
-            steps['Verify Upgrade']['if'],
+        self.assertNotIn(
+            'ml-pipeline-migration-workflow-role.yaml',
+            kustomization['resources'],
         )
-        self.assertNotIn('useLegacyAPIPrefix', str(steps['Verify Upgrade']))
-        self.assertEqual(steps['Stop port forwarding']['if'], '${{ always() }}')
+
+    def _render_migration_rbac(
+        self, namespace: str, service_account: str, *deployments: str
+    ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+        renderer = (
+            ROOT
+            / 'manifests/kustomize/components/mlmd-maintenance/render-migration-rbac.sh'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            calls = directory / 'kubectl.jsonl'
+            kubectl = directory / 'kubectl'
+            kubectl.write_text(
+                f'#!{sys.executable}\n'
+                'import json, os, sys\n'
+                'args = sys.argv[1:]\n'
+                'with open(os.environ["RBAC_TEST_CALLS"], "a") as stream:\n'
+                '    stream.write(json.dumps(args) + "\\n")\n'
+                'if "get" in args and any(x.startswith("deployment/") for x in args):\n'
+                '    print(os.environ["RBAC_TEST_SERVICE_ACCOUNT"])\n'
+            )
+            kubectl.chmod(0o700)
+            result = subprocess.run(
+                ['bash', str(renderer), namespace, *deployments],
+                env={
+                    **os.environ,
+                    'PATH': f'{directory}{os.pathsep}{os.environ["PATH"]}',
+                    'RBAC_TEST_CALLS': str(calls),
+                    'RBAC_TEST_SERVICE_ACCOUNT': service_account,
+                },
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return result, [
+                json.loads(line) for line in calls.read_text().splitlines()
+            ]
+
+    def test_custom_migration_grant_uses_candidate_identity(self) -> None:
+        cases = (
+            (
+                'kubeflow',
+                'ml-pipeline',
+                ('ml-pipeline', 'ml-pipeline-scheduledworkflow'),
+            ),
+            (
+                'kfp-stage',
+                'stage-api',
+                ('stage-ml-pipeline', 'stage-scheduler', 'stage-released-api'),
+            ),
+            (
+                'kfp-other',
+                'stage-api',
+                ('stage-ml-pipeline', 'stage-scheduler'),
+            ),
+        )
+        cluster_bindings = set()
+        for namespace, service_account, deployments in cases:
+            with self.subTest(namespace=namespace):
+                result, calls = self._render_migration_rbac(
+                    namespace, service_account, *deployments
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(calls), 6)
+                self.assertEqual(
+                    calls[0][1:],
+                    [
+                        '-n',
+                        namespace,
+                        'get',
+                        f'deployment/{deployments[0]}',
+                        '-o',
+                        'jsonpath={.spec.template.spec.serviceAccountName}',
+                    ],
+                )
+                self.assertEqual(
+                    calls[1][1:],
+                    [
+                        '-n',
+                        namespace,
+                        'get',
+                        f'serviceaccount/{service_account}',
+                        '-o',
+                        'name',
+                    ],
+                )
+                commands = {}
+                for call in calls[2:]:
+                    index = call.index('create')
+                    self.assertEqual(
+                        call[:index][1:],
+                        ['-n', namespace]
+                        if call[index + 1].startswith('role')
+                        else [],
+                    )
+                    kind, name, *options = call[index + 1 :]
+                    commands[kind] = (name, set(options))
+
+                role, role_options = commands['role']
+                self.assertEqual(
+                    role_options,
+                    {
+                        '--verb=get',
+                        '--resource=deployments.apps',
+                        '--dry-run=client',
+                        '-o',
+                        'yaml',
+                        *(f'--resource-name={name}' for name in deployments),
+                    },
+                )
+                cluster_role, cluster_role_options = commands['clusterrole']
+                self.assertEqual(
+                    cluster_role_options,
+                    {
+                        '--verb=list',
+                        '--resource=workflows.argoproj.io',
+                        '--dry-run=client',
+                        '-o',
+                        'yaml',
+                    },
+                )
+                for kind, reference in (
+                    ('role', role),
+                    ('clusterrole', cluster_role),
+                ):
+                    _, binding_options = commands[f'{kind}binding']
+                    self.assertEqual(
+                        binding_options,
+                        {
+                            f'--{kind}={reference}',
+                            f'--serviceaccount={namespace}:{service_account}',
+                            '--dry-run=client',
+                            '-o',
+                            'yaml',
+                        },
+                    )
+                cluster_bindings.add(commands['clusterrolebinding'][0])
+        self.assertEqual(len(cluster_bindings), len(cases))
+
+    def test_migration_grant_refuses_an_unspecified_service_account(
+        self,
+    ) -> None:
+        result, calls = self._render_migration_rbac(
+            'kfp-stage', '', 'stage-ml-pipeline', 'stage-scheduler'
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('must name its ServiceAccount', result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.stdout, '')
 
     def test_legacy_api_specs_reuse_existing_cluster_jobs(self):
         workflow = yaml.safe_load(

@@ -112,10 +112,7 @@ class QueueDispatchWorkflowsTest(unittest.TestCase):
             if path.suffix not in ('.yaml', '.yml'):
                 continue
             definition = workflow(path.name)
-            if (
-                'merge_group' not in definition['on']
-                or path.name == 'upgrade-test.yml'
-            ):
+            if 'merge_group' not in definition['on']:
                 continue
             lanes.append(path.name)
             with self.subTest(workflow=path.name):
@@ -244,7 +241,6 @@ class QueueDispatchWorkflowsTest(unittest.TestCase):
             'legacy-v2-api-integration-tests.yml': 'KFP API Integration V2 (Legacy)',
             'postgresql-image-upgrade.yml': 'PostgreSQL image retained-data upgrade',
             'runtime-base-images-merge-group.yml': 'Runtime Base Images Merge Group',
-            'tensorboard-acceptance.yml': 'TensorBoard runtime acceptance',
             'upgrade-readiness.yml': 'Upgrade readiness tool',
         }
         publisher = workflow('ci-checks.yml')['on']['workflow_run']['workflows']

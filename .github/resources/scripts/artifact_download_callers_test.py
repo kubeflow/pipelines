@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = './.github/actions/download-artifact-with-retry'
 WRAPPERS = {WRAPPER, './tooling/.github/actions/download-artifact-with-retry'}
 CALLERS = [
+    ('.github/actions/deploy/action.yml', 'composite'),
     ('.github/actions/shared-ci-images/action.yml', 'composite'),
     ('.github/workflows/build-tools-images.yml', 'compare-generated'),
     ('.github/workflows/build-tools-images.yml', 'publish-tools'),
@@ -50,6 +51,7 @@ CALLERS = [
     ('.github/workflows/release-branch-image-scanning.yml', 'aggregate'),
     ('.github/workflows/release-branch-image-scanning.yml', 'upload'),
     ('.github/workflows/osv-scanner.yml', 'discover-images'),
+    ('.github/workflows/upgrade-test.yml', 'compare-mlmd-resume'),
 ]
 
 
@@ -184,6 +186,47 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                         callers.append(location)
         self.assertCountEqual(callers, CALLERS)
 
+    def test_mlmd_resume_manifest_covers_every_comparison_input(self):
+        document = workflow('upgrade-test.yml')
+        upgrade = document['jobs']['upgrade-test']
+        upload = next(
+            step
+            for step in upgrade['steps']
+            if step['name'] == 'Retain migration verification evidence'
+        )
+        modes = upgrade['strategy']['matrix']['upgrade_mode']
+        for attempt in ('1', '17'):
+            with self.subTest(attempt=attempt):
+                context = {'github': {'run_attempt': attempt}}
+                expected = {
+                    render(
+                        upload['with']['name'],
+                        {
+                            **context,
+                            'matrix': {
+                                'upgrade_mode': mode,
+                                'scenario': scenario,
+                            },
+                        },
+                    )
+                    + '/'
+                    + filename
+                    for mode in modes
+                    for scenario in ('clean', 'resume')
+                    for filename in (
+                        'completion-evidence.json',
+                        'scale-summary.json',
+                    )
+                }
+                self.assertEqual(
+                    self.required_files(
+                        '.github/workflows/upgrade-test.yml',
+                        'compare-mlmd-resume',
+                        context,
+                    ),
+                    expected,
+                )
+
     def test_release_qualification_manifest_matches_attempt_bound_lane_artifacts(
         self,
     ):
@@ -243,11 +286,7 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                 self.assertNotIn('if', verify)
 
     def shared_outputs(self, architecture, kind):
-        images = (
-            ['runtime-base-images']
-            if kind == 'runtime'
-            else sorted(shared_ci_images.IMAGES)
-        )
+        images = sorted(shared_ci_images.IMAGE_SETS[kind])
         records = [
             {
                 'artifact_id': index + 100,
@@ -268,6 +307,7 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                 {
                     'identity': {
                         'run_id': 1234,
+                        'run_attempt': 1,
                         'repository': 'upstream/pipelines',
                     },
                     'sets': {kind: records},
@@ -286,7 +326,9 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                 'strategy'
             ]['matrix']['include']
         }
-        self.assertEqual(set(shared_ci_images.IMAGES), built_images)
+        self.assertEqual(
+            set(shared_ci_images.IMAGES) | {'tensorboard'}, built_images
+        )
         _, runtime, _ = self.shared_outputs('amd64', 'runtime')
         _, branch, _ = self.shared_outputs('amd64', 'images')
         # Runtime archives are verified together; deploy still loads Modelcar only
@@ -303,7 +345,7 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
             branch,
             {
                 f'{name}.{extension}'
-                for name in built_images
+                for name in built_images - {'tensorboard'}
                 for extension in ('tar', 'provenance.json')
             },
         )
@@ -387,6 +429,17 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
         self.assertEqual(download['with']['architecture'], 'arm64')
         self.assertEqual(download['with']['layout'], 'flat')
         _, actual, _ = self.shared_outputs('arm64', 'images')
+        _, optional, _ = self.shared_outputs('arm64', 'tensorboard')
+        actual |= optional
+        tensorboard_download = next(
+            step
+            for step in smoke['steps']
+            if step.get('with', {}).get('kind') == 'tensorboard'
+        )
+        self.assertEqual(tensorboard_download['with']['architecture'], 'arm64')
+        self.assertEqual(
+            tensorboard_download['with']['path'], download['with']['path']
+        )
         self.assertEqual(
             actual,
             {

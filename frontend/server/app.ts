@@ -56,14 +56,66 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
 function getRegisterHandler(app: Application, basePath: string) {
   return (
     func: (name: string | string[], handler: express.Handler) => express.Application,
-    route: string | string[],
+    route: string,
     handler: express.Handler,
   ) => {
     func.call(app, route, handler);
-    const prefixedRoutes = Array.isArray(route)
-      ? route.map((entry) => `${basePath}${entry}`)
-      : `${basePath}${route}`;
-    return func.call(app, prefixedRoutes, handler);
+    return func.call(app, `${basePath}${route}`, handler);
+  };
+}
+
+/**
+ * Rejects the Report APIs, which are only for in-cluster components. Express matches routes on
+ * the encoded path, so this decodes the path before checking it. Internal routes are matched on
+ * each decoded segment, and also on the fully decoded path, because the API server decodes the
+ * whole path before routing and an encoded slash becomes a separator there.
+ */
+function getInternalApiGuard(basePath: string, apiPrefix: string): express.Handler {
+  const internalRoutes = ['workflows', 'scheduledworkflows'].map((name) => [
+    ...apiPrefix.toLowerCase().split('/'),
+    name,
+  ]);
+  const isInternal = (segments: string[]) => {
+    const lower = segments.map((segment) => segment.toLowerCase());
+    return internalRoutes.some((route) => route.every((segment, i) => lower[i] === segment));
+  };
+
+  return (req, res, next) => {
+    let rawPath = req.path;
+    if (basePath && rawPath.toLowerCase().startsWith(`${basePath.toLowerCase()}/`)) {
+      rawPath = rawPath.slice(basePath.length);
+    }
+    if (!rawPath.toLowerCase().startsWith('/apis/')) {
+      next();
+      return;
+    }
+
+    let segments: string[];
+    try {
+      segments = rawPath
+        .split('/')
+        .slice(1)
+        .map((segment) => decodeURIComponent(segment));
+    } catch {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+    const routedSegments = segments.join('/').split('/');
+    // The API server's router rewrites these paths before dispatch, so no handler sees them as sent.
+    const isAmbiguous = routedSegments.some(
+      (segment, i) =>
+        segment === '.' || segment === '..' || (segment === '' && i < routedSegments.length - 1),
+    );
+    if (isAmbiguous) {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+
+    if (isInternal(segments) || isInternal(routedSegments)) {
+      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      return;
+    }
+    next();
   };
 }
 
@@ -300,7 +352,13 @@ function createUIServer(options: UIConfigs) {
       (req, res, next) => {
         for (const key of ['runid', 'podname']) {
           const value = req.query[key];
-          if (typeof value !== 'string' || !value || value === '.' || value === '..') {
+          if (
+            typeof value !== 'string' ||
+            !value ||
+            value === '.' ||
+            value === '..' ||
+            value.includes('/')
+          ) {
             res.status(400).send(`${key} must be a non-empty path segment`);
             return;
           }
@@ -348,14 +406,6 @@ function createUIServer(options: UIConfigs) {
   registerHandler(app.get, '/system/cluster-name', getClusterNameHandler(options.gkeMetadata));
   registerHandler(app.get, '/system/project-id', getProjectIdHandler(options.gkeMetadata));
 
-  registerHandler(
-    app.use,
-    [`/${apiVersion2Prefix}/workflows`, `/${apiVersion2Prefix}/scheduledworkflows`],
-    (req, res) => {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
-    },
-  );
-
   const deprecatedProxyRoutes = [
     `/${apiVersion2Prefix}/_proxy/*`,
     `${basePath}/${apiVersion2Prefix}/_proxy/*`,
@@ -364,6 +414,9 @@ function createUIServer(options: UIConfigs) {
   app.all(deprecatedProxyRoutes, (_req, res) => {
     res.status(410).send('The generic /_proxy/ endpoint is deprecated and no longer supported.');
   });
+
+  // Runs after the legacy v2beta1 rewrite above, so it only needs the canonical prefix.
+  app.use(getInternalApiGuard(basePath, apiVersion2Prefix));
 
   /** Proxy to ml-pipeline api server */
   app.all(

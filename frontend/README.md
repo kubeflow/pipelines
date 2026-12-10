@@ -136,12 +136,12 @@ node scripts/ui-smoke-test/smoke-test-runner.js --current-only --use-existing --
 
 Screenshots are saved to `.ui-smoke-test/screenshots/pr/`.
 
-### Compare your branch against master
+### Compare your branch against main
 
 The full workflow — detects changed backend components, ensures a Kind cluster, builds both frontends, captures screenshots from both, and generates a side-by-side comparison with diff percentages:
 
 ```bash
-node scripts/ui-smoke-test/smoke-test-runner.js --compare master
+node scripts/ui-smoke-test/smoke-test-runner.js --compare main
 ```
 
 If your PR only touches frontend code, the backend rebuild is auto-skipped since no backend components changed.
@@ -151,7 +151,7 @@ If your PR only touches frontend code, the backend rebuild is auto-skipped since
 Fetch and test a PR you don't have checked out locally:
 
 ```bash
-node scripts/ui-smoke-test/smoke-test-runner.js --compare master --pr 12756
+node scripts/ui-smoke-test/smoke-test-runner.js --compare main --pr 12756
 ```
 
 Results are saved to `.ui-smoke-test/screenshots/comparison/`. See [scripts/ui-smoke-test/README.md] for the full command reference, troubleshooting, and architecture details.
@@ -172,8 +172,8 @@ For a more comprehensive guide on contributing, please read [CONTRIBUTING.md].
 [http://127.0.0.1:3000]: http://127.0.0.1:3000
 [Kubectl]: https://kubernetes.io/docs/tasks/tools/#kubectl
 [Docker + Colima]: https://github.com/abiosoft/colima?tab=readme-ov-file#docker
-[sample pipeline]: https://raw.githubusercontent.com/kubeflow/pipelines/refs/heads/master/sdk/python/test_data/pipelines/pipeline_with_env.py
-[sample pipeline in yaml]: https://raw.githubusercontent.com/kubeflow/pipelines/refs/heads/master/sdk/python/test_data/pipelines/pipeline_with_env.yaml
+[sample pipeline]: https://raw.githubusercontent.com/kubeflow/pipelines/refs/heads/main/test_data/sdk_compiled_pipelines/valid/critical/pipeline_with_env.py
+[sample pipeline in yaml]: https://raw.githubusercontent.com/kubeflow/pipelines/refs/heads/main/test_data/sdk_compiled_pipelines/valid/critical/pipeline_with_env.yaml
 [KFP docs]: https://www.kubeflow.org/docs/components/pipelines/getting-started/
 
 ## Multi-user artifact ownership
@@ -208,9 +208,13 @@ With `ARTIFACTS_SERVICE_PROXY_ENABLED=true`, HTTP(S) requests use the namespace
 artifact service and its `HTTP_BASE_URL` and HTTP credentials. Otherwise the shared
 UI serves them using its configuration. Configure each actual serving process;
 proxy mode does not require copying namespace HTTP credentials into the shared UI.
-Absolute HTTP bases confine every request/redirect to the approved origin and path.
-The scheme-less gateway form retains its domain-allowlisted redirect behavior and
-strips configured authentication when the origin changes. Redirects are no longer
+Absolute HTTP bases confine every request and redirect to the configured origin
+and path. Scheme-less gateways can upgrade to HTTPS on standard ports within
+the configured path. For a gateway that redirects to another hostname, add its
+exact origin to
+`ALLOWED_ARTIFACT_REDIRECT_ORIGINS` in `pipeline-install-config`. Every hop
+must also pass the domain regex. The server strips configured authentication
+when the origin changes. Redirects are no longer
 required to have a namespace-shaped path. Destination controls alone do not prove
 object ownership. See [HTTP serving configuration](../docs/operator-guides/server-config.md#http-artifact-serving-configuration).
 

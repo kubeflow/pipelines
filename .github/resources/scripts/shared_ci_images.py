@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 WORKFLOW = '.github/workflows/ci-images.yml'
@@ -22,9 +23,15 @@ IMAGES = (
     'persistenceagent',
     'frontend',
     'viewer-crd-controller',
+    'profile-controller',
     'driver',
     'launcher',
 )
+IMAGE_SETS = {
+    'images': IMAGES,
+    'runtime': ('runtime-base-images',),
+    'tensorboard': ('tensorboard',),
+}
 ARCHITECTURES = ('amd64', 'arm64')
 
 
@@ -32,8 +39,16 @@ class InvalidEvidence(ValueError):
     pass
 
 
+class UnavailableArtifact(InvalidEvidence):
+    def __init__(self, message, name, artifact_id=None):
+        super().__init__(message)
+        self.name = name
+        self.artifact_id = artifact_id
+
+
 class NotReady(Exception):
     completed_producer = None
+    artifact_name = None
 
 
 class APIError(Exception):
@@ -394,8 +409,33 @@ def validate_run(run, identity, *, check_conclusion=True):
         )
 
 
+def may_hide_next_page(
+    suffix: str, document: object, next_page: str | None
+) -> bool:
+    """Tell whether a stored page could end a listing that has since grown.
+
+    GitHub's ETag covers a page's body, not its Link header. A last page
+    that gains a successor without changing itself still returns 304,
+    and the stored page would end pagination before the new one. Such a
+    page is read unconditionally. A bare array shows nothing about being
+    full. A counted listing has total_count in every page, so growth
+    changes the body; its last page is still read again when it is full.
+    """
+    if next_page is not None:
+        return False
+    if isinstance(document, list):
+        return True
+    if not isinstance(document, dict) or 'total_count' not in document:
+        return False
+    size = re.search(r'[?&]per_page=([0-9]+)', suffix)
+    return size is None or any(
+        isinstance(value, list) and len(value) >= int(size[1])
+        for value in document.values()
+    )
+
+
 class GitHub:
-    def __init__(self, repository):
+    def __init__(self, repository, revalidation: Path | None = None):
         require(
             matches(r'[\w.-]+/[\w.-]+', repository), 'Invalid API repository'
         )
@@ -404,6 +444,8 @@ class GitHub:
         self.polling = False
         self.pages = {}
         self.run_cache = {}
+        # Job-local file that lets a later step revalidate this step's run read.
+        self.revalidation = revalidation
         self.accounting = RequestAccounting()
 
     def request(self, suffix, pages=False, binary=False):
@@ -487,6 +529,8 @@ class GitHub:
 
     def page(self, suffix, cache):
         cached = self.pages.get(suffix) if cache else None
+        if cached and may_hide_next_page(suffix, cached[1], cached[2]):
+            cached = None
         status, headers, body = self.response(
             suffix, cached[0] if cached else None
         )
@@ -515,7 +559,7 @@ class GitHub:
             self.pages[suffix] = (headers.get('etag'), document, next_page)
         return document, next_page
 
-    def listing(self, suffix, key):
+    def listing(self, suffix, key, *, require_complete=False):
         if self.polling:
             pages, visited = [], set()
             while suffix is not None:
@@ -537,6 +581,16 @@ class GitHub:
                 'Malformed API entry',
             )
             result.extend(page[key])
+        if require_complete:
+            require(
+                pages
+                and all(
+                    type(page.get('total_count')) is int
+                    and page['total_count'] == len(result)
+                    for page in pages
+                ),
+                'Incomplete retry artifact inventory',
+            )
         return result
 
     def runs(self, sha):
@@ -555,12 +609,48 @@ class GitHub:
             run, _ = self.conditional_page(f'actions/runs/{run_id}')
             self.run_cache[run_id] = (time.monotonic(), run)
             return run
-        return self.request(f'actions/runs/{run_id}')
+        if self.revalidation is None:
+            return self.request(f'actions/runs/{run_id}')
+        return self.revalidated(f'actions/runs/{run_id}')
 
-    def artifacts(self, run_id):
+    def revalidated(self, suffix: str) -> dict:
+        """Read with the ETag an earlier step of this job stored for the URL.
+
+        GitHub answers every call. A 304 confirms the response that step
+        read with the same token, and is not charged to the hourly
+        request limit. Callers validate the returned document exactly
+        like a new response.
+        """
+        path = self.revalidation
+        try:
+            require(not path.is_symlink(), 'Unsafe revalidation path')
+            etag, document, digest = json.loads(path.read_text())[suffix]
+            require(
+                isinstance(etag, str)
+                and etag
+                and isinstance(document, dict)
+                and revalidation_entry(etag, document)[2] == digest,
+                'Malformed revalidation entry',
+            )
+            self.pages[suffix] = (etag, document, None)
+        except (OSError, ValueError, KeyError, TypeError):
+            # A missing or damaged entry is a miss, never a response.
+            self.pages.pop(suffix, None)
+        document, _ = self.page(suffix, cache=True)
+        etag = self.pages.pop(suffix)[0]
+        if etag:
+            try:
+                write_json(path, {suffix: revalidation_entry(etag, document)})
+            except OSError:
+                pass  # The next read is simply unconditional.
+        return document
+
+    def artifacts(self, run_id, *, require_complete=False):
         require(positive(run_id), 'Invalid run ID')
         return self.listing(
-            f'actions/runs/{run_id}/artifacts?per_page=100', 'artifacts'
+            f'actions/runs/{run_id}/artifacts?per_page=100',
+            'artifacts',
+            require_complete=require_complete,
         )
 
     def artifact(self, artifact_id):
@@ -631,7 +721,10 @@ def validate_record_ids(records, identity, architecture):
 
 def filenames(image, architecture):
     require(architecture in ARCHITECTURES, 'Unsupported architecture')
-    require(image in IMAGES or image == 'runtime-base-images', 'Unknown image')
+    require(
+        image in (*IMAGES, 'tensorboard', 'runtime-base-images'),
+        'Unknown image',
+    )
     if image == 'runtime-base-images':
         require(architecture == 'amd64', 'Runtime artifact is AMD64 only')
         return ('runtime-base-images.tar', 'modelcar.tar')
@@ -643,7 +736,9 @@ def filenames(image, architecture):
     )
 
 
-def validate_artifact(artifact, identity, name, artifact_id=None):
+def validate_artifact(
+    artifact, identity, name, artifact_id=None, *, allow_expired=False
+):
     require(
         isinstance(artifact, dict) and positive(artifact.get('id')),
         'Invalid artifact ID',
@@ -654,7 +749,8 @@ def validate_artifact(artifact, identity, name, artifact_id=None):
     )
     require(artifact.get('name') == name, 'Artifact name/attempt mismatch')
     require(
-        artifact.get('expired') is False,
+        artifact.get('expired') is False
+        or (allow_expired and artifact.get('expired') is True),
         'Artifact expired; rerun complete producer',
     )
     require(
@@ -680,8 +776,15 @@ def named_artifact(artifacts, identity, name):
     found = [a for a in artifacts if a.get('name') == name]
     require(len(found) <= 1, f'Duplicate artifact {name}')
     if not found:
-        raise NotReady(f'Missing {name}')
-    return validate_artifact(found[0], identity, name)
+        error = NotReady(f'Missing {name}')
+        error.artifact_name = name
+        raise error
+    artifact = validate_artifact(found[0], identity, name, allow_expired=True)
+    if artifact['expired']:
+        raise UnavailableArtifact(
+            'Artifact expired; rerun complete producer', name, artifact['id']
+        )
+    return artifact
 
 
 def checksum(path):
@@ -815,6 +918,17 @@ def make_manifest(identity, architecture, records, api, artifacts=None):
     }
 
 
+def revalidation_path(state: Path) -> Path:
+    """Sidecar of the resolver state, in the same job-local directory."""
+    return state.with_name(state.name + '.revalidation.json')
+
+
+def revalidation_entry(etag: str, document: dict) -> list:
+    """Bind a stored response to its ETag so damage is a miss, not a 304."""
+    content = json.dumps([etag, document], sort_keys=True).encode()
+    return [etag, document, hashlib.sha256(content).hexdigest()]
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.tmp')
@@ -881,7 +995,113 @@ def load_state(path, consumer, architecture):
     return validate_state(json.loads(path.read_text()), consumer, architecture)
 
 
-def import_ready_state(value, consumer, architecture, kind):
+def retry_age_seconds(timestamp, observed):
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+        if parsed.tzinfo is not None and parsed.timestamp() <= observed:
+            return int(observed - parsed.timestamp())
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def preflight_retry_artifacts(api, producer, consumer, architecture, records):
+    # Require a complete, fresh inventory before interpreting an omitted ID.
+    artifacts = artifact_index(
+        api.artifacts(producer['run_id'], require_complete=True)
+    )
+    require(
+        all(
+            isinstance(a.get('name'), str) and a['name']
+            for a in artifacts.values()
+        ),
+        'Incomplete retry artifact names',
+    )
+    run = api.run(producer['run_id'])
+    validate_run(run, producer)
+    unavailable = []
+    observed = time.time()
+    for name, artifact_id in records.items():
+        artifact = artifacts.get(artifact_id)
+        if artifact_id is None:
+            matches = [a for a in artifacts.values() if a.get('name') == name]
+            require(len(matches) <= 1, 'Duplicate retry artifact name')
+            if matches:
+                artifact = matches[0]
+                artifact_id = artifact['id']
+        if artifact is None:
+            require(
+                not any(a.get('name') == name for a in artifacts.values()),
+                'Retry artifact name has a different immutable ID',
+            )
+            reason = 'missing'
+        else:
+            validate_artifact(
+                artifact, producer, name, artifact_id, allow_expired=True
+            )
+            reason = 'expired' if artifact['expired'] else None
+        if reason:
+            unavailable.append((artifact_id, name, reason))
+        print(
+            'Shared image retry preflight '
+            + json.dumps(
+                {
+                    'producer_run_id': producer['run_id'],
+                    'producer_attempt': producer['run_attempt'],
+                    'consumer_run_id': consumer['run_id'],
+                    'consumer_attempt': consumer['run_attempt'],
+                    'artifact_id': artifact_id,
+                    'artifact_name': name,
+                    'availability': reason or 'available',
+                    'artifact_age_seconds': retry_age_seconds(
+                        (artifact or {}).get('created_at'), observed
+                    ),
+                    'producer_attempt_age_seconds': retry_age_seconds(
+                        run.get('run_started_at'), observed
+                    ),
+                },
+                separators=(',', ':'),
+            ),
+            file=sys.stderr,
+        )
+    if unavailable:
+        artifact_id, name, reason = unavailable[0]
+        if run['status'] == 'completed':
+            # Report one concrete blocker. The trusted controller independently
+            # verifies this hint against live run and artifact metadata.
+            evidence = json.dumps(
+                {
+                    'version': 1,
+                    'producer': producer,
+                    'consumer': consumer,
+                    'architecture': architecture,
+                    'reason': reason,
+                    'artifact_id': artifact_id,
+                    'artifact_name': name,
+                },
+                separators=(',', ':'),
+            ).replace('%', '%25')
+            print(
+                '::error file=.github/resources/scripts/shared_ci_images.py,line=1,'
+                'title=KFP shared image artifact unavailable::' + evidence,
+                file=sys.stderr,
+            )
+        raise InvalidEvidence(f'Pinned retry artifact {name} is {reason}')
+    return artifacts
+
+
+def import_ready_state(
+    value,
+    consumer,
+    architecture,
+    kind,
+    *,
+    api=None,
+    retry_cache=None,
+    diagnose_download=False,
+):
     """Reuse readiness outputs safely on failed-job-only workflow retries."""
     state = json.loads(value)
     require(isinstance(state, dict), 'Malformed readiness state')
@@ -898,11 +1118,9 @@ def import_ready_state(value, consumer, architecture, kind):
         all(selected in state['sets'] for selected in selected_kinds(kind)),
         'Readiness is missing the selected set',
     )
-    require(
-        set(state['sets']) <= {'runtime', 'images'}, 'Unknown readiness set'
-    )
+    require(set(state['sets']) <= set(IMAGE_SETS), 'Unknown readiness set')
     for selected, records in state['sets'].items():
-        images = IMAGES if selected == 'images' else ('runtime-base-images',)
+        images = IMAGE_SETS[selected]
         require(isinstance(records, list), 'Malformed readiness records')
         require(
             len(records) == len(images)
@@ -919,13 +1137,73 @@ def import_ready_state(value, consumer, architecture, kind):
                 record, state['identity'], architecture, record['image']
             )
         validate_record_ids(records, state['identity'], architecture)
+    if previous['run_attempt'] < consumer['run_attempt'] or (
+        diagnose_download and consumer['run_attempt'] > 1
+    ):
+        require(
+            api is not None, 'Retry readiness needs live artifact preflight'
+        )
+        # Prepare can publish several kinds to the same job. A positive local
+        # hint avoids repeating the inventory for a later download. It never
+        # replaces verification after hashing or authorizes a rebuild.
+        fingerprint = hashlib.sha256(
+            f'{consumer["run_attempt"]}:{value}'.encode()
+        ).hexdigest()
+        marker = (
+            retry_cache.with_name(retry_cache.name + '-' + fingerprint)
+            if retry_cache
+            else None
+        )
+        cached = marker and marker.is_file() and not marker.is_symlink()
+        if not cached:
+            selected = {
+                r['artifact_name']: r['artifact_id']
+                for key in selected_kinds(kind)
+                for r in state['sets'][key]
+            }
+            require(
+                len(set(selected.values())) == len(selected),
+                'Different retry artifacts share an ID',
+            )
+            producer = state['identity']
+            artifacts = preflight_retry_artifacts(
+                api, producer, consumer, architecture, selected
+            )
+            if marker is not None:
+                # Only cache if *every* kind in this readiness output is still
+                # available, including sets this call did not need.
+                try:
+                    for records in state['sets'].values():
+                        for record in records:
+                            validate_artifact(
+                                artifacts.get(record['artifact_id']),
+                                producer,
+                                record['artifact_name'],
+                                record['artifact_id'],
+                            )
+                except InvalidEvidence:
+                    pass
+                else:
+                    # Positive hints are optional. Never follow an existing link.
+                    with contextlib.suppress(
+                        FileExistsError, FileNotFoundError
+                    ):
+                        marker.touch(exist_ok=False)
     state['consumer'] = consumer
     state['last_kind'] = kind
     return state
 
 
 def resolve_once(
-    api, consumer, architecture, kind, state, pin=None, require_bundle=False
+    api,
+    consumer,
+    architecture,
+    kind,
+    state,
+    pin=None,
+    require_bundle=False,
+    unrelated_attempts=None,
+    select_attempt=None,
 ):
     run = None
     artifacts = None
@@ -941,12 +1219,12 @@ def resolve_once(
                 else consumer['source_sha']
             )
             runs = candidate_runs(api.runs(sha), consumer)
-            if not runs:
-                raise NotReady(
-                    'No matching producer; run ci-images.yml for this revision'
-                )
-            mismatch = None
+            if unrelated_attempts is None:
+                unrelated_attempts = set()
             for run in runs:
+                attempt = (run['id'], run['run_attempt'])
+                if attempt in unrelated_attempts:
+                    continue
                 identity = dict(
                     consumer,
                     run_id=run['id'],
@@ -956,6 +1234,8 @@ def resolve_once(
                 # A head SHA can belong to multiple PRs or merge revisions.
                 # Validate provenance before judging an unrelated run's result.
                 validate_run(run, identity, check_conclusion=False)
+                if select_attempt is not None:
+                    select_attempt(attempt)
                 artifacts = api.artifacts(run['id'])
                 source = named_artifact(
                     artifacts,
@@ -966,15 +1246,21 @@ def resolve_once(
                 validate_run(run, identity, check_conclusion=False)
                 try:
                     same_source(identity, consumer)
-                except InvalidEvidence as error:
+                except InvalidEvidence:
                     # Only a valid, API-bound source proves this run unrelated.
                     # Missing or malformed provenance above must fail closed.
-                    mismatch = error
+                    unrelated_attempts.add(attempt)
                     continue
                 validate_run(run, identity)
                 break
             else:
-                raise mismatch
+                # A completed run for another merge revision cannot start
+                # the publication grace for the producer we are waiting for.
+                run = None
+                raise NotReady(
+                    f'No matching producer for checkout {consumer["source_sha"]}; '
+                    'run ci-images.yml for this revision'
+                )
             state = {
                 'consumer': consumer,
                 'identity': identity,
@@ -991,9 +1277,7 @@ def resolve_once(
         images = (
             (*IMAGES, 'runtime-base-images')
             if kind == 'all'
-            else IMAGES
-            if kind == 'images'
-            else ('runtime-base-images',)
+            else IMAGE_SETS[kind]
         )
         records = []
         for image in images:
@@ -1050,12 +1334,27 @@ def resolve(
 ):
     require(timeout > 0 and poll > 0, 'Wait bounds must be positive')
     state = load_state(path, consumer, architecture)
-    deadline = clock() + timeout
+    started = clock()
+    deadline = started + timeout
+    poll_delay = poll
+    unrelated_attempts = set()
     publication_deadline = None
+    missing_artifact = None
     completed_producer = None
     previous_deadline = getattr(api, 'deadline', None)
     previous_polling = getattr(api, 'polling', False)
     api.polling = True
+
+    def select_attempt(attempt):
+        nonlocal completed_producer, publication_deadline, missing_artifact
+        if completed_producer is not None and attempt != completed_producer:
+            # The old attempt's publication budget cannot bound API calls or
+            # retries for a newly discovered producer.
+            completed_producer = None
+            publication_deadline = None
+            missing_artifact = None
+            api.deadline = deadline
+
     try:
         while True:
             api.deadline = min(deadline, publication_deadline or deadline)
@@ -1067,36 +1366,89 @@ def resolve(
                     kind,
                     state,
                     pin=lambda pinned: write_json(path, pinned),
+                    unrelated_attempts=unrelated_attempts,
+                    select_attempt=select_attempt,
                     require_bundle=require_bundle,
                 )
                 write_json(path, state)
                 return state
             except (NotReady, APIError) as error:
                 state = load_state(path, consumer, architecture)
-                completed = getattr(error, 'completed_producer', None)
-                if completed is not None and completed != completed_producer:
-                    completed_producer = completed
-                    publication_deadline = clock() + 60
+                if (
+                    isinstance(error, NotReady)
+                    and error.completed_producer != completed_producer
+                ):
+                    completed_producer = error.completed_producer
+                    publication_deadline = (
+                        clock() + 60 if completed_producer is not None else None
+                    )
+                if isinstance(error, NotReady):
+                    missing_artifact = error.artifact_name
                 effective_deadline = min(
                     deadline, publication_deadline or deadline
                 )
-                remaining = effective_deadline - clock()
+                now = clock()
+                remaining = effective_deadline - now
                 if remaining <= 0:
                     if (
                         publication_deadline is not None
                         and clock() >= publication_deadline
                     ):
-                        raise InvalidEvidence(
+                        message = (
                             'Completed producer is missing current-attempt artifacts after '
                             '60 seconds; rerun the complete producer, then consumers'
-                        ) from error
+                        )
+                        if missing_artifact:
+                            raise UnavailableArtifact(
+                                message, missing_artifact
+                            ) from error
+                        raise InvalidEvidence(message) from error
                     raise InvalidEvidence(
                         f'Timed out waiting for shared CI images: {error}'
                     ) from error
                 print(f'Waiting for shared CI images: {error}', file=sys.stderr)
+                # Allow fast publication in the first minute. Once the producer
+                # is pinned, spend fewer reads waiting for long-running builds.
+                if (
+                    state
+                    and isinstance(error, NotReady)
+                    and completed_producer is None
+                    and now - started >= 60
+                ):
+                    # Back off in whole polling intervals and resume the base
+                    # sleep interval in the final minute.
+                    max_delay = min(poll_delay * 2, 60, remaining - 60)
+                    poll_delay = poll * max(1, max_delay // poll)
+                else:
+                    poll_delay = poll
                 sleep(
-                    min(max(poll, getattr(error, 'retry_after', 0)), remaining)
+                    min(
+                        max(poll_delay, getattr(error, 'retry_after', 0)),
+                        remaining,
+                    )
                 )
+    except UnavailableArtifact as error:
+        # Without the source document a PR head alone cannot identify the tested
+        # merge commit. Only validated, persisted pins can nominate a producer.
+        if consumer['run_attempt'] > 1 and not error.name.startswith(
+            'ci-image-source-'
+        ):
+            pinned = load_state(path, consumer, architecture)
+            if pinned:
+                api.polling = False
+                confirmation_deadline = time.monotonic() + 15
+                api.deadline = min(
+                    previous_deadline or confirmation_deadline,
+                    confirmation_deadline,
+                )
+                preflight_retry_artifacts(
+                    api,
+                    pinned['identity'],
+                    consumer,
+                    architecture,
+                    {error.name: error.artifact_id},
+                )
+        raise
     finally:
         api.deadline = previous_deadline
         api.polling = previous_polling
@@ -1106,7 +1458,7 @@ def resolve(
 
 
 def selected_kinds(kind):
-    require(kind in ('runtime', 'images', 'all'), 'Unknown image selection')
+    require(kind in (*IMAGE_SETS, 'all'), 'Unknown image selection')
     return ('runtime', 'images') if kind == 'all' else (kind,)
 
 
@@ -1124,6 +1476,7 @@ def emit_outputs(path, state, kind):
     with path.open('a') as stream:
         stream.write(
             f'run-id={state["identity"]["run_id"]}\nrepository={state["identity"]["repository"]}\n'
+            f'run-attempt={state["identity"]["run_attempt"]}\n'
         )
         stream.write(
             'artifact-ids='
@@ -1152,7 +1505,7 @@ def verify(api, state, consumer, directory, layout, kind=None):
         require(
             isinstance(selected_records, list), 'Malformed selected records'
         )
-        expected = IMAGES if selected == 'images' else ('runtime-base-images',)
+        expected = IMAGE_SETS[selected]
         require(
             len(selected_records) == len(expected)
             and all(isinstance(record, dict) for record in selected_records)
@@ -1219,6 +1572,11 @@ def verify(api, state, consumer, directory, layout, kind=None):
         validate_record(
             runtime, identity, architecture, 'runtime-base-images', indexed
         )
+    if 'tensorboard' in kinds:
+        viewer = next(
+            record for record in records if record['image'] == 'tensorboard'
+        )
+        validate_record(viewer, identity, architecture, 'tensorboard', indexed)
     validate_run(api.run(identity['run_id']), identity)
     if layout == 'nested' and kind in ('images', 'all'):
         for record in records:
@@ -1236,8 +1594,7 @@ def verify(api, state, consumer, directory, layout, kind=None):
         state['sets'][selected] = [
             record
             for record in records
-            if (record['image'] == 'runtime-base-images')
-            == (selected == 'runtime')
+            if record['image'] in IMAGE_SETS[selected]
         ]
 
 
@@ -1281,7 +1638,9 @@ def main():
     record = commands.add_parser('record')
     record.add_argument('--architecture', required=True, choices=ARCHITECTURES)
     record.add_argument(
-        '--image', required=True, choices=(*IMAGES, 'runtime-base-images')
+        '--image',
+        required=True,
+        choices=(*IMAGES, 'tensorboard', 'runtime-base-images'),
     )
     record.add_argument('--directory', required=True, type=Path)
     record.add_argument('--output', required=True, type=Path)
@@ -1292,9 +1651,7 @@ def main():
     resolver.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
-    resolver.add_argument(
-        '--kind', required=True, choices=('runtime', 'images', 'all')
-    )
+    resolver.add_argument('--kind', required=True, choices=(*IMAGE_SETS, 'all'))
     resolver.add_argument('--state', required=True, type=Path)
     resolver.add_argument('--output', required=True, type=Path)
     resolver.add_argument('--timeout-seconds', type=int, default=2400)
@@ -1303,22 +1660,26 @@ def main():
     readiness.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
+    readiness.add_argument('--include-tensorboard', action='store_true')
     readiness.add_argument('--state', required=True, type=Path)
     readiness.add_argument('--output', required=True, type=Path)
     imported = commands.add_parser('import-ready')
     imported.add_argument(
         '--architecture', required=True, choices=ARCHITECTURES
     )
-    imported.add_argument(
-        '--kind', required=True, choices=('runtime', 'images', 'all')
-    )
+    imported.add_argument('--kind', required=True, choices=(*IMAGE_SETS, 'all'))
     imported.add_argument('--state', required=True, type=Path)
     imported.add_argument('--output', required=True, type=Path)
+    diagnose = commands.add_parser('diagnose-download')
+    diagnose.add_argument(
+        '--architecture', required=True, choices=ARCHITECTURES
+    )
+    diagnose.add_argument('--kind', required=True, choices=(*IMAGE_SETS, 'all'))
     verifier = commands.add_parser('verify')
     verifier.add_argument('--state', required=True, type=Path)
     verifier.add_argument('--directory', required=True, type=Path)
     verifier.add_argument('--layout', required=True, choices=('nested', 'flat'))
-    verifier.add_argument('--kind', choices=('runtime', 'images', 'all'))
+    verifier.add_argument('--kind', choices=(*IMAGE_SETS, 'all'))
     args = parser.parse_args()
     accounting = RequestAccounting()
     try:
@@ -1348,16 +1709,35 @@ def main():
                 args.state,
                 require_bundle=True,
             )
+            if args.include_tensorboard:
+                state = resolve(
+                    api, identity, args.architecture, 'tensorboard', args.state
+                )
             with args.output.open('a') as output:
                 output.write(
                     'state=' + json.dumps(state, separators=(',', ':')) + '\n'
                 )
+        elif args.command == 'diagnose-download':
+            # A transfer can race with deletion after a successful preflight.
+            # Recheck without the job-local hint and preserve the download failure.
+            import_ready_state(
+                os.environ['SHARED_IMAGE_READY_STATE'],
+                identity,
+                args.architecture,
+                args.kind,
+                api=api,
+                diagnose_download=True,
+            )
         elif args.command == 'import-ready':
             state = import_ready_state(
                 os.environ['SHARED_IMAGE_READY_STATE'],
                 identity,
                 args.architecture,
                 args.kind,
+                api=api,
+                retry_cache=args.state.with_name(
+                    args.state.name + '.retry-preflight'
+                ),
             )
             write_json(args.state, state)
             emit_outputs(args.output, state, args.kind)
@@ -1377,6 +1757,7 @@ def main():
             architecture = json.loads(args.state.read_text())['architecture']
             state = load_state(args.state, identity, architecture)
             require(state is not None, 'Missing resolver state')
+            api.revalidation = revalidation_path(args.state)
             verify(api, state, identity, args.directory, args.layout, args.kind)
             write_json(args.state, state)
     except (

@@ -49,7 +49,7 @@ class PythonPackagingTest(unittest.TestCase):
         sdk = tomllib.loads((ROOT / 'sdk/python/pyproject.toml').read_text())
         lock = tomllib.loads((ROOT / 'uv.lock').read_text())
         self.assertIn(
-            'google-cloud-pipeline-components>=2.22.0',
+            'google-cloud-pipeline-components>=2.23.0',
             workspace['project']['optional-dependencies']['test'],
         )
         for requirements in (
@@ -69,7 +69,7 @@ class PythonPackagingTest(unittest.TestCase):
                     int, versions['google-cloud-pipeline-components'].split('.')
                 )
             ),
-            (2, 22, 0),
+            (2, 23, 0),
         )
         self.assertEqual(versions['protobuf'].split('.')[0], '6')
 
@@ -475,6 +475,10 @@ class PythonPackagingTest(unittest.TestCase):
                 api.mkdir(parents=True)
                 generator = api / 'build_kfp_server_api_python_package.sh'
                 shutil.copy(ROOT / 'backend/api' / generator.name, generator)
+                shutil.copy(
+                    ROOT / 'backend/api/download_openapi_generator.sh',
+                    api / 'download_openapi_generator.sh',
+                )
                 (api / 'hack').mkdir()
                 shutil.copy(
                     ROOT / 'backend/api/hack/generate_python_compat.py',
@@ -500,9 +504,14 @@ class PythonPackagingTest(unittest.TestCase):
                 swagger.write_text(canonical_spec)
                 fake_bin = root / 'bin'
                 fake_bin.mkdir()
+                bundled_jar = root / 'openapi-generator-cli-4.3.1.jar'
+                bundled_jar.write_bytes(b'fixture generator')
                 curl = fake_bin / 'curl'
-                curl.write_text('#!/bin/sh\nexit 0\n')
+                curl.write_text(
+                    '#!/bin/sh\necho "unexpected Maven request" >&2\nexit 22\n'
+                )
                 curl.chmod(0o755)
+                (fake_bin / 'sleep').symlink_to(shutil.which('true'))
                 java = fake_bin / 'java'
                 java.write_text(
                     f'#!{sys.executable}\n'
@@ -511,6 +520,8 @@ class PythonPackagingTest(unittest.TestCase):
                     from pathlib import Path
                     import sys
                     args = sys.argv[1:]
+                    assert args[0] == '-jar'
+                    assert Path(args[1]).read_bytes() == b'fixture generator'
                     config = json.loads(Path(args[args.index('-c') + 1]).read_text())
                     spec = json.loads(Path(args[args.index('-i') + 1]).read_text())
                     assert set(spec['paths']) == {'/apis/v2beta1/healthz', '/apis/v2beta1/runs/{run_id}'}
@@ -538,6 +549,8 @@ class PythonPackagingTest(unittest.TestCase):
                         **os.environ,
                         'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}',
                         'API_VERSION': api_version,
+                        'TMPDIR': str(root),
+                        'KFP_OPENAPI_GENERATOR_JAR': './' + bundled_jar.name,
                     },
                     capture_output=True,
                     text=True,

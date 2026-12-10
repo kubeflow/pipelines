@@ -30,9 +30,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	mysqlStd "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
@@ -149,6 +152,133 @@ func TestAutoMigrateCreatesTaskUUIDRunUniqueIndex(t *testing.T) {
 	assert.True(t, db.Migrator().HasIndex(&model.Artifact{}, "idx_artifact_identity"))
 }
 
+func TestNativeCacheColumnDefersOnCompressedMySQLTasks(t *testing.T) {
+	db := getTestMySQL(t)
+	require.NoError(t, autoMigrate(db))
+	seedNativeCacheUpgradeTasks(t, db)
+	require.True(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"))
+	require.NoError(t, db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID, ROW_FORMAT=COMPRESSED").Error)
+
+	var before, after uint64
+	const tableID = "SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(), '/tasks')"
+	require.NoError(t, db.Raw(tableID).Row().Scan(&before))
+	require.NoError(t, autoMigrate(db))
+	require.False(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"), "startup must defer when INSTANT is unsupported")
+	require.NoError(t, db.Raw(tableID).Row().Scan(&after))
+	require.Equal(t, before, after, "startup must preserve the existing InnoDB table")
+}
+
+func TestNativeCacheColumnAddsInstantlyOnMySQL(t *testing.T) {
+	db := getTestMySQL(t)
+	require.NoError(t, autoMigrate(db))
+	seedNativeCacheUpgradeTasks(t, db)
+	require.NoError(t, db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID").Error)
+	const tableID = "SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(), '/tasks')"
+	var before, after uint64
+	require.NoError(t, db.Raw(tableID).Row().Scan(&before))
+	require.NoError(t, autoMigrate(db))
+	require.True(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"))
+	require.NoError(t, db.Raw(tableID).Row().Scan(&after))
+	require.Equal(t, before, after)
+}
+
+func seedNativeCacheUpgradeTasks(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.Create(&model.Run{UUID: "cache-upgrade-run", ExperimentId: "exp"}).Error)
+	for _, id := range []string{"cache-upgrade-blocker", "cache-upgrade-independent"} {
+		require.NoError(t, db.Model(&model.Task{}).Create(map[string]any{
+			"UUID": id, "RunUUID": "cache-upgrade-run", "Namespace": "ns",
+			"pods": "[]", "TypeAttrs": "{}", "CreatedAtInSec": 1,
+			"Fingerprint": "", "State": 1, "Type": 1,
+		}).Error)
+	}
+}
+
+func TestNativeCacheColumnBoundsMySQLMetadataWait(t *testing.T) {
+	db := getTestMySQL(t)
+	require.NoError(t, autoMigrate(db))
+	seedNativeCacheUpgradeTasks(t, db)
+	require.NoError(t, db.Exec("ALTER TABLE tasks DROP COLUMN CachedTaskUUID").Error)
+	blocker := db.Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	var id string
+	require.NoError(t, blocker.Raw("SELECT UUID FROM tasks WHERE UUID='cache-upgrade-blocker'").Row().Scan(&id))
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, autoMigrate(db.WithContext(ctx)))
+	t.Logf("Native upgrade returned with the original read transaction open after %v", time.Since(started))
+	require.False(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"))
+	verifyIndependentNativeTaskIO(t, db)
+}
+
+func verifyIndependentNativeTaskIO(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	driverName := db.Name()
+	if driverName == "postgres" {
+		driverName = "pgx"
+	}
+	q := dialect.NewDBDialect(driverName).QuoteIdentifier
+	started := time.Now()
+	var id string
+	where := " WHERE " + q("UUID") + "='cache-upgrade-independent'"
+	require.NoError(t, db.WithContext(ctx).Raw("SELECT "+q("UUID")+" FROM tasks"+where).Row().Scan(&id))
+	require.NoError(t, db.WithContext(ctx).Exec("UPDATE tasks SET "+q("State")+"=2"+where).Error)
+	t.Logf("Independent read and write completed in %v", time.Since(started))
+}
+
+func TestNativeCacheColumnDefersOnContendedPostgreSQLTasks(t *testing.T) {
+	dsn := os.Getenv("KFP_NATIVE_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set KFP_NATIVE_POSTGRES_TEST_DSN to a disposable PostgreSQL server")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	admin := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, admin.Close()) })
+	schemaName := fmt.Sprintf("kfp_cache_column_%d", time.Now().UnixNano())
+	quote := dialect.NewDBDialect("pgx").QuoteIdentifier
+	_, err = admin.Exec("CREATE SCHEMA " + quote(schemaName))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.Exec("DROP SCHEMA " + quote(schemaName) + " CASCADE")
+		require.NoError(t, err)
+	})
+	cfg.RuntimeParams["search_path"] = schemaName
+	conn := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: conn}), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, autoMigrate(db))
+	seedNativeCacheUpgradeTasks(t, db)
+	require.NoError(t, db.Exec(`ALTER TABLE tasks DROP COLUMN "CachedTaskUUID"`).Error)
+
+	blocker, err := conn.Begin()
+	require.NoError(t, err)
+	defer blocker.Rollback()
+	var id string
+	require.NoError(t, blocker.QueryRow(`SELECT "UUID" FROM tasks WHERE "UUID"='cache-upgrade-blocker'`).Scan(&id))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, autoMigrate(db.WithContext(ctx)), "startup should defer the addition")
+	require.False(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"))
+	verifyIndependentNativeTaskIO(t, db)
+	require.NoError(t, blocker.Rollback())
+
+	var before, after uint64
+	const relation = "SELECT pg_relation_filenode('tasks'::regclass)"
+	require.NoError(t, db.Raw(relation).Row().Scan(&before))
+	require.NoError(t, autoMigrate(db))
+	require.True(t, db.Migrator().HasColumn(&model.Task{}, "CachedTaskUUID"))
+	require.NoError(t, db.Raw(relation).Row().Scan(&after))
+	require.Equal(t, before, after)
+}
+
 func TestValidateRequiredConfig(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -232,6 +362,13 @@ type fakeS3Client struct {
 	headCalls       int
 	createCalls     int
 	lastCreateInput *s3.CreateBucketInput
+}
+
+func TestAutoMigrateCreatesArtifactWriteIdentityTable(t *testing.T) {
+	db := getTestSQLite(t)
+
+	require.NoError(t, autoMigrate(db))
+	assert.True(t, db.Migrator().HasTable(&model.ArtifactWriteIdentity{}))
 }
 
 func (f *fakeS3Client) HeadBucket(context.Context, *s3.HeadBucketInput, ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
@@ -688,7 +825,7 @@ func TestBackfillRefColumnSQL_QuotesPerDialect(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.dialect, func(t *testing.T) {
-			sql := backfillRefColumnSQL(dialect.NewDBDialect(tt.dialect), "run_details", "PipelineId", model.PipelineResourceType)
+			sql := backfillRefColumnSQL(dialect.NewDBDialect(tt.dialect), "run_details", "PipelineId", model.PipelineResourceType).updateSQL
 
 			assert.Contains(t, sql, tt.quoted)
 
@@ -697,7 +834,7 @@ func TestBackfillRefColumnSQL_QuotesPerDialect(t *testing.T) {
 			assert.Contains(t, sql, "= 'pipeline'")
 			assert.Contains(t, sql, "= 'Run'")
 
-			pvSQL := backfillRefColumnSQL(dialect.NewDBDialect(tt.dialect), "run_details", "PipelineVersionId", model.PipelineVersionResourceType)
+			pvSQL := backfillRefColumnSQL(dialect.NewDBDialect(tt.dialect), "run_details", "PipelineVersionId", model.PipelineVersionResourceType).updateSQL
 			assert.Contains(t, pvSQL, "= 'PipelineVersion'")
 		})
 	}
@@ -740,6 +877,13 @@ func TestBackfillPipelineRefs_RunsOnceThenSkips(t *testing.T) {
 	require.NoError(t, autoMigrate(db))
 	dbDialect := dialect.NewDBDialect("sqlite")
 
+	// On large installations with no legacy references, even a zero-row
+	// locking UPDATE can stall live traffic. Only the marker should be written.
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:reject-target-update", func(tx *gorm.DB) {
+		if strings.HasPrefix(strings.TrimSpace(tx.Statement.SQL.String()), "UPDATE ") {
+			tx.AddError(errors.New("unexpected UPDATE with no candidates"))
+		}
+	}))
 	require.NoError(t, backfillPipelineRefsToRunTable(db, dbDialect))
 
 	applied, err := migrationApplied(db, backfillPipelineRefsMigration)
@@ -779,6 +923,11 @@ func getTestMySQL(t *testing.T) *gorm.DB {
 	if serverDSN == "" {
 		t.Skip("set KFP_MIGRATION_MYSQL_TEST_DSN to run against MySQL")
 	}
+	return newTestMySQL(t, serverDSN)
+}
+
+func newTestMySQL(t *testing.T, serverDSN string) *gorm.DB {
+	t.Helper()
 	mysqlConfig, parseError := mysqlStd.ParseDSN(serverDSN)
 	require.NoError(t, parseError)
 	mysqlConfig.DBName = ""
@@ -931,7 +1080,7 @@ func TestBackfillPipelineRefs_LegacyJobs(t *testing.T) {
 
 func TestBackfillRefColumnSQL_JobsUseJobResourceType(t *testing.T) {
 	// Job references use ResourceType 'Job'; matching 'Run' would backfill nothing.
-	sql := backfillRefColumnSQL(dialect.NewDBDialect("sqlite"), "jobs", "PipelineId", model.PipelineResourceType)
+	sql := backfillRefColumnSQL(dialect.NewDBDialect("sqlite"), "jobs", "PipelineId", model.PipelineResourceType).updateSQL
 	assert.Contains(t, sql, "= 'Job'")
 	assert.Contains(t, sql, "UPDATE jobs")
 	assert.NotContains(t, sql, "= 'Run'")
@@ -996,4 +1145,36 @@ func TestCreateExpressionIndexes_NonPostgresNoop(t *testing.T) {
 	assert.NotPanics(t, func() {
 		createExpressionIndexes(db, dialect.NewDBDialect("sqlite"))
 	})
+}
+
+func TestBackfillPipelineRefs_RestartsAfterPartialCommit(t *testing.T) {
+	db := getTestSQLite(t)
+	require.NoError(t, autoMigrate(db))
+	insertBackfillCandidates(t, db, pipelineRefBatchSize+1)
+	interrupted := errors.New("interrupted second batch")
+	updates := 0
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:interrupt", func(tx *gorm.DB) {
+		if isRunBackfillWrite(tx) {
+			updates++
+			if updates == 2 {
+				tx.AddError(interrupted)
+			}
+		}
+	}))
+	d := dialect.NewDBDialect("sqlite")
+	require.ErrorIs(t, backfillPipelineRefsToRunTable(db, d), interrupted)
+	countRepaired := func() int64 {
+		var count int64
+		require.NoError(t, db.Model(&model.Run{}).Where(map[string]any{"PipelineId": "pipeline"}).Count(&count).Error)
+		return count
+	}
+	require.EqualValues(t, pipelineRefBatchSize, countRepaired())
+	applied, err := migrationApplied(db, backfillPipelineRefsMigration)
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.NoError(t, backfillPipelineRefsToRunTable(db, d))
+	require.EqualValues(t, pipelineRefBatchSize+1, countRepaired())
+	applied, err = migrationApplied(db, backfillPipelineRefsMigration)
+	require.NoError(t, err)
+	require.True(t, applied)
 }

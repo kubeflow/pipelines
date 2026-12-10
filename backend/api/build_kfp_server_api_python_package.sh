@@ -48,11 +48,16 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
-codegen_file=/tmp/openapi-generator-cli.jar
-# Browse all versions in: https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/
-codegen_uri="https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/4.3.1/openapi-generator-cli-4.3.1.jar"
-if ! [ -f "$codegen_file" ]; then
-    curl --fail --location --retry 3 "$codegen_uri" -o "$codegen_file"
+codegen_file="${KFP_OPENAPI_GENERATOR_JAR:-/usr/local/share/openapi-generator-cli-4.3.1.jar}"
+if [[ ! -s "$codegen_file" ]]; then
+    # Direct host runs and previously published tool images use the local cache.
+    codegen_file="${TMPDIR:-/tmp}/openapi-generator-cli.jar"
+    bash "$DIR/download_openapi_generator.sh" "$codegen_file"
+fi
+
+# Java runs after changing directories, but the caller selects the JAR.
+if [[ "$codegen_file" != /* ]]; then
+    codegen_file="$PWD/$codegen_file"
 fi
 
 pushd "$(dirname "$0")"

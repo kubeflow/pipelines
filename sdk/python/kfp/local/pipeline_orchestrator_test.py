@@ -125,6 +125,96 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(task.output, 'text')
         self.assert_output_dir_contents(1, 2)
 
+    def test_static_artifact_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            models = [
+                make_model(name=name).output for name in ['svc', 'xgb', 'lr']
+            ]
+            return model_names(models=models).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['svc', 'xgb', 'lr'])
+        self.assert_output_dir_contents(1, 4)
+
+    def test_static_artifact_list_into_nested_pipeline(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def make_model(name: str, model: Output[Model]):
+            model.metadata['name'] = name
+
+        @dsl.component
+        def model_names(models: Input[List[Model]]) -> List[str]:
+            return [model.metadata['name'] for model in models]
+
+        @dsl.pipeline
+        def nested(models: Input[List[Model]]) -> List[str]:
+            return model_names(models=models).output
+
+        @dsl.pipeline
+        def my_pipeline() -> List[str]:
+            a = make_model(name='a')
+            b = make_model(name='b')
+            return nested(models=[b.output, a.output, b.output]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, ['b', 'a', 'b'])
+
+    def test_static_parameter_list(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: str) -> str:
+            return value
+
+        @dsl.component
+        def join(values: List[str]) -> str:
+            return ','.join(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> str:
+            values = [
+                produce(value=value).output for value in ['first', 'second']
+            ]
+            return join(values=values + ['third']).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 'first,second,third')
+        self.assert_output_dir_contents(1, 3)
+
+    def test_static_parameter_list_preserves_item_types(self):
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def produce(value: int) -> int:
+            return value
+
+        @dsl.component
+        def total(values: List[int]) -> int:
+            return sum(values)
+
+        @dsl.pipeline
+        def my_pipeline() -> int:
+            return total(values=[produce(value=1).output, 2]).output
+
+        task = my_pipeline()
+
+        self.assertEqual(task.output, 3)
+
     def test_can_run_loaded_pipeline(self):
         local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
 
@@ -610,14 +700,9 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             pipeline_root=ROOT_FOR_TESTING,
         )
 
-        # Use numpy>=1.26.0 for Python 3.13 compatibility (has pre-built wheels)
-        import sys
-
-        numpy_version = (
-            'numpy>=1.26.0' if sys.version_info >= (3, 13) else 'numpy==1.24.3'
+        @dsl.component(
+            packages_to_install=[testing_utilities.NUMPY_PACKAGE_SPEC]
         )
-
-        @dsl.component(packages_to_install=[numpy_version])
         def package_using_op() -> List[int]:
             import numpy as np
 
@@ -644,14 +729,9 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             pipeline_root=ROOT_FOR_TESTING,
         )
 
-        # Use numpy>=1.26.0 for Python 3.13 compatibility (has pre-built wheels)
-        import sys
-
-        numpy_version = (
-            'numpy>=1.26.0' if sys.version_info >= (3, 13) else 'numpy==1.24.3'
+        @dsl.component(
+            packages_to_install=[testing_utilities.NUMPY_PACKAGE_SPEC]
         )
-
-        @dsl.component(packages_to_install=[numpy_version])
         def package_using_op() -> List[int]:
             import numpy as np
 
@@ -981,6 +1061,119 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             task = my_pipeline(text='Test workspace functionality!')
             self.assertEqual(task.output, 'Test workspace functionality!')
             self.assert_output_dir_contents(1, 2)
+
+    def test_lists_replace_workspace_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as workspace_root:
+            local.init(
+                local.SubprocessRunner(),
+                pipeline_root=ROOT_FOR_TESTING,
+                workspace_root=workspace_root,
+            )
+
+            @dsl.component
+            def first_path(
+                paths: List[str] = [dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'],
+            ) -> str:
+                return paths[0]
+
+            @dsl.pipeline(
+                pipeline_config=dsl.PipelineConfig(
+                    workspace=dsl.WorkspaceConfig(size='1Gi')
+                )
+            )
+            def omitted_default() -> str:
+                return first_path().output
+
+            @dsl.pipeline(
+                pipeline_config=dsl.PipelineConfig(
+                    workspace=dsl.WorkspaceConfig(size='1Gi')
+                )
+            )
+            def static_list(name: str = 'other') -> str:
+                return first_path(
+                    paths=[dsl.WORKSPACE_PATH_PLACEHOLDER + '/model', name]
+                ).output
+
+            for pipeline in [omitted_default, static_list]:
+                with self.subTest(pipeline=pipeline.name):
+                    self.assertEqual(
+                        pipeline().output, os.path.join(workspace_root, 'model')
+                    )
+
+    def test_lists_expand_only_authored_workspace_paths(self):
+        import tempfile
+
+        workspace_config = dsl.PipelineConfig(
+            workspace=dsl.WorkspaceConfig(size='1Gi')
+        )
+
+        @dsl.component
+        def read(paths: List[str]) -> str:
+            with open(paths[0]) as f:
+                return f.read()
+
+        @dsl.component
+        def echo(values: list) -> list:
+            return values
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def constant_list() -> str:
+            return read(paths=['/kfp-workspace/file']).output
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def static_list(name: str = 'other') -> str:
+            return read(paths=['/kfp-workspace/file', name]).output
+
+        @dsl.pipeline
+        def inner(path: str, name: str) -> str:
+            return read(paths=[path, name]).output
+
+        @dsl.pipeline(pipeline_config=workspace_config)
+        def nested_string(name: str = 'other') -> str:
+            return inner(
+                path=dsl.WORKSPACE_PATH_PLACEHOLDER + '/file', name=name
+            ).output
+
+        @dsl.pipeline
+        def forwarded(values: list) -> list:
+            return echo(values=values).output
+
+        @dsl.component
+        def check(values: list):
+            # Built at run time, so that it isn't a placeholder in the command.
+            assert values == ['{{' + '$.workspace_path}}/file'], values
+
+        @dsl.pipeline
+        def looped(batches: List[list]):
+            with dsl.ParallelFor(batches) as batch:
+                check(values=batch)
+
+        # The name starts like the mount path, as the default workspace's does.
+        with tempfile.TemporaryDirectory(
+            prefix='kfp-workspace-'
+        ) as workspace_root:
+            local.init(
+                local.SubprocessRunner(),
+                pipeline_root=ROOT_FOR_TESTING,
+                workspace_root=workspace_root,
+            )
+            for pipeline in [constant_list, static_list, nested_string]:
+                with self.subTest(pipeline=pipeline.name):
+                    # Each run removes the workspace when it ends.
+                    os.makedirs(workspace_root, exist_ok=True)
+                    with open(os.path.join(workspace_root, 'file'), 'w') as f:
+                        f.write('content')
+                    self.assertEqual(pipeline().output, 'content')
+
+            # The backend passes runtime values on unchanged.
+            values = [
+                dsl.WORKSPACE_PATH_PLACEHOLDER + '/file',
+                '/kfp-workspace/file',
+            ]
+            self.assertEqual(forwarded(values=values).output, values)
+            looped(batches=[[dsl.WORKSPACE_PATH_PLACEHOLDER + '/file']])
 
     def test_docker_runner_workspace_functionality(self):
         import tempfile

@@ -13,6 +13,8 @@ scheduled-service-accounts
 multi-user
 high-availability
 rbac-migration-2.18
+pagination-recovery
+mysql-2.18-upgrade
 configure-object-store
 mlflow-plugin
 ```

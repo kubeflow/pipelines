@@ -17,10 +17,12 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -29,6 +31,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func strPTR(s string) *string { return &s }
@@ -96,6 +100,321 @@ func TestGetArtifact_NotFound(t *testing.T) {
 	defer db.Close()
 	_, err := store.GetArtifact(artifactUUID1)
 	assert.Equal(t, codes.NotFound, err.(*util.UserError).ExternalStatusCode())
+}
+
+func TestGetArtifactsByIDs_Success(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil)
+	art1, err := store.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/path/art1"),
+		Name:      "art1",
+	})
+	assert.NoError(t, err)
+
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+	art2, err := store.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/path/art2"),
+		Name:      "art2",
+	})
+	assert.NoError(t, err)
+
+	// Fetch batch by IDs including duplicates, empty strings, and non-existent IDs
+	batch, err := store.GetArtifactsByIDs([]string{art1.UUID, art2.UUID, art1.UUID, "", "non-existent-id"})
+	assert.NoError(t, err)
+	assert.Equal(t, 2, len(batch))
+	assert.Equal(t, art1.UUID, batch[art1.UUID].UUID)
+	assert.Equal(t, "art1", batch[art1.UUID].Name)
+	assert.Equal(t, art2.UUID, batch[art2.UUID].UUID)
+	assert.Equal(t, "art2", batch[art2.UUID].Name)
+
+	// Empty input returns empty map
+	emptyBatch, err := store.GetArtifactsByIDs(nil)
+	assert.NoError(t, err)
+	assert.Empty(t, emptyBatch)
+}
+
+func TestGetArtifactsByIDs_CaseSensitivityAndNOCASE(t *testing.T) {
+	// 1. Standard SQLite: case-sensitive matching by default
+	dbStandard, storeStandard := initializeArtifactStore()
+	defer dbStandard.Close()
+
+	art, err := storeStandard.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test"),
+		Name:      "test-artifact",
+	})
+	require.NoError(t, err)
+
+	// Exact match succeeds
+	exactBatch, err := storeStandard.GetArtifactsByIDs([]string{art.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, len(exactBatch))
+
+	// Mixed-case ID fails on exact-matching database
+	upperID := "A23E4567-E89B-12D3-A456-426655441011"
+	upperBatch, err := storeStandard.GetArtifactsByIDs([]string{upperID})
+	require.NoError(t, err)
+	assert.Empty(t, upperBatch, "expected no match for mixed-case ID on case-sensitive database")
+
+	// Trailing whitespace fails on exact-matching database
+	spaceBatch, err := storeStandard.GetArtifactsByIDs([]string{art.UUID + "   "})
+	require.NoError(t, err)
+	assert.Empty(t, spaceBatch, "expected no match for trailing-space ID on exact-matching database")
+
+	// 2. Case-insensitive database: SQLite table defined with COLLATE NOCASE
+	dbNocase, testDialect := NewFakeDBOrFatal()
+	defer dbNocase.Close()
+	_, err = dbNocase.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbNocase.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255) COLLATE NOCASE NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255),
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeNocase := NewArtifactStore(dbNocase, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialect)
+	artNocase, err := storeNocase.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-nocase"),
+		Name:      "test-artifact-nocase",
+	})
+	require.NoError(t, err)
+
+	// On case-insensitive database, mixed-case ID matches
+	upperNocaseID := "A23E4567-E89B-12D3-A456-426655441011"
+	nocaseBatch, err := storeNocase.GetArtifactsByIDs([]string{upperNocaseID})
+	require.NoError(t, err)
+	assert.NotEmpty(t, nocaseBatch, "expected mixed-case ID to match on case-insensitive database")
+	assert.NotNil(t, nocaseBatch[upperNocaseID])
+	assert.Equal(t, artNocase.UUID, nocaseBatch[upperNocaseID].UUID)
+
+	// 3. Mixed-column table: UUID is case-sensitive (BINARY), but Name uses COLLATE NOCASE.
+	// UUID comparison is governed by UUID column collation, unaffected by NOCASE on Name.
+	dbMixed, testDialectMixed := NewFakeDBOrFatal()
+	defer dbMixed.Close()
+	_, err = dbMixed.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbMixed.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255) NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255) COLLATE NOCASE,
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeMixed := NewArtifactStore(dbMixed, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialectMixed)
+	artMixed, err := storeMixed.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-mixed"),
+		Name:      "test-artifact-mixed",
+	})
+	require.NoError(t, err)
+
+	// In mixed-column table, batch containing existing lowercase ID and nonexistent uppercase ID:
+	// exact match succeeds, uppercase ID does NOT match.
+	mixedBatch, err := storeMixed.GetArtifactsByIDs([]string{artMixed.UUID, upperID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, len(mixedBatch))
+	assert.NotNil(t, mixedBatch[artMixed.UUID])
+	assert.Nil(t, mixedBatch[upperID], "expected nonexistent uppercase ID not to resolve when only Name has NOCASE")
+
+	// 4. Multiline SQLite column definition with COLLATE NOCASE.
+	// SQLite allows newlines in column definitions, e.g. between VARCHAR(255) and COLLATE NOCASE.
+	dbMultiline, testDialectMultiline := NewFakeDBOrFatal()
+	defer dbMultiline.Close()
+	_, err = dbMultiline.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbMultiline.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255)
+			COLLATE NOCASE NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255),
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeMultiline := NewArtifactStore(dbMultiline, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialectMultiline)
+	artMultiline, err := storeMultiline.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-multiline"),
+		Name:      "test-artifact-multiline",
+	})
+	require.NoError(t, err)
+
+	upperMultilineID := "A23E4567-E89B-12D3-A456-426655441011"
+	multilineBatch, err := storeMultiline.GetArtifactsByIDs([]string{upperMultilineID})
+	require.NoError(t, err)
+	assert.NotEmpty(t, multilineBatch, "expected mixed-case ID to match on multiline NOCASE column definition")
+	assert.NotNil(t, multilineBatch[upperMultilineID])
+	assert.Equal(t, artMultiline.UUID, multilineBatch[upperMultilineID].UUID)
+
+	// 5. Quoted SQLite column definition with COLLATE "NOCASE".
+	dbQuoted, testDialectQuoted := NewFakeDBOrFatal()
+	defer dbQuoted.Close()
+	_, err = dbQuoted.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbQuoted.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255) COLLATE "NOCASE" NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255),
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeQuoted := NewArtifactStore(dbQuoted, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialectQuoted)
+	artQuoted, err := storeQuoted.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-quoted"),
+		Name:      "test-artifact-quoted",
+	})
+	require.NoError(t, err)
+
+	upperQuotedID := "A23E4567-E89B-12D3-A456-426655441011"
+	quotedBatch, err := storeQuoted.GetArtifactsByIDs([]string{upperQuotedID})
+	require.NoError(t, err)
+	assert.NotEmpty(t, quotedBatch, "expected mixed-case ID to match on quoted NOCASE column definition")
+	assert.NotNil(t, quotedBatch[upperQuotedID])
+	assert.Equal(t, artQuoted.UUID, quotedBatch[upperQuotedID].UUID)
+
+	// 6. Collation comparison semantics (e.g. SQLite COLLATE RTRIM):
+	// When table column has COLLATE RTRIM, trailing whitespace in request ID matches the stored UUID.
+	// Both single-row lookup and batch lookup must succeed and return the map keyed by the requested spelling.
+	dbRtrim, testDialectRtrim := NewFakeDBOrFatal()
+	defer dbRtrim.Close()
+	_, err = dbRtrim.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbRtrim.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255) COLLATE RTRIM NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255),
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeRtrim := NewArtifactStore(dbRtrim, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialectRtrim)
+	artRtrim, err := storeRtrim.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-rtrim"),
+		Name:      "test-artifact-rtrim",
+	})
+	require.NoError(t, err)
+
+	// Single lookup with trailing spaces matches under RTRIM
+	var singleUUID string
+	err = dbRtrim.QueryRow("SELECT UUID FROM "+artifactTableName+" WHERE UUID = ?", artRtrim.UUID+"   ").Scan(&singleUUID)
+	require.NoError(t, err)
+	assert.Equal(t, artRtrim.UUID, singleUUID)
+
+	// Batch lookup with trailing spaces matches under RTRIM and keys result by requested spelling
+	rtrimReqID := artRtrim.UUID + "   "
+	rtrimBatch, err := storeRtrim.GetArtifactsByIDs([]string{rtrimReqID})
+	require.NoError(t, err)
+	assert.NotEmpty(t, rtrimBatch, "expected trailing-space ID to match under COLLATE RTRIM")
+	assert.NotNil(t, rtrimBatch[rtrimReqID])
+	assert.Equal(t, artRtrim.UUID, rtrimBatch[rtrimReqID].UUID)
+}
+
+func TestGetArtifactsByIDs_MoreThan500IDs(t *testing.T) {
+	dbRtrim, testDialectRtrim := NewFakeDBOrFatal()
+	defer dbRtrim.Close()
+	_, err := dbRtrim.Exec("DROP TABLE IF EXISTS " + artifactTableName)
+	require.NoError(t, err)
+	_, err = dbRtrim.Exec(`CREATE TABLE ` + artifactTableName + ` (
+		UUID VARCHAR(255) COLLATE RTRIM NOT NULL PRIMARY KEY,
+		Namespace VARCHAR(255),
+		Name VARCHAR(255),
+		Type INTEGER,
+		URI VARCHAR(255),
+		URIHash VARCHAR(64),
+		Description TEXT,
+		CreatedAtInSec BIGINT,
+		LastUpdateInSec BIGINT,
+		Metadata TEXT,
+		IdentityKey VARCHAR(255),
+		NumberValue DOUBLE PRECISION
+	)`)
+	require.NoError(t, err)
+
+	storeRtrim := NewArtifactStore(dbRtrim, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil), testDialectRtrim)
+	artRtrim, err := storeRtrim.CreateArtifact(&model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+		URI:       strPTR("s3://bucket/test-rtrim-501"),
+		Name:      "test-artifact-rtrim-501",
+	})
+	require.NoError(t, err)
+
+	// Construct at least 501 distinct IDs: 500 non-existent IDs, followed by the requested spelling past the 500th ID.
+	// On SQLite, compound SELECT without batching fails at 501 terms with "too many terms in compound SELECT".
+	requestedSpelling := artRtrim.UUID + "   "
+	ids := make([]string, 505)
+	for i := 0; i < 500; i++ {
+		ids[i] = fmt.Sprintf("non-existent-artifact-%d", i)
+	}
+	ids[500] = requestedSpelling
+	for i := 501; i < 505; i++ {
+		ids[i] = fmt.Sprintf("non-existent-artifact-%d", i)
+	}
+
+	batch, err := storeRtrim.GetArtifactsByIDs(ids)
+	require.NoError(t, err)
+	assert.Equal(t, 1, len(batch))
+	assert.NotNil(t, batch[requestedSpelling])
+	assert.Equal(t, artRtrim.UUID, batch[requestedSpelling].UUID)
 }
 
 func TestGetArtifactsByURI_ExactNamespaceAndURIMatch(t *testing.T) {
@@ -324,13 +643,79 @@ func TestCreateArtifactWithTask_RollsBackArtifactOnLinkFailure(t *testing.T) {
 				"taskName": "task-name",
 			},
 		},
+		"",
 	)
 	require.Error(t, err)
 
-	var artifactCount int
-	row := db.QueryRow("SELECT count(*) FROM artifacts")
-	require.NoError(t, row.Scan(&artifactCount))
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
 	assert.Equal(t, 0, artifactCount)
+	assert.Equal(t, 0, linkCount)
+	assert.Equal(t, 0, identityCount)
+}
+
+func TestCreateArtifactWithTask_RollsBackOnIdentityFailure(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	store.createArtifactWriteIdentity = func(*sql.Tx, *model.ArtifactWriteIdentity) error {
+		return errors.New("injected artifact-write-identity failure")
+	}
+
+	_, _, err := store.CreateArtifactWithTask(
+		&model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			Name:      "should-rollback",
+		},
+		&model.ArtifactTask{
+			TaskID:      "task-id",
+			RunUUID:     "run-id",
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			ArtifactKey: "output",
+			Producer: model.JSONData{
+				"taskName": "task-name",
+			},
+		},
+		"operation-identity-failure",
+	)
+	require.Error(t, err)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 0, artifactCount)
+	assert.Equal(t, 0, linkCount)
+	assert.Equal(t, 0, identityCount)
 }
 
 func TestCreateArtifactsWithTasks_RollsBackWholeBatchOnFailure(t *testing.T) {
@@ -379,6 +764,7 @@ func TestCreateArtifactsWithTasks_RollsBackWholeBatchOnFailure(t *testing.T) {
 				},
 			},
 		},
+		[]string{"", ""},
 	)
 	require.Error(t, err)
 
@@ -477,6 +863,7 @@ func TestFindOrCreateArtifactWithTask_UnconditionalCreateAllowsDuplicates(t *tes
 			ArtifactKey: "artifact",
 			Producer:    model.JSONData{"taskName": "importer-1"},
 		},
+		"",
 	)
 	require.NoError(t, err)
 
@@ -495,6 +882,7 @@ func TestFindOrCreateArtifactWithTask_UnconditionalCreateAllowsDuplicates(t *tes
 			ArtifactKey: "artifact",
 			Producer:    model.JSONData{"taskName": "importer-2"},
 		},
+		"",
 	)
 	require.NoError(t, err)
 	assert.NotEqual(t, first.UUID, second.UUID)
@@ -564,6 +952,7 @@ func TestFindOrCreateArtifactWithTask_RecoversAfterIdentityKeyConflict(t *testin
 			ArtifactKey: "artifact",
 			Producer:    model.JSONData{"taskName": "importer-1"},
 		},
+		"",
 	)
 	require.NoError(t, err)
 
@@ -585,11 +974,1105 @@ func TestFindOrCreateArtifactWithTask_RecoversAfterIdentityKeyConflict(t *testin
 		},
 	)
 	require.NoError(t, err)
-	assert.Equal(t, existing.UUID, reused.UUID)
-	assert.Equal(t, existing.UUID, reusedLink.ArtifactID)
+	assert.Equal(t, existing.UUID, reused.UUID, "reused artifact should have the same UUID as the existing artifact")
+	assert.Equal(t, existing.UUID, reusedLink.ArtifactID, "reused link should have the same artifact ID as the existing artifact")
 
 	var artifactCount int
-	row := db.QueryRow("SELECT count(*) FROM artifacts")
-	require.NoError(t, row.Scan(&artifactCount))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount))
+	assert.Equal(t, 1, artifactCount, "reuse must not insert a second artifact row")
+}
+
+func TestComputeArtifactWritePayloadHash(t *testing.T) {
+	uri := "s3://bucket/output"
+
+	artifact := &model.Artifact{
+		Type:        model.ArtifactType(apiv2.Artifact_Model),
+		URI:         &uri,
+		Name:        "model",
+		Description: "trained model",
+		Metadata: model.JSONData{
+			"z": "last",
+			"a": "first",
+		},
+	}
+
+	artifactTask := &model.ArtifactTask{
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		Iteration:   model.ArtifactTaskNoIteration,
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, err := computeArtifactWritePayloadHash(artifact, artifactTask)
+	require.NoError(t, err)
+
+	reordered := &model.Artifact{
+		Type:        artifact.Type,
+		URI:         artifact.URI,
+		Name:        artifact.Name,
+		Description: artifact.Description,
+		Metadata: model.JSONData{
+			"a": "first",
+			"z": "last",
+		},
+	}
+
+	second, err := computeArtifactWritePayloadHash(reordered, artifactTask)
+	require.NoError(t, err)
+
+	assert.Equal(t, first, second)
+}
+
+func TestComputeArtifactWritePayloadHash_ChangesWithPayload(t *testing.T) {
+	uri := "s3://bucket/output"
+
+	artifact := &model.Artifact{
+		Type: model.ArtifactType(apiv2.Artifact_Model),
+		URI:  &uri,
+		Name: "model",
+	}
+
+	artifactTask := &model.ArtifactTask{
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		Iteration:   model.ArtifactTaskNoIteration,
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, err := computeArtifactWritePayloadHash(artifact, artifactTask)
+	require.NoError(t, err)
+
+	artifact.Name = "different-model"
+
+	second, err := computeArtifactWritePayloadHash(artifact, artifactTask)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first, second)
+
+	firstLink := *artifactTask
+	firstLink.ArtifactKey = "output-a"
+
+	secondLink := *artifactTask
+	secondLink.ArtifactKey = "output-b"
+
+	firstLinkHash, err := computeArtifactWritePayloadHash(artifact, &firstLink)
+	require.NoError(t, err)
+
+	secondLinkHash, err := computeArtifactWritePayloadHash(artifact, &secondLink)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, firstLinkHash, secondLinkHash)
+
+	firstLink = *artifactTask
+	firstLink.Iteration = 0
+
+	secondLink = *artifactTask
+	secondLink.Iteration = 1
+
+	firstIterationHash, err := computeArtifactWritePayloadHash(artifact, &firstLink)
+	require.NoError(t, err)
+
+	secondIterationHash, err := computeArtifactWritePayloadHash(artifact, &secondLink)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, firstIterationHash, secondIterationHash)
+}
+
+func TestComputeArtifactWritePayloadHash_NumberValuePresenceMatters(t *testing.T) {
+	withoutValue := &model.Artifact{
+		Type: model.ArtifactType(apiv2.Artifact_Model),
+	}
+
+	zero := float64(0)
+	withZero := &model.Artifact{
+		Type:        model.ArtifactType(apiv2.Artifact_Model),
+		NumberValue: &zero,
+	}
+
+	artifactTask := &model.ArtifactTask{
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		Iteration:   model.ArtifactTaskNoIteration,
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, err := computeArtifactWritePayloadHash(withoutValue, artifactTask)
+	require.NoError(t, err)
+
+	second, err := computeArtifactWritePayloadHash(withZero, artifactTask)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first, second)
+}
+
+func TestCreateArtifactWithTask_ReplayOfCommittedWriteDoesNotDuplicate(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+	newLink := func() *model.ArtifactTask {
+		return &model.ArtifactTask{
+			TaskID:      "task-1",
+			RunUUID:     "run-1",
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			ArtifactKey: "output",
+			Producer:    model.JSONData{"taskName": "train"},
+		}
+	}
+
+	first, firstLink, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		newLink(),
+		"operation-replay-1",
+	)
+	require.NoError(t, err)
+
+	// Simulate a lost response: the caller retries the same request.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	second, secondLink, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		newLink(),
+		"operation-replay-1",
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, first.UUID, second.UUID, "replay should return the original artifact")
+	assert.Equal(t, firstLink.UUID, secondLink.UUID, "replay should return the original link")
+
+	var artifactCount, linkCount int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount))
 	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+}
+
+func TestCreateArtifactWithTask_ConcurrentSameIdentityConverges(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "artifact-store.db")
+
+	gormDB, err := gorm.Open(
+		sqlite.Open("file:"+dbPath+"?_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate"),
+		&gorm.Config{},
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, gormDB.AutoMigrate(model.AllModels()...))
+
+	db, err := gormDB.DB()
+	require.NoError(t, err)
+	defer db.Close()
+
+	db.SetMaxOpenConns(4)
+
+	testDialect := dialect.NewDBDialect("sqlite")
+	firstStore := NewArtifactStore(
+		db,
+		util.NewFakeTimeForEpoch(),
+		util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil),
+		testDialect,
+	)
+	secondStore := NewArtifactStore(
+		db,
+		util.NewFakeTimeForEpoch(),
+		util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil),
+		testDialect,
+	)
+
+	artifact := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		Name:      "concurrent-write",
+	}
+
+	artifactTask := &model.ArtifactTask{
+		TaskID:      "task-id",
+		RunUUID:     "run-id",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer: model.JSONData{
+			"taskName": "task-name",
+		},
+	}
+
+	type result struct {
+		artifact     *model.Artifact
+		artifactTask *model.ArtifactTask
+		err          error
+	}
+
+	start := make(chan struct{})
+	results := make(chan result, 2)
+
+	var waitGroup sync.WaitGroup
+	for _, store := range []*ArtifactStore{firstStore, secondStore} {
+		waitGroup.Add(1)
+
+		go func(store *ArtifactStore) {
+			defer waitGroup.Done()
+
+			<-start
+
+			createdArtifact, createdArtifactTask, err :=
+				store.CreateArtifactWithTask(
+					artifact,
+					artifactTask,
+					"operation-concurrent-1",
+				)
+
+			results <- result{
+				artifact:     createdArtifact,
+				artifactTask: createdArtifactTask,
+				err:          err,
+			}
+		}(store)
+	}
+
+	close(start)
+	waitGroup.Wait()
+	close(results)
+
+	var resultsList []result
+	for result := range results {
+		resultsList = append(resultsList, result)
+	}
+
+	require.Len(t, resultsList, 2)
+
+	for _, result := range resultsList {
+		require.NoError(t, result.err)
+		require.NotNil(t, result.artifact)
+		require.NotNil(t, result.artifactTask)
+	}
+
+	assert.Equal(t, resultsList[0].artifact.UUID, resultsList[1].artifact.UUID)
+	assert.Equal(t, resultsList[0].artifactTask.UUID, resultsList[1].artifactTask.UUID)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+	require.NoError(
+		t,
+		db.QueryRow(
+			"SELECT count(*) FROM artifact_write_identities",
+		).Scan(&identityCount),
+	)
+
+	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+	assert.Equal(t, 1, identityCount)
+}
+
+func TestCreateArtifactWithTask_ConcurrentSameIdentityDifferentPayloadConflicts(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "artifact-store.db")
+
+	gormDB, err := gorm.Open(
+		sqlite.Open("file:"+dbPath+"?_busy_timeout=5000&_journal_mode=WAL&_txlock=immediate"),
+		&gorm.Config{},
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, gormDB.AutoMigrate(model.AllModels()...))
+
+	db, err := gormDB.DB()
+	require.NoError(t, err)
+	defer db.Close()
+
+	db.SetMaxOpenConns(4)
+
+	testDialect := dialect.NewDBDialect("sqlite")
+	firstStore := NewArtifactStore(
+		db,
+		util.NewFakeTimeForEpoch(),
+		util.NewFakeUUIDGeneratorOrFatal(artifactUUID1, nil),
+		testDialect,
+	)
+	secondStore := NewArtifactStore(
+		db,
+		util.NewFakeTimeForEpoch(),
+		util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil),
+		testDialect,
+	)
+
+	artifactA := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		Name:      "model-a",
+		Metadata:  model.JSONData{"key": "value-a"},
+	}
+
+	artifactB := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		Name:      "model-b",
+		Metadata:  model.JSONData{"key": "value-b"},
+	}
+
+	taskA := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	taskB := *taskA
+
+	const operationID = "operation-concurrent-conflict-1"
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(2)
+
+	go func() {
+		defer waitGroup.Done()
+
+		<-start
+
+		_, _, err := firstStore.CreateArtifactWithTask(
+			artifactA,
+			taskA,
+			operationID,
+		)
+
+		results <- err
+	}()
+
+	go func() {
+		defer waitGroup.Done()
+
+		<-start
+
+		_, _, err := secondStore.CreateArtifactWithTask(
+			artifactB,
+			&taskB,
+			operationID,
+		)
+
+		results <- err
+	}()
+
+	close(start)
+	waitGroup.Wait()
+	close(results)
+
+	var resultErrors []error
+	for err := range results {
+		resultErrors = append(resultErrors, err)
+	}
+
+	require.Len(t, resultErrors, 2)
+
+	require.True(
+		t,
+		(resultErrors[0] == nil && resultErrors[1] != nil) ||
+			(resultErrors[0] != nil && resultErrors[1] == nil),
+		"expected exactly one success and one conflict: %v",
+		resultErrors,
+	)
+
+	var conflictErr error
+	for _, err := range resultErrors {
+		if err != nil {
+			conflictErr = err
+			break
+		}
+	}
+
+	require.Error(t, conflictErr)
+	assert.Contains(
+		t,
+		conflictErr.Error(),
+		"already exists with a different payload",
+	)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+	require.NoError(
+		t,
+		db.QueryRow(
+			"SELECT count(*) FROM artifact_write_identities",
+		).Scan(&identityCount),
+	)
+
+	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+	assert.Equal(t, 1, identityCount)
+}
+
+func TestCreateArtifactWithTask_ReplayWithDifferentPayloadReturnsConflict(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	firstArtifact := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		URI:       strPTR("s3://bucket/output-model"),
+		Name:      "output-model",
+	}
+
+	firstLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, _, err := store.CreateArtifactWithTask(
+		firstArtifact,
+		firstLink,
+		"operation-conflict-1",
+	)
+	require.NoError(t, err)
+
+	secondArtifact := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		URI:       strPTR("s3://bucket/output-model"),
+		Name:      "different-output-model",
+	}
+
+	secondLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	_, _, err = store.CreateArtifactWithTask(
+		secondArtifact,
+		secondLink,
+		"operation-conflict-1",
+	)
+	require.Error(t, err)
+
+	assert.Contains(t, err.Error(), "already exists with a different payload")
+	requireUserErrorCode(t, err, codes.InvalidArgument)
+
+	var artifactCount, linkCount, identityCount int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount))
+
+	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+	assert.Equal(t, 1, identityCount)
+	assert.NotEmpty(t, first.UUID)
+}
+
+func TestCreateArtifactWithTask_DifferentOperationIDsCreateDistinctWrite(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+
+	newLink := func() *model.ArtifactTask {
+		return &model.ArtifactTask{
+			TaskID:      "task-1",
+			RunUUID:     "run-1",
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			ArtifactKey: "output",
+			Producer:    model.JSONData{"taskName": "train"},
+		}
+	}
+
+	first, firstLink, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		newLink(),
+		"operation-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	// Different operation IDs represent distinct logical writes.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	second, secondLink, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		newLink(),
+		"operation-2",
+	)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.UUID, second.UUID)
+	assert.NotEqual(t, firstLink.UUID, secondLink.UUID)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 2, artifactCount)
+	assert.Equal(t, 2, linkCount)
+	assert.Equal(t, 2, identityCount)
+}
+
+func TestCreateArtifactWithTask_DifferentTaskIDCreatesDistinctWrite(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+
+	firstLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	secondLink := &model.ArtifactTask{
+		TaskID:      "task-2",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, firstArtifactTask, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		firstLink,
+		"operation-task-scope-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	second, secondArtifactTask, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		secondLink,
+		"operation-task-scope-1",
+	)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.UUID, second.UUID)
+	assert.NotEqual(t, firstArtifactTask.UUID, secondArtifactTask.UUID)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 2, artifactCount)
+	assert.Equal(t, 2, linkCount)
+	assert.Equal(t, 2, identityCount)
+}
+
+func TestCreateArtifactWithTask_DifferentRunUUIDCreatesDistinctWrite(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+
+	firstLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	secondLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-2",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	first, firstArtifactTask, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		firstLink,
+		"operation-task-scope-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	second, secondArtifactTask, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		secondLink,
+		"operation-task-scope-1",
+	)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.UUID, second.UUID)
+	assert.NotEqual(t, firstArtifactTask.UUID, secondArtifactTask.UUID)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 2, artifactCount)
+	assert.Equal(t, 2, linkCount)
+	assert.Equal(t, 2, identityCount)
+}
+
+func TestCreateArtifactWithTask_DifferentNamespaceCreatesDistinctWrite(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	firstArtifact := &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		URI:       strPTR("s3://bucket/output-model"),
+		Name:      "output-model",
+	}
+
+	secondArtifact := &model.Artifact{
+		Namespace: "ns2",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		URI:       strPTR("s3://bucket/output-model"),
+		Name:      "output-model",
+	}
+
+	newLink := func() *model.ArtifactTask {
+		return &model.ArtifactTask{
+			TaskID:      "task-1",
+			RunUUID:     "run-1",
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			ArtifactKey: "output",
+			Producer:    model.JSONData{"taskName": "train"},
+		}
+	}
+
+	first, firstArtifactTask, err := store.CreateArtifactWithTask(
+		firstArtifact,
+		newLink(),
+		"operation-namespace-scope-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	second, secondArtifactTask, err := store.CreateArtifactWithTask(
+		secondArtifact,
+		newLink(),
+		"operation-namespace-scope-1",
+	)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, first.UUID, second.UUID)
+	assert.NotEqual(t, firstArtifactTask.UUID, secondArtifactTask.UUID)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 2, artifactCount)
+	assert.Equal(t, 2, linkCount)
+	assert.Equal(t, 2, identityCount)
+}
+
+func TestCreateArtifactWithTask_DifferentArtifactKeyReturnsConflict(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+
+	firstLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output-a",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	secondLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output-b",
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+
+	_, _, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		firstLink,
+		"operation-artifact-key-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	_, _, err = store.CreateArtifactWithTask(
+		newArtifact(),
+		secondLink,
+		"operation-artifact-key-1",
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already exists with a different payload")
+	requireUserErrorCode(t, err, codes.InvalidArgument)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+	assert.Equal(t, 1, identityCount)
+}
+
+func TestCreateArtifactWithTask_DifferentIterationReturnsConflict(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+
+	newArtifact := func() *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Model),
+			URI:       strPTR("s3://bucket/output-model"),
+			Name:      "output-model",
+		}
+	}
+
+	firstLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer: model.JSONData{
+			"taskName":  "train",
+			"iteration": float64(0),
+		},
+	}
+
+	secondLink := &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "output",
+		Producer: model.JSONData{
+			"taskName":  "train",
+			"iteration": float64(1),
+		},
+	}
+
+	_, _, err := store.CreateArtifactWithTask(
+		newArtifact(),
+		firstLink,
+		"operation-iteration-1",
+	)
+	require.NoError(t, err)
+
+	// Use a different generated UUID for the second physical artifact.
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+
+	_, _, err = store.CreateArtifactWithTask(
+		newArtifact(),
+		secondLink,
+		"operation-iteration-1",
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already exists with a different payload")
+	requireUserErrorCode(t, err, codes.InvalidArgument)
+
+	var artifactCount, linkCount, identityCount int
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifactCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&linkCount),
+	)
+
+	require.NoError(
+		t,
+		db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identityCount),
+	)
+
+	assert.Equal(t, 1, artifactCount)
+	assert.Equal(t, 1, linkCount)
+	assert.Equal(t, 1, identityCount)
+
+}
+
+// createRetriedRunForArtifactReplay creates a terminal run and, when retried is
+// true, claims it for retry so its RetryGeneration advances to 1.
+func createRetriedRunForArtifactReplay(t *testing.T, db *sql.DB, d dialect.DBDialect, runID string, retried bool) {
+	t.Helper()
+	expStore, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), d)
+	require.NoError(t, err)
+	_, err = expStore.CreateExperiment(&model.Experiment{Name: "exp-" + runID})
+	require.NoError(t, err)
+	runStore := NewRunStore(db, util.NewFakeTimeForEpoch(), d)
+	_, err = runStore.CreateRun(&model.Run{
+		UUID:         runID,
+		ExperimentId: defaultFakeExpId,
+		K8SName:      runID,
+		DisplayName:  runID,
+		Namespace:    "ns1",
+		StorageState: model.StorageStateAvailable,
+		RunDetails: model.RunDetails{
+			CreatedAtInSec:          1,
+			FinishedAtInSec:         100,
+			State:                   model.RuntimeStateFailed,
+			Conditions:              "Failed",
+			WorkflowRuntimeManifest: "wf1",
+		},
+	})
+	require.NoError(t, err)
+	if retried {
+		_, _, _, generation, claimErr := runStore.ClaimRunForRetry(runID, false)
+		require.NoError(t, claimErr)
+		require.Equal(t, int64(1), generation)
+	}
+}
+
+func replayTestArtifact(name string) *model.Artifact {
+	return &model.Artifact{
+		Namespace: "ns1",
+		Type:      model.ArtifactType(apiv2.Artifact_Model),
+		URI:       strPTR("s3://bucket/" + name),
+		Name:      name,
+	}
+}
+
+func replayTestLink(key string) *model.ArtifactTask {
+	return &model.ArtifactTask{
+		TaskID:      "task-1",
+		RunUUID:     "run-1",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: key,
+		Producer:    model.JSONData{"taskName": "train"},
+	}
+}
+
+func requireUserErrorCode(t *testing.T, err error, code codes.Code) {
+	t.Helper()
+	require.Error(t, err)
+	var userErr *util.UserError
+	require.True(t, errors.As(err, &userErr), "expected *util.UserError, got %T: %v", err, err)
+	assert.Equal(t, code, userErr.ExternalStatusCode(), "unexpected status for error: %v", err)
+}
+
+func countArtifactReplayRows(t *testing.T, db *sql.DB) (artifacts, links, identities int) {
+	t.Helper()
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifacts").Scan(&artifacts))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifact_tasks").Scan(&links))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM artifact_write_identities").Scan(&identities))
+	return artifacts, links, identities
+}
+
+func TestCreateArtifactWithTask_ReplayAfterRetryCleanupFailsPrecondition(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+	createRetriedRunForArtifactReplay(t, db, store.dbDialect, "run-1", false)
+
+	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+	require.NoError(t, err)
+
+	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	require.NoError(t, err)
+	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
+	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+
+	var identityBefore string
+	require.NoError(t, db.QueryRow("SELECT ArtifactID FROM artifact_write_identities").Scan(&identityBefore))
+
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+	_, _, err = store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+	requireUserErrorCode(t, err, codes.FailedPrecondition)
+	assert.Contains(t, err.Error(), "operation-1")
+
+	artifacts, linkCount, identities := countArtifactReplayRows(t, db)
+	assert.Equal(t, 1, artifacts)
+	assert.Equal(t, 0, linkCount, "a stale replay must not restore the old output link")
+	assert.Equal(t, 1, identities)
+	var identityAfter string
+	require.NoError(t, db.QueryRow("SELECT ArtifactID FROM artifact_write_identities").Scan(&identityAfter))
+	assert.Equal(t, identityBefore, identityAfter)
+}
+
+func TestCreateArtifactWithTask_MissingLinkWithoutRetryRemainsInternal(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		createRun bool
+	}{
+		{name: "run never retried", createRun: true},
+		{name: "run row missing", createRun: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, store := initializeArtifactStore()
+			defer db.Close()
+			if tc.createRun {
+				createRetriedRunForArtifactReplay(t, db, store.dbDialect, "run-1", false)
+			}
+
+			_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+			require.NoError(t, err)
+			_, err = db.Exec("DELETE FROM artifact_tasks")
+			require.NoError(t, err)
+
+			_, _, err = store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+			requireUserErrorCode(t, err, codes.Internal)
+			assert.Contains(t, err.Error(), "missing artifact-task link")
+		})
+	}
+}
+
+func TestCreateArtifactWithTask_ChangedPayloadAfterRetryCleanupStillConflicts(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+	createRetriedRunForArtifactReplay(t, db, store.dbDialect, "run-1", false)
+
+	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+	require.NoError(t, err)
+	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	require.NoError(t, err)
+	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
+	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+
+	_, _, err = store.CreateArtifactWithTask(replayTestArtifact("different-model"), replayTestLink("output"), "operation-1")
+	requireUserErrorCode(t, err, codes.InvalidArgument)
+	assert.Contains(t, err.Error(), "already exists with a different payload")
+}
+
+func TestCreateArtifactsWithTasks_StaleReplayAfterRetryCleanupFailsWholeBatch(t *testing.T) {
+	db, store := initializeArtifactStore()
+	defer db.Close()
+	createRetriedRunForArtifactReplay(t, db, store.dbDialect, "run-1", false)
+
+	_, _, err := store.CreateArtifactWithTask(replayTestArtifact("model"), replayTestLink("output"), "operation-1")
+	require.NoError(t, err)
+	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
+	require.NoError(t, err)
+	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
+	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+
+	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
+	_, _, err = store.CreateArtifactsWithTasks(
+		[]*model.Artifact{replayTestArtifact("new-attempt-model"), replayTestArtifact("model")},
+		[]*model.ArtifactTask{replayTestLink("new-output"), replayTestLink("output")},
+		[]string{"operation-2", "operation-1"},
+	)
+	requireUserErrorCode(t, err, codes.FailedPrecondition)
+
+	artifacts, linkCount, identities := countArtifactReplayRows(t, db)
+	assert.Equal(t, 1, artifacts, "the fresh item must roll back with the stale one")
+	assert.Equal(t, 0, linkCount)
+	assert.Equal(t, 1, identities)
 }

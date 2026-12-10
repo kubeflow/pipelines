@@ -22,6 +22,22 @@ Do not commit exports. `hack/update-all-requirements.sh` updates the workspace l
 modern release preparation builds distributions without recreating exports. Older
 release source checkouts that contain tracked exports retain their original behavior.
 
+## Transitive dependency updates
+
+The default-branch gomod and uv entries set `allow: dependency-type: "all"`,
+so scheduled updates cover indirect (transitive) dependencies as well as
+direct ones. Without it, Dependabot updates direct requirements only: a
+vulnerable transitive dependency stays where the lockfiles resolved it — the
+indirect requirement in `go.mod` and the resolved version in `uv.lock` — even
+after a fixed release is available. `osv-scanner.yml` remains the detection
+surface.
+Transitive bumps flow through the same groups, commit prefix, labels, and
+`ignore` rules as direct bumps. Dependabot supports indirect updates only for
+bundler, pip, composer, cargo, gomod, and uv, so npm keeps direct-only updates
+(`package-lock.json` transitives move only through direct bumps or security
+updates); Docker, GitHub Actions, and pre-commit have no transitive concept.
+pip `requirements.txt` files are manifests without lockfile pinning.
+
 React, ReactDOM, and their typings are grouped together for both version and
 security updates. Grouping does not waive peer compatibility, source review,
 or the normal CI and merge requirements.
@@ -113,9 +129,9 @@ Changing the schedule does not remove holds already present on open PRs.
 Non-pip ecosystems retain a ten-PR limit per entry. Grouping preserves
 golang.org/x modules, paired Argo controller/executor images, MUI peers and shared
 package updates. Argo remains
-outside generic Go minor/patch batches. The protobuf >=7 and docformatter 1.7.8
-ignores retain explicit release compatibility constraints; they are not security
-waivers.
+outside generic Go minor/patch batches. The release skips protobuf >=7 for ML Metadata compatibility. Both its SDK pip
+job and its pre-commit job skip docformatter 1.7.8 due to tokenization regressions.
+Its SDK pip job skips isort >=7 while the release supports Python 3.9.
 
 Apply a PR-specific hold when an update needs coordinated compatibility work:
 
@@ -123,12 +139,13 @@ Apply a PR-specific hold when an update needs coordinated compatibility work:
   runtime images, manifests, CRDs and test versions must agree.
 - Preserve frontend Node/npm engine pins, Python package support metadata and
   peer constraints. A proposed version bump does not authorize dropping support.
-- Review each database line separately. The branch retains MySQL 8.4, legacy
-  8.0.3 and CI 8.0, plus PostgreSQL 18 and 14 overlays. Master's global MySQL
-  8.4-only range would incorrectly cross these boundaries, so it is not copied.
-  The generic Docker schedule proposes updates; it does not enforce a per-path
-  database support matrix. Legacy MySQL and MLMD migrations remain explicit
-  release decisions, and PostgreSQL production support remains deferred to 3.0.
+- The release Docker schedule uses the default branch's MySQL 8.4 LTS range.
+  Older MySQL references in scope can receive 8.4.x proposals. The standalone
+  ML Metadata database overlay is excluded so its MySQL 8.0.3 pins stay frozen.
+  Before merging a runtime migration, verify that existing clients can
+  authenticate and that the upgraded server can read data from a retained
+  volume. Review PostgreSQL 18 and 14 overlays separately. PostgreSQL
+  production support remains deferred to 3.0.
 - Qualify changed runtime images, including retained data and TensorBoard
   local/S3/GCS storage behavior, before publishing them. Clear an explicit hold
   only after that work and current-head CI are verified; restore it if a new head

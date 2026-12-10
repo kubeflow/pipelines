@@ -889,12 +889,18 @@ func (*Run_PipelineVersionReference) isRun_PipelineSource() {}
 // Reference to an existing pipeline version.
 type PipelineVersionReference struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Input. Required. Unique ID of the parent pipeline.
+	// Input. Unique ID of the parent pipeline. Required unless pipeline_name is set.
 	PipelineId string `protobuf:"bytes,1,opt,name=pipeline_id,json=pipelineId,proto3" json:"pipeline_id,omitempty"`
 	// Input. Optional. Unique ID of an existing pipeline version. If unset, the latest pipeline version is used.
 	PipelineVersionId string `protobuf:"bytes,2,opt,name=pipeline_version_id,json=pipelineVersionId,proto3" json:"pipeline_version_id,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Input. Optional. Name of the parent pipeline in the run's namespace, used
+	// instead of pipeline_id. Not returned in responses.
+	PipelineName string `protobuf:"bytes,3,opt,name=pipeline_name,json=pipelineName,proto3" json:"pipeline_name,omitempty"`
+	// Input. Optional. Name of a version of the pipeline named by pipeline_name,
+	// used instead of pipeline_version_id. Not returned in responses.
+	PipelineVersionName string `protobuf:"bytes,4,opt,name=pipeline_version_name,json=pipelineVersionName,proto3" json:"pipeline_version_name,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *PipelineVersionReference) Reset() {
@@ -937,6 +943,20 @@ func (x *PipelineVersionReference) GetPipelineId() string {
 func (x *PipelineVersionReference) GetPipelineVersionId() string {
 	if x != nil {
 		return x.PipelineVersionId
+	}
+	return ""
+}
+
+func (x *PipelineVersionReference) GetPipelineName() string {
+	if x != nil {
+		return x.PipelineName
+	}
+	return ""
+}
+
+func (x *PipelineVersionReference) GetPipelineVersionName() string {
+	if x != nil {
+		return x.PipelineVersionName
 	}
 	return ""
 }
@@ -1225,8 +1245,10 @@ type PipelineTask struct {
 	// One of image-pull, scheduling, runtime, admission, or unknown.
 	// Empty when lifecycle_message is empty.
 	LifecycleCategory *string `protobuf:"bytes,20,opt,name=lifecycle_category,json=lifecycleCategory,proto3,oneof" json:"lifecycle_category,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// ID of the source task whose result this task reused.
+	CachedTaskId  *string `protobuf:"bytes,21,opt,name=cached_task_id,json=cachedTaskId,proto3,oneof" json:"cached_task_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PipelineTask) Reset() {
@@ -1395,6 +1417,13 @@ func (x *PipelineTask) GetLifecycleMessage() string {
 func (x *PipelineTask) GetLifecycleCategory() string {
 	if x != nil && x.LifecycleCategory != nil {
 		return *x.LifecycleCategory
+	}
+	return ""
+}
+
+func (x *PipelineTask) GetCachedTaskId() string {
+	if x != nil && x.CachedTaskId != nil {
+		return *x.CachedTaskId
 	}
 	return ""
 }
@@ -3074,11 +3103,13 @@ const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\x19STORAGE_STATE_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tAVAILABLE\x10\x01\x12\f\n" +
 	"\bARCHIVED\x10\x02B\x11\n" +
-	"\x0fpipeline_source\"k\n" +
+	"\x0fpipeline_source\"\xc4\x01\n" +
 	"\x18PipelineVersionReference\x12\x1f\n" +
 	"\vpipeline_id\x18\x01 \x01(\tR\n" +
 	"pipelineId\x12.\n" +
-	"\x13pipeline_version_id\x18\x02 \x01(\tR\x11pipelineVersionId\"\xbd\x01\n" +
+	"\x13pipeline_version_id\x18\x02 \x01(\tR\x11pipelineVersionId\x12#\n" +
+	"\rpipeline_name\x18\x03 \x01(\tR\fpipelineName\x122\n" +
+	"\x15pipeline_version_name\x18\x04 \x01(\tR\x13pipelineVersionName\"\xbd\x01\n" +
 	"\rRuntimeStatus\x12;\n" +
 	"\vupdate_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"updateTime\x12E\n" +
@@ -3103,7 +3134,7 @@ const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\n" +
 	"RunDetails\x12.\n" +
 	"\x13pipeline_context_id\x18\x01 \x01(\x03R\x11pipelineContextId\x125\n" +
-	"\x17pipeline_run_context_id\x18\x02 \x01(\x03R\x14pipelineRunContextIdJ\x04\b\x03\x10\x04R\ftask_details\"\xd1\x19\n" +
+	"\x17pipeline_run_context_id\x18\x02 \x01(\x03R\x14pipelineRunContextIdJ\x04\b\x03\x10\x04R\ftask_details\"\x8f\x1a\n" +
 	"\fPipelineTask\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x17\n" +
@@ -3128,7 +3159,8 @@ const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\n" +
 	"scope_path\x18\x12 \x01(\tR\tscopePath\x120\n" +
 	"\x11lifecycle_message\x18\x13 \x01(\tH\x01R\x10lifecycleMessage\x88\x01\x01\x122\n" +
-	"\x12lifecycle_category\x18\x14 \x01(\tH\x02R\x11lifecycleCategory\x88\x01\x01\x1a\x80\x01\n" +
+	"\x12lifecycle_category\x18\x14 \x01(\tH\x02R\x11lifecycleCategory\x88\x01\x01\x12)\n" +
+	"\x0ecached_task_id\x18\x15 \x01(\tH\x03R\fcachedTaskId\x88\x01\x01\x1a\x80\x01\n" +
 	"\aTaskPod\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\tR\x03uid\x12O\n" +
@@ -3198,7 +3230,8 @@ const file_backend_api_v2_run_proto_rawDesc = "" +
 	"\x03DAG\x10\bB\x11\n" +
 	"\x0f_parent_task_idB\x14\n" +
 	"\x12_lifecycle_messageB\x15\n" +
-	"\x13_lifecycle_category\"\x93\x01\n" +
+	"\x13_lifecycle_categoryB\x11\n" +
+	"\x0f_cached_task_id\"\x93\x01\n" +
 	"\x10CreateRunRequest\x12'\n" +
 	"\rexperiment_id\x18\x01 \x01(\tB\x02\x18\x01R\fexperimentId\x128\n" +
 	"\x03run\x18\x02 \x01(\v2&.kubeflow.pipelines.backend.api.v2.RunR\x03run\x12\x1c\n" +

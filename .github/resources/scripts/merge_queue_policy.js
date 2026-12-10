@@ -16,6 +16,11 @@ const path = require('node:path');
 const QUEUE_BRANCHES = ['master', 'main', 'release-2.18'];
 const DEFAULT_ROOT = path.resolve(__dirname, '../../..');
 
+// The release queue relies on ci-passed to enforce pre-commit for both events.
+function missingReleasePreCommit(baseRef, expectedPaths) {
+  return baseRef === 'release-2.18' && !expectedPaths.includes('.github/workflows/pre-commit.yml');
+}
+
 function loadPolicy(root = DEFAULT_ROOT) {
   // This file comes from the trusted publisher checkout, never a PR checkout.
   const policy = JSON.parse(fs.readFileSync(path.join(root, '.github/merge-queue-policy.json'), 'utf8'));
@@ -43,13 +48,15 @@ async function enabledBranches({github, context, root}) {
   return branches.map(branch => branch === '~DEFAULT_BRANCH' ? data.default_branch : branch);
 }
 
-async function queueEnabled({github, context, branch, root}) {
+async function queueEnabled({github, context, branch, root, discovery}) {
   if (!QUEUE_BRANCHES.includes(branch)) return false;
   const configured = loadPolicy(root).enabled_branches;
   if (!configured.includes(branch) && !(configured.includes('~DEFAULT_BRANCH') &&
       ['master', 'main'].includes(branch))) return false;
-  if (!(await enabledBranches({github, context, root})).includes(branch)) return false;
-  await requireQueueRule({github, context, branch});
+  const branches = discovery ? await discovery.branches() : await enabledBranches({github, context, root});
+  if (!branches.includes(branch)) return false;
+  if (discovery) await discovery.verifyRule(branch);
+  else await requireQueueRule({github, context, branch});
   return true;
 }
 
@@ -64,4 +71,18 @@ async function requireQueueRule({github, context, branch}) {
   }
 }
 
-module.exports = {QUEUE_BRANCHES, loadPolicy, enabledBranches, queueEnabled, requireQueueRule};
+// Shared only by discovery phases of one scheduled job. Mutation and green
+// publication paths continue to call queueEnabled against live GitHub policy.
+function discoveryPolicy(options) {
+  let branches;
+  const rules = new Map();
+  return {
+    branches: () => branches ??= enabledBranches(options),
+    verifyRule(branch) {
+      if (!rules.has(branch)) rules.set(branch, requireQueueRule({...options, branch}));
+      return rules.get(branch);
+    },
+  };
+}
+
+module.exports = {discoveryPolicy, missingReleasePreCommit, QUEUE_BRANCHES, loadPolicy, enabledBranches, queueEnabled, requireQueueRule};

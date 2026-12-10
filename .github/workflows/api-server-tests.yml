@@ -166,7 +166,7 @@ jobs:
         k8s_version: [ "v1.36.1" ]
         cache_enabled: [ "true", "false" ]
         proxy: [ "true", "false" ]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "v4.0.13", "v4.1.7" ]
         pipeline_store: [ "database" ]
         pod_to_pod_tls_enabled: [ "false" ]
         db_type: [ "mysql", "pgx" ]
@@ -177,7 +177,7 @@ jobs:
             db_type: "mysql"
           - k8s_version: "v1.33.12"
             cache_enabled: "true"
-            argo_version: "v4.1.6"
+            argo_version: "v4.1.7"
             db_type: "mysql"
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
@@ -277,7 +277,7 @@ jobs:
         if: ${{ steps.configure.outcome == 'success' }}
         id: test-run
         env:
-          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.1.6' && matrix.k8s_version == 'v1.36.1' && matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
+          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.1.7' && matrix.k8s_version == 'v1.36.1' && matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
           # deploy-kfp.sh selects the standalone `default` overlay for exactly
           # these inputs (`include` entries leave proxy and TLS unset, which the
           # script treats as false). That overlay opts into image pull failure
@@ -299,6 +299,14 @@ jobs:
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
 
+      - name: Verify retained native API writes during the pipeline-reference backfill
+        if: >-
+          matrix.k8s_version == 'v1.36.1' && matrix.argo_version == 'v4.0.13' &&
+          matrix.cache_enabled == 'true' && matrix.proxy == 'false' &&
+          matrix.pod_to_pod_tls_enabled == 'false' && matrix.db_type == 'mysql'
+        timeout-minutes: 12
+        run: bash .github/resources/scripts/native-backfill-rollout.sh
+
 
   api-test-k8s-native:
     needs: image-artifacts-ready
@@ -311,7 +319,7 @@ jobs:
         k8s_version: [ "v1.36.1", "v1.33.12" ]
         cache_enabled: [ "true" ]
         uploadPipelinesWithKubernetesClient: [ "true", "false" ]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "v4.0.13", "v4.1.7" ]
         pipeline_store: [ "kubernetes" ]
         # Manual runs retain the full native suite in every configuration.
         test_shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["all"]' || '["A", "B"]') }}

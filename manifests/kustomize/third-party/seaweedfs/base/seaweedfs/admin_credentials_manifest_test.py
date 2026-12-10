@@ -104,7 +104,11 @@ class ManifestTest(unittest.TestCase):
             init['command'], ['/bin/credential-rotation', '--mode=bootstrap']
         )
         self.assertNotIn(':dummy', init['image'])
-        self.assertEqual('Always', init.get('imagePullPolicy'))
+        if os.environ.get('CI_PRELOADED_STORAGE') == 'true':
+            self.assertEqual('kind-registry:5000/apiserver:latest', init['image'])
+            self.assertEqual('IfNotPresent', init['imagePullPolicy'])
+        else:
+            self.assertEqual('Always', init['imagePullPolicy'])
         if os.environ.get('OPENSHIFT_RENDERED') == 'true':
             self.assertNotIn('runAsUser', init.get('securityContext', {}))
         else:

@@ -24,6 +24,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
+from third_party_upgrade_scan import build_profile_image, image_reference
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
@@ -283,10 +285,11 @@ def seed_old_store(
     """Seed retained objects and lifecycle configuration on the baseline
     image."""
     credentials = [
-        obj
-        for obj in storage
-        if obj.get('kind') == 'Secret'
-        and obj.get('metadata', {}).get('name') == 'mlpipeline-minio-artifact'
+        resource
+        for resource in storage
+        if resource.get('kind') == 'Secret'
+        and resource.get('metadata', {}).get('name')
+        == 'mlpipeline-minio-artifact'
     ]
     if len(credentials) > 1:
         raise ValueError('Ambiguous legacy credential Secret')
@@ -675,6 +678,118 @@ def verify_old_credentials_rejected(
         )
 
 
+PROFILE_DEPLOYMENT = 'kubeflow-pipelines-profile-controller'
+PROFILE_ROLLBACK_IMAGE = 'docker.io/alpine/k8s:1.37.3'
+
+
+def profile_running_image(expected: str) -> dict:
+    """Require a ready running pod for the requested runtime, not an old
+    replica."""
+    pods = json.loads(
+        kubectl('get', 'pods', '-l', f'app={PROFILE_DEPLOYMENT}', '-o', 'json')
+    )['items']
+    active = [
+        pod for pod in pods if not pod['metadata'].get('deletionTimestamp')
+    ]
+    if len(active) != 1:
+        raise AssertionError('Expected one active profile controller pod')
+    pod = active[0]
+    container = next(
+        item
+        for item in pod['spec']['containers']
+        if item['name'] == 'profile-controller'
+    )
+    status = next(
+        item
+        for item in pod['status']['containerStatuses']
+        if item['name'] == 'profile-controller'
+    )
+    if (
+        container['image'] != expected
+        or not status.get('ready')
+        or 'running' not in status.get('state', {})
+        or not status.get('imageID')
+    ):
+        raise AssertionError(
+            'Profile controller is not running the requested image'
+        )
+    return {
+        'image': expected,
+        'image_id': status['imageID'],
+        'pod_uid': pod['metadata']['uid'],
+    }
+
+
+def exercise_profile_rollback(
+    candidate: str,
+    secret: dict,
+    admin_credentials: tuple[str, str],
+    evidence: Path,
+    namespace: str = 'compat-user',
+) -> None:
+    """Change only the runtime image and prove data/credential continuity both
+    ways."""
+    run(
+        'bash',
+        str(ROOT / '.github/resources/scripts/docker-pull-with-retry.sh'),
+        PROFILE_ROLLBACK_IMAGE,
+    )
+    # The AMD64 runner pulls one platform of the multi-arch rollback image.
+    # Kind's default import follows the index and can request absent digests.
+    with tempfile.TemporaryDirectory() as directory:
+        archive = str(Path(directory) / 'profile-rollback.tar')
+        run(
+            'docker',
+            'save',
+            '--platform=linux/amd64',
+            '-o',
+            archive,
+            PROFILE_ROLLBACK_IMAGE,
+        )
+        run('kind', 'load', 'image-archive', '--name', CLUSTER, archive)
+    receipts = []
+    keys = [f'private-artifacts/{namespace}/after-upgrade']
+    for phase, image in [
+        ('rollback', PROFILE_ROLLBACK_IMAGE),
+        ('restore', candidate),
+    ]:
+        kubectl(
+            'set',
+            'image',
+            f'deployment/{PROFILE_DEPLOYMENT}',
+            f'profile-controller={image}',
+        )
+        wait_ready(PROFILE_DEPLOYMENT)
+        receipt = profile_running_image(image)
+        with forward(
+            PROFILE_DEPLOYMENT, PROFILE_LOCAL_PORT, PROFILE_PORT, evidence
+        ) as webhook:
+            for _ in range(2):
+                if (
+                    sync_profile(webhook, namespace, secret)['data']
+                    != secret['data']
+                ):
+                    raise AssertionError(
+                        f'Profile {phase} replaced existing credentials'
+                    )
+        with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+            with closing(
+                client(endpoint, *admin_credentials)
+            ) as administrator:
+                verify_state(administrator)
+            with closing(client(endpoint, *secret_credentials(secret))) as user:
+                for key in keys:
+                    verify_payload(user, key)
+                key = f'private-artifacts/{namespace}/after-{phase}'
+                user.put_object(Bucket=BUCKET, Key=key, Body=PAYLOAD)
+                verify_payload(user, key)
+                keys.append(key)
+        receipts.append({'phase': phase, **receipt})
+    (evidence / 'profile-rollback.json').write_text(
+        json.dumps(receipts, indent=2) + '\n'
+    )
+
+
 def exercise_profile(
     admin_credentials: Credentials,
     evidence: Path,
@@ -684,8 +799,34 @@ def exercise_profile(
     webhook."""
     # The webhook is invoked directly; installing Metacontroller is unnecessary for this contract test.
     profile = [
-        obj for obj in rendered(PROFILE) if obj['kind'] != 'DecoratorController'
+        resource
+        for resource in rendered(PROFILE)
+        if resource['kind'] != 'DecoratorController'
     ]
+    reference = image_reference(ROOT, 'profile-controller')
+    source_commit = run('git', '-C', str(ROOT), 'rev-parse', 'HEAD').strip()
+    build = build_profile_image(ROOT, reference, source_commit)
+    if build:
+        run('kind', 'load', 'docker-image', '--name', CLUSTER, build['image'])
+        deployment = next(
+            resource
+            for resource in profile
+            if resource['kind'] == 'Deployment'
+            and resource['metadata']['name']
+            == 'kubeflow-pipelines-profile-controller'
+        )
+        container = next(
+            item
+            for item in deployment['spec']['template']['spec']['containers']
+            if item['name'] == 'profile-controller'
+        )
+        container['image'] = build['image']
+        container['imagePullPolicy'] = 'Never'
+        image = json.loads(run('docker', 'image', 'inspect', build['image']))[0]
+        build['image_id'] = image['Id']
+        (evidence / 'profile-runtime.json').write_text(
+            json.dumps(build, indent=2) + '\n'
+        )
     apply(profile)
     wait_ready('kubeflow-pipelines-profile-controller')
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
@@ -714,6 +855,30 @@ def exercise_profile(
         )
         verify_payload(user, f'private-artifacts/{namespace}/after-upgrade')
         verify_state(s3)
+    kubectl(
+        'rollout', 'restart', 'deployment/kubeflow-pipelines-profile-controller'
+    )
+    wait_ready('kubeflow-pipelines-profile-controller')
+    with forward(
+        'kubeflow-pipelines-profile-controller',
+        PROFILE_LOCAL_PORT,
+        PROFILE_PORT,
+        evidence,
+    ) as webhook:
+        if (
+            sync_profile(webhook, namespace, secret)['data']
+            != secret['data']
+        ):
+            raise AssertionError(
+                'Profile restart replaced existing credentials'
+            )
+    exercise_profile_rollback(
+        build['image'] if build else reference,
+        secret,
+        admin_credentials,
+        evidence,
+        namespace,
+    )
     return secret
 
 
@@ -784,6 +949,13 @@ def write_result(
                     'profile-health',
                     'profile-iam-credentials',
                     'profile-idempotence',
+                    'profile-restart-credentials',
+                    'profile-rollback-running-image',
+                    'profile-rollback-health-reconcile-idempotence',
+                    'profile-rollback-credentials-and-object-continuity',
+                    'profile-restore-running-image',
+                    'profile-restore-health-reconcile-idempotence',
+                    'profile-restore-credentials-and-object-continuity',
                     'new-image-write',
                     'restart-read',
                     'restart-credentials',
@@ -804,10 +976,10 @@ def storage_image(storage: list[dict]) -> str:
     """Select exactly one SeaweedFS container from rendered manifests."""
     images = [
         container['image']
-        for obj in storage
-        if obj.get('kind') == 'Deployment'
-        and obj.get('metadata', {}).get('name') == 'seaweedfs'
-        for container in obj['spec']['template']['spec']['containers']
+        for resource in storage
+        if resource.get('kind') == 'Deployment'
+        and resource.get('metadata', {}).get('name') == 'seaweedfs'
+        for container in resource['spec']['template']['spec']['containers']
         if container.get('name') == 'seaweedfs'
     ]
     if len(images) != 1:

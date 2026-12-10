@@ -13,14 +13,17 @@
 # limitations under the License.
 
 import contextlib
+import ipaddress
 import logging
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import warnings
 from typing import List, Optional, Sequence
+from urllib.parse import urlsplit
 
 import click
 
@@ -57,6 +60,57 @@ _DOCKERIGNORE_TEMPLATE = f"""
 {_COMPONENT_METADATA_DIR}/
 """
 
+_HTTP_URL_START_PATTERN = re.compile(r'(?:git\+)?https?://', re.IGNORECASE)
+
+
+def _has_unsafe_dependency_url(value: str) -> bool:
+    # Pip joins continued requirement lines before interpreting the URL.
+    logical_value = re.sub(r'\\\r?\n', '', value)
+    for match in _HTTP_URL_START_PATTERN.finditer(logical_value):
+        try:
+            url = urlsplit(logical_value[match.start() :])
+            if not url.hostname or url.port == 0:
+                return True
+        except ValueError:
+            return True
+        if url.username is not None or url.password is not None or url.query:
+            return True
+    return False
+
+
+def _is_valid_trusted_host(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    # A bare IPv6 address has no port. Brackets disambiguate an IPv6 port.
+    if not value.startswith('[') and value.count(':') > 1:
+        ipv6 = value
+    else:
+        match = re.fullmatch(
+            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::0*([0-9]{1,5}))?',
+            value,
+        )
+        if not match:
+            return False
+        hostname, ipv6, port = match.groups()
+        if port is not None and not 1 <= int(port) <= 65535:
+            return False
+    if ipv6 is not None:
+        # IPv6Address permits arbitrary text as a scope ID.
+        _, separator, scope = ipv6.partition('%')
+        if separator and not re.fullmatch(r'[A-Za-z0-9_.-]+', scope):
+            return False
+        try:
+            ipaddress.IPv6Address(ipv6)
+        except ipaddress.AddressValueError:
+            return False
+        return True
+    labels = hostname.removesuffix('.').split('.')
+    return all(
+        label and len(label) <= 63 and label[0] != '-' and label[-1] != '-'
+        for label in labels
+    )
+
+
 # Location at which v2 Python function-based components will stored
 # in containerized components.
 _COMPONENT_ROOT_DIR = pathlib.Path('/usr/local/src/kfp/components')
@@ -72,6 +126,8 @@ def _registered_modules():
     component_factory.REGISTERED_MODULES = registered_modules
     try:
         yield registered_modules
+    except component_factory.TrustedHostTypeError as error:
+        raise click.ClickException(str(error)) from error
     finally:
         component_factory.REGISTERED_MODULES = None
 
@@ -111,6 +167,21 @@ class ComponentBuilder:
         self._maybe_copy_additional_packages = ''
         self._additional_package_paths = []
 
+        self._component_files = [
+            file
+            for file in self._context_directory.glob(
+                self._component_filepattern
+            )
+            if file.is_file()
+        ]
+
+        self._base_image = None
+        self._target_image = None
+        self._pip_index_urls = None
+        self._pip_trusted_hosts = None
+        self._load_components()
+        self.validate_dependency_urls()
+
         if kfp_package_path is None:
             self._kfp_package_path = f'kfp=={kfp.__version__}'
         elif kfp_package_path.is_dir():
@@ -145,20 +216,6 @@ class ComponentBuilder:
             for file in self._context_directory.glob('*')
             if file.is_file()
         ]
-
-        self._component_files = [
-            file
-            for file in self._context_directory.glob(
-                self._component_filepattern
-            )
-            if file.is_file()
-        ]
-
-        self._base_image = None
-        self._target_image = None
-        self._pip_index_urls = None
-        self._pip_trusted_hosts = None
-        self._load_components()
 
     def _build_local_package(self, package_path: pathlib.Path) -> str:
         logging.info(f'Building local package from {package_path}')
@@ -214,7 +271,7 @@ class ComponentBuilder:
                     f'Found {len(component_modules)} component(s) in file {python_file}:'
                 )
                 for name, component in component_modules.items():
-                    logging.info(f'{name}: {component}')
+                    logging.info('Found component %s', name)
                     self._components.append(component)
 
         base_images = {info.base_image for info in self._components}
@@ -252,16 +309,23 @@ class ComponentBuilder:
             raise sys.exit(1)
         logging.info(f'Using target image: {self._target_image}')
 
-        pip_index_urls = []
-        pip_trusted_hosts = []
-        for comp in self._components:
-            if comp.pip_index_urls is not None:
-                pip_index_urls.extend(comp.pip_index_urls)
-            if comp.pip_trusted_hosts is not None:
-                pip_trusted_hosts.extend(comp.pip_trusted_hosts)
+        pip_index_urls = [
+            url
+            for comp in self._components
+            for url in comp.pip_index_urls or []
+        ]
         if pip_index_urls:
             self._pip_index_urls = list(dict.fromkeys(pip_index_urls))
-        if pip_trusted_hosts:
+            pip_trusted_hosts = []
+            for comp in self._components:
+                for index, host in enumerate(comp.pip_trusted_hosts or []):
+                    if not _is_valid_trusted_host(host):
+                        raise click.ClickException(
+                            f'{comp.function_name}: pip_trusted_hosts[{index}] must be a hostname or '
+                            'IPv6 address. Use brackets for an IPv6 address with a port. '
+                            'Ports must be between 1 and 65535.'
+                        )
+                    pip_trusted_hosts.append(host)
             self._pip_trusted_hosts = list(dict.fromkeys(pip_trusted_hosts))
 
     def _maybe_write_file(
@@ -297,6 +361,18 @@ class ComponentBuilder:
             overwrite=True,
         )
 
+    def validate_dependency_urls(self):
+        dependency_urls = list(self._pip_index_urls or [])
+        for component in self._components:
+            dependency_urls.extend(component.packages_to_install or [])
+        if any(_has_unsafe_dependency_url(value) for value in dependency_urls):
+            raise click.ClickException(
+                'Component dependency URLs with embedded credentials, query '
+                'parameters, or invalid syntax cannot be written to generated '
+                'build files. Use credential-free URLs or a separately managed '
+                'Docker build with secrets.'
+            )
+
     def maybe_generate_dockerignore(self):
         self._maybe_write_file(_DOCKERIGNORE, _DOCKERIGNORE_TEMPLATE)
 
@@ -314,6 +390,10 @@ class ComponentBuilder:
             component_info.component_spec.save_to_component_yaml(
                 str(container_filename)
             )
+            if component_info.output_component_file:
+                component_info.component_spec.save_to_component_yaml(
+                    component_info.output_component_file
+                )
 
     def generate_kfp_config(self):
         config = kfp_config.KFPConfig(config_directory=self._context_directory)
@@ -525,6 +605,15 @@ def build(
             ' the --no-build-image flag.'
         )
         raise sys.exit(1)
+
+    if kfp_package_path is not None and _has_unsafe_dependency_url(
+        kfp_package_path
+    ):
+        raise click.ClickException(
+            'KFP package paths with embedded credentials or query parameters '
+            'cannot be written to generated build files. Use a credential-free '
+            'URL or a separately managed Docker build with secrets.'
+        )
 
     kfp_package_path = (
         pathlib.Path(kfp_package_path) if kfp_package_path is not None else None

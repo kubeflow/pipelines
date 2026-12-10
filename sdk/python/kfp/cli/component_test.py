@@ -23,6 +23,7 @@ import unittest
 from typing import List, Optional, Union
 from unittest import mock
 
+import click
 import docker
 from click import testing
 
@@ -618,6 +619,317 @@ class Test(unittest.TestCase):
                 RUN pip install --index-url https://pypi.org/simple --extra-index-url https://example.com/pypi/simple --no-cache-dir kfp==1.2.3
                 COPY . .
                 """),
+        )
+
+    def test_rejects_index_url_credentials_before_generating_files(self):
+        component = _make_component(
+            func_name='train',
+            target_image='custom-image',
+            pip_index_urls=[
+                'https://user:dummy-password@example.invalid/simple'
+            ],
+        )
+        _write_components('components.py', component)
+
+        with mock.patch('kfp.cli.component.logging.info') as log_info:
+            result = self.runner.invoke(
+                self.cli, ['build', str(self._working_dir)]
+            )
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('credentials', result.output)
+        self.assertNotIn('dummy-password', result.output)
+        self.assertNotIn('dummy-password', str(log_info.call_args_list))
+        self.assertFalse((self._working_dir / 'Dockerfile').exists())
+        self.assertFalse(
+            (self._working_dir / 'runtime-requirements.txt').exists()
+        )
+        self._docker_client.api.build.assert_not_called()
+
+    def test_rejects_package_url_query_before_generating_files(self):
+        component = _make_component(
+            func_name='train',
+            target_image='custom-image',
+            packages_to_install=[
+                'package @ https://example.invalid/package.whl?token=dummy-token'
+            ],
+        )
+        _write_components('components.py', component)
+
+        result = self.runner.invoke(self.cli, ['build', str(self._working_dir)])
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('credentials', result.output)
+        self.assertNotIn('dummy-token', result.output)
+        self.assertFalse((self._working_dir / 'Dockerfile').exists())
+        self.assertFalse(
+            (self._working_dir / 'runtime-requirements.txt').exists()
+        )
+        self._docker_client.api.build.assert_not_called()
+
+    def test_rejects_unsafe_trusted_hosts_before_generating_files(self):
+        invalid_hosts = [
+            8080,
+            'https://user:dummy-password@example.invalid',
+            'user:dummy-password@example.invalid',
+            'example.invalid/path',
+            'example.invalid?token=dummy-password',
+            'example.invalid:0',
+            'example.invalid:65536',
+            'example.invalid:000000',
+            '[::1]:065536',
+            'example.invalid:invalid',
+            '[2001:db8::1',
+            '[2001:db8:::1]',
+            '[127.0.0.1]',
+            '[fe80::1%]',
+            '[fe80::1%bad scope]',
+            '[2001:db8::1]:0',
+            '[2001:db8::1]:65536',
+            'example.invalid..:443',
+            'example.invalid; echo dummy-password',
+            'example.invalid\\\nRUN echo dummy-password',
+        ]
+        for index, host in enumerate(invalid_hosts):
+            with self.subTest(host=host):
+                context_dir = self._working_dir / f'invalid-host-{index}'
+                context_dir.mkdir()
+                (context_dir / 'components.py').write_text(
+                    _make_component(
+                        func_name='train',
+                        target_image='custom-image',
+                        pip_index_urls=['https://pypi.org/simple'],
+                        pip_trusted_hosts=['pypi.org', host],
+                        packages_to_install=['package1'],
+                        output_component_file='train.yaml',
+                    )
+                )
+
+                result = self.runner.invoke(
+                    self.cli, ['build', str(context_dir), '--no-build-image']
+                )
+
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn('pip_trusted_hosts[1]', result.output)
+                self.assertNotIn('dummy-password', result.output)
+                self.assertFalse((context_dir / 'Dockerfile').exists())
+                self.assertFalse(
+                    (context_dir / 'runtime-requirements.txt').exists()
+                )
+                self.assertFalse(
+                    (context_dir / 'component_metadata' / 'train.yaml').exists()
+                )
+                self.assertFalse((self._working_dir / 'train.yaml').exists())
+                self._docker_client.api.build.assert_not_called()
+
+    def test_accepts_pip_trusted_hosts(self):
+        hosts = [
+            'mirror.example.',
+            'mirror.example.:443',
+            'mirror.example:000443',
+            '[::1]:065535',
+            'pypi_mirror:8080',
+            '192.0.2.1',
+            '192.0.2.1:8443',
+            '::1',
+            '2001:db8::1',
+            '[2001:db8::1]',
+            '[2001:db8::1]:8443',
+            '[fe80::1%eth0]',
+            '[::ffff:192.0.2.1]',
+        ]
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_index_urls=['https://pypi.org/simple'],
+                pip_trusted_hosts=hosts,
+            ),
+        )
+
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        for host in hosts:
+            expected = f"'{host}'" if host.startswith('[') else host
+            self.assertIn(f'--trusted-host {expected} ', dockerfile)
+
+    def test_trusted_hosts_without_an_index_are_ignored(self):
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_trusted_hosts=['https://example.invalid/simple'],
+            ),
+        )
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        self.assertNotIn('--trusted-host', dockerfile)
+        self.assertNotIn('example.invalid', dockerfile)
+
+    def test_rejects_kfp_package_url_before_path_conversion(self):
+        # Call the callback directly because Click currently requires this
+        # option to be an existing local path.
+        with mock.patch('kfp.cli.component.ComponentBuilder') as builder:
+            with self.assertRaisesRegex(click.ClickException, 'credentials'):
+                component.build.callback(
+                    components_directory=str(self._working_dir),
+                    component_filepattern='**/*.py',
+                    engine='docker',
+                    kfp_package_path=(
+                        'git+https://user:dummy-password@example.invalid/'
+                        'repo.git'
+                    ),
+                    additional_package_paths=(),
+                    overwrite_dockerfile=False,
+                    build_image=False,
+                    platform='linux/amd64',
+                    push_image=False,
+                )
+        builder.assert_not_called()
+
+    def test_rejects_credential_urls_hidden_by_url_syntax(self):
+        cases = [
+            (
+                'index_angle',
+                {
+                    'pip_index_urls': [
+                        'https://user:dummy<password@example.invalid/simple'
+                    ]
+                },
+            ),
+            (
+                'package_angle',
+                {
+                    'packages_to_install': [
+                        'package @ https://example.invalid/a>b.whl?token=dummy-token'
+                    ]
+                },
+            ),
+            (
+                'index_malformed',
+                {
+                    'pip_index_urls': [
+                        'https://user:dummy-password@[not-an-ip]/simple'
+                    ]
+                },
+            ),
+            (
+                'package_empty_host',
+                {
+                    'packages_to_install': [
+                        'package @ https:///user:dummy-password@host/x'
+                    ]
+                },
+            ),
+            (
+                'index_invalid_port',
+                {'pip_index_urls': ['https://example.invalid:invalid/simple']},
+            ),
+            (
+                'package_split_authority',
+                {
+                    'packages_to_install': [
+                        'package @ https://user:pa ss@example.invalid/pkg.whl'
+                    ]
+                },
+            ),
+            (
+                'package_continued',
+                {
+                    'packages_to_install': [
+                        'package @ https://example.invalid/package.whl\\\n'
+                        '?token=dummy-token'
+                    ]
+                },
+            ),
+        ]
+        for name, dependency in cases:
+            with self.subTest(name=name):
+                context_dir = self._working_dir / name
+                context_dir.mkdir()
+                (context_dir / f'{name}.py').write_text(
+                    _make_component(
+                        func_name='train',
+                        target_image='custom-image',
+                        **dependency,
+                    )
+                )
+
+                result = self.runner.invoke(
+                    self.cli, ['build', str(context_dir), '--no-build-image']
+                )
+
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn('credentials', result.output)
+                self.assertFalse((context_dir / 'Dockerfile').exists())
+                self.assertFalse(
+                    (context_dir / 'runtime-requirements.txt').exists()
+                )
+
+    def test_rejects_credentials_before_explicit_yaml_or_wheel_staging(self):
+        source_wheel = (
+            self._working_dir / 'source' / 'package-1.0-py3-none-any.whl'
+        )
+        source_wheel.parent.mkdir()
+        source_wheel.write_bytes(b'placeholder')
+        context_dir = self._working_dir / 'build'
+        context_dir.mkdir()
+        (context_dir / 'components.py').write_text(
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                output_component_file='train.yaml',
+                pip_index_urls=[
+                    'https://user:dummy-password@example.invalid/simple'
+                ],
+            )
+        )
+
+        result = self.runner.invoke(
+            self.cli,
+            [
+                'build',
+                str(context_dir),
+                f'--additional-package-path={source_wheel}',
+                '--no-build-image',
+            ],
+        )
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('credentials', result.output)
+        self.assertFalse((self._working_dir / 'train.yaml').exists())
+        self.assertFalse(
+            (context_dir / 'component_metadata' / 'train.yaml').exists()
+        )
+        self.assertFalse((context_dir / source_wheel.name).exists())
+        self.assertFalse((context_dir / 'Dockerfile').exists())
+
+    def test_explicit_component_file_is_written_after_validation(self):
+        component = _make_component(
+            func_name='train',
+            target_image='custom-image',
+            output_component_file='train.yaml',
+            pip_index_urls=['https://pypi.org/simple'],
+        )
+        _write_components('components.py', component)
+
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue((self._working_dir / 'train.yaml').exists())
+        self.assertTrue(
+            (self._working_dir / 'component_metadata' / 'train.yaml').exists()
         )
 
     def test_existing_dockerfile_is_unchanged_by_default(self):

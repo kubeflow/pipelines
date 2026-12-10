@@ -19,10 +19,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -596,7 +598,7 @@ func (r *ResourceManager) CreatePipelineAndPipelineVersion(p *model.Pipeline, pv
 	}
 
 	// Fetch pipeline spec, verify it, and parse parameters
-	pipelineSpecBytes, pipelineSpecURI, err := r.fetchTemplateFromPipelineVersion(pv)
+	pipelineSpecBytes, pipelineSpecURI, err := r.fetchTemplateFromPipelineVersion(context.Background(), pv)
 	if err != nil {
 		return nil, nil, util.Wrap(err, "Failed to create a pipeline and a pipeline version as template is broken")
 	}
@@ -701,25 +703,29 @@ func (r *ResourceManager) UpdatePipelineVersionStatus(pipelineVersionId string, 
 	return nil
 }
 
-// Returns the latest template for a specified pipeline id.
-func (r *ResourceManager) GetPipelineLatestTemplate(pipelineId string) ([]byte, error) {
+func (r *ResourceManager) getPipelineLatestTemplate(ctx context.Context, pipelineID string) ([]byte, error) {
 	// Verify pipeline exists
-	_, err := r.pipelineStore.GetPipeline(pipelineId)
+	_, err := r.pipelineStore.GetPipeline(pipelineID)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to get the latest template as pipeline was not found")
 	}
 
-	latestPipelineVersion, err := r.pipelineStore.GetDefaultPipelineVersion(pipelineId)
+	latestPipelineVersion, err := r.pipelineStore.GetDefaultPipelineVersion(pipelineID)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to get the latest template for a pipeline")
 	}
 
 	// Fetch template []byte array
-	if bytes, _, err := r.fetchTemplateFromPipelineVersion(latestPipelineVersion); err != nil {
-		return nil, util.Wrapf(err, "Failed to get the latest template for pipeline with id %v", pipelineId)
+	if bytes, _, err := r.fetchTemplateFromPipelineVersion(ctx, latestPipelineVersion); err != nil {
+		return nil, util.Wrapf(err, "Failed to get the latest template for pipeline with id %v", pipelineID)
 	} else {
 		return bytes, nil
 	}
+}
+
+// GetPipelineLatestTemplate returns the latest template for a specified pipeline ID.
+func (r *ResourceManager) GetPipelineLatestTemplate(pipelineID string) ([]byte, error) {
+	return r.getPipelineLatestTemplate(context.Background(), pipelineID)
 }
 
 // Creates a run and schedule a workflow CR.
@@ -790,6 +796,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to retrieve recurring run")
 		}
+		if run.EnableCaching == nil {
+			// ScheduledWorkflows without a workflow resource do not carry the
+			// override, so take it from the stored recurring run.
+			run.EnableCaching = job.EnableCaching
+		}
 		ownerNamespace := job.Namespace
 		if common.IsMultiUserMode() && r.IsEmptyNamespace(ownerNamespace) {
 			ownerNamespace = run.Namespace
@@ -826,7 +837,7 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 	// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 	// Update the run.PipelineSpec if an existing pipeline version is used.
-	tmpl, _, err := r.fetchTemplateFromPipelineSpec(&run.PipelineSpec)
+	tmpl, _, err := r.fetchTemplateFromPipelineSpec(ctx, &run.PipelineSpec)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
@@ -878,38 +889,58 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		PipelineVersionID: run.PipelineSpec.PipelineVersionId, //nolint:staticcheck // QF1008
 		PluginsInput:      (*string)(run.PluginsInputString),
 	}
-	if err := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec); err != nil {
-		return nil, err
-	}
-	// Copy plugin output back to the model.
+	runPersisted := false
+	workflowCreated := false
+	workflowOutcomeUnknown := false
+
+	// Registered before OnBeforeRunCreation so plugin resources created before a
+	// failure in that call are cleaned up too.
+	defer func() {
+		if runPersisted || run.PluginsOutputString == nil {
+			return
+		}
+		if !workflowCreated {
+			if workflowOutcomeUnknown {
+				glog.Warningf("Workflow creation for run %q may have succeeded; leaving plugin resources open", run.UUID)
+				return
+			}
+			if err := r.pluginDispatcher.OnRunCreationRejected(ctx, pendingRun); err != nil {
+				glog.Warningf("Failed to clean up rejected creation for run %q: %v", run.UUID, err)
+			}
+			return
+		}
+		// The Workflow exists and keeps running, so its parents stay open. The
+		// persistence agent ends them when it removes a one-off orphan, or when
+		// an adopted recurring run finishes. A lost report, or a plugin backend
+		// that is unreachable at that point, leaves them open.
+		glog.Warningf("Run %q in namespace %q was not stored after its Workflow was created; leaving plugin parents %s open",
+			run.UUID, run.Namespace, executionSpec.ExecutionObjectMeta().Annotations[apiserverPlugins.AnnotationKeyPluginParents])
+	}()
+
+	pluginErr := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec)
+	// Copy plugin output back to the model, also on failure, so cleanup sees it.
 	if pendingRun.PluginsOutput != nil {
 		lt := model.LargeText(*pendingRun.PluginsOutput)
 		run.PluginsOutputString = &lt
 	}
-
-	runPersisted := false
-
-	defer func() {
-		if !runPersisted {
-			if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, k8sNamespace); prErr == nil {
-				r.pluginDispatcher.OnRunEnd(ctx, pr)
-			}
-		}
-	}()
+	if pluginErr != nil {
+		return nil, pluginErr
+	}
 
 	if r.pluginDispatcher.PluginsRegistered() {
 		if err := r.authorizeExecutionServiceAccounts(ctx, executionSpec, allowCompilerPodSpecPatch, k8sNamespace, "create_run_after_plugins"); err != nil {
 			return nil, util.Wrap(err, "Failed to create a run due to service account authorization error after plugin processing")
 		}
 	}
-	if run.RecurringRunId != "" {
+	if run.RecurringRunId != "" || pendingRun.PluginsOutput != nil {
 		if err := apiserverPlugins.SetExecutionPluginParents(pendingRun, executionSpec); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to record recurring-run plugin parents")
+			return nil, util.NewInternalServerError(err, "Failed to record plugin parents")
 		}
 	}
 
 	newExecSpec, executionCreated, err := r.createRunExecution(ctx, run, executionSpec)
 	if err != nil {
+		workflowOutcomeUnknown = !isConfirmedCreateRejection(err)
 		if err, ok := err.(net.Error); ok && err.Timeout() {
 			return nil, util.NewUnavailableServerError(err, "Failed to create a workflow for (%s) - try again later", executionSpec.ExecutionName())
 		}
@@ -927,8 +958,17 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		if err != nil {
 			return nil, util.NewUnavailableServerError(err, "Retry after the scheduled run creator or persistence agent finishes persistence")
 		}
+		// The execution is this recurring run's, but the run ID alone does not
+		// prove that the record persisted under it is. Namespaces are a tenant
+		// boundary only in multi-user mode.
+		if existing.RecurringRunId != run.RecurringRunId ||
+			(common.IsMultiUserMode() && existing.Namespace != k8sNamespace) {
+			return nil, util.NewAlreadyExistError(
+				"Failed to create a new run. Run %v already exists and does not belong to recurring run %v", run.UUID, run.RecurringRunId)
+		}
 		return existing, nil
 	}
+	workflowCreated = true
 	// Update the run with the new scheduled workflow
 	run.Namespace = k8sNamespace
 	run.K8SName = newExecSpec.ExecutionName()
@@ -958,6 +998,18 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 	}
 
 	return newRun, nil
+}
+
+// isConfirmedCreateRejection reports whether the Kubernetes API server refused
+// to create the Workflow. A lost response, a timeout or a 5xx can follow a
+// successful create, and AlreadyExists means a Workflow exists.
+func isConfirmedCreateRejection(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || apierrors.IsAlreadyExists(err) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= 400 && code < 500
 }
 
 // ReconcileSwfCrs reconciles the ScheduledWorkflow CRs based on existing jobs.
@@ -991,7 +1043,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 			// Preserve API routing across restarts instead of restoring an embedded workflow.
 			newScheduledWorkflow, err = template.NewGenericScheduledWorkflow(jobs[i])
 		} else {
-			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(&jobs[i].PipelineSpec)
+			tmpl, _, templateErr := r.fetchTemplateFromPipelineSpec(ctx, &jobs[i].PipelineSpec)
 			if templateErr != nil {
 				return failedToReconcileSwfCrsError(templateErr)
 			}
@@ -1890,7 +1942,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		var err error
 		// Create a template based on the manifest of an existing pipeline version or used-provided manifest.
 		// Update the job.PipelineSpec if an existing pipeline version is used.
-		tmpl, _, err = r.fetchTemplateFromPipelineSpec(&job.PipelineSpec)
+		tmpl, _, err = r.fetchTemplateFromPipelineSpec(ctx, &job.PipelineSpec)
 		if err != nil {
 			return nil, util.NewInternalServerError(err, "Failed to create a recurring run with an invalid pipeline spec manifest")
 		}
@@ -1920,7 +1972,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		// Validate the input parameters on the latest pipeline version. The latest pipeline version is not stored
 		// in the ScheduledWorkflow. It's just to help the user with up front validation at recurring run creation
 		// time.
-		manifest, err := r.GetPipelineLatestTemplate(job.PipelineId)
+		manifest, err := r.getPipelineLatestTemplate(ctx, job.PipelineId)
 		if err != nil {
 			return nil, util.Wrap(err, "Failed to validate the input parameters on the latest pipeline version")
 		}
@@ -1961,8 +2013,9 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 			return nil, util.Wrap(err, "Converting runtime config's parameters to CDR parameters failed")
 		}
 
+		// The controller sends these with every run it creates through the API.
 		scheduledWorkflow.Spec.Workflow = &scheduledworkflow.WorkflowResource{
-			Parameters: parameters, PipelineRoot: string(job.PipelineRoot),
+			Parameters: parameters, PipelineRoot: string(job.PipelineRoot), EnableCaching: job.EnableCaching,
 		}
 		scheduledWorkflow.Spec.ServiceAccount, err = scheduledServiceAccount(renderedScheduledWorkflow, job.ServiceAccount)
 		if err != nil {
@@ -2371,6 +2424,7 @@ func (r *ResourceManager) reportWorkflowResource(
 				"Skipping report for workflow %s - will retry",
 				execSpec.ExecutionName())
 		}
+		removedWorkflow := execSpec
 		deleteOperation := func() error {
 			currentWorkflow, err := r.validateLiveWorkflowReportIdentity(
 				ctx, execSpec, nil, runId, "", "", false)
@@ -2386,6 +2440,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			if err := r.deleteLiveWorkflow(ctx, currentWorkflow); err != nil && !util.IsNotFound(err) {
 				return err
 			}
+			removedWorkflow = currentWorkflow
 			return nil
 		}
 		if err := backoff.Retry(deleteOperation, newStandardBackoffPolicy()); err != nil {
@@ -2397,6 +2452,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			return nil, util.NewInternalServerError(
 				err, "Failed to delete orphaned workflow for missing run %s after multiple retries", runId)
 		}
+		r.closeOrphanPluginParents(ctx, runId, removedWorkflow)
 		if r.options.CollectMetrics {
 			workflowGCCounter.Inc()
 		}
@@ -2411,6 +2467,9 @@ func (r *ResourceManager) reportWorkflowResource(
 	if jobId != "" && updateError != nil {
 		experimentID := recurringExperimentID
 		namespace := recurringNamespace
+		if err := r.validateRecurringRunReportID(jobId, runId, objMeta.Annotations[util.AnnotationKeyRunName]); err != nil {
+			return nil, err
+		}
 		pipelineSpec, err := r.recurringRunReportPipelineSpec(recurringJob, execSpec, runId)
 		if err != nil {
 			return nil, err
@@ -2429,6 +2488,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			RecurringRunId: jobId,
 			DisplayName:    displayName,
 			K8SName:        execSpec.ExecutionName(),
+			ServiceAccount: execSpec.ServiceAccount(),
 			StorageState:   model.StorageStateAvailable,
 			Namespace:      namespace,
 			PipelineSpec:   pipelineSpec,
@@ -2441,6 +2501,7 @@ func (r *ResourceManager) reportWorkflowResource(
 				State:                   state,
 			},
 		}
+		r.restorePluginsOutput(ctx, proposedRun, execSpec)
 		createdRun, err := r.runStore.CreateRun(proposedRun)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to report a workflow due to error creating run %s", runId)
@@ -2587,9 +2648,13 @@ func (r *ResourceManager) reportWorkflowResource(
 					runId,
 				)
 			}
-			if _, identityError := r.storedWorkflowIdentityForRun(currentRun); identityError != nil {
+			identity, identityError := r.storedWorkflowIdentityForRun(currentRun)
+			if identityError != nil {
 				return nil, identityError
 			}
+			// Best-effort: if the cancellation was committed but the Workflow was never
+			// patched, re-issue the patch before asking the caller to retry.
+			r.reterminateCancelingWorkflow(ctx, currentRun, identity, execSpec)
 			return nil, util.NewUnavailableServerError(
 				errors.New("stored run changed while processing workflow report"),
 				"Failed to report workflow for run %s because the stored run changed concurrently - try again later",
@@ -3209,6 +3274,19 @@ func reportedRetryGeneration(objMeta *v1.ObjectMeta) int64 {
 	return generation
 }
 
+// hasMalformedRetryGeneration reports whether the retry generation annotation
+// is present but not an integer. reportedRetryGeneration reads such a value as
+// 0, the same as a missing annotation, so callers that patch a Workflow must
+// check this first.
+func hasMalformedRetryGeneration(objMeta *v1.ObjectMeta) bool {
+	raw, ok := objMeta.Annotations[util.AnnotationKeyRetryGeneration]
+	if !ok {
+		return false
+	}
+	_, err := strconv.ParseInt(raw, 10, 64)
+	return err != nil
+}
+
 func (r *ResourceManager) workflowStillMatchesReportedVersion(
 	ctx context.Context,
 	execSpec util.ExecutionSpec,
@@ -3271,6 +3349,108 @@ type jsonPatchOperation struct {
 	Op    string `json:"op"`
 	Path  string `json:"path"`
 	Value any    `json:"value,omitempty"`
+}
+
+// reterminateConflictAttempts bounds how often a status update that lands
+// between reading and patching the Workflow is retried.
+const reterminateConflictAttempts = 3
+
+// reterminateCancelingWorkflow re-issues the termination patch when a run's
+// cancellation was committed but its Workflow was never patched, for example
+// because the API server stopped between the two writes. The live Workflow must
+// match the stored UID and the run's retry generation. As in the persistence
+// agent's image pull termination, the patch carries the live uid and
+// resourceVersion as preconditions. Failures are logged, and the caller still
+// returns Unavailable so the persistence agent reports again.
+func (r *ResourceManager) reterminateCancelingWorkflow(
+	ctx context.Context,
+	run *model.Run,
+	identity storedWorkflowIdentity,
+	reported util.ExecutionSpec,
+) {
+	if run.State.ToV2() != model.RuntimeStateCancelling {
+		return
+	}
+
+	name := identity.name
+	namespace := identity.namespace
+	if name == "" {
+		name = reported.ExecutionName()
+	}
+	if namespace == "" {
+		namespace = reported.ExecutionNamespace()
+	}
+	if name == "" || namespace == "" {
+		return
+	}
+	terminatePatch, ok := util.GetTerminatePatch(util.CurrentExecutionType()).(map[string]interface{})
+	if !ok {
+		glog.Warningf("Skip re-terminating workflow for canceling run %q: unsupported execution type", run.UUID)
+		return
+	}
+
+	wfClient := r.getWorkflowClient(namespace)
+	for attempt := 1; attempt <= reterminateConflictAttempts; attempt++ {
+		live, err := wfClient.Get(ctx, name, v1.GetOptions{})
+		if err != nil {
+			glog.Warningf(
+				"Skip re-terminating workflow %q/%q for canceling run %q: failed to get the workflow: %v",
+				namespace, name, run.UUID, err)
+			return
+		}
+		if reason := reterminateSkipReason(run, identity, live); reason != "" {
+			glog.Infof("Skip re-terminating workflow %q/%q for canceling run %q: %s", namespace, name, run.UUID, reason)
+			return
+		}
+
+		patch := map[string]interface{}{
+			"metadata": map[string]interface{}{
+				"uid":             string(live.ExecutionObjectMeta().UID),
+				"resourceVersion": live.Version(),
+			},
+		}
+		for key, value := range terminatePatch {
+			patch[key] = value
+		}
+		patchBytes, err := json.Marshal(patch)
+		if err != nil {
+			glog.Warningf("Skip re-terminating workflow for canceling run %q: failed to marshal the patch: %v", run.UUID, err)
+			return
+		}
+		_, err = wfClient.Patch(ctx, name, types.MergePatchType, patchBytes, v1.PatchOptions{})
+		if err == nil {
+			glog.Infof("Re-terminated workflow %q/%q of canceling run %q", namespace, name, run.UUID)
+			return
+		}
+		if !apierrors.IsConflict(err) {
+			glog.Warningf("Failed to re-terminate workflow %q/%q of canceling run %q: %v", namespace, name, run.UUID, err)
+			return
+		}
+	}
+	glog.Warningf(
+		"Failed to re-terminate workflow %q/%q of canceling run %q: it changed during %d attempts; the next report retries",
+		namespace, name, run.UUID, reterminateConflictAttempts)
+}
+
+// reterminateSkipReason returns why the live Workflow must not be re-terminated
+// for run, or "" when the patch may be sent.
+func reterminateSkipReason(run *model.Run, identity storedWorkflowIdentity, live util.ExecutionSpec) string {
+	liveUID := live.ExecutionObjectMeta().UID
+	switch {
+	case identity.uid == "":
+		return "the run has no stored workflow UID"
+	case identity.uid != liveUID:
+		return fmt.Sprintf("live workflow UID %q does not match stored UID %q", liveUID, identity.uid)
+	case hasMalformedRetryGeneration(live.ExecutionObjectMeta()):
+		return "the workflow retry generation annotation is malformed"
+	case reportedRetryGeneration(live.ExecutionObjectMeta()) != run.RetryGeneration:
+		return fmt.Sprintf("workflow retry generation does not match run retry generation %d", run.RetryGeneration)
+	case live.ExecutionStatus().IsInFinalState() || live.IsTerminating():
+		return "the workflow is already final or terminating"
+	case live.Version() == "":
+		return "the workflow has no resourceVersion"
+	}
+	return ""
 }
 
 // Adds a label only if the workflow still matches the object that reported the
@@ -3341,7 +3521,25 @@ func (r *ResourceManager) ReportScheduledWorkflowResource(swf *util.ScheduledWor
 		}
 		return r.jobStore.UpdateJobStatus(swf)
 	}
-	return r.jobStore.UpdateJob(swf)
+	// Serialize validation and reporting with API mode writes. A live read before
+	// acquiring the row lock would still allow a completed Disable to be undone
+	// by a report that observed the preceding enabled generation.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.jobStore.UpdateJobWithGuard(ctx, swf, func(ctx context.Context) (bool, error) {
+		current, err := r.getScheduledWorkflowClient(swf.Namespace).Get(ctx, swf.Name, v1.GetOptions{})
+		if err != nil {
+			return false, util.Wrap(err, "Failed to verify live ScheduledWorkflow before reporting recurring run")
+		}
+		if current == nil || current.UID != swf.UID || current.Name != swf.Name || current.Namespace != swf.Namespace {
+			return false, util.NewInvalidInputError("ScheduledWorkflow identity changed before reporting recurring run %s", swf.UID)
+		}
+		if current.Generation != swf.Generation {
+			glog.Infof("Skipping stale ScheduledWorkflow report for recurring run %s: reported generation %d, live generation %d", swf.UID, swf.Generation, current.Generation)
+			return false, nil
+		}
+		return true, nil
+	})
 }
 
 // Returns a workflow template based on the manifest in the following priority:
@@ -3349,7 +3547,7 @@ func (r *ResourceManager) ReportScheduledWorkflowResource(swf *util.ScheduledWor
 // 2. IR pipeline spec manifest provided by a user.
 // If an existing pipeline version is found, the referenced pipeline and pipeline version are updated.
 // Persist only the selected source manifest, not unused client-supplied alternatives.
-func (r *ResourceManager) fetchTemplateFromPipelineSpec(pipelineSpec *model.PipelineSpec) (template.Template, string, error) {
+func (r *ResourceManager) fetchTemplateFromPipelineSpec(ctx context.Context, pipelineSpec *model.PipelineSpec) (template.Template, string, error) {
 	manifest := ""
 	pipelineVersion, err := r.fetchPipelineVersionFromPipelineSpec(*pipelineSpec)
 	if err != nil {
@@ -3360,7 +3558,7 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(pipelineSpec *model.Pipe
 		pipelineSpec.PipelineVersionId = pipelineVersion.UUID
 		pipelineSpec.PipelineName = pipelineVersion.Name
 		// Fetch the template from PipelineSpec field or the corresponding YAML file
-		tempBytes, _, err := r.fetchTemplateFromPipelineVersion(pipelineVersion)
+		tempBytes, _, err := r.fetchTemplateFromPipelineVersion(ctx, pipelineVersion)
 		if err != nil {
 			return nil, "", util.Wrapf(err, "Failed to fetch a template due invalid manifest in pipeline version %v", pipelineSpec.PipelineVersionId)
 		}
@@ -3372,6 +3570,14 @@ func (r *ResourceManager) fetchTemplateFromPipelineSpec(pipelineSpec *model.Pipe
 			return nil, "", util.NewInvalidInputError("Failed to fetch a template with an empty pipeline spec manifest")
 		}
 	}
+	// Apply the run's enable_caching override after resolving the pipeline
+	// version. The rewritten manifest is stored with the run or recurring run
+	// and is what the driver reads; the pipeline version is not modified.
+	effectiveManifest, err := template.ApplyCachingOverride([]byte(manifest), pipelineSpec.EnableCaching)
+	if err != nil {
+		return nil, "", err
+	}
+	manifest = string(effectiveManifest)
 	templateOptions := template.TemplateOptions{
 		CacheDisabled:          r.options.CacheDisabled,
 		DefaultWorkspace:       r.options.DefaultWorkspace,
@@ -3431,6 +3637,13 @@ func (r *ResourceManager) allowsCompilerPodSpecPatch(pipelineSpec model.Pipeline
 	return tmpl.GetTemplateType() == template.V2, nil
 }
 
+func wrapFallbackContextError(readErr, ctxErr error, msg string) error {
+	if stderrors.Is(readErr, ctxErr) {
+		return util.Wrap(readErr, msg)
+	}
+	return fmt.Errorf("%s: %s: %w", msg, readErr.Error(), ctxErr)
+}
+
 // Fetches PipelineSpec as []byte array and a new URI of PipelineSpec.
 // Returns empty string if PipelineSpec is found via PipelineSpecURI.
 // It attempts to fetch PipelineSpec in the following order:
@@ -3438,35 +3651,49 @@ func (r *ResourceManager) allowsCompilerPodSpecPatch(pipelineSpec model.Pipeline
 //  2. Fetch a yaml file from object store based on pipeline versions's PipelineSpecURI field.
 //  3. Fetch a yaml file from object store based on pipeline versions's id.
 //  4. Fetch a yaml file from object store based on pipeline's id.
-func (r *ResourceManager) fetchTemplateFromPipelineVersion(pipelineVersion *model.PipelineVersion) ([]byte, string, error) {
+func (r *ResourceManager) fetchTemplateFromPipelineVersion(ctx context.Context, pipelineVersion *model.PipelineVersion) ([]byte, string, error) {
 	if len(pipelineVersion.PipelineSpec) != 0 {
 		// Check pipeline spec string first
 		bytes := []byte(pipelineVersion.PipelineSpec)
 		return bytes, string(pipelineVersion.PipelineSpecURI), nil
-	} else {
-		// Try reading object store from pipeline_spec_uri
-		template, errURI := r.readPipelineSpecFromObjectStore(context.TODO(), string(pipelineVersion.PipelineSpecURI))
-		if errURI != nil {
-			// Try reading object store from pipeline_version_id
-			template, errUUID := r.readPipelineSpecFromObjectStore(context.TODO(), r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.UUID)))
-			if errUUID != nil {
-				// Try reading object store from pipeline_id
-				template, errPipelineID := r.readPipelineSpecFromObjectStore(context.TODO(), r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.PipelineId)))
-				if errPipelineID != nil {
-					return nil, "", util.Wrap(
-						util.Wrap(
-							util.Wrap(errURI, "Failed to read a file from pipeline_spec_uri"),
-							util.Wrap(errUUID, "Failed to read a file from OS with pipeline_version_id").Error(),
-						),
-						util.Wrap(errPipelineID, "Failed to read a file from OS with pipeline_id").Error(),
-					)
-				}
-				return template, r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.PipelineId)), nil
-			}
-			return template, r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.UUID)), nil
-		}
+	}
+
+	// Try reading object store from pipeline_spec_uri
+	template, errURI := r.readPipelineSpecFromObjectStore(ctx, string(pipelineVersion.PipelineSpecURI))
+	if errURI == nil {
 		return template, "", nil
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, "", wrapFallbackContextError(errURI, ctxErr, "Failed to read a file from pipeline_spec_uri")
+	}
+
+	// Try reading object store from pipeline_version_id
+	versionKey := r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.UUID))
+	template, errUUID := r.readPipelineSpecFromObjectStore(ctx, versionKey)
+	if errUUID == nil {
+		return template, versionKey, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, "", wrapFallbackContextError(errUUID, ctxErr, "Failed to read a file from OS with pipeline_version_id")
+	}
+
+	// Try reading object store from pipeline_id
+	pipelineKey := r.objectStore.GetPipelineKey(fmt.Sprint(pipelineVersion.PipelineId))
+	template, errPipelineID := r.readPipelineSpecFromObjectStore(ctx, pipelineKey)
+	if errPipelineID == nil {
+		return template, pipelineKey, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, "", wrapFallbackContextError(errPipelineID, ctxErr, "Failed to read a file from OS with pipeline_id")
+	}
+
+	return nil, "", util.Wrap(
+		util.Wrap(
+			util.Wrap(errURI, "Failed to read a file from pipeline_spec_uri"),
+			util.Wrap(errUUID, "Failed to read a file from OS with pipeline_version_id").Error(),
+		),
+		util.Wrap(errPipelineID, "Failed to read a file from OS with pipeline_id").Error(),
+	)
 }
 
 func (r *ResourceManager) readPipelineSpecFromObjectStore(ctx context.Context, filePath string) ([]byte, error) {
@@ -3662,7 +3889,7 @@ func (r *ResourceManager) CreatePipelineVersion(pv *model.PipelineVersion) (*mod
 	}
 
 	// Fetch pipeline spec
-	pipelineSpecBytes, pipelineSpecURI, err := r.fetchTemplateFromPipelineVersion(pv)
+	pipelineSpecBytes, pipelineSpecURI, err := r.fetchTemplateFromPipelineVersion(context.Background(), pv)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create a pipeline version as template is broken")
 	}
@@ -3826,7 +4053,7 @@ func (r *ResourceManager) GetPipelineVersionTemplate(pipelineVersionId string) (
 	}
 
 	// Fetch template []byte array
-	if bytes, _, err := r.fetchTemplateFromPipelineVersion(pipelineVersion); err != nil {
+	if bytes, _, err := r.fetchTemplateFromPipelineVersion(context.Background(), pipelineVersion); err != nil {
 		return nil, util.Wrapf(err, "Failed to get a template for pipeline version with id %v", pipelineVersionId)
 	} else {
 		return bytes, nil
@@ -4188,6 +4415,15 @@ func (r *ResourceManager) GetArtifact(artifactID string) (*model.Artifact, error
 	return artifact, nil
 }
 
+// GetArtifactsByIDs fetches a batch of artifacts keyed by artifact UUID.
+func (r *ResourceManager) GetArtifactsByIDs(artifactIDs []string) (map[string]*model.Artifact, error) {
+	artifactsByID, err := r.artifactStore.GetArtifactsByIDs(artifactIDs)
+	if err != nil {
+		return nil, util.Wrap(err, "Failed to fetch artifact batch")
+	}
+	return artifactsByID, nil
+}
+
 // CreateArtifact Creates an artifact entry.
 func (r *ResourceManager) CreateArtifact(artifact *model.Artifact) (*model.Artifact, error) {
 	newArtifact, err := r.artifactStore.CreateArtifact(artifact)
@@ -4201,11 +4437,20 @@ func (r *ResourceManager) CreateArtifact(artifact *model.Artifact) (*model.Artif
 // The artifact APIs surface a single logical create operation, so this method keeps
 // the artifact and artifact_task tables in sync and prevents orphaned artifacts if
 // the second insert fails after the artifact row has been written.
-func (r *ResourceManager) CreateArtifactWithTask(artifact *model.Artifact, artifactTask *model.ArtifactTask) (*model.Artifact, *model.ArtifactTask, error) {
+func (r *ResourceManager) CreateArtifactWithTask(
+	artifact *model.Artifact,
+	artifactTask *model.ArtifactTask,
+	operationID string,
+) (*model.Artifact, *model.ArtifactTask, error) {
 	if err := r.checkArtifactTasksAllowRuntimeWrites([]*model.ArtifactTask{artifactTask}); err != nil {
 		return nil, nil, err
 	}
-	newArtifact, newArtifactTask, err := r.artifactStore.CreateArtifactWithTask(artifact, artifactTask)
+
+	newArtifact, newArtifactTask, err := r.artifactStore.CreateArtifactWithTask(
+		artifact,
+		artifactTask,
+		operationID,
+	)
 	if err != nil {
 		return nil, nil, util.Wrap(err, "Failed to create artifact and artifact-task")
 	}
@@ -4228,11 +4473,20 @@ func (r *ResourceManager) FindOrCreateArtifactWithTask(artifact *model.Artifact,
 // CreateArtifactsWithTasks atomically creates a bulk set of artifacts and output links.
 // The slices are index-aligned, and the method is intentionally all-or-nothing so a
 // later artifact_task failure cannot leave earlier artifacts committed without links.
-func (r *ResourceManager) CreateArtifactsWithTasks(artifacts []*model.Artifact, artifactTasks []*model.ArtifactTask) ([]*model.Artifact, []*model.ArtifactTask, error) {
+func (r *ResourceManager) CreateArtifactsWithTasks(
+	artifacts []*model.Artifact,
+	artifactTasks []*model.ArtifactTask,
+	operationIDs []string,
+) ([]*model.Artifact, []*model.ArtifactTask, error) {
 	if err := r.checkArtifactTasksAllowRuntimeWrites(artifactTasks); err != nil {
 		return nil, nil, err
 	}
-	createdArtifacts, createdArtifactTasks, err := r.artifactStore.CreateArtifactsWithTasks(artifacts, artifactTasks)
+
+	createdArtifacts, createdArtifactTasks, err := r.artifactStore.CreateArtifactsWithTasks(
+		artifacts,
+		artifactTasks,
+		operationIDs,
+	)
 	if err != nil {
 		return nil, nil, util.Wrap(err, "Failed to create artifacts and artifact-tasks")
 	}
@@ -4292,14 +4546,16 @@ func containsString(values []string, want string) bool {
 // lifecycleMessageForTask matches a task to its pod node(s) (executor or driver) via pod identity
 // and returns the resolved message and phase from the most recently created pod. matched is true
 // when at least one node was attributed to this task by pod name.
-func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string) (msg, phase string, matched bool) {
+//
+// A pod that is stuck before the launcher starts (image pull failure, unschedulable) never gets
+// registered on the task, so the task only knows the shared driver pod. In that case the task is
+// matched through its Argo task node instead, see lifecycleMessageForTaskNode. tasksByUUID holds the
+// run's tasks and is used to check that node against the task's parent scope.
+func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
 	if task == nil {
 		return "", "", false
 	}
 	podNames := podNamesFromTask(task)
-	if len(podNames) == 0 {
-		return "", "", false
-	}
 	type podMatch struct {
 		msg        string
 		phase      string
@@ -4313,7 +4569,7 @@ func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus,
 		matches = append(matches, podMatch{msg: resolved[id], phase: node.State, createTime: node.CreateTime})
 	}
 	if len(matches) == 0 {
-		return "", "", false
+		return lifecycleMessageForTaskNode(task, nodes, resolved, tasksByUUID)
 	}
 	// Pick the message from the most recently created pod so that a recovered retry
 	// (no lifecycle event) overrides a stale failure from an earlier attempt.
@@ -4321,6 +4577,157 @@ func lifecycleMessageForTask(task *model.Task, nodes map[string]util.NodeStatus,
 		return matches[i].createTime > matches[j].createTime
 	})
 	return matches[0].msg, matches[0].phase, true
+}
+
+// lifecycleMessageForTaskNode matches a task to the Argo Retry node named after it. That node sits
+// above the task's executor pod (task Retry -> task DAG -> executor Retry -> executor Pod), and
+// resolved already carries the executor pod's message up to it, following only the latest attempt.
+// The phase is the state of that node. The task name alone is not unique across sub-DAGs, so a node
+// only counts when it sits inside the same enclosing tasks as the task does, and a name that is
+// still ambiguous is left unmatched rather than guessed. Without that scope check, a skipped task
+// would pick up the failure of a same-named task that ran in another sub-DAG, since the skipped
+// one has no node of its own.
+func lifecycleMessageForTaskNode(task *model.Task, nodes map[string]util.NodeStatus, resolved map[string]string, tasksByUUID map[string]*model.Task) (msg, phase string, matched bool) {
+	if task.Name == "" {
+		return "", "", false
+	}
+	scope, ok := parentTaskScope(task, tasksByUUID)
+	if !ok {
+		return "", "", false
+	}
+	var nodeID string
+	count := 0
+	for id, node := range nodes {
+		if node.Type != "Retry" || node.DisplayName != task.Name {
+			continue
+		}
+		if !nodeInScope(id, scope, nodes) {
+			continue
+		}
+		nodeID = id
+		count++
+	}
+	if count != 1 {
+		return "", "", false
+	}
+	return resolved[nodeID], nodes[nodeID].State, true
+}
+
+// parentTaskScope returns the names of the tasks enclosing task, nearest first, leaving out the
+// root DAG task that every run has. A top-level task has an empty scope. It reports false when
+// the parent chain cannot be followed, so the caller does not guess.
+func parentTaskScope(task *model.Task, tasksByUUID map[string]*model.Task) (scope []string, ok bool) {
+	seen := map[string]bool{task.UUID: true}
+	current := task
+	for current.ParentTaskUUID != nil && *current.ParentTaskUUID != "" {
+		parent, found := tasksByUUID[*current.ParentTaskUUID]
+		if !found || seen[parent.UUID] {
+			return nil, false
+		}
+		seen[parent.UUID] = true
+		if parent.ParentTaskUUID == nil || *parent.ParentTaskUUID == "" {
+			// The root DAG task is the top of every run, not a scope of its own.
+			break
+		}
+		scope = append(scope, parent.Name)
+		current = parent
+	}
+	return scope, true
+}
+
+// retryAttemptDisplayName matches an Argo retry attempt's display name, e.g. "my-task(2)", and
+// captures the task name of the Retry node it belongs to.
+var retryAttemptDisplayName = regexp.MustCompile(`^(.+)\(\d+\)$`)
+
+// nodeParent returns the node that structurally contains id, using BoundaryID rather than
+// Children. Argo also uses Children to record dependency ordering between sibling tasks (a
+// predecessor's last attempt pointing at a dependent's Retry node), so a reversed Children map
+// can misread a plain dependency edge as containment. BoundaryID has no such ambiguity: the
+// execution engine sets it from the workflow's actual template nesting.
+//
+// A Retry node and its attempts (displayed as "name(0)", "name(1)", ...) share the same
+// BoundaryID, so an attempt's structural parent is its Retry node, found by matching that name
+// and boundary, not the boundary node itself. Anything else, including a Retry node, is directly
+// contained by its BoundaryID. A node with no BoundaryID has no enclosing node, which is the case
+// for a top-level task hanging off the workflow's own root.
+func nodeParent(id string, nodes map[string]util.NodeStatus) (string, bool) {
+	node, ok := nodes[id]
+	if !ok {
+		return "", false
+	}
+	if m := retryAttemptDisplayName.FindStringSubmatch(node.DisplayName); m != nil {
+		taskName := m[1]
+		for retryID, retryNode := range nodes {
+			if retryNode.Type == "Retry" && retryNode.DisplayName == taskName && retryNode.BoundaryID == node.BoundaryID {
+				return retryID, true
+			}
+		}
+	}
+	if node.BoundaryID == "" {
+		return "", false
+	}
+	return node.BoundaryID, true
+}
+
+// nodeInScope reports whether the nearest Retry ancestors of the node are the enclosing tasks in
+// scope, nearest first, and nothing more. Once scope is exhausted (including the empty, top-level
+// case), any further Retry ancestor before the root means the node is nested deeper than the task
+// actually is, so it is rejected rather than treated as a match.
+//
+// Two compiler-inserted wrappers are the exception. KFP's neutralizeDAGRetries gives every DAG
+// template a zero-limit retry strategy, and the compiler always wraps the entrypoint DAG in its
+// own Retry node, which itself invokes a second, reserved "root" task (compiler.RootComponentName)
+// that in turn invokes the pipeline's real root DAG. Neither is a real task or sits inside any
+// task's own scope, so both disqualify nothing. They are identified structurally, not by name,
+// since "root" is also a name a user's own nested pipeline step can legitimately have: the
+// outermost wrapper is the Retry with no parent of its own; the inner "root" wrapper is the Retry
+// exactly two hops below that outermost one (its own parent's parent has no parent). A real task
+// that merely happens to be named "root" sits somewhere else in the tree and fails that structural
+// test, so it is still rejected like any other extra nesting.
+func nodeInScope(id string, scope []string, nodes map[string]util.NodeStatus) bool {
+	seen := map[string]bool{id: true}
+	current := id
+	for next := 0; next < len(scope); {
+		parentID, ok := nodeParent(current, nodes)
+		if !ok || seen[parentID] {
+			return false
+		}
+		seen[parentID] = true
+		current = parentID
+		if node := nodes[parentID]; node.Type == "Retry" {
+			if node.DisplayName != scope[next] {
+				return false
+			}
+			next++
+		}
+	}
+	for {
+		parentID, ok := nodeParent(current, nodes)
+		if !ok {
+			return true
+		}
+		if seen[parentID] {
+			return false
+		}
+		seen[parentID] = true
+		current = parentID
+		if nodes[parentID].Type == "Retry" {
+			hop1, hasHop1 := nodeParent(parentID, nodes)
+			if !hasHop1 {
+				// No parent of its own: this is the outermost compiler wrapper, structurally
+				// equivalent to the true root.
+				return true
+			}
+			if hop2, hasHop2 := nodeParent(hop1, nodes); hasHop2 {
+				if _, hasHop3 := nodeParent(hop2, nodes); !hasHop3 {
+					// Exactly two hops below a parentless Retry: this is the compiler's reserved
+					// "root" wrapper by structural position, not a real task boundary.
+					continue
+				}
+			}
+			return false
+		}
+	}
 }
 
 // persistTaskLifecycleMessages resolves pod lifecycle messages from the workflow and writes them
@@ -4335,11 +4742,24 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		return nil
 	}
 	resolved := util.ResolveNodeLifecycleMessages(nodes)
+	tasksByUUID := make(map[string]*model.Task, len(tasks))
 	for _, task := range tasks {
-		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
-			return err
+		if task != nil {
+			tasksByUUID[task.UUID] = task
 		}
-		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved)
+	}
+	var reconcileErrs []error
+	for _, task := range tasks {
+		// A failure reconciling one task's state must not stop lifecycle messages from being
+		// persisted for every other task in the run, so keep going. The error itself is
+		// collected and returned below instead of being swallowed: ReportWorkflow calls this
+		// before marking the workflow persisted or deleting it, and once the workflow is gone
+		// the persistence agent stops retrying, so a caller that saw success here would have no
+		// other chance to reconcile this task. Returning the error keeps that from happening.
+		if _, err := r.reconcileTaskFailure(task, nodes, resolved); err != nil {
+			reconcileErrs = append(reconcileErrs, fmt.Errorf("reconciling task %q: %w", task.UUID, err))
+		}
+		msg, phase, matched := lifecycleMessageForTask(task, nodes, resolved, tasksByUUID)
 		if !matched {
 			continue
 		}
@@ -4367,6 +4787,13 @@ func (r *ResourceManager) persistTaskLifecycleMessages(tasks []*model.Task, exec
 		}); err != nil {
 			return err
 		}
+	}
+	if len(reconcileErrs) > 0 {
+		msgs := make([]string, len(reconcileErrs))
+		for i, e := range reconcileErrs {
+			msgs[i] = e.Error()
+		}
+		return fmt.Errorf("failed to reconcile %d task(s): %s", len(reconcileErrs), strings.Join(msgs, "; "))
 	}
 	return nil
 }

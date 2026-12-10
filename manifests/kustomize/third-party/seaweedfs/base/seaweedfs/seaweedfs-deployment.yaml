@@ -85,7 +85,7 @@ spec:
             secretKeyRef:
               name: seaweedfs-admin-credentials
               key: secretkey
-        image: ghcr.io/chrislusf/seaweedfs:4.53
+        image: ghcr.io/chrislusf/seaweedfs:4.54
         args:
         - "server"
         - "-dir=/data"

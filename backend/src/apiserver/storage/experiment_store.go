@@ -110,7 +110,7 @@ func (s *ExperimentStore) ListExperiments(filterContext *model.FilterContext, op
 		tx.Rollback()
 		return errorF(err)
 	}
-	exps, err := s.scanRows(rows)
+	exps, storedState, err := s.scanRows(rows)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
@@ -142,7 +142,11 @@ func (s *ExperimentStore) ListExperiments(filterContext *model.FilterContext, op
 		return exps, totalSize, "", nil
 	}
 
-	npt, err := opts.NextPageToken(exps[opts.PageSize])
+	// The final row is the lookahead. Build its token from the SQL value
+	// before legacy states are normalized for API responses.
+	lookahead := *exps[opts.PageSize]
+	lookahead.StorageState = storedState
+	npt, err := opts.NextPageToken(&lookahead)
 	return exps[:opts.PageSize], totalSize, npt, err
 }
 
@@ -167,7 +171,7 @@ func (s *ExperimentStore) GetExperiment(uuid string) (*model.Experiment, error) 
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
 	}
 	defer r.Close()
-	experiments, err := s.scanRows(r)
+	experiments, _, err := s.scanRows(r)
 
 	if err != nil || len(experiments) > 1 {
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
@@ -204,7 +208,7 @@ func (s *ExperimentStore) GetExperimentByNameNamespace(name string, namespace st
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
 	}
 	defer r.Close()
-	experiments, err := s.scanRows(r)
+	experiments, _, err := s.scanRows(r)
 
 	if err != nil || len(experiments) > 1 {
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
@@ -215,15 +219,16 @@ func (s *ExperimentStore) GetExperimentByNameNamespace(name string, namespace st
 	return experiments[0], nil
 }
 
-func (s *ExperimentStore) scanRows(rows *sql.Rows) ([]*model.Experiment, error) {
+func (s *ExperimentStore) scanRows(rows *sql.Rows) ([]*model.Experiment, model.StorageState, error) {
+	var storedState model.StorageState
 	var experiments []*model.Experiment
 	for rows.Next() {
-		var uuid, name, description, namespace, storageState string
+		var uuid, name, description, namespace string
 		var createdAtInSec int64
 		var lastRunCreatedAtInSec int64
-		err := rows.Scan(&uuid, &name, &description, &createdAtInSec, &lastRunCreatedAtInSec, &namespace, &storageState)
+		err := rows.Scan(&uuid, &name, &description, &createdAtInSec, &lastRunCreatedAtInSec, &namespace, &storedState)
 		if err != nil {
-			return experiments, err
+			return experiments, "", err
 		}
 		experiment := &model.Experiment{
 			UUID:                  uuid,
@@ -232,7 +237,7 @@ func (s *ExperimentStore) scanRows(rows *sql.Rows) ([]*model.Experiment, error) 
 			CreatedAtInSec:        createdAtInSec,
 			LastRunCreatedAtInSec: lastRunCreatedAtInSec,
 			Namespace:             namespace,
-			StorageState:          model.StorageState(storageState).ToV2(),
+			StorageState:          storedState.ToV2(),
 		}
 		// Since storage state is a field added after initial KFP release, it is possible that existing experiments don't have this field and we use AVAILABLE in that case.
 		if experiment.StorageState == "" || experiment.StorageState == model.StorageStateUnspecified {
@@ -241,9 +246,9 @@ func (s *ExperimentStore) scanRows(rows *sql.Rows) ([]*model.Experiment, error) 
 		experiments = append(experiments, experiment)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return experiments, nil
+	return experiments, storedState, nil
 }
 
 func (s *ExperimentStore) CreateExperiment(experiment *model.Experiment) (*model.Experiment, error) {
@@ -416,6 +421,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 	}
 
 	// Disable jobs via ExperimentUUID (v2-style jobs that have ExperimentUUID set but no resource_references row).
+	// Include already-disabled rows so an in-flight report cannot bypass archival.
 	updateJobsWithExperimentUUIDSQL, updateJobsWithExperimentUUIDArgs, err := qb.
 		Update(q("jobs")).
 		SetMap(sq.Eq{
@@ -423,7 +429,6 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 			q("UpdatedAtInSec"): now,
 		}).
 		Where(sq.Eq{q("ExperimentUUID"): expId}).
-		Where(sq.NotEq{q("Enabled"): false}).
 		ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to disable jobs by ExperimentUUID")
