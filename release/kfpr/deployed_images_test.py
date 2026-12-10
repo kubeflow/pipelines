@@ -637,6 +637,56 @@ class IstioPatchInventoryTest(unittest.TestCase):
             sorted(name + ':1.31.4' for name in inventory.ISTIO_REPOSITORIES),
         )
 
+    def use_sourced_helper(self, *commands):
+        sources = self.inputs['sources']
+        sources[inventory.DEPLOY_INSTALLER] = (
+            'source "${C_DIR}/ci-istio.sh"\n'
+            '  apply_ci_istio\n'
+            '  kubectl apply -k "https://github.com/kubeflow/community-distribution/'
+            + inventory.PREREQUISITES['profiles']
+            + '?ref=${KUBEFLOW_MANIFESTS_SHA}"\n'
+        )
+        sources[inventory.CI_ISTIO_INSTALLER] = (
+            'KUBEFLOW_MANIFESTS_SHA="'
+            + 'a' * 40
+            + '"\napply_ci_istio() {\n'
+            + ''.join(
+                '  ' + line + '\n'
+                for line in (inventory.CI_ISTIO_BASE, *commands)
+            )
+            + '}\n'
+        )
+
+    def test_sourced_helper_overlay_rejects_unrecognized_targets(self):
+        setup = [
+            inventory.CI_ISTIO_APPLY.format(target)
+            for target in ('istio-crds', 'istio-namespace')
+        ]
+        overlay = [*setup, inventory.ISTIO_LOCAL_APPLY]
+        self.use_sourced_helper(*overlay)
+        self.assertEqual(
+            self.discover()['profiles']['prerequisite/istio'],
+            sorted(name + ':1.31.4' for name in inventory.ISTIO_REPOSITORIES),
+        )
+        for target in ('another-install', 'istio-install'):
+            with self.subTest(target=target):
+                self.use_sourced_helper(
+                    *overlay, inventory.CI_ISTIO_APPLY.format(target)
+                )
+                with self.assertRaisesRegex(
+                    ValueError, 'installer location changed'
+                ):
+                    self.discover()
+
+    def test_commented_overlay_command_does_not_select_the_overlay(self):
+        remote = [
+            inventory.CI_ISTIO_APPLY.format(target)
+            for target in ('istio-crds', 'istio-namespace', 'istio-install')
+        ]
+        self.use_sourced_helper(*remote, '# ' + inventory.ISTIO_LOCAL_APPLY)
+        _, pins = inventory._pins(self.inputs['sources'])
+        self.assertTrue(pins['istio'].endswith('?ref=' + 'a' * 40))
+
     def test_changed_injector_image_selectors_fail_closed(self):
         original = self.inputs['sources'][inventory.ISTIO_INPUTS[1]]
         for selector, value in (

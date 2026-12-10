@@ -158,8 +158,12 @@ CI_ISTIO_BASE = (
     'local base=https://github.com/kubeflow/community-distribution/common/istio'
 )
 CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
-# Only istio-install deploys images; any other target needs inventory support.
-CI_ISTIO_TARGETS = ('istio-crds', 'istio-namespace', 'istio-install')
+CI_ISTIO_INSTALL = CI_ISTIO_APPLY.format('istio-install')
+# These targets deploy no images; any other target needs inventory support.
+CI_ISTIO_SETUP = frozenset(
+    CI_ISTIO_APPLY.format(target)
+    for target in ('istio-crds', 'istio-namespace')
+)
 
 
 def repository_name(image):
@@ -257,6 +261,18 @@ def _istio_installer_path(installer):
     return DEPLOY_INSTALLER
 
 
+def _kubectl_commands(installer):
+    lines = (line.strip() for line in installer.splitlines())
+    return {
+        line for line in lines if 'kubectl' in line and not line.startswith('#')
+    }
+
+
+def _applies_local_istio(installer):
+    # Text in a comment must not select the overlay.
+    return ISTIO_LOCAL_APPLY in _kubectl_commands(installer)
+
+
 def _pins(sources):
     installer = sources[DEPLOY_INSTALLER]
     istio_path = _istio_installer_path(installer)
@@ -277,40 +293,37 @@ def _pins(sources):
         sources[SOURCE_PATHS[2]],
         'cert-manager version',
     )
-    local_istio = ISTIO_LOCAL_APPLY in istio_installer
-    if istio_path == CI_ISTIO_INSTALLER and not re.search(
-        r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE
-    ):
-        raise ValueError(
-            'Prerequisite installer location changed; update the inventory parser'
-        )
+    local_istio = _applies_local_istio(istio_installer)
+    changed = (
+        'Prerequisite installer location changed; update the inventory parser'
+    )
+    if istio_path == CI_ISTIO_INSTALLER:
+        # The helper may run only its one install and the setup targets.
+        commands = _kubectl_commands(istio_installer)
+        install = ISTIO_LOCAL_APPLY if local_istio else CI_ISTIO_INSTALL
+        lines = {line.strip() for line in istio_installer.splitlines()}
+        if (
+            not re.search(
+                r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE
+            )
+            or install not in commands
+            or not commands <= CI_ISTIO_SETUP | {install}
+            or (commands - {ISTIO_LOCAL_APPLY} and CI_ISTIO_BASE not in lines)
+        ):
+            raise ValueError(changed)
+    if local_istio:
+        _local_istio(sources, sha)
     for name, path in PREREQUISITES.items():
-        if name == 'istio' and local_istio:
-            _local_istio(sources, sha)
+        if name == 'istio' and (
+            local_istio or istio_path == CI_ISTIO_INSTALLER
+        ):
             continue
-        if name == 'istio' and istio_path == CI_ISTIO_INSTALLER:
-            lines = [line.strip() for line in istio_installer.splitlines()]
-            commands = {
-                line
-                for line in lines
-                if 'kubectl' in line and not line.startswith('#')
-            }
-            valid = (
-                CI_ISTIO_BASE in lines
-                and CI_ISTIO_APPLY.format('istio-install') in commands
-                and commands
-                <= {CI_ISTIO_APPLY.format(t) for t in CI_ISTIO_TARGETS}
-            )
-        else:
-            valid = (
-                'https://github.com/kubeflow/community-distribution/'
-                + path
-                + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
-            ) in installer
-        if not valid:
-            raise ValueError(
-                'Prerequisite installer location changed; update the inventory parser'
-            )
+        if (
+            'https://github.com/kubeflow/community-distribution/'
+            + path
+            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
+        ) not in installer:
+            raise ValueError(changed)
     certificate_url = (
         'https://github.com/cert-manager/cert-manager/releases/download/'
         '$(CERT_MANAGER_VERSION)/cert-manager.yaml'
@@ -365,7 +378,7 @@ def capture(source, kustomize, output):
                 f'Missing inventory source: {istio_path}; fetch the complete source'
             )
         sources[istio_path] = (source / istio_path).read_text()
-    if ISTIO_LOCAL_APPLY in sources[istio_path]:
+    if _applies_local_istio(sources[istio_path]):
         sources.update(
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
@@ -472,7 +485,7 @@ def discover(output):
     expected_sources = set(_BASE_SOURCE_PATHS[1:])
     istio_path = _istio_installer_path(sources.get(DEPLOY_INSTALLER, ''))
     expected_sources.add(istio_path)
-    if ISTIO_LOCAL_APPLY in sources.get(istio_path, ''):
+    if _applies_local_istio(sources.get(istio_path, '')):
         expected_sources.update(ISTIO_INPUTS)
     if set(sources) != expected_sources:
         raise ValueError(
