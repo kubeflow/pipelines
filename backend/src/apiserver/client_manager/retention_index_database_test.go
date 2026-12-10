@@ -182,6 +182,33 @@ func waitForRetentionPostgresBuilder(t *testing.T, db *sql.DB) {
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
+// Keep the writer open until the catalog confirms the build reached the
+// invalid-index phase. A deadline alone may expire before CREATE starts.
+func interruptPostgresIndexBuild(t *testing.T, db *sql.DB, build func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- build(ctx) }()
+	require.Eventually(t, func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("index build exited before publishing its invalid index: %v", err)
+		default:
+		}
+		var invalid bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle') AND NOT indisvalid)`).Scan(&invalid))
+		return invalid
+	}, 15*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("index build did not return after cancellation")
+	}
+}
+
 func TestRetentionIndexesDatabaseRecovery(t *testing.T) {
 	for _, engine := range []string{"mysql", "pgx"} {
 		t.Run(engine, func(t *testing.T) {
@@ -204,15 +231,20 @@ func TestRetentionIndexesDatabaseRecovery(t *testing.T) {
 			defer tx.Rollback()
 			_, err = tx.Exec("INSERT INTO run_details (" + q("UUID") + ") VALUES ('blocker')")
 			require.NoError(t, err)
-			started := time.Now()
-			_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, 250*time.Millisecond)
-			require.Error(t, err)
-			require.Less(t, time.Since(started), 5*time.Second)
 			if engine == "pgx" {
+				interruptPostgresIndexBuild(t, db, func(ctx context.Context) error {
+					_, err := prepareGarbageCollectorIndexes(ctx, db, dialect, time.Minute)
+					return err
+				})
 				waitForRetentionPostgresBuilder(t, db)
 				var valid bool
 				require.NoError(t, db.QueryRow("SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle')").Scan(&valid))
 				require.False(t, valid, "the interrupted concurrent build must leave an invalid index to exercise automatic recovery")
+			} else {
+				started := time.Now()
+				_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, 250*time.Millisecond)
+				require.Error(t, err)
+				require.Less(t, time.Since(started), 5*time.Second)
 			}
 			require.NoError(t, tx.Rollback())
 			// MySQL may finish tearing down the canceled server session after the
@@ -299,8 +331,10 @@ func TestRetentionIndexesPostgresRecoveryWithWrites(t *testing.T) {
 	defer blocker.Rollback()
 	_, err = blocker.Exec(`INSERT INTO run_details ("UUID") VALUES ('blocker')`)
 	require.NoError(t, err)
-	_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, 250*time.Millisecond)
-	require.Error(t, err)
+	interruptPostgresIndexBuild(t, db, func(ctx context.Context) error {
+		_, err := prepareGarbageCollectorIndexes(ctx, db, dialect, time.Minute)
+		return err
+	})
 	waitForRetentionPostgresBuilder(t, db)
 	var valid bool
 	require.NoError(t, db.QueryRow(`SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle')`).Scan(&valid))
@@ -411,10 +445,10 @@ func TestRetentionIndexesPostgresInvalidConflicts(t *testing.T) {
 			defer builder.Close()
 			var builderPID int
 			require.NoError(t, builder.QueryRowContext(context.Background(), "SELECT pg_backend_pid()").Scan(&builderPID))
-			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			defer cancel()
-			_, err = builder.ExecContext(ctx, `CREATE INDEX CONCURRENTLY idx_run_gc_lifecycle ON run_details `+definition)
-			require.Error(t, err)
+			interruptPostgresIndexBuild(t, db, func(ctx context.Context) error {
+				_, err := builder.ExecContext(ctx, `CREATE INDEX CONCURRENTLY idx_run_gc_lifecycle ON run_details `+definition)
+				return err
+			})
 			// This external builder does not hold KFP's advisory lock. Wait for
 			// its actual backend to exit before releasing the blocking writer.
 			waitCtx, stopWaiting := context.WithTimeout(context.Background(), 5*time.Second)

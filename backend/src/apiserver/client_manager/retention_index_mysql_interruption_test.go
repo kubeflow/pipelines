@@ -102,13 +102,16 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 		}
 	}
 	require.True(t, interrupted, "must interrupt actual index construction, not metadata-lock acquisition")
-	t.Logf("interruption requested during %s: work %d/%d; waiting for original builder to return", stage, completed, estimated)
+	t.Logf("sample before interruption request: %s, work %d/%d", stage, completed, estimated)
 	var buildErr error
 	select {
 	case buildErr = <-done:
 	case <-ctx.Done():
 		t.Fatalf("original builder did not return after interruption: %v", ctx.Err())
 	}
+	// The server can finish this index after the progress sample. The
+	// production DDL error identifies the actual interrupted statement.
+	require.ErrorContains(t, buildErr, "online creation of retention index idx_run_gc_lifecycle failed")
 	if readyFile == "" {
 		require.ErrorIs(t, buildErr, context.Canceled)
 	} else {
@@ -125,7 +128,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	var persisted int64
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&persisted))
 	require.GreaterOrEqual(t, persisted, int64(2), "the acknowledged pre-interruption write must survive recovery")
-	t.Logf("interrupted actual build at %s: work %d/%d, after an overlapping read/write cycle", stage, completed, estimated)
+	t.Log("interrupted idx_run_gc_lifecycle after an overlapping read/write cycle")
 
 	// No cleanup SQL: retry the same production preparer after server-side
 	// cancellation/rollback. A lingering first session must retain ownership.

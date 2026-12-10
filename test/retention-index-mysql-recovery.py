@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', default='mysql:8.0')
     args = parser.parse_args()
@@ -38,10 +38,10 @@ def main():
     password = uuid.uuid4().hex
     repo = Path(__file__).resolve().parents[1]
     process = None
-    created = False
+    container_id = None
 
-    def docker(*arguments, **kwargs):
-        return subprocess.run(['docker', *arguments], check=True, **kwargs)
+    def docker(*arguments: str) -> str:
+        return subprocess.check_output(['docker', *arguments], text=True).strip()
 
     try:
         # Docker can reassign an ephemeral published port on restart. Reserve a
@@ -49,9 +49,8 @@ def main():
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             port = str(listener.getsockname()[1])
-        docker(
-            'run',
-            '-d',
+        container_id = docker(
+            'create',
             '--name',
             name,
             '-p',
@@ -62,38 +61,41 @@ def main():
             '--performance-schema=ON',
             '--innodb-buffer-pool-size=134217728',
         )
-        created = True
+        docker('start', container_id)
         port = docker(
             'inspect',
             '--format',
             '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}',
             name,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+        )
         deadline = time.monotonic() + 120
         while True:
-            ready = subprocess.run(
-                [
-                    'docker',
-                    'exec',
-                    '-e',
-                    'MYSQL_PWD=' + password,
-                    name,
-                    'mysql',
-                    '--protocol=TCP',
-                    '-h127.0.0.1',
-                    '-uroot',
-                    '-e',
-                    'SELECT 1',
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError('Disposable MySQL did not become ready')
+            try:
+                ready = subprocess.run(
+                    [
+                        'docker',
+                        'exec',
+                        '-e',
+                        'MYSQL_PWD=' + password,
+                        name,
+                        'mysql',
+                        '--protocol=TCP',
+                        '-h127.0.0.1',
+                        '-uroot',
+                        '-e',
+                        'SELECT 1',
+                    ],
+                    timeout=remaining,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError('Disposable MySQL did not become ready') from exc
             if ready.returncode == 0:
                 break
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Disposable MySQL did not become ready')
             time.sleep(1)
         docker(
             'exec',
@@ -157,9 +159,7 @@ def main():
                 '--format',
                 '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}',
                 name,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
+            )
             if restarted_port != port:
                 raise RuntimeError(
                     'Disposable database endpoint changed on restart'
@@ -174,11 +174,11 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        if created:
+        if container_id:
             subprocess.run(
-                ['docker', 'logs', '--tail', '35', name], check=False
+                ['docker', 'logs', '--tail', '35', container_id], check=False
             )
-            subprocess.run(['docker', 'rm', '-fv', name], check=False)
+            subprocess.run(['docker', 'rm', '-fv', container_id], check=False)
 
 
 if __name__ == '__main__':

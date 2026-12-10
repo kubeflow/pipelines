@@ -32,6 +32,7 @@ import (
 // that incompatible indexes never trigger destructive repair or fallback DDL.
 type retentionDBStep struct {
 	query  string
+	args   []driver.Value
 	values []driver.Value
 	err    error
 	cancel context.CancelFunc
@@ -71,8 +72,14 @@ func (s *retentionDBScript) QueryContext(ctx context.Context, q string, _ []driv
 	}
 	return &retentionDBRows{values: step.values}, nil
 }
-func (s *retentionDBScript) ExecContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
+func (s *retentionDBScript) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	step := s.next(ctx, q)
+	if step.args != nil {
+		require.Len(s.t, args, len(step.args))
+		for i, want := range step.args {
+			require.Equal(s.t, want, args[i].Value)
+		}
+	}
 	return driver.RowsAffected(0), step.err
 }
 
@@ -190,7 +197,7 @@ func TestRetentionPostgresSessionSettingsRestored(t *testing.T) {
 		retentionDBStep{query: "pg_try_advisory_lock", values: []driver.Value{true}},
 		retentionDBStep{query: "current_setting", values: []driver.Value{"1s", "2s"}},
 		retentionDBStep{query: "set_config('lock_timeout', '5s'"},
-		retentionDBStep{query: "set_config('lock_timeout', $1"},
+		retentionDBStep{query: "set_config('lock_timeout', $1", args: []driver.Value{"1s", "2s"}},
 		retentionDBStep{query: "pg_advisory_unlock"})
 	conn, err := db.Conn(context.Background())
 	require.NoError(t, err)

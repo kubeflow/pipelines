@@ -328,6 +328,14 @@ func (gc *RunGarbageCollector) runCycle(ctx context.Context, state *indexPrepara
 		return interval
 	}
 	if gc.indexPrepare != nil {
+		prepareOnly, err := common.GetRunsGCIndexPrepareOnly()
+		if err != nil {
+			glog.Errorf("Run GC disabled: %v", err)
+		}
+		if err != nil || (!prepareOnly && common.GetRunsRetentionTime() == 0 && common.GetArchivedRunsRetentionTime() == 0) {
+			*state = indexPreparationState{}
+			return interval
+		}
 		built, err := gc.indexPrepare(ctx)
 		if err != nil {
 			// An interrupted attempt may have completed one index; require a

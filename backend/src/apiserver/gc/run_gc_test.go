@@ -707,13 +707,22 @@ func TestIndexPreparationRetriesAndCancellation(t *testing.T) {
 	cancel()
 	collector.runCycle(ctx, &state)
 	assert.Equal(t, 8, attempts, "canceled leader must not start DDL")
+	viper.Set(common.RunsRetentionTime, "")
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 8, attempts, "disabled retention must not retry DDL")
+	assert.Zero(t, state.failures)
+	viper.Set(common.RunsGCIndexPrepareOnly, true)
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 9, attempts, "prepare-only must resume DDL")
 	assert.False(t, sleepUnlessDone(ctx, 12*time.Hour))
 }
 
 func TestIndexPreparationReceivesLeaderCancellation(t *testing.T) {
 	resetGCConfig()
 	defer resetGCConfig()
+	viper.Set(common.RunsGCIndexPrepareOnly, true)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	entered := make(chan struct{})
 	done := make(chan struct{})
 	collector := &RunGarbageCollector{indexPrepare: func(ctx context.Context) (bool, error) { close(entered); <-ctx.Done(); return false, ctx.Err() }}
