@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -649,7 +650,9 @@ def test_a_second_launcher_over_the_same_data_starts_nothing(
 # its process ID. Its lock on the directory goes with it, the server stays,
 # and the record does not list it. The server holds a lock of its own, with
 # the ID of the launch it belongs to, which the launcher recorded before it
-# started anything: the next launcher recognizes the server by that.
+# started anything: the next launcher recognizes the server by that, also
+# when the server left no record of itself, as the servers of an older
+# "kfp local" did not.
 def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     launcher: Launcher,
 ) -> None:
@@ -666,6 +669,7 @@ def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     assert record['launch_id']
     record['servers'] = []
     record_file.write_text(json.dumps(record))
+    shutil.rmtree(launcher.data_dir / instance.SERVERS)
     assert _exists(unrecorded)
 
     # Other ports, so nothing but the lock stands in the way of a second
@@ -676,6 +680,69 @@ def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     assert _gone(unrecorded), 'two servers execute runs over one database'
     (replacement,) = launcher.servers()
     assert replacement != unrecorded
+    assert launcher.interrupt() == 0
+
+
+def _as_if_no_server_was_recorded(launcher: Launcher) -> None:
+    """Rewrites the record of a killed launcher as it is when the launcher dies
+    after starting its servers and before recording them."""
+    record_file = launcher.data_dir / instance.INSTANCE_FILE
+    record = json.loads(record_file.read_text())
+    assert record['launch_id']
+    record['servers'] = []
+    record_file.write_text(json.dumps(record))
+
+
+# The lock tells of such a server only once the server holds it, which is
+# late in its start. A launcher that came before that found no server in the
+# record and the lock free, took the old launch for over and deleted its
+# record. The old server then went on to start beside the new one, and no
+# later start could tell that it was one of "kfp local".
+def test_a_server_that_was_not_recorded_is_stopped_before_it_holds_its_lock(
+    launcher: Launcher,
+) -> None:
+    # Long in starting: it has not taken its lock when the next one looks.
+    launcher.environment['FAKE_API_SERVER'] = 'slow'
+    launcher.begin('server')
+    deadline = time.monotonic() + 30
+    while not launcher.servers():
+        assert launcher.process.poll() is None, launcher.text()
+        assert time.monotonic() < deadline, launcher.text()
+        time.sleep(0.05)
+    (unrecorded,) = launcher.servers()
+    launcher.started_servers.append(unrecorded)
+    launcher.process.kill()
+    launcher.process.wait()
+    _as_if_no_server_was_recorded(launcher)
+    del launcher.environment['FAKE_API_SERVER']
+
+    launcher.start('server')
+
+    assert 'Stopped 1 server processes' in launcher.text()
+    assert _gone(unrecorded), 'the server of the old launch is still starting'
+    assert launcher.interrupt() == 0
+
+
+# The UI server holds no lock at all. Not recorded, it stayed on its port
+# for good, serving the UI of an installation that had been restarted.
+def test_a_ui_server_that_was_not_recorded_is_stopped_by_the_next_start(
+    launcher: Launcher,
+) -> None:
+    ui_port = _free_port()
+    launcher.start('ui', '--no-browser', '--ui-port', str(ui_port))
+    unrecorded = launcher.servers()
+    assert len(unrecorded) == 2
+    launcher.started_servers.extend(unrecorded)
+    launcher.process.kill()
+    launcher.process.wait()
+    _as_if_no_server_was_recorded(launcher)
+
+    launcher.start('server')
+
+    assert 'Stopped 2 server processes' in launcher.text()
+    assert all(_gone(pid) for pid in unrecorded)
+    with pytest.raises(OSError):
+        _get(f'http://127.0.0.1:{ui_port}/')
     assert launcher.interrupt() == 0
 
 
@@ -701,6 +768,8 @@ def test_an_interrupted_restart_still_knows_the_server_it_was_stopping(
     record = json.loads(record_file.read_text())
     record['servers'] = []
     record_file.write_text(json.dumps(record))
+    # Known by its lock alone.
+    shutil.rmtree(launcher.data_dir / instance.SERVERS)
 
     def interrupted(*args: Any, **kwargs: Any) -> Optional[int]:
         raise KeyboardInterrupt

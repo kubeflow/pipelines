@@ -21,7 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional
+from typing import IO, Any, Callable, Dict, List, Optional
 
 from kfp_local import instance
 
@@ -64,6 +64,10 @@ class Process:
     log_path: pathlib.Path
     ready_url: str
     handle: Optional[subprocess.Popen] = None
+    # What the process starts with as its standard input, in place of
+    # nothing: the file a command from instance.recording holds the data
+    # directory by until it has recorded itself.
+    stdin: Optional[IO[str]] = None
 
     def start(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +77,7 @@ class Process:
             self.handle = subprocess.Popen(
                 self.command,
                 env=self.environment,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if self.stdin is None else self.stdin,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 # Its own process group: Ctrl+C in the terminal reaches only

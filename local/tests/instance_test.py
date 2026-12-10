@@ -401,6 +401,129 @@ def test_stop_orphans_keeps_the_record_of_a_server_that_does_not_stop(
         orphan.wait()
 
 
+# A server's process records itself before it is the server, so that a
+# launcher that dies right after starting it leaves a server the next start
+# can find. Between its start and its record the process is known to nobody,
+# and the next launcher must not get to look meanwhile: the process holds
+# the data directory itself until it has made its record.
+def test_a_server_holds_the_data_directory_until_it_has_recorded_itself(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = instance.resolve_data_dir(str(tmp_path / 'data'))
+    record = data_dir / instance.SERVERS / 'apiserver'
+    record.parent.mkdir(parents=True)
+    # A ps that waits to be let go: the moment between the start of the
+    # process and its record, for as long as the test needs it.
+    asked, let_go = tmp_path / 'asked', tmp_path / 'let-go'
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'ps').write_text(
+        '#!/bin/sh\n'
+        f'touch {shlex.quote(str(asked))}\n'
+        f'while [ ! -e {shlex.quote(str(let_go))} ]; do sleep 0.05; done\n'
+        f'exec {shlex.quote(shutil.which("ps"))} "$@"\n'
+    )
+    (tools / 'ps').chmod(0o755)
+    command = instance.recording(
+        [sys.executable, '-c', 'import time; time.sleep(120)'],
+        record,
+        'the-launch',
+    )
+    # The launcher starts the process, and is gone the moment after.
+    with instance.exclusive(data_dir) as held:
+        server = subprocess.Popen(
+            command,
+            stdin=held,
+            env={
+                **os.environ,
+                'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}',
+            },
+        )
+    try:
+        deadline = time.monotonic() + 30
+        while not asked.exists():
+            assert server.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        assert not record.exists()
+        with pytest.raises(
+            instance.InstanceError, match='starting or stopping'
+        ):
+            with instance.exclusive(data_dir):
+                pass
+
+        let_go.touch()
+        while not record.exists():
+            assert server.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        pid, started, launch = record.read_text().splitlines()
+        assert int(pid) == server.pid
+        assert started.strip() == instance.process_start_time(server.pid)
+        assert launch == 'the-launch'
+
+        # With its record made it becomes the server, and lets go.
+        while True:
+            try:
+                with instance.exclusive(data_dir):
+                    break
+            except instance.InstanceError:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+        assert server.poll() is None
+    finally:
+        server.kill()
+        server.wait()
+
+
+def test_a_server_that_cannot_record_itself_does_not_start(
+    tmp_path: pathlib.Path,
+) -> None:
+    ran = tmp_path / 'ran'
+    server = subprocess.run(
+        instance.recording(
+            ['/bin/sh', '-c', f'touch {shlex.quote(str(ran))}'],
+            tmp_path / 'no-such-directory' / 'apiserver',
+            'the-launch',
+        ),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert server.returncode == 70
+    assert 'could not record itself' in server.stderr
+    assert not ran.exists()
+
+
+# The launcher has always started its servers on a machine without ps, where
+# a process cannot be told from another with its ID, and stopped none of them
+# for a later launcher. A server that records itself does the same.
+def test_a_server_starts_where_its_start_time_cannot_be_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    ran = tmp_path / 'ran'
+    record = tmp_path / 'apiserver'
+    # A PATH with what the record takes, and no ps.
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'mv').symlink_to(shutil.which('mv'))
+    server = subprocess.run(
+        instance.recording(
+            [shutil.which('touch'), str(ran)], record, 'the-launch'
+        ),
+        stdin=subprocess.DEVNULL,
+        env={'PATH': str(tools)},
+        check=False,
+    )
+
+    assert server.returncode == 0
+    assert ran.exists()
+    assert record.read_text().splitlines()[1:] == ['', 'the-launch']
+    (tmp_path / instance.SERVERS).mkdir()
+    record.rename(tmp_path / instance.SERVERS / 'apiserver')
+    assert instance._self_recorded(tmp_path, 'the-launch') == []
+
+
 def _ignoring_requests_to_stop() -> subprocess.Popen:
     process = subprocess.Popen(
         [
