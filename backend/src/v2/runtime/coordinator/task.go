@@ -538,9 +538,21 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 	// workload by it. The task is not failed over a workload that runs,
 	// and no second one is submitted.
 	recovered, recoverErr := recoverer.Recover(r.ctx, request.Identity, nil)
+	// A backend that lost an answer may not give the next one either. It is
+	// asked again until it says what became of the workload: until then the
+	// workload may run, and the task must not be failed over it. Only a
+	// worker that stops gives up, and leaves the attempt for the next one.
+	for pause := c.options.ReconcileInterval; recoverErr != nil || recovered.State == runtime.RecoveryUnknown; {
+		if r.ctx.Err() != nil || !r.sleep(pause) {
+			return unstarted
+		}
+		glog.Warningf("Run %s: the workload of attempt %s, whose submission was uncertain, cannot be looked for and is looked for again in %s: %v", r.id, request.Identity.AttemptID, pause, recoverErr)
+		if pause *= 2; pause > maxReconcileInterval {
+			pause = maxReconcileInterval
+		}
+		recovered, recoverErr = recoverer.Recover(r.ctx, request.Identity, nil)
+	}
 	switch {
-	case recoverErr != nil || recovered.State == runtime.RecoveryUnknown:
-		return unstarted
 	case recovered.State == runtime.RecoveryStopped:
 		// Nothing of the attempt exists: the submission did not happen.
 		unstarted.resolved = true

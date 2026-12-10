@@ -1075,6 +1075,23 @@ func TestExecute_AnUncertainSubmissionIsLookedForNotFailed(t *testing.T) {
 	assert.Empty(t, f.runs.attempts)
 }
 
+// The backend that lost the answer may not answer the question that follows
+// either. Nothing is known about the workload then, and it may run: the task
+// is not failed, the backend is asked again, and no second workload is
+// submitted.
+func TestExecute_AnUncertainSubmissionIsLookedForUntilTheBackendAnswers(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.answersLost = map[string]bool{"produce": true}
+	f.executor.locateFailures = 2
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions, "the task was failed although its workload ran")
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "nothing is submitted a second time")
+	assert.Len(t, f.executor.recovered, 3, "two searches without an answer and one with")
+	assert.Empty(t, f.runs.attempts)
+}
+
 // A task that waits for executor capacity when its run is stopped must not
 // start because a slot happened to be free at the same moment.
 func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.T) {
