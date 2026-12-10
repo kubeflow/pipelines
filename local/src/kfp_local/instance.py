@@ -977,6 +977,18 @@ def _with_the_database_closed(
         yield
 
 
+def _is_not_there(path: pathlib.Path) -> bool:
+    """Reports whether nothing has the name: no file, and no link either,
+    wherever it leads. What cannot be looked at counts as being there."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _attempts_in_flight(data_dir: pathlib.Path) -> int:
     """Returns how many task attempts the database has in flight.
 
@@ -987,7 +999,9 @@ def _attempts_in_flight(data_dir: pathlib.Path) -> int:
     The database is opened for reading only, and closed again before this
     returns. SQLite makes files of its own beside a database that it reads,
     which for a database that a link leads to is not in the data directory;
-    those that this look made are removed after it.
+    those that this look made are removed after it. What had one of those
+    names before, be it a link that leads nowhere, was not made by it, and
+    stays.
 
     Args:
       data_dir: The data directory, held as delete_data holds it: no
@@ -1018,7 +1032,7 @@ def _attempts_in_flight(data_dir: pathlib.Path) -> int:
     made = [
         beside
         for beside in (pathlib.Path(real + suffix) for suffix in _SQLITE_FILES)
-        if not beside.exists()
+        if _is_not_there(beside)
     ]
     try:
         connection = sqlite3.connect(

@@ -1763,6 +1763,43 @@ def test_looking_for_tasks_in_flight_leaves_nothing_beside_a_linked_database(
     ]
 
 
+# What the look made is what was not there before it, and that was asked
+# with exists, which follows links: a link beside the database that led
+# nowhere passed for nothing there, and was removed afterwards as something
+# the look had made.
+@pytest.mark.parametrize('write_ahead_log', [False, True])
+def test_a_link_beside_the_database_that_was_there_before_the_look_stays(
+    tmp_path: pathlib.Path, write_ahead_log: bool
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    if write_ahead_log:
+        _database(elsewhere / 'real.sqlite', attempts=0)
+    else:
+        connection = sqlite3.connect(elsewhere / 'real.sqlite')
+        connection.execute('CREATE TABLE runtime_tasks (UUID TEXT)')
+        connection.commit()
+        connection.close()
+    database.symlink_to(elsewhere / 'real.sqlite')
+    theirs = elsewhere / 'real.sqlite-shm'
+    theirs.symlink_to(elsewhere / 'nothing-there')
+
+    try:
+        assert instance._attempts_in_flight(data_dir) == 0
+    except instance.InstanceError as refused:
+        # A database with a write-ahead log has such a file of its own,
+        # and some SQLite does not read it with a link in that place.
+        assert write_ahead_log and 'could not be read' in str(refused)
+
+    assert theirs.is_symlink()
+    assert os.readlink(theirs) == str(elsewhere / 'nothing-there')
+    # What the look did make is gone all the same.
+    assert not (elsewhere / 'real.sqlite-wal').exists()
+
+
 # A database that is reached through more links than the launcher followed
 # had its locks named beside the first of them. A server that had the
 # database open by its own name held the lock beside the database, which
