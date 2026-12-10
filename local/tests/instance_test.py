@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import dataclasses
+import errno
 import fcntl
 import os
 import pathlib
@@ -721,8 +722,12 @@ def test_stop_orphans_signals_through_the_handle_it_looked_at(
                 events.append('start time read')
             return start_time(pid)
 
-        monkeypatch.setattr(instance, '_pidfd_open', open_handle)
-        monkeypatch.setattr(instance, '_pidfd_send_signal', send_through)
+        # Set also where the launcher does not have the names, so that this
+        # can be run against one that sends its signals to IDs.
+        monkeypatch.setattr(instance, '_pidfd_open', open_handle, raising=False)
+        monkeypatch.setattr(
+            instance, '_pidfd_send_signal', send_through, raising=False
+        )
         monkeypatch.setattr(os, 'kill', kill_and_note)
         monkeypatch.setattr(instance, 'process_start_time', read_start_time)
 
@@ -740,6 +745,85 @@ def test_stop_orphans_signals_through_the_handle_it_looked_at(
         (handle,) = handles
         with pytest.raises(OSError):
             os.fstat(handle)
+    finally:
+        process.kill()
+        process.wait()
+
+
+# Why a handle could not be opened says what to do without one. A system
+# that has no such handles, or lets no process ask for one, leaves the ID to
+# go by. No process with the ID means that the server is gone. Anything
+# else, too many open files say, is a system that has handles and did not
+# give one this time: sending the signal to the ID then would bring back the
+# moment that the handle is there to close, so the start is refused.
+@pytest.mark.parametrize(
+    'failure, outcome',
+    [
+        (errno.EMFILE, 'refused'),
+        (errno.ENOSYS, 'stopped by its ID'),
+        (errno.EPERM, 'stopped by its ID'),
+        (errno.ESRCH, 'gone'),
+    ],
+    ids=['EMFILE', 'ENOSYS', 'EPERM', 'ESRCH'],
+)
+def test_stop_orphans_goes_by_why_it_got_no_handle_on_a_process(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: int,
+    outcome: str,
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    process = _sleeper()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {
+                        'pid': process.pid,
+                        'started': instance.process_start_time(process.pid),
+                    }
+                ],
+            ),
+        )
+        sent = []
+        kill = os.kill
+
+        def kill_and_note(pid: int, signum: int) -> None:
+            if pid == process.pid and signum:
+                sent.append(signum)
+            kill(pid, signum)
+
+        def no_handle(pid: int) -> int:
+            raise OSError(failure, os.strerror(failure))
+
+        monkeypatch.setattr(os, 'kill', kill_and_note)
+        monkeypatch.setattr(instance, '_pidfd_open', no_handle)
+        monkeypatch.setattr(
+            instance, '_pidfd_send_signal', lambda handle, signum: None
+        )
+
+        if outcome == 'refused':
+            with pytest.raises(instance.InstanceError) as refused:
+                instance.stop_orphans(tmp_path)
+            assert f'process {process.pid}' in str(refused.value)
+            assert os.strerror(failure) in str(refused.value)
+            assert instance.read_record(tmp_path) is not None
+        elif outcome == 'gone':
+            assert instance.stop_orphans(tmp_path) == []
+        else:
+            assert instance.stop_orphans(tmp_path) == [process.pid]
+
+        if outcome == 'stopped by its ID':
+            assert sent == [signal.SIGTERM]
+            assert process.wait(timeout=10) == -signal.SIGTERM
+        else:
+            assert sent == []
+            assert process.poll() is None
     finally:
         process.kill()
         process.wait()
