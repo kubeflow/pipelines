@@ -552,6 +552,41 @@ func TestExecutor_AnEnvironmentThatCannotBeCreatedIsNotTheComponentsFailure(t *t
 	assert.NoFileExists(t, fixture.modelPath())
 }
 
+// A component runs with the interpreter the executor was given, whatever its
+// image says, so what it computes depends on that interpreter. The executor
+// names it, version included, for the runtime to keep cached results of one
+// interpreter from being reused under another: an installation restarted
+// after a Python upgrade, or with another interpreter selected.
+func TestExecutor_NamesTheInterpreterItsTasksRunWith(t *testing.T) {
+	interpreter := func(implementation, version string) string {
+		// Stands in for a Python of that version: it answers the one
+		// question the executor asks of an interpreter before it uses it.
+		path := filepath.Join(t.TempDir(), "python3")
+		script := "#!/bin/sh\necho 'a warning that some interpreters print first'\necho '" + implementation + " " + version + "'\n"
+		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+		return path
+	}
+	environment := func(python string) string {
+		executor, err := NewExecutor(Options{StagingRoot: t.TempDir(), Python: python})
+		require.NoError(t, err)
+		assert.Empty(t, executor.ExecutionEnvironment(), "an interpreter is named before it was asked")
+		require.NoError(t, executor.Start(context.Background()))
+		return executor.ExecutionEnvironment()
+	}
+
+	before := environment(interpreter("cpython", "3.11.9"))
+	assert.Equal(t, "cpython 3.11.9", before)
+	assert.Equal(t, before, environment(interpreter("cpython", "3.11.9")), "the same interpreter is another environment after a restart")
+	assert.NotEqual(t, before, environment(interpreter("cpython", "3.12.1")), "a restart with another Python version keeps the environment's name")
+	assert.NotEqual(t, before, environment(interpreter("pypy", "3.11.9")))
+
+	// The real one says what it is.
+	real, err := NewExecutor(Options{StagingRoot: t.TempDir()})
+	require.NoError(t, err)
+	require.NoError(t, real.Start(context.Background()))
+	assert.Regexp(t, `^[a-z]+ 3\.\d+\.\d+$`, real.ExecutionEnvironment())
+}
+
 func TestExecutor_RequiresAPythonThatCanCreateEnvironments(t *testing.T) {
 	executor, err := NewExecutor(Options{StagingRoot: t.TempDir(), Python: filepath.Join(t.TempDir(), "absent-python")})
 	require.NoError(t, err)

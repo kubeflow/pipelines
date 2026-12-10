@@ -411,6 +411,9 @@ type fakeExecutor struct {
 	cancelUnconfirmed bool
 	// kind is the executor's type, "fake" when empty.
 	kind string
+	// environment is what the executor's tasks run in beyond its type, such
+	// as the version of the host's Python; see ExecutionEnvironment.
+	environment string
 	// pulling names the components whose submission takes until it is
 	// given up, and pullsBegun counts those that began.
 	pulling    map[string]bool
@@ -431,6 +434,7 @@ func (e *fakeExecutor) Type() string {
 	}
 	return "fake"
 }
+func (e *fakeExecutor) ExecutionEnvironment() string { return e.environment }
 func (e *fakeExecutor) Capabilities() runtime.ExecutorCapabilities {
 	if e.capabilities != nil {
 		return *e.capabilities
@@ -1727,8 +1731,9 @@ func TestExecute_ACachedResultIsReusedOnlyOnTheExecutorThatComputedIt(t *testing
 	f := newFixtureForJob(t, job, func(_ *fakeExecutor, options *Options) { options.CacheDisabled = false })
 	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
 	f.executor.behaviors["consume"] = succeedWith(nil)
-	execute := func(runID, executor string) {
+	execute := func(runID, executor string, environment ...string) {
 		t.Helper()
+		f.executor.environment = strings.Join(environment, "")
 		if runID != "run-1" {
 			f.api.mock.AddRun(&apiv2.Run{RunId: runID, DisplayName: runID, PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: job.GetPipelineSpec()}})
 		}
@@ -1751,6 +1756,16 @@ func TestExecute_ACachedResultIsReusedOnlyOnTheExecutorThatComputedIt(t *testing
 
 	execute("run-4", "docker")
 	assert.Len(t, f.executor.ran(), 4)
+
+	// An executor that runs tasks with the host's Python says which one. A
+	// result computed with one version is not reused under another, as
+	// after a restart with a newer interpreter, and is under the same.
+	execute("run-5", "subprocess", "cpython 3.11.9")
+	assert.Len(t, f.executor.ran(), 6, "a result of an interpreter that was not named is reused for one that is")
+	execute("run-6", "subprocess", "cpython 3.11.9")
+	assert.Len(t, f.executor.ran(), 6, "the same interpreter ran a task again that it has a result for")
+	execute("run-7", "subprocess", "cpython 3.12.1")
+	assert.Len(t, f.executor.ran(), 8, "a run under another Python version was given the result of the one before")
 	for _, transition := range f.transitions() {
 		assert.NotContains(t, transition, "FAILED")
 	}
