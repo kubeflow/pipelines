@@ -95,7 +95,7 @@ class FakeAPI:
     def run(self, run_id):
         return self.current_run
 
-    def artifacts(self, run_id):
+    def artifacts(self, run_id, *, require_complete=False):
         return list(self.items.values())
 
     def artifact(self, artifact_id):

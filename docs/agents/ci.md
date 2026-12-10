@@ -13,7 +13,8 @@ CI Check's preparation, finalization, recovery discovery and merged-release
 recovery steps, plus stale-status revocation, emit one JSON log record with
 `event: github_request_accounting` in their finalizer, including on errors. The
 Octokit request hook includes REST pagination, GraphQL and status/label writes
-made by that particular github-script client. Merge-group publication, queue
+made by that particular github-script client. Image recovery reports its discovery and
+repair requests under the `image_recovery` scope. Merge-group publication, queue
 admission/dispatch, and scheduled queue recovery also emit these summaries with
 the scopes `merge_group`, `queue_admission`, and `queue_recovery`. Parallel gate
 reads settle all
@@ -104,10 +105,36 @@ recheck the live attempt. Missing, expired or inconsistent evidence fails closed
 consumers never rebuild application images or substitute default-branch images.
 The producer and consumers need only read permissions for discovery/download.
 
-If an image build fails or artifacts expire, rerun **all jobs** in the producer,
-then rerun its consumers. Failed-jobs-only producer reruns cannot assemble a
-complete new-attempt image set and are intentionally rejected. A producer rerun
-invalidates consumers pinned to its previous attempt. Manual consumers can reuse
+When a failed-job retry inherits readiness from an earlier attempt, the
+consumer checks its pinned artifacts against the producer inventory. Runtime
+and application imports on one runner can reuse a successful check. An
+artifact download that subsequently fails gets a fresh diagnosis. The log
+includes artifact age when GitHub still has the record, and producer-attempt
+age when available. An expired or missing pin with verified source identity
+produces an annotation that the default-branch controller can check.
+
+`ci-image-recovery.yml` handles open PRs targeting main or release-2.18.
+Image workflow completions wake it, and an hourly sweep revisits up to eight
+red heads. Maintainers can also dispatch it on the default branch with the PR
+number. The controller checks the latest failed runs, their job steps and
+annotations, and current artifact availability. A verified shared-producer
+loss can trigger one full producer rebuild. Once the new attempt has the
+required artifacts, each affected consumer restarts with fresh readiness.
+On release-2.18 each affected run owns its images and restarts from its own
+build jobs. The controller checks the current PR head before writing and
+records reservations on that head. Recovery defers new runs when the GitHub REST core quota is low.
+
+A product test failure, incomplete evidence, or a failed rebuild requires
+maintainer investigation. If the shared source document expired before
+readiness first pinned the checkout, verify the source before manually
+rerunning the producer. For manual recovery, rerun all jobs in the producer,
+then refresh consumer readiness. A full producer attempt creates a complete
+new image set and invalidates consumer pins to the previous attempt. If a retry
+reports `Producer run run_attempt mismatch` after another consumer rebuilt the
+producer, use **Re-run all jobs** on the consumer to refresh its readiness outputs.
+If the controller reserved a rerun but skipped dispatch after a final eligibility
+read failed, verify the current head, attempt, and artifact evidence before
+manually rerunning all jobs. The reservation prevents duplicate dispatch. Manual consumers can reuse
 a push/manual producer only at the exact same source/ref; dispatch
 `ci-images.yml` at that ref first when no eligible producer exists. Discovery is
 bounded to 40 minutes; a completed producer missing artifacts gets a 60-second
