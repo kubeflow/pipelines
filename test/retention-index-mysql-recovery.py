@@ -41,7 +41,9 @@ def main() -> None:
     container_id = None
 
     def docker(*arguments: str) -> str:
-        return subprocess.check_output(['docker', *arguments], text=True).strip()
+        return subprocess.check_output(
+            ['docker', *arguments], text=True
+        ).strip()
 
     try:
         # Docker can reassign an ephemeral published port on restart. Reserve a
@@ -93,7 +95,9 @@ def main() -> None:
                     stderr=subprocess.DEVNULL,
                 )
             except subprocess.TimeoutExpired as exc:
-                raise RuntimeError('Disposable MySQL did not become ready') from exc
+                raise RuntimeError(
+                    'Disposable MySQL did not become ready'
+                ) from exc
             if ready.returncode == 0:
                 break
             time.sleep(1)
