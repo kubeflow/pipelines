@@ -388,6 +388,10 @@ def _serve(
         started=instance.process_start_time(os.getpid()),
         ready=False,
         launch_id=uuid.uuid4().hex,
+        # Recorded before a server is started: where each of them records
+        # itself, for a launcher that comes after this one from a shell
+        # in which that is another place.
+        records=str(instance.records_directory()),
     )
 
     def started(process: supervisor.Process) -> None:
@@ -409,7 +413,9 @@ def _serve(
             process,
             command=instance.recording(
                 process.command,
-                instance.server_record(data_dir, name),
+                instance.server_record(
+                    data_dir, name, pathlib.Path(record.records)
+                ),
                 record.launch_id,
             ),
             stdin=held,

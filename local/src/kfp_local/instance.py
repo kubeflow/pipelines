@@ -222,7 +222,11 @@ def recording(
     ]
 
 
-def server_record(data_dir: pathlib.Path, server: str) -> pathlib.Path:
+def server_record(
+    data_dir: pathlib.Path,
+    server: str,
+    directory: Optional[pathlib.Path] = None,
+) -> pathlib.Path:
     """Returns the file in which a server of the installation records itself.
 
     It is not in the data directory, which can be a directory that holds
@@ -235,25 +239,60 @@ def server_record(data_dir: pathlib.Path, server: str) -> pathlib.Path:
     Args:
       data_dir: The data directory, as resolve_data_dir returns it.
       server: One of SERVERS.
+      directory: The directory of the record, for that of a launcher with
+        another environment than this process; see records_directory. Its
+        own by default.
     """
-    registration = _registration(data_dir)
-    return registration.with_name(f'{registration.name}.{server}')
+    name = f'{_registration(data_dir).name}.{server}'
+    return (directory or records_directory()) / name
+
+
+def records_directory() -> pathlib.Path:
+    """Returns where the servers that this process starts record themselves.
+
+    A launcher records this with its launch, before it starts a server:
+    it depends on XDG_STATE_HOME and on the home directory, which the
+    next launcher over the same data need not share.
+    """
+    return state_dir() / 'instances'
+
+
+def _record_directories(record: Optional['Instance']) -> List[pathlib.Path]:
+    """Returns where the servers of a launch may have recorded themselves:
+    where its launcher recorded that they do, and where those of this
+    process do, for a launch that was recorded without."""
+    directories = [records_directory()]
+    # Only the directory is taken from the launcher's record, which is in
+    # the data directory and can be anybody's to write. The names in it
+    # are those of server_record.
+    if record is not None and os.path.isabs(record.records):
+        directories.insert(0, pathlib.Path(record.records))
+    return list(dict.fromkeys(directories))
 
 
 def _self_recorded(
-    data_dir: pathlib.Path, launch_id: str
+    data_dir: pathlib.Path, record: 'Instance'
 ) -> List[Dict[str, Any]]:
     """Returns the servers of a launch as they recorded themselves, each as
-    {'pid': ..., 'started': ...}; see recording."""
+    {'pid': ..., 'started': ...}; see recording.
+
+    Args:
+      data_dir: The data directory.
+      record: What the launcher of the launch recorded.
+    """
     servers: List[Dict[str, Any]] = []
-    if not launch_id:
+    if not record.launch_id:
         return servers
-    for record in (server_record(data_dir, server) for server in SERVERS):
+    for file in (
+        server_record(data_dir, server, directory)
+        for directory in _record_directories(record)
+        for server in SERVERS
+    ):
         try:
             pid, started, launch = (
-                line.strip() for line in record.read_text().split('\n')[:3]
+                line.strip() for line in file.read_text().split('\n')[:3]
             )
-            if launch == launch_id:
+            if launch == record.launch_id:
                 servers.append({'pid': int(pid), 'started': started})
         except (OSError, ValueError):
             # Not a record, or one that was not written to its end.
@@ -314,6 +353,11 @@ class Instance:
     # its lock: a server that holds the lock with this ID was started by
     # this launcher, also if the launcher died before recording it.
     launch_id: str = ''
+    # The directory in which the servers of this launch record themselves;
+    # see server_record. It is outside the data directory, and where
+    # depends on the environment of the launcher. The next launcher, which
+    # can have another, finds the records by this.
+    records: str = ''
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -365,6 +409,8 @@ def write_instance(data_dir: pathlib.Path, instance: Instance) -> None:
 
 
 def remove_instance(data_dir: pathlib.Path) -> None:
+    # Read before it goes: it says where the servers recorded themselves.
+    launched = read_record(data_dir)
     for record in (data_dir / INSTANCE_FILE, _registration(data_dir)):
         try:
             record.unlink()
@@ -374,10 +420,11 @@ def remove_instance(data_dir: pathlib.Path) -> None:
     # record, which is what says that they are to be looked for. These are
     # files of this installation among the launcher's own, written by
     # nothing but its servers.
-    for server in SERVERS:
-        record = server_record(data_dir, server)
-        for file in (record, record.with_name(record.name + '.tmp')):
-            file.unlink(missing_ok=True)
+    for directory in _record_directories(launched):
+        for server in SERVERS:
+            record = server_record(data_dir, server, directory)
+            for file in (record, record.with_name(record.name + '.tmp')):
+                file.unlink(missing_ok=True)
 
 
 def read_record(data_dir: pathlib.Path) -> Optional[Instance]:
@@ -547,7 +594,7 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     # without one where it could not read it.
     servers: Dict[int, Dict[str, Any]] = {}
     for server in (
-        *_self_recorded(data_dir, record.launch_id),
+        *_self_recorded(data_dir, record),
         *record.servers,
     ):
         if server.get('started') or server['pid'] not in servers:
