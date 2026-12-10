@@ -25,7 +25,7 @@ import time
 from typing import Any, Dict, Optional, Sequence
 
 import pytest
-from kfp_standalone import instance
+from kfp_local import instance
 
 
 def test_default_data_dir_follows_xdg(

@@ -16,8 +16,8 @@ import json
 import pathlib
 
 import pytest
-from kfp_standalone import instance
-from kfp_standalone import payload as payload_lib
+from kfp_local import instance
+from kfp_local import payload as payload_lib
 
 
 def test_locates_the_payload_named_by_the_environment(
@@ -47,7 +47,7 @@ def test_a_directory_that_is_not_a_payload_is_rejected(
 ) -> None:
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(tmp_path))
     with pytest.raises(
-        instance.InstanceError, match='is not a kfp-standalone payload'
+        instance.InstanceError, match='is not a kfp-local payload'
     ):
         payload_lib.locate()
 
@@ -104,7 +104,7 @@ def test_a_manifest_that_cannot_be_used_is_reported_with_what_to_do(
     with pytest.raises(instance.InstanceError) as error:
         payload_lib.locate()
     assert f'The payload manifest {manifest} {problem}' in str(error.value)
-    assert 'reinstall kfp-standalone' in str(error.value)
+    assert 'reinstall kfp-local' in str(error.value)
 
 
 def _payload(fake_payload: pathlib.Path) -> payload_lib.Payload:

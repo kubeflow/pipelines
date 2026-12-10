@@ -34,13 +34,13 @@ select = ["F401", "I", "W605"]
 [tool.uv.workspace]
 members = [
   "sdk/python",
-  # kfp-standalone, which the SDK's "local" extra installs.
+  # kfp-local, which the SDK's "local" extra installs.
   "local",
 ]
 
 [tool.uv.sources]
 kfp = { workspace = true }
-kfp-standalone = { workspace = true }
+kfp-local = { workspace = true }
 
 [tool.uv]
 # Shared constraints applied during resolution for ALL workspace members

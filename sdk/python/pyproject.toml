@@ -57,7 +57,7 @@ notebooks = [
 # megabytes, so they are a package of their own that only this extra pulls
 # in. It is released with the SDK and pinned to the SDK's version; "all" does
 # not include it.
-local = ["kfp-standalone==2.17.0"]
+local = ["kfp-local==2.17.0"]
 
 [project.scripts]
 kfp = "kfp.cli.__main__:main"

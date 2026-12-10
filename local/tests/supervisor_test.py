@@ -19,7 +19,7 @@ import sys
 from typing import Optional
 
 import pytest
-from kfp_standalone import supervisor
+from kfp_local import supervisor
 
 
 def _server(directory: pathlib.Path, name: str) -> supervisor.Process:

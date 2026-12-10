@@ -30,8 +30,8 @@ import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
-from kfp_standalone import instance
-from kfp_standalone import payload as payload_lib
+from kfp_local import instance
+from kfp_local import payload as payload_lib
 
 _STARTED = 'Press Ctrl+C to stop.'
 
@@ -66,7 +66,7 @@ class Launcher:
         return [
             sys.executable,
             '-m',
-            'kfp_standalone',
+            'kfp_local',
             *arguments,
             '--data-dir',
             str(self.data_dir),
@@ -464,7 +464,7 @@ def test_a_port_named_for_one_listener_is_not_the_default_of_another(
     fake_tools: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kfp_standalone import runtime
+    from kfp_local import runtime
 
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
     monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')
@@ -690,7 +690,7 @@ def test_an_interrupted_restart_still_knows_the_server_it_was_stopping(
     fake_tools: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kfp_standalone import runtime
+    from kfp_local import runtime
 
     launcher.start('server')
     (unrecorded,) = launcher.servers()
@@ -837,7 +837,7 @@ def test_env_and_gc_find_the_only_installation_and_ask_which_of_two(
 
     def anywhere(command: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, '-m', 'kfp_standalone', command],
+            [sys.executable, '-m', 'kfp_local', command],
             env=launcher.environment,
             capture_output=True,
             text=True,
@@ -911,7 +911,7 @@ def test_a_browser_that_cannot_be_opened_is_a_warning(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from kfp_standalone import runtime
+    from kfp_local import runtime
 
     monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
     monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')

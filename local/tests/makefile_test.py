@@ -22,7 +22,7 @@ import sys
 from typing import List
 
 import pytest
-from kfp_standalone import instance, runtime
+from kfp_local import instance, runtime
 
 _LOCAL = pathlib.Path(__file__).parent.parent
 

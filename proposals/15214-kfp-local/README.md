@@ -591,7 +591,7 @@ case StaleAttemptReport:
 
 ### Phase 2: Package the Local Experience
 
-Publish the server as a separate Python package, `kfp-standalone`, with platform-specific wheels for
+Publish the server as a separate Python package, `kfp-local`, with platform-specific wheels for
 Linux and macOS on amd64 and ARM64, and install it through an SDK extra: `pip install "kfp[local]"`.
 Users never install the package by name. An extra can only add packages, it cannot add files to the
 SDK's own wheel, so the binaries need a package of their own; putting them into the SDK would make
@@ -605,15 +605,16 @@ Decommissioning the Node.js UI server and consolidating its functionality into t
 would simplify packaging and remove the UI's Node.js runtime dependency. This would benefit the
 local experience but is outside the scope of this KEP.
 
-The SDK adds a `local` CLI command group that lazily delegates to the `kfp-standalone` package, with
+The SDK adds a `local` CLI command group that lazily delegates to the `kfp-local` package, with
 an installation message naming the extra when it is absent. The SDK and the package are released
 together under one version and pin each other exactly: the extra installs the package of the SDK's
 version, and the package requires the SDK of its own. The package uses its own Python module
-namespace, `kfp_standalone`, separate from the existing `kfp.local` module, and installs no command
+namespace, `kfp_local`, separate from the existing `kfp.local` module, and installs no command
 of its own. Its documentation is part of the Kubeflow Pipelines documentation, not a site of its own.
 
-An earlier version of this proposal named the package `kfp-local` and had users install it directly.
-That name belongs to an unrelated project on PyPI.
+The name `kfp-local` was first used on PyPI by an unrelated project for the v1 SDK, whose owner handed
+it over for this package. That project's releases, 1.x, are not this package; releases of this package
+carry the SDK's version.
 
 A user can start KFP and submit an existing compiled pipeline:
 

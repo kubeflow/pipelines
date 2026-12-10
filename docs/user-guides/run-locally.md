@@ -24,7 +24,7 @@ pip install "kfp[local]"
 The `local` extra adds the server and the UI to the SDK, as a download of a
 few tens of megabytes that is specific to your operating system and CPU. A
 plain `pip install kfp` does not include it. pip shows the extra's package as
-`kfp-standalone`; you never need to install it by name.
+`kfp-local`; you never need to install it by name.
 
 | To | You need |
 | --- | --- |
