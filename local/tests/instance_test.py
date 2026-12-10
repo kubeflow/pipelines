@@ -1645,6 +1645,63 @@ def test_tasks_in_flight_are_seen_in_what_a_killed_server_left(
     assert _beside(database) == before
 
 
+# Whether there is a database was asked with Path.exists, which says no for
+# whatever keeps it from looking. Through 41 links the system does not get
+# to the database, exists said no, and the data was deleted with a task in
+# flight that SQLite, given the database's own name, reads without trouble.
+def test_tasks_in_flight_are_seen_through_more_links_than_a_system_follows(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    _database(elsewhere / 'real.sqlite', attempts=1)
+    for number in range(41):
+        link = database if number == 0 else data_dir / f'link-{number}'
+        link.symlink_to(
+            elsewhere / 'real.sqlite' if number == 40 else f'link-{number + 1}'
+        )
+    assert not database.exists()
+
+    with pytest.raises(instance.InstanceError, match='1 task attempt'):
+        instance.delete_data(data_dir)
+
+    assert artifact.exists() and database.is_symlink()
+
+
+# Only a database that is not there has no tasks in flight. One that cannot
+# be looked at may have.
+def test_a_database_that_cannot_be_looked_at_is_not_taken_for_none(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+    stat = os.stat
+
+    def stat_but_for_the_database(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if os.fspath(path) == str(database):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', stat_but_for_the_database)
+
+    with pytest.raises(instance.InstanceError) as refused:
+        instance._attempts_in_flight(data_dir)
+    assert 'could not be looked at' in str(refused.value)
+    assert os.strerror(errno.EACCES) in str(refused.value)
+
+    # Not there, as before a server has made it, or behind a link to where
+    # it will be made.
+    monkeypatch.undo()
+    database.unlink()
+    assert instance._attempts_in_flight(data_dir) == 0
+    database.symlink_to(data_dir.parent / 'to-be-made.sqlite')
+    assert instance._attempts_in_flight(data_dir) == 0
+
+
 @pytest.mark.parametrize(
     'content, deleted',
     [

@@ -994,14 +994,27 @@ def _attempts_in_flight(data_dir: pathlib.Path) -> int:
         process of Kubeflow Pipelines has the database open.
 
     Raises:
-      InstanceError: If the database cannot be read. That it is there says
-        that tasks may be in flight, and nothing says that they are not.
+      InstanceError: If the database cannot be read, or cannot be looked
+        at to see whether it is there. That it is there says that tasks
+        may be in flight, and nothing says that they are not.
     """
     database = data_dir / DATABASE
-    if not database.exists():
+    # Where the links in its name lead, which is where SQLite puts its
+    # files, and a name that SQLite opens however many links there were.
+    real = _one_name(str(database))
+    try:
+        os.stat(real)
+    except FileNotFoundError:
+        # Not made yet, where its name is or where a link says it will be.
+        # Nothing else counts for no database: not being able to look does
+        # not say that nothing is there.
         return 0
-    # Where the links in its name lead, which is where SQLite puts its files.
-    real = os.path.realpath(database)
+    except OSError as error:
+        raise InstanceError(
+            f'The database of the installation over {data_dir}, {real}, '
+            'could not be looked at to see whether it has tasks in flight: '
+            f'{error.strerror}. Nothing is deleted.'
+        ) from error
     made = [
         beside
         for beside in (pathlib.Path(real + suffix) for suffix in _SQLITE_FILES)
