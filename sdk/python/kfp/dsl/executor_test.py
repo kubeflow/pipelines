@@ -1748,7 +1748,7 @@ class ExecutorTest(parameterized.TestCase):
     }
     """
 
-        def test_func(input_list: Input[List[Artifact]]):
+        def test_func(input_list: Input[List[Artifact]]) -> None:
             self.assertEqual(input_list, [])
 
         output_metadata = self.execute_and_load_output_metadata(

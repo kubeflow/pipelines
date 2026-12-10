@@ -686,7 +686,7 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         )
 
         @dsl.component
-        def make_dataset(text: str, out: Output[Dataset]):
+        def make_dataset(text: str, out: Output[Dataset]) -> None:
             with open(out.path, 'w') as f:
                 f.write(text)
 
