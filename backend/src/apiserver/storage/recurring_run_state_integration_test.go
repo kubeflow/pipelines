@@ -285,9 +285,13 @@ func recurringConcurrent(n int, fn func(int) error) []error {
 // them, with the collation the database has by then. run_details may be
 // years older and have another: on MySQL, comparing a column of the one with
 // a column of the other is then refused ("Illegal mix of collations").
-// Deleting expired archived runs must work on such a database, which is every
-// long-lived cluster, whether or not it uses the KFP runtime.
-func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T) {
+//
+// mixedCollationRuns returns such a database with four archived runs that
+// finished long ago: "argo-run", which Argo Workflows executed, and three of
+// the KFP runtime, of which "has-attempt" and "has-workspace" still hold
+// something and "settled" does not.
+func mixedCollationRuns(t *testing.T) (*sql.DB, dialect.DBDialect, *RunStore) {
+	t.Helper()
 	dbs, d := recurringIntegrationDatabases(t, "mysql")
 	db := dbs[0]
 	// Which of the two has which collation makes no difference to MySQL,
@@ -322,6 +326,13 @@ func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T)
 	require.NoError(t, err)
 	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
 	require.NoError(t, err)
+	return db, d, runs
+}
+
+// Deleting expired archived runs must work on such a database, which is every
+// long-lived cluster, whether or not it uses the KFP runtime.
+func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T) {
+	db, _, runs := mixedCollationRuns(t)
 
 	// One at a time, so that a kept run would have to be passed over.
 	for range 2 {
@@ -335,6 +346,27 @@ func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T)
 	var kept int
 	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM run_details WHERE UUID IN ('has-attempt', 'has-workspace')").Scan(&kept))
 	require.Equal(t, 2, kept)
+}
+
+// The worker asks which runs are its own to execute when it starts and on
+// every poll after. On such a database it must get an answer: it stops
+// before it has executed a run otherwise.
+func TestRuntimeStore_ListRunIDsInState_OnTablesWithDifferentCollations(t *testing.T) {
+	db, _, _ := mixedCollationRuns(t)
+	orm, err := gorm.Open(mysql.New(mysql.Config{Conn: db}), &gorm.Config{})
+	require.NoError(t, err)
+	store := NewRuntimeStore(orm)
+
+	finished, err := store.ListRunIDsInState(model.RuntimeStateSucceeded)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"settled", "has-attempt", "has-workspace"}, finished, "the runs of the runtime, and not the one Argo Workflows executes")
+	// What the worker asks at its start, and on each poll.
+	interrupted, err := store.ListRunIDsInState(model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	require.NoError(t, err)
+	require.Empty(t, interrupted)
+	pending, err := store.ListRunIDsInState(model.RuntimeStatePending)
+	require.NoError(t, err)
+	require.Empty(t, pending)
 }
 
 func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dialect.DBDialect) {
