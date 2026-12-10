@@ -2,7 +2,7 @@ absl-py==1.4.0
 docformatter==1.7.7
 docker==7.1.0
 isort==6.1.0
-mypy==0.941
+mypy==2.4.1
 nbformat==5.10.4
 pip-tools==6.0.0
 pre-commit==2.19.0
