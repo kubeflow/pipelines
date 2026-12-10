@@ -18,6 +18,7 @@ const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admis
 const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
 const {isCompletedRun} = require('./ci_workflow_attempts');
+const {withConditionalRequests} = require('./github_conditional_requests');
 const QUEUE_REF = /^gh-readonly-queue\/(master|main|release-2\.18)\/pr-[1-9][0-9]*-[A-Za-z0-9-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
@@ -301,7 +302,13 @@ async function cancelObsoleteCandidates({github, context, core,
   if (failures.length) throw new Error(failures.join('; '));
 }
 
-async function reconcileQueue(options) {
+// One reconciliation reads the same branch rules, repository and candidate
+// refs for every PR. Unchanged repeats are revalidated instead of charged.
+function reconcileQueue(options) {
+  return withConditionalRequests(options.github, () => reconcileEvent(options));
+}
+
+async function reconcileEvent(options) {
   const {github, context} = options;
   if (context.eventName !== 'schedule') {
     if (context.eventName === 'workflow_run' && context.payload.action !== 'completed') return;

@@ -253,6 +253,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * defaults to true if not explicitly set to false.
      */
     HIDE_SIDENAV,
+    /** Set to false to hide the dismissible prompt asking users to star the project on GitHub. */
+    SHOW_GITHUB_STAR_PROMPT = 'true',
     /**
      * A header user requests have when authenticated. It carries user identity information.
      * The default value works with Google Cloud IAP.
@@ -364,6 +366,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         HIDE_SIDENAV === undefined
           ? DEPLOYMENT_STR.toUpperCase() === Deployments.KUBEFLOW
           : asBool(HIDE_SIDENAV),
+      showGitHubStarPrompt: asBool(SHOW_GITHUB_STAR_PROMPT),
       port,
       staticDir,
       serverNamespace: FRONTEND_SERVER_NAMESPACE,
@@ -456,6 +459,7 @@ export interface ServerConfigs {
   apiVersion2Prefix: string;
   deployment: Deployments;
   hideSideNav: boolean;
+  showGitHubStarPrompt: boolean;
   // Namespace where the server is deployed
   serverNamespace: string;
 }

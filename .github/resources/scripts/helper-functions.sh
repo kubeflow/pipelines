@@ -224,8 +224,9 @@ wait_for_namespace () {
 
 wait_for_pods () {
     C_DIR="${BASH_SOURCE%/*}"
-    python -m pip install "kubernetes==30.1.0" "urllib3==2.6.3"
-    python "${C_DIR}"/kfp-readiness/wait_for_pods.py
+    local readiness_python="${KFP_READINESS_PYTHON:-python}"
+    "$readiness_python" -m pip install "kubernetes==30.1.0" "urllib3==2.6.3" || return $?
+    "$readiness_python" "${C_DIR}"/kfp-readiness/wait_for_pods.py
 }
 
 deploy_with_retries () {

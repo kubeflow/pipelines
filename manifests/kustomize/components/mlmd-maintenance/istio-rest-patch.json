@@ -1,0 +1,29 @@
+[
+  {
+    "op": "test",
+    "path": "/spec/http/0/match/0/uri/prefix",
+    "value": "/pipeline"
+  },
+  {
+    "op": "add",
+    "path": "/spec/http/0",
+    "value": {
+      "name": "mlmd-maintenance",
+      "match": [{"uri": {"regex": "^/pipeline/apis/(v1alpha1|v1beta1|v2|v2beta1)(/.*)?$"}}],
+      "directResponse": {
+        "status": 503,
+        "body": {
+          "string": "{\"code\":14,\"message\":\"Service down while migration underway\"}"
+        }
+      },
+      "headers": {
+        "response": {
+          "set": {
+            "content-type": "application/json",
+            "cache-control": "no-store"
+          }
+        }
+      }
+    }
+  }
+]
