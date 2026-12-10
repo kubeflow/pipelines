@@ -169,6 +169,45 @@ func TestCreateRun_KFPRuntimeRejectsAPipelineRootItCannotWriteTo(t *testing.T) {
 	require.NoError(t, submit("file://"+filepath.ToSlash(artifactRoot)+"/mine"))
 }
 
+// A database can hold recurring runs from when Argo Workflows executed its
+// pipelines. Archiving an experiment disables its recurring runs through
+// their ScheduledWorkflow objects, which a server on the KFP runtime has no
+// client for: it must say so, and neither crash nor archive the experiment
+// with its schedules still enabled.
+func TestArchiveExperiment_KFPRuntimeRefusesAnExperimentWithRecurringRuns(t *testing.T) {
+	store, manager, job := initWithJob(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	// As the server is set up for the KFP runtime.
+	manager.swfClient = nil
+
+	err := manager.ArchiveExperiment(context.Background(), job.ExperimentId)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+	assert.Contains(t, err.Error(), "recurring run")
+	assert.Contains(t, err.Error(), "Argo Workflows")
+	experiment, err := manager.GetExperiment(job.ExperimentId)
+	require.NoError(t, err)
+	assert.Equal(t, model.StorageStateAvailable, experiment.StorageState, "the experiment was archived with its recurring run still enabled")
+	stored, err := manager.GetJob(job.UUID)
+	require.NoError(t, err)
+	assert.True(t, stored.Enabled)
+}
+
+// An experiment without recurring runs is archived on the KFP runtime as
+// anywhere else: nothing of it is in a cluster.
+func TestArchiveExperiment_KFPRuntimeArchivesAnExperimentWithoutRecurringRuns(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	manager.swfClient = nil
+
+	require.NoError(t, manager.ArchiveExperiment(context.Background(), experiment.UUID))
+	archived, err := manager.GetExperiment(experiment.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.StorageStateArchived, archived.StorageState)
+}
+
 func TestCreateRun_KFPRuntimeRecordsAWorkspaceRequest(t *testing.T) {
 	store, manager, experiment := initWithExperiment(t)
 	defer store.Close()
