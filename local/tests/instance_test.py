@@ -401,6 +401,94 @@ def test_stop_orphans_keeps_the_record_of_a_server_that_does_not_stop(
         orphan.wait()
 
 
+def _ignoring_requests_to_stop() -> subprocess.Popen:
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            '-c',
+            'import signal, time\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'print("ready", flush=True)\n'
+            'time.sleep(120)',
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert process.stdout.readline() == b'ready\n'
+    return process
+
+
+# What a process is recorded by is its ID and its start time, and stop_orphans
+# looked at the start time once. A server that ended while it was waited for
+# leaves its ID to be handed out again: the kill that follows a request to
+# stop that went unheeded then hit whatever process had the ID by then. And
+# where the start time cannot be read, nothing says whose the ID is.
+@pytest.mark.parametrize(
+    'start_time_by_then, stopped',
+    [('Tue Jan  2 00:00:00 2001', True), ('', False)],
+    ids=['another process has the ID', 'the start time cannot be read'],
+)
+def test_stop_orphans_kills_only_the_process_that_was_recorded(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start_time_by_then: str,
+    stopped: bool,
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    # The orphan until it is asked to stop, and from then on a process that
+    # was given the orphan's ID, which has no reason to heed the request.
+    process = _ignoring_requests_to_stop()
+    try:
+        instance.write_instance(
+            tmp_path,
+            _record(
+                tmp_path,
+                finished.pid,
+                started='Mon Jan  1 00:00:00 2001',
+                servers=[
+                    {
+                        'pid': process.pid,
+                        'started': instance.process_start_time(process.pid),
+                    }
+                ],
+            ),
+        )
+        sent = []
+        kill = os.kill
+
+        def kill_and_note(pid: int, signum: int) -> None:
+            if pid == process.pid and signum:
+                sent.append(signum)
+            kill(pid, signum)
+
+        start_time = instance.process_start_time
+
+        def start_time_as_it_is_by_then(pid: int) -> str:
+            if pid == process.pid and sent:
+                return start_time_by_then
+            return start_time(pid)
+
+        monkeypatch.setattr(os, 'kill', kill_and_note)
+        monkeypatch.setattr(
+            instance, 'process_start_time', start_time_as_it_is_by_then
+        )
+        monkeypatch.setattr(instance, '_KILL_GRACE_SECONDS', 0.2)
+
+        if stopped:
+            # The orphan is gone; what has its ID is not this command's.
+            assert instance.stop_orphans(tmp_path, timeout=0.3) == [process.pid]
+        else:
+            with pytest.raises(instance.InstanceError, match='did not stop'):
+                instance.stop_orphans(tmp_path, timeout=0.3)
+            assert instance.read_record(tmp_path) is not None
+
+        assert sent == [signal.SIGTERM]
+        assert process.poll() is None, 'a process nobody recorded was killed'
+    finally:
+        process.kill()
+        process.wait()
+
+
 def test_stop_orphans_leaves_a_running_installation_alone(
     tmp_path: pathlib.Path,
 ) -> None:

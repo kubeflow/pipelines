@@ -367,7 +367,10 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
 
     A launcher that is killed cannot stop its servers. They would keep the
     ports and, worse, the database, which a second set of servers must not
-    share. Only a process whose recorded start time matches is touched.
+    share. Only a process whose recorded start time matches is touched, and
+    that is looked at again before each signal: a server that has ended
+    leaves its ID to another process. Where it cannot be told whose the ID
+    is by then, the process is not killed, and the start is refused.
 
     The record is not removed here. It is what the next start finds them
     by if one of them is still there, and it says which launch a server
@@ -384,7 +387,7 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     if record is None or _is_process(record.pid, record.started):
         return []
     orphans = [
-        server['pid']
+        (server['pid'], server['started'])
         for server in record.servers
         if server.get('started')
         and _is_process(server['pid'], server['started'])
@@ -394,24 +397,29 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
         (signal.SIGTERM, timeout),
         (signal.SIGKILL, _KILL_GRACE_SECONDS),
     ):
-        for pid in remaining:
-            try:
-                os.kill(pid, signum)
-            except ProcessLookupError:
-                pass
+        for pid, started in remaining:
+            if _is_still(pid, started):
+                try:
+                    os.kill(pid, signum)
+                except ProcessLookupError:
+                    pass
         deadline = time.monotonic() + grace
         while True:
-            remaining = [pid for pid in remaining if _exists(pid)]
+            remaining = [
+                (pid, started)
+                for pid, started in remaining
+                if _is_still(pid, started) is not False
+            ]
             if not remaining or time.monotonic() > deadline:
                 break
             time.sleep(0.1)
     if remaining:
         raise InstanceError(
             f'Servers left by an earlier "kfp local" over {data_dir} '
-            f'(processes {", ".join(map(str, remaining))}) did not stop. '
-            'Stop them, then start again.'
+            f'(processes {", ".join(str(pid) for pid, _ in remaining)}) did '
+            'not stop. Stop them, then start again.'
         )
-    return orphans
+    return [pid for pid, _ in orphans]
 
 
 def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
@@ -668,6 +676,22 @@ def _exists(pid: int) -> bool:
     except OSError:
         return True
     return not state.startswith('Z')
+
+
+def _is_still(pid: int, started: str) -> Optional[bool]:
+    """Says whether the process that was recorded is still there.
+
+    Returns:
+      True if it is. False if it is gone, also when another process has its
+      ID by now. None if that cannot be told: a process has the ID, and its
+      start time cannot be read.
+    """
+    if not _exists(pid):
+        return False
+    now = process_start_time(pid)
+    if not now:
+        return None
+    return now == started
 
 
 def _bind(port: int) -> Optional[int]:
