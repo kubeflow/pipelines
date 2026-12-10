@@ -464,6 +464,14 @@ func (r *run) lost(err error) outcome {
 	return failed
 }
 
+// leftUnfinished reports whether an outcome could not be recorded, so that
+// the run will be left unfinished whatever else it does.
+func (r *run) leftUnfinished() bool {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	return r.unrecorded != nil
+}
+
 // stopping reports whether no new work should start.
 func (r *run) stopping() bool {
 	return r.active.Err() != nil
@@ -619,6 +627,12 @@ func (r *run) executeDAG(d dag) outcome {
 			case r.stopping():
 				// A stopped run starts nothing more, exit handlers included.
 				done[name] = omitted
+			case r.leftUnfinished():
+				// Nor does a run with an outcome that could not be stored:
+				// the task it belongs to is still stored as running, which is
+				// what an exit handler started now would be told, and would
+				// keep. The run is continued later, from that task.
+				done[name] = omitted
 			case afterCompletion && ready:
 			case afterCompletion:
 				continue
@@ -669,7 +683,7 @@ func (r *run) settlesMore(tasks map[string]*pipelinespec.PipelineTaskSpec, done 
 			_, finished := done[dependency]
 			ready = ready && finished
 		}
-		if ready || r.stopping() {
+		if ready || r.stopping() || r.leftUnfinished() {
 			return true
 		}
 	}
@@ -771,7 +785,7 @@ func (r *run) executeIterations(body dag, count, limit int) outcome {
 	}
 	for index := 0; index < count; index++ {
 		admission <- struct{}{}
-		if !started[index] && (anyFailed.Load() || r.stopping()) {
+		if !started[index] && (anyFailed.Load() || r.stopping() || r.leftUnfinished()) {
 			// Not started, here or before, and not to be. Later
 			// iterations that had started still follow.
 			<-admission

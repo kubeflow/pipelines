@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -263,6 +264,41 @@ func TestExecute_ExitHandlerRunsAfterAFailure(t *testing.T) {
 	require.Contains(t, ran, "fail_op")
 	assert.Equal(t, "print_op", ran[len(ran)-1], "the exit task runs last: %v", ran)
 	assert.Equal(t, "SUCCEEDED", taskStates["print-op"])
+}
+
+// An exit task is told how the tasks it follows ended. While the outcome of
+// one of them could not be stored, that task is still stored as running, and
+// an exit task started then is told so and keeps that answer for good. It is
+// not started: the run is left unfinished, and the exit task runs when the
+// run is continued and the outcome is stored.
+func TestExecute_ExitHandlerWaitsForAnOutcomeThatCouldNotBeStored(t *testing.T) {
+	f := newFixtureForJob(t, compiledJob(t, "failing/pipeline_with_exit_handler.yaml"), nil)
+	var outage sync.Once
+	f.executor.behaviors["fail_op"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// The API is away for the writes that record this task, and back
+		// for everything after. The task beside it is recorded first, so
+		// that the outage is this task's alone.
+		outage.Do(func() {
+			require.Eventually(t, func() bool { return f.taskStates(t)["print-op-2"] == "SUCCEEDED" }, 10*time.Second, time.Millisecond)
+			f.api.failingUpdates.Store(2)
+		})
+		return fails("the component exited with code 1")(request)
+	}
+
+	require.ErrorContains(t, f.coordinator.Execute(context.Background(), "run-1"), `record the outcome of task "fail-op"`)
+
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["fail-op"].GetState())
+	_, exitTaskStarted := f.taskStates(t)["print-op"]
+	assert.False(t, exitTaskStarted, "the exit task ran while the task it follows was still stored as running: %v", f.executor.ran())
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	ran := f.executor.ran()
+	assert.Equal(t, "print_op", ran[len(ran)-1], "the exit task runs once the outcome is stored: %v", ran)
+	taskStates := f.taskStates(t)
+	assert.Equal(t, "FAILED", taskStates["fail-op"])
+	assert.Equal(t, "SUCCEEDED", taskStates["print-op"])
+	assert.Contains(t, f.transitions()[len(f.transitions())-1], "FAILED")
 }
 
 func TestExecute_RetriesAFailedTaskWithItsOwnLogAndIndex(t *testing.T) {
