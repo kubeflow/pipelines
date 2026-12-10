@@ -16,6 +16,7 @@ package gc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -73,6 +74,9 @@ func (f *fakeRunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchS
 // Stubs for the remaining RunStoreInterface methods.
 func (f *fakeRunStore) CreateRun(_ *model.Run) (*model.Run, error) { return nil, nil }
 func (f *fakeRunStore) CreateRuntimeRun(_ *model.Run, _ string) (*model.Run, error) {
+	return nil, nil
+}
+func (f *fakeRunStore) UnfinishedRuntimeRunsOfExperiment(_ *sql.Tx, _ string) ([]string, error) {
 	return nil, nil
 }
 func (f *fakeRunStore) DeleteRuntimeRun(_ string) error             { return nil }

@@ -37,6 +37,9 @@ type ExperimentStoreInterface interface {
 	ArchiveExperiment(expID string, jobGenerations map[string]int64) error
 	UnarchiveExperiment(expId string) error
 	DeleteExperiment(uuid string) error
+	// DeleteExperimentUnless deletes like DeleteExperiment, unless refuse
+	// returns an error; see ExperimentStore.DeleteExperimentUnless.
+	DeleteExperimentUnless(uuid string, refuse func(tx *sql.Tx) error) error
 	SetLastRunTimestamp(run *model.Run) error
 }
 
@@ -304,6 +307,20 @@ func (s *ExperimentStore) CreateExperiment(experiment *model.Experiment) (*model
 }
 
 func (s *ExperimentStore) DeleteExperiment(id string) error {
+	return s.DeleteExperimentUnless(id, nil)
+}
+
+// DeleteExperimentUnless deletes the experiment and its resource references,
+// unless refuse returns an error, which is then returned as it is and
+// nothing is deleted.
+//
+// refuse runs in the deleting transaction, after the experiment's row was
+// deleted in it. From then until the transaction ends the row is locked:
+// whoever creates something that needs the experiment, and locks its row to
+// do so (RunStore.CreateRuntimeRun), waits, and finds the experiment gone or
+// still there. Anything of the kind that was committed before is visible to
+// refuse. So what refuse decides on cannot change under it.
+func (s *ExperimentStore) DeleteExperimentUnless(id string, refuse func(tx *sql.Tx) error) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	experimentSQL, experimentArgs, err := qb.Delete(q("experiments")).Where(sq.Eq{q("UUID"): id}).ToSql()
@@ -321,6 +338,12 @@ func (s *ExperimentStore) DeleteExperiment(id string) error {
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete experiment %s from table", id)
+	}
+	if refuse != nil {
+		if err := refuse(tx); err != nil {
+			tx.Rollback()
+			return err
+		}
 	}
 	err = s.defaultExperimentStore.UnsetDefaultExperimentIdIfIdMatches(tx, id)
 	if err != nil {

@@ -184,6 +184,10 @@ type RunStoreInterface interface {
 	// Creates a run of the KFP runtime and its runtime record together.
 	CreateRuntimeRun(run *model.Run, workspaceProvisioner string) (*model.Run, error)
 
+	// Returns the runs of an experiment that the KFP runtime has not
+	// finished, as tx sees them.
+	UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID string) ([]string, error)
+
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task count is populated (lightweight operation).
@@ -897,21 +901,110 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 // workspace from, or is "" when it asks for none.
 func (s *RunStore) CreateRuntimeRun(r *model.Run, workspaceProvisioner string) (*model.Run, error) {
 	return s.createRun(r, func(tx *sql.Tx) error {
-		q := s.dbDialect.QuoteIdentifier
-		var provisioner any
-		if workspaceProvisioner != "" {
-			provisioner = workspaceProvisioner
-		}
-		registerSQL, registerArgs, err := s.dbDialect.QueryBuilder().
-			Insert(q("runtime_runs")).
-			SetMap(sq.Eq{q("RunUUID"): r.UUID, q("ExecutorType"): "", q("WorkspaceProvisioner"): provisioner}).
-			ToSql()
+		return s.registerRuntimeRun(tx, r, workspaceProvisioner)
+	})
+}
+
+// registerRuntimeRun writes the runtime's record of a run that is being
+// created in tx, once it holds the run's experiment.
+//
+// The runtime's worker records the run's tasks under its experiment, so the
+// run must not be created for an experiment that is being deleted. The
+// experiment's row is locked until tx ends. A deletion that is under way
+// holds that row (ExperimentStore.DeleteExperimentUnless): this waits for
+// it, and then finds the experiment gone or still there. A deletion that
+// comes after waits for tx, and then sees the run.
+func (s *RunStore) registerRuntimeRun(tx *sql.Tx, r *model.Run, workspaceProvisioner string) error {
+	q := s.dbDialect.QuoteIdentifier
+	if r.ExperimentId != "" {
+		lockSQL, lockArgs, err := s.dbDialect.QueryBuilder().
+			Select(q("UUID")).From(q("experiments")).Where(sq.Eq{q("UUID"): r.ExperimentId}).ToSql()
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(registerSQL, registerArgs...)
+		var held string
+		err = tx.QueryRow(s.dbDialect.SelectForUpdate(lockSQL), lockArgs...).Scan(&held)
+		if errors.Is(err, sql.ErrNoRows) {
+			return util.NewResourceNotFoundError("Experiment", r.ExperimentId)
+		}
+		if err != nil {
+			return fmt.Errorf("hold experiment %s for run %s: %w", r.ExperimentId, r.UUID, err)
+		}
+	}
+	var provisioner any
+	if workspaceProvisioner != "" {
+		provisioner = workspaceProvisioner
+	}
+	registerSQL, registerArgs, err := s.dbDialect.QueryBuilder().
+		Insert(q("runtime_runs")).
+		SetMap(sq.Eq{q("RunUUID"): r.UUID, q("ExecutorType"): "", q("WorkspaceProvisioner"): provisioner}).
+		ToSql()
+	if err != nil {
 		return err
-	})
+	}
+	_, err = tx.Exec(registerSQL, registerArgs...)
+	return err
+}
+
+// UnfinishedRuntimeRunsOfExperiment returns the runs of the experiment that
+// the KFP runtime has still to execute, is executing or is stopping, oldest
+// first, as tx sees them. Only those runs are read, and only their IDs.
+//
+// The two tables are asked one after the other: see
+// RuntimeStore.ListRunIDsInState for why no query compares their columns.
+func (s *RunStore) UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	collect := func(builder sq.SelectBuilder) ([]string, error) {
+		query, args, err := builder.ToSql()
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	}
+	unfinished, err := collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+		sq.Eq{q("ExperimentUUID"): experimentID},
+		sq.Eq{q("State"): []string{
+			model.RuntimeStatePending.ToString(),
+			model.RuntimeStateRunning.ToString(),
+			model.RuntimeStateCancelling.ToString(),
+		}},
+	}).OrderBy(q("CreatedAtInSec"), q("UUID")))
+	if err != nil {
+		return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
+	}
+	owned := map[string]bool{}
+	const chunk = 500
+	for start := 0; start < len(unfinished); start += chunk {
+		registered, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).
+			Where(sq.Eq{q("RunUUID"): unfinished[start:min(start+chunk, len(unfinished))]}))
+		if err != nil {
+			return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
+		}
+		for _, id := range registered {
+			owned[id] = true
+		}
+	}
+	var runtimes []string
+	for _, id := range unfinished {
+		if owned[id] {
+			runtimes = append(runtimes, id)
+		}
+	}
+	return runtimes, nil
 }
 
 // createRun stores a run. alongside, when set, runs in the same transaction
@@ -989,6 +1082,12 @@ func (s *RunStore) createRun(r *model.Run, alongside func(tx *sql.Tx) error) (*m
 	defer tx.Rollback()
 	if alongside != nil {
 		if err := alongside(tx); err != nil {
+			// A reason for the caller of the API, such as an experiment
+			// that is gone, stays one.
+			var userError *util.UserError
+			if errors.As(err, &userError) {
+				return nil, util.Wrapf(err, "Failed to store run %v", r.DisplayName)
+			}
 			return nil, util.NewInternalServerError(err, "Failed to store what belongs to run %v", r.DisplayName)
 		}
 	}

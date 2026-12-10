@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -381,40 +382,30 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
-	if err := r.unfinishedKFPRuntimeRuns(experimentId); err != nil {
-		return err
+	if r.runtimeStore != nil && common.UsesKFPRuntime() {
+		// Decided in the transaction that deletes, on the experiment's
+		// row, which a run that is being submitted holds as well: a run
+		// can neither be missed because it was submitted a moment ago nor
+		// be accepted a moment later.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
 	}
 	return r.experimentStore.DeleteExperiment(experimentId)
 }
 
 // unfinishedKFPRuntimeRuns refuses the deletion of an experiment that has
-// runs the KFP runtime is still to execute, is executing or is stopping.
+// runs the KFP runtime is still to execute, is executing or is stopping, as
+// the deleting transaction tx sees them.
 //
 // The runtime's worker records a run's tasks through this server as the run
 // executes, and those writes need the run's experiment. Without it every one
 // of them fails, for good: the run could neither go on nor be recorded as
 // over, and was taken up again and again until somebody terminated it.
-func (r *ResourceManager) unfinishedKFPRuntimeRuns(experimentID string) error {
-	if r.runtimeStore == nil || !common.UsesKFPRuntime() {
-		return nil
-	}
-	candidates, err := r.runtimeStore.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling)
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
-	}
-	var unfinished []string
-	for _, runID := range candidates {
-		run, err := r.runStore.GetRun(runID, false)
-		if err != nil {
-			if util.IsUserErrorCodeMatch(err, codes.NotFound) {
-				// Deleted since it was listed.
-				continue
-			}
-			return util.Wrapf(err, "Failed to delete experiment %v: run %v could not be read", experimentID, runID)
-		}
-		if run.ExperimentId == experimentID {
-			unfinished = append(unfinished, runID)
-		}
 	}
 	if len(unfinished) == 0 {
 		return nil
