@@ -693,7 +693,9 @@ class TestClient(parameterized.TestCase):
             mock_create.assert_not_called()
 
     @parameterized.parameters(None, '', 'team-a', 'team-b')
-    def test_upload_version_resolves_only_explicit_scope(self, namespace):
+    def test_upload_version_resolves_only_explicit_scope(
+        self, namespace: str | None
+    ) -> None:
         ids = {
             None: 'shared-id',
             '': 'shared-id',
@@ -725,7 +727,9 @@ class TestClient(parameterized.TestCase):
             )
 
     @parameterized.parameters(None, 'team-a')
-    def test_upload_version_missing_parent_fails_before_upload(self, namespace):
+    def test_upload_version_missing_parent_fails_before_upload(
+        self, namespace: str | None
+    ) -> None:
         with (
             patch.object(
                 self.client._pipelines_api, 'pipeline_service_list_pipelines'
@@ -750,7 +754,7 @@ class TestClient(parameterized.TestCase):
             lookup.assert_called_once()
             upload.assert_not_called()
 
-    def test_upload_version_propagates_lookup_permission_error(self):
+    def test_upload_version_propagates_lookup_permission_error(self) -> None:
         denied = kfp.server_api.ApiException(status=403)
         with (
             patch.object(
@@ -773,7 +777,9 @@ class TestClient(parameterized.TestCase):
             lookup.assert_called_once()
             upload.assert_not_called()
 
-    def test_upload_version_id_does_not_lookup_or_inherit_namespace(self):
+    def test_upload_version_id_does_not_lookup_or_inherit_namespace(
+        self,
+    ) -> None:
         with (
             patch.object(self.client, 'get_pipeline_id') as lookup,
             patch.object(
@@ -789,7 +795,7 @@ class TestClient(parameterized.TestCase):
                 'pipeline.yaml', name='v2', pipelineid='a-id'
             )
 
-    def test_upload_version_rejects_namespace_with_id(self):
+    def test_upload_version_rejects_namespace_with_id(self) -> None:
         with patch.object(
             self.client._upload_api, 'upload_pipeline_version'
         ) as upload:
@@ -1212,7 +1218,9 @@ class TestClient(parameterized.TestCase):
                     )
 
     @parameterized.parameters(None, 'team-a')
-    def test_upload_pipeline_version_from_pipeline_func(self, namespace):
+    def test_upload_pipeline_version_from_pipeline_func(
+        self, namespace: str | None
+    ) -> None:
 
         @component
         def return_bool(boolean: bool) -> bool:

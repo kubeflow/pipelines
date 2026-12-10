@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def font_option(filename):
+def font_option(filename: Path) -> bool | dict[str, str]:
     tree = ast.parse(filename.read_text())
     options = next(
         node.value
@@ -54,7 +54,7 @@ from sphinx.application import Sphinx
 
 original_connect = socket.socket.connect
 
-def reject_network(sock, address):
+def reject_network(sock: socket.socket, address: object) -> None:
     if sock.family in (socket.AF_INET, socket.AF_INET6):
         raise AssertionError('Documentation must not fetch network resources')
     return original_connect(sock, address)
@@ -73,7 +73,7 @@ sys.exit(app.statuscode)
 
 
 class SDKFontConfigurationTest(unittest.TestCase):
-    def test_actual_font_options_build_without_network(self):
+    def test_actual_font_options_build_without_network(self) -> None:
         for config in [
             ROOT / 'docs/sdk/conf.py',
             ROOT / 'kubernetes_platform/python/docs/conf.py',
