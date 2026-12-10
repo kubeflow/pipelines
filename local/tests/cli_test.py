@@ -852,6 +852,43 @@ def test_servers_that_recorded_themselves_are_found_from_another_state_home(
     assert launcher.interrupt() == 0
 
 
+# Once the servers of an earlier launcher are stopped, what they recorded of
+# themselves is of no use to anybody. Where it is in the state directory of
+# another environment, and cannot be removed from there, on a volume that
+# is mounted for reading only say, that is no reason not to start: the
+# launcher ended there, with the old servers stopped and none started.
+@pytest.mark.skipif(os.geteuid() == 0, reason='root may write anywhere')
+def test_a_start_goes_on_when_old_records_of_servers_cannot_be_removed(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
+    launcher.start('ui', '--no-browser')
+    left = launcher.servers()
+    assert len(left) == 2
+    launcher.started_servers.extend(left)
+    launcher.process.kill()
+    launcher.process.wait()
+    data_dir = instance.resolve_data_dir(str(launcher.data_dir))
+    records = [
+        instance.server_record(data_dir, server) for server in instance.SERVERS
+    ]
+    assert all(record.exists() for record in records)
+    os.chmod(instance.records_directory(), 0o500)
+    try:
+        launcher.environment['XDG_STATE_HOME'] = str(tmp_path / 'another-state')
+        launcher.start('server')
+
+        assert 'Stopped 2 server processes' in launcher.text()
+        assert all(_gone(pid) for pid in left)
+        # Said, with the files, and nothing more.
+        assert 'Warning' in launcher.text()
+        assert all(str(record) in launcher.text() for record in records)
+        assert 'Traceback' not in launcher.text()
+        assert all(record.exists() for record in records)
+        assert launcher.interrupt() == 0
+    finally:
+        os.chmod(instance.records_directory(), 0o700)
+
+
 # The record of the dead launcher is all that says which launch that was.
 # It was deleted once the recorded servers were stopped, before the server
 # that was not recorded. A restart that was interrupted in between, with

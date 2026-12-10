@@ -359,7 +359,15 @@ def _serve(
     # Ctrl+C or because the server did not stop, would have left a server
     # that no later start could recognize as one of "kfp local".
     if left is not None:
-        instance.remove_instance(data_dir)
+        kept = instance.remove_instance(data_dir)
+        if kept:
+            # Its servers are stopped and its record is gone: these files
+            # name nothing any more, and are in the way of nothing.
+            sys.stderr.write(
+                'Warning: could not remove what the servers of an earlier '
+                '"kfp local" recorded of themselves. Nothing needs these '
+                'files any more:\n' + ''.join(f'  {file}\n' for file in kept)
+            )
     if stopped:
         out.write(
             f'Stopped {len(stopped)} server processes that an earlier '
