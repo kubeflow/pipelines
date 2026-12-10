@@ -487,3 +487,46 @@ func TestExecutor_AFailedSubmissionLeavesNoStagedFiles(t *testing.T) {
 	assert.Equal(t, runtime.RetryableInfrastructureFailure, runtime.ConditionOf(err))
 	assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity), "the staged files of an attempt that was never launched were left")
 }
+
+// A container whose command is not in its image cannot be started, and
+// Docker says so: the container stays created, with the reason and an exit
+// code. That is the attempt's result. It is not a submission whose outcome is
+// unknown, to be looked for and started again without end.
+func TestExecutor_FailsATaskWhoseContainerCannotBeStarted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	fixture, identity := newExecutorFixture(t)
+	request := fixture.request(t, identity, "true")
+	request.Container.Command = []string{"no-such-command"}
+
+	reference, err := fixture.executor.Submit(ctx, request)
+	require.NoError(t, err, "a start that Docker refused was reported as a submission of unknown outcome")
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.NotNil(t, result.Failure)
+	assert.Equal(t, runtime.UserWorkloadFailure, result.Failure.Condition)
+	assert.Contains(t, result.Failure.Message, "the container could not be started")
+	assert.Contains(t, result.Failure.Message, "no-such-command", "Docker's reason is what tells the user what to change")
+
+	// A worker that restarted finds the container and its result, and does
+	// not try to start it again.
+	restarted := fixture.newExecutor(t)
+	recovered, err := restarted.Recover(ctx, identity, nil)
+	require.NoError(t, err, "the container that cannot start was started again")
+	require.Equal(t, runtime.RecoveryRunning, recovered.State)
+	require.NotNil(t, recovered.Reference)
+	result, err = restarted.Wait(ctx, *recovered.Reference)
+	require.NoError(t, err)
+	require.NotNil(t, result.Failure)
+	assert.Contains(t, result.Failure.Message, "no-such-command")
+
+	// It has a log, which is empty, and is cleaned up like any other.
+	logs, err := restarted.Logs(ctx, *recovered.Reference)
+	require.NoError(t, err)
+	var log bytes.Buffer
+	require.NoError(t, logs.Stream(ctx, false, &log))
+	require.NoError(t, restarted.Cleanup(ctx, *recovered.Reference))
+	found, err := restarted.engine.Find(ctx, identity)
+	require.NoError(t, err)
+	assert.Nil(t, found)
+}

@@ -253,12 +253,52 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 		}
 		existing = &created
 	}
-	if existing.Status == statusCreated {
-		if err := e.engine.Start(ctx, existing.ID); err != nil {
-			return runtime.ExecutionReference{}, failed(runtime.UncertainSubmission, err)
-		}
+	if err := e.start(ctx, *existing); err != nil {
+		return runtime.ExecutionReference{}, failed(runtime.UncertainSubmission, err)
 	}
 	return e.reference(request.Identity, existing.ID)
+}
+
+// start starts a container that was created and not started. It returns nil
+// also for a container that Docker refused to start: that is no submission
+// of unknown outcome but an attempt that is over, whose result Wait reports,
+// see startFailure. Such a container is never started a second time.
+func (e *Executor) start(ctx context.Context, container ContainerState) error {
+	if container.Status != statusCreated || container.Error != "" {
+		return nil
+	}
+	err := e.engine.Start(ctx, container.ID)
+	if err == nil {
+		return nil
+	}
+	// The same call fails when the daemon cannot be reached, which says
+	// nothing about the container. Only the container's own state tells the
+	// two apart.
+	if after, inspectErr := e.engine.Inspect(ctx, container.ID); inspectErr == nil && after != nil && startFailure(*after) != nil {
+		return nil
+	}
+	return err
+}
+
+// startFailure returns the failure of a container that Docker could not
+// start, or nil for any other container. Docker leaves such a container
+// created, with its reason and an exit code: the image does not have the
+// command (127), the command is not executable (126), or the container
+// could not be set up for another reason.
+func startFailure(container ContainerState) *runtime.TaskFailure {
+	if container.Status != statusCreated || container.Error == "" {
+		return nil
+	}
+	failure := &runtime.TaskFailure{
+		Condition: runtime.RetryableInfrastructureFailure,
+		Message:   "the container could not be started: " + container.Error,
+	}
+	if container.ExitCode == 126 || container.ExitCode == 127 {
+		// The component names a command its image cannot run. Starting
+		// the same container again gives the same answer.
+		failure.Condition = runtime.UserWorkloadFailure
+	}
+	return failure
 }
 
 // Wait blocks until the attempt's container exits, then collects and
@@ -269,12 +309,21 @@ func (e *Executor) Wait(ctx context.Context, reference runtime.ExecutionReferenc
 	if err != nil {
 		return runtime.TaskExecutionResult{}, err
 	}
-	state, err := e.engine.Wait(ctx, containerID)
-	if err != nil {
+	// A container that Docker could not start never exits: waiting for it
+	// would not end.
+	var state ContainerState
+	if unstarted, err := e.engine.Inspect(ctx, containerID); err != nil {
+		return runtime.TaskExecutionResult{}, failed(runtime.ObservationError, err)
+	} else if unstarted != nil && startFailure(*unstarted) != nil {
+		state = *unstarted
+	} else if state, err = e.engine.Wait(ctx, containerID); err != nil {
 		return runtime.TaskExecutionResult{}, failed(runtime.ObservationError, err)
 	}
 	if state.Identity != reference.Identity {
 		return runtime.TaskExecutionResult{}, failed(runtime.StaleAttemptReport, fmt.Errorf("container %s belongs to attempt %q, not %q", containerID, state.Identity.AttemptID, reference.Identity.AttemptID))
+	}
+	if failure := startFailure(state); failure != nil {
+		return runtime.TaskExecutionResult{Failure: failure}, nil
 	}
 	if state.ExitCode != 0 {
 		message := fmt.Sprintf("the component exited with code %d", state.ExitCode)
@@ -416,10 +465,11 @@ func (e *Executor) find(ctx context.Context, identity runtime.TaskAttemptIdentit
 		// before starting it, so no container means no workload.
 		return runtime.RecoveryResult{State: runtime.RecoveryStopped}, nil
 	}
-	if state.Status == statusCreated && start {
+	if start {
 		// The submission was interrupted between create and start. Staging
-		// completes before create, so the container is ready to run.
-		if err := e.engine.Start(ctx, state.ID); err != nil {
+		// completes before create, so the container is ready to run. One
+		// that Docker already refused to start is left as it is.
+		if err := e.start(ctx, *state); err != nil {
 			return runtime.RecoveryResult{State: runtime.RecoveryUnknown}, failed(runtime.UncertainSubmission, err)
 		}
 	}
