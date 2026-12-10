@@ -187,6 +187,29 @@ class InventoryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     inventory.discover(output)
 
+    def test_checked_in_installers_resolve_prerequisite_pins(self):
+        # The scheduled inventory parses these scripts from each branch head.
+        root = Path(__file__).resolve().parents[2]
+        output = self.path / 'checkout'
+        rendered = 'spec:\n  containers:\n  - image: example.org/app:v1\n'
+        with (
+            mock.patch.object(
+                inventory.subprocess, 'check_output', return_value=rendered
+            ),
+            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+        ):
+            urlopen.return_value.__enter__.return_value.read.return_value = (
+                b'kind: Certificate\n'
+            )
+            inventory.capture(root, '/tools/kustomize', output)
+        captured = json.loads((output / 'inputs.json').read_text())
+        sha, prerequisites = inventory._pins(captured['sources'])
+        self.assertEqual(captured['prerequisites'], prerequisites)
+        self.assertEqual(
+            set(prerequisites), {*inventory.PREREQUISITES, 'cert-manager'}
+        )
+        self.assertTrue(prerequisites['profiles'].endswith('?ref=' + sha))
+
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())
         source = self.path / 'source'
