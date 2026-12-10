@@ -233,7 +233,12 @@ export async function openFileWithinRoot(
       ];
     }
 
-    fileHandle = await fsPromises.open(realFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fileHandle = await fsPromises.open(
+      realFilePath,
+      // O_NONBLOCK returns at once from a named pipe, which would otherwise be
+      // waited on until something opens it for writing.
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const openedFilePath = await resolveOpenedFilePath(fileHandle, realFilePath, filePath);
     if (!isPathWithinRoot(openedFilePath, realRootPath)) {
       await fileHandle.close();

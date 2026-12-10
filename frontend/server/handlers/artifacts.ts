@@ -2257,6 +2257,12 @@ function getLocalArtifactsHandler(
         res.type('text/plain').send(`This artifact is a directory:\n${filePath}\n\n${listing}\n`);
         return;
       }
+      if (!stat.isFile()) {
+        // A pipe, socket or device is not an artifact, and reading one need not end.
+        await fileHandle.close();
+        sendArtifactError(res, 404, 'Failed to open the artifact file.');
+        return;
+      }
       const stream = fileHandle.createReadStream({ autoClose: true });
       pipePreviewResponse(stream, res, peek, (error) =>
         sendArtifactError(res, 500, `Failed to read the artifact file: ${error}`),
