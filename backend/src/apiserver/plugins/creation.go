@@ -28,6 +28,89 @@ import (
 // AnnotationKeyPluginParents records parent IDs without plugin configuration or credentials.
 const AnnotationKeyPluginParents = "pipelines.kubeflow.org/plugin-parents"
 
+// PluginParentRecoverer handles the parents recorded on an execution whose run
+// row was never stored. The record is writable by anyone who can edit the
+// execution, so only parents that the plugin backend confirms are used.
+type PluginParentRecoverer interface {
+	// RecoverPluginsOutput returns the plugin output of the open parents that
+	// belong to runID.
+	RecoverPluginsOutput(ctx context.Context, runID, namespace string, execution util.ExecutionSpec) (map[string]*apiv2.PluginOutput, error)
+	// OnOrphanRemoved ends those parents as failed.
+	OnOrphanRemoved(ctx context.Context, runID, namespace string, execution util.ExecutionSpec) error
+}
+
+var _ PluginParentRecoverer = (*RunPluginDispatcherImpl)(nil)
+
+// parentRecoverer is implemented by handlers that can confirm a recorded parent.
+type parentRecoverer interface {
+	// RecoverParent returns nil output when parentID is not an open parent of
+	// runID.
+	RecoverParent(ctx context.Context, runID, namespace, parentID string, runCfg interface{}) (*apiv2.PluginOutput, error)
+}
+
+// RecoverPluginsOutput makes no plugin backend calls when the execution records
+// no parents.
+func (d *RunPluginDispatcherImpl) RecoverPluginsOutput(ctx context.Context, runID, namespace string, execution util.ExecutionSpec) (map[string]*apiv2.PluginOutput, error) {
+	if d == nil || execution == nil {
+		return nil, fmt.Errorf("dispatcher and execution must be non-nil")
+	}
+	raw := execution.ExecutionObjectMeta().Annotations[AnnotationKeyPluginParents]
+	if raw == "" {
+		return nil, nil
+	}
+	var parents map[string]string
+	if err := json.Unmarshal([]byte(raw), &parents); err != nil {
+		return nil, fmt.Errorf("cannot read plugin parents of run %q: %w", runID, err)
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	configs, err := d.RetrieveMultiUserModeConfigOverrides(ctx, runID, namespace)
+	if err != nil {
+		return nil, err
+	}
+	outputs := map[string]*apiv2.PluginOutput{}
+	var recoverErrors []error
+	for _, handler := range d.handlers {
+		parentID := parents[handler.Name()]
+		recoverer, ok := handler.(parentRecoverer)
+		if parentID == "" || !ok {
+			continue
+		}
+		cfg, err := handler.ResolveRunPluginConfig(ctx, d.kubeClients.GetClientSet(), configs[handler.Name()], namespace)
+		if err != nil || cfg == nil {
+			recoverErrors = append(recoverErrors, fmt.Errorf("cannot resolve %s config to recover a parent: %v", handler.Name(), err))
+			continue
+		}
+		pluginCtx, cancel := context.WithTimeout(ctx, handler.GetPluginOperationTimeout(cfg))
+		output, err := recoverer.RecoverParent(pluginCtx, runID, namespace, parentID, cfg)
+		cancel()
+		if err != nil {
+			recoverErrors = append(recoverErrors, fmt.Errorf("failed to recover %s parent %q: %w", handler.Name(), parentID, err))
+			continue
+		}
+		if output != nil {
+			outputs[handler.Name()] = output
+		}
+	}
+	return outputs, errors.Join(recoverErrors...)
+}
+
+// OnOrphanRemoved never persists plugin output: there is no run row. A later
+// call finds the parents already ended, and concurrent calls write the same
+// status.
+func (d *RunPluginDispatcherImpl) OnOrphanRemoved(ctx context.Context, runID, namespace string, execution util.ExecutionSpec) error {
+	outputs, recoverErr := d.RecoverPluginsOutput(ctx, runID, namespace, execution)
+	if len(outputs) == 0 {
+		return recoverErr
+	}
+	orphan := &PersistedRun{
+		RunID: runID, Namespace: namespace, State: string(model.RuntimeStateFailed),
+		PluginsOutput: outputs,
+	}
+	return errors.Join(recoverErr, d.finalizeUnpersistedParents(ctx, orphan, "removed orphan"))
+}
+
 // SetExecutionPluginParents records ownership before Kubernetes arbitrates run creation.
 // An empty map distinguishes a creator with no parents from an older execution
 // whose plugin resources are unknown.

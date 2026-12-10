@@ -48,6 +48,9 @@ def run_single_task(
 ) -> Dict[str, Any]:
     """Runs a single component from its compiled PipelineSpec."""
     config.LocalExecutionConfig.validate()
+    pipeline_spec = placeholder_utils.expand_authored_workspace_paths(
+        pipeline_spec
+    )
     component_name, component_spec = list(pipeline_spec.components.items())[0]
     executor_spec = get_executor_spec(
         pipeline_spec,
