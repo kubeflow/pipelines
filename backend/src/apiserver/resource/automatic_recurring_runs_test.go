@@ -24,14 +24,16 @@ import (
 )
 
 type automaticSynchronizerFake struct {
-	resultError  error
-	hook         func()
-	startupPages int
-	ready        map[string]bool
-	failures     map[string]bool
-	adopted      []string
-	pages        map[string][]storage.RecurringRunMigrationCandidate
-	cursors      []string
+	resultError     error
+	hook            func()
+	startupPages    int
+	startupFailures map[string]error
+	startupRetried  []string
+	ready           map[string]bool
+	failures        map[string]bool
+	adopted         []string
+	pages           map[string][]storage.RecurringRunMigrationCandidate
+	cursors         []string
 }
 
 func (f *automaticSynchronizerFake) RequireRecurringRunAdoptionReady(_ context.Context, id string) error {
@@ -58,9 +60,38 @@ func (f *automaticSynchronizerFake) ListPendingRecurringRunSynchronizations(_ co
 	f.cursors = append(f.cursors, cursor)
 	return f.pages[cursor], nil
 }
-func (f *automaticSynchronizerFake) PrepareRecurringRunStartupRepairs(ctx context.Context, cursor string, limit uint64) ([]storage.RecurringRunMigrationCandidate, error) {
+func (f *automaticSynchronizerFake) PrepareRecurringRunStartupRepairs(ctx context.Context, cursor string, limit uint64) ([]storage.RecurringRunStartupRepair, error) {
 	f.startupPages++
-	return f.ListPendingRecurringRunSynchronizations(ctx, cursor, limit)
+	rows, err := f.ListPendingRecurringRunSynchronizations(ctx, cursor, limit)
+	var page []storage.RecurringRunStartupRepair
+	for _, row := range rows {
+		page = append(page, storage.RecurringRunStartupRepair{RecurringRunMigrationCandidate: row, Err: f.startupFailures[row.ID]})
+	}
+	return page, err
+}
+func (f *automaticSynchronizerFake) RetryRecurringRunStartupRepair(_ context.Context, id string) error {
+	f.startupRetried = append(f.startupRetried, id)
+	if err := f.startupFailures[id]; err != nil {
+		return err
+	}
+	f.ready[id] = false
+	return nil
+}
+func TestStartupRepairFailureRetriesReadyRecordWithoutStarvingOthers(t *testing.T) {
+	f := &automaticSynchronizerFake{ready: map[string]bool{"b": true}, startupFailures: map[string]error{"b": errors.New("row lock timeout")}, pages: map[string][]storage.RecurringRunMigrationCandidate{"": {{ID: "a"}, {ID: "b"}, {ID: "c"}}}}
+	a := NewAutomaticRecurringRunSynchronization(f, func(context.Context) error { return nil })
+	require.NoError(t, a.scan(context.Background()))
+	require.Equal(t, []string{"a", "c"}, f.adopted)
+	f.pages[""] = []storage.RecurringRunMigrationCandidate{{ID: "pending"}}
+	require.NoError(t, a.scan(context.Background()))
+	require.Equal(t, []string{"a", "c", "pending"}, f.adopted)
+	require.True(t, f.ready["b"])
+	delete(f.startupFailures, "b")
+	f.pages[""] = []storage.RecurringRunMigrationCandidate{{ID: "b"}}
+	require.NoError(t, a.scan(context.Background()))
+	require.Equal(t, []string{"b", "b"}, f.startupRetried)
+	require.Equal(t, []string{"a", "c", "pending", "b"}, f.adopted)
+	require.Empty(t, a.startupRetries)
 }
 func TestAutomaticSynchronizationHealthyScheduleDoesNotWaitForRollout(t *testing.T) {
 	f := &automaticSynchronizerFake{ready: map[string]bool{"healthy": true}}

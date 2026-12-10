@@ -21,7 +21,8 @@ import (
 )
 
 type recurringRunSynchronizer interface {
-	PrepareRecurringRunStartupRepairs(context.Context, string, uint64) ([]storage.RecurringRunMigrationCandidate, error)
+	PrepareRecurringRunStartupRepairs(context.Context, string, uint64) ([]storage.RecurringRunStartupRepair, error)
+	RetryRecurringRunStartupRepair(context.Context, string) error
 	RequireRecurringRunAdoptionReady(context.Context, string) error
 	SynchronizeRecurringRun(context.Context, string) error
 	ListPendingRecurringRunSynchronizations(context.Context, string, uint64) ([]storage.RecurringRunMigrationCandidate, error)
@@ -30,13 +31,14 @@ type recurringRunSynchronizer interface {
 // AutomaticRecurringRunSynchronization recovers schedules during ordinary API startup.
 // Neither API availability nor recovery of other records depends on a bad record.
 type AutomaticRecurringRunSynchronization struct {
-	synchronizer recurringRunSynchronizer
-	writersReady func(context.Context) error
-	cursor       string
-	startupDone  bool
-	retryMu      sync.Mutex
-	retries      map[string]*recurringRunRetry
-	now          func() time.Time
+	synchronizer   recurringRunSynchronizer
+	writersReady   func(context.Context) error
+	cursor         string
+	startupDone    bool
+	startupRetries []string // failed SQL transactions, owned by the scan goroutine
+	retryMu        sync.Mutex
+	retries        map[string]*recurringRunRetry
+	now            func() time.Time
 }
 
 func NewAutomaticRecurringRunSynchronization(synchronizer recurringRunSynchronizer, writersReady func(context.Context) error) *AutomaticRecurringRunSynchronization {
@@ -201,17 +203,52 @@ func (a *AutomaticRecurringRunSynchronization) ensure(ctx context.Context, id st
 // scan processes a bounded page, including disabled schedules. Advancing past
 // failures prevents a malformed early record from starving later records.
 func (a *AutomaticRecurringRunSynchronization) scan(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := a.writersReady(ctx); err != nil {
 		return err
 	}
 	const pageSize = 100
-	var candidates []storage.RecurringRunMigrationCandidate
-	var err error
-	if !a.startupDone {
-		candidates, err = a.synchronizer.PrepareRecurringRunStartupRepairs(ctx, a.cursor, pageSize)
-	} else {
-		candidates, err = a.synchronizer.ListPendingRecurringRunSynchronizations(ctx, a.cursor, pageSize)
+	// Retry one failed transaction per tick, rotating persistent failures behind
+	// the others. Once it commits, the durable pending scan owns reconciliation.
+	if len(a.startupRetries) > 0 {
+		id := a.startupRetries[0]
+		retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := a.synchronizer.RetryRecurringRunStartupRepair(retryCtx, id)
+		cancel()
+		a.startupRetries[0] = ""
+		a.startupRetries = a.startupRetries[1:]
+		if err != nil {
+			glog.Warningf("Startup repair for recurring run %s will retry: %v", id, err)
+			a.startupRetries = append(a.startupRetries, id)
+		}
 	}
+	if !a.startupDone {
+		page, err := a.synchronizer.PrepareRecurringRunStartupRepairs(ctx, a.cursor, pageSize)
+		// Each transaction commits independently. Retain the result and cursor
+		// for every attempted job, even if the enclosing scan timed out.
+		for _, repair := range page {
+			a.cursor = repair.ID
+			if repair.Err != nil {
+				a.startupRetries = append(a.startupRetries, repair.ID)
+				glog.Warningf("Startup repair for recurring run %s will retry: %v", repair.ID, repair.Err)
+			} else if ctx.Err() == nil {
+				recordCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				_ = a.Ensure(recordCtx, repair.ID)
+				cancel()
+			}
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && len(page) < pageSize {
+			a.startupDone = true
+			a.cursor = ""
+		}
+		return err
+	}
+	candidates, err := a.synchronizer.ListPendingRecurringRunSynchronizations(ctx, a.cursor, pageSize)
 	if err != nil {
 		return err
 	}
@@ -225,7 +262,6 @@ func (a *AutomaticRecurringRunSynchronization) scan(ctx context.Context) error {
 		a.cursor = candidate.ID
 	}
 	if len(candidates) < pageSize {
-		a.startupDone = true
 		a.cursor = ""
 	}
 	return nil

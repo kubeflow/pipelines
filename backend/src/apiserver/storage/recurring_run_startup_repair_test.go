@@ -128,3 +128,34 @@ func TestStartupRepairReadsGlobalReceiptOncePerPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, reads, "global receipt must not be loaded for every candidate")
 }
+
+func TestStartupRepairContinuesAfterRecordRollback(t *testing.T) {
+	sqlDB, _, jobs := initializeDBAndStore()
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	db, err := gorm.Open(sqlite.New(sqlite.Config{Conn: sqlDB}), &gorm.Config{})
+	require.NoError(t, err)
+	for _, id := range []string{"zz-a", "zz-b", "zz-c"} {
+		_, err := jobs.CreateJob(&model.Job{UUID: id, Namespace: "n1"})
+		require.NoError(t, err)
+		receipt, err := GetLegacyRecurringRunAdoptionForJob(db, id)
+		require.NoError(t, err)
+		require.True(t, receipt.Ready)
+	}
+	require.NoError(t, db.Exec(fmt.Sprintf("CREATE TRIGGER reject_b BEFORE UPDATE ON recurring_run_adoptions WHEN NEW.ID = '%szz-b' BEGIN SELECT RAISE(ABORT, 'record unavailable'); END", legacyRecurringRunRecordPrefix)).Error)
+	page, err := PrepareRecurringRunStartupRepairs(db, "zz-", 3, 200)
+	require.NoError(t, err)
+	require.Len(t, page, 3)
+	require.NoError(t, page[0].Err)
+	require.ErrorContains(t, page[1].Err, "record unavailable")
+	require.NoError(t, page[2].Err)
+	for _, repair := range page {
+		receipt, err := GetLegacyRecurringRunAdoptionForJob(db, repair.ID)
+		require.NoError(t, err)
+		require.Equal(t, repair.ID == "zz-b", receipt.Ready)
+	}
+	require.NoError(t, db.Exec("DROP TRIGGER reject_b").Error)
+	require.NoError(t, RetryRecurringRunStartupRepair(db, "zz-b", 201))
+	receipt, err := GetLegacyRecurringRunAdoptionForJob(db, "zz-b")
+	require.NoError(t, err)
+	require.False(t, receipt.Ready)
+}
