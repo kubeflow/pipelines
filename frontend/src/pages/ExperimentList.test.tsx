@@ -24,6 +24,7 @@ import * as Utils from 'src/lib/Utils';
 import { logger } from 'src/lib/Utils';
 import { V2RunStorageState, V2RuntimeState } from 'src/apisv2/run';
 import { Apis } from 'src/lib/Apis';
+import { PaginationRestartRequired } from 'src/lib/Pagination';
 import { ExpandState } from 'src/components/CustomTable';
 import { PageProps } from './Page';
 import { RoutePage, QUERY_PARAMS, RouteParams } from 'src/components/Router';
@@ -251,7 +252,7 @@ describe('ExperimentList', () => {
   });
 
   it('shows error banner when listing experiments fails', async () => {
-    TestUtils.makeErrorResponseOnce(listExperimentsSpy as any, 'bad stuff happened');
+    listExperimentsSpy.mockRejectedValue(new Error('bad stuff happened'));
     await renderExperimentList();
     await waitFor(() =>
       expect(updateBannerSpy).toHaveBeenLastCalledWith(
@@ -266,8 +267,8 @@ describe('ExperimentList', () => {
   });
 
   it('shows error next to experiment when listing its last 5 runs fails', async () => {
-    listExperimentsSpy.mockImplementationOnce(() => ({ experiments: [{ display_name: 'exp1' }] }));
-    TestUtils.makeErrorResponseOnce(listRunsSpy as any, 'bad stuff happened');
+    listExperimentsSpy.mockImplementation(() => ({ experiments: [{ display_name: 'exp1' }] }));
+    listRunsSpy.mockRejectedValue(new Error('bad stuff happened'));
     const loggerErrorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
     await renderExperimentList();
     await waitFor(() =>
@@ -283,15 +284,23 @@ describe('ExperimentList', () => {
     loggerErrorSpy.mockRestore();
   });
 
-  it('shows error banner when listing experiments fails after refresh', async () => {
-    await renderExperimentList();
+  it('shows a refresh error and keeps the selected run visible and actionable', async () => {
+    await mountWithNExperiments(1, 1);
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    const row = (await screen.findByText('test run name0')).closest('[data-testid="table-row"]')!;
+    await userEvent.click(row);
     listExperimentsSpy.mockClear();
     const refreshBtn = getInstance().getInitialToolbarState().actions[ButtonKeys.REFRESH];
     expect(refreshBtn).toBeDefined();
-    TestUtils.makeErrorResponseOnce(listExperimentsSpy as any, 'bad stuff happened');
+    listExperimentsSpy.mockRejectedValue(new Error('bad stuff happened'));
     await act(async () => {
       await refreshBtn!.action();
     });
+    expect(screen.getByText('test run name0')).toBeVisible();
+    expect(getInstance().state.selectedIds).toEqual(['test-run-id0']);
+    const actions = updateToolbarSpy.mock.calls.at(-1)?.[0].actions;
+    expect(actions[ButtonKeys.CLONE_RUN].disabled).toBe(false);
+    expect(actions[ButtonKeys.ARCHIVE].disabled).toBe(false);
     expect(listExperimentsSpy).toHaveBeenCalledTimes(1);
     expect(listExperimentsSpy).toHaveBeenLastCalledWith(...LIST_EXPERIMENT_DEFAULTS);
     expect(updateBannerSpy).toHaveBeenLastCalledWith(
@@ -305,7 +314,7 @@ describe('ExperimentList', () => {
   });
 
   it('hides error banner when listing experiments fails then succeeds', async () => {
-    TestUtils.makeErrorResponseOnce(listExperimentsSpy as any, 'bad stuff happened');
+    listExperimentsSpy.mockRejectedValue(new Error('bad stuff happened'));
     await renderExperimentList();
     await waitFor(() =>
       expect(updateBannerSpy).toHaveBeenLastCalledWith(
@@ -378,6 +387,31 @@ describe('ExperimentList', () => {
     await mountWithNExperiments(1, 1);
     const toolbarCall = updateToolbarSpy.mock.calls[0][0];
     expect(toolbarCall.actions[ButtonKeys.NEW_EXPERIMENT]).not.toHaveProperty('disabled');
+  });
+
+  it('clears nested run actions when the outer experiment list restarts', async () => {
+    listExperimentsSpy.mockResolvedValue({
+      experiments: [{ experiment_id: 'experiment', display_name: 'Experiment' }],
+      next_page_token: 'old-token',
+    });
+    listRunsSpy.mockResolvedValue({ runs: [{ run_id: 'run', display_name: 'Selected run' }] });
+    await renderExperimentList();
+    const next = screen.getByTestId('next-page-btn');
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand' }));
+    const row = (await screen.findByText('Selected run')).closest('[data-testid="table-row"]')!;
+    await userEvent.click(row);
+    expect(getInstance().state.selectedIds).toEqual(['run']);
+    listExperimentsSpy.mockImplementation(async (token) => {
+      if (token) throw new PaginationRestartRequired();
+      return { experiments: [] };
+    });
+    await userEvent.click(next);
+    await waitFor(() => expect(screen.queryByText('Selected run')).not.toBeInTheDocument());
+    expect(getInstance().state.selectedIds).toEqual([]);
+    const actions = updateToolbarSpy.mock.calls.at(-1)?.[0].actions;
+    for (const key of [ButtonKeys.COMPARE, ButtonKeys.CLONE_RUN, ButtonKeys.ARCHIVE]) {
+      expect(actions[key].disabled).toBe(true);
+    }
   });
 
   it('enables clone button when one run is selected', async () => {

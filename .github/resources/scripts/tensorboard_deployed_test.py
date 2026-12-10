@@ -56,6 +56,26 @@ class TensorBoardDeployedTest(unittest.TestCase):
                     workflow['jobs'][name]['runs-on'], 'ubuntu-24.04'
                 )
 
+    def test_browser_lanes_install_locked_playwright(self):
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/tensorboard-acceptance.yml').read_text()
+        )
+        for name in ('runtime', 'deployed'):
+            with self.subTest(job=name):
+                (install,) = [
+                    step['run']
+                    for step in workflow['jobs'][name]['steps']
+                    if 'npx playwright install' in step.get('run', '')
+                ]
+                self.assertIn(
+                    '\'.packages["node_modules/playwright"].version\' '
+                    '"$GITHUB_WORKSPACE/frontend/package-lock.json"',
+                    install,
+                )
+                self.assertIn(
+                    'npm install "playwright@$playwright_version"', install
+                )
+
     def test_only_viewer_callers_opt_into_image_loading_and_waiting(self):
         action = yaml.safe_load(
             (ROOT / '.github/actions/deploy/action.yml').read_text()

@@ -1052,3 +1052,42 @@ func testArchiveExperimentRetention(t *testing.T, db *sql.DB, d dialect.DBDialec
 		}
 	}
 }
+
+func TestListExperimentsLegacyStorageStateCursor(t *testing.T) {
+	db, dialect := NewFakeDBOrFatal()
+	defer db.Close()
+	ids := []string{fakeID, fakeIDTwo, fakeIDThree}
+	store, err := NewExperimentStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(fakeID, nil), dialect)
+	require.NoError(t, err)
+	for _, id := range ids {
+		store.uuid = util.NewFakeUUIDGeneratorOrFatal(id, nil)
+		_, err = store.CreateExperiment(&model.Experiment{Name: id})
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("UPDATE experiments SET StorageState = ?", model.StorageStateAvailableV1)
+	require.NoError(t, err)
+
+	for _, direction := range []string{"asc", "desc"} {
+		t.Run(direction, func(t *testing.T) {
+			opts, err := list.NewOptions(&model.Experiment{}, 1, "storage_state "+direction, nil)
+			require.NoError(t, err)
+			var got []string
+			for range ids {
+				rows, total, token, err := store.ListExperiments(&model.FilterContext{}, opts)
+				require.NoError(t, err)
+				require.Equal(t, len(ids), total)
+				require.Len(t, rows, 1)
+				require.Equal(t, model.StorageStateAvailable, rows[0].StorageState)
+				got = append(got, rows[0].UUID)
+				if len(got) == len(ids) {
+					require.Empty(t, token)
+					break
+				}
+				require.NotEmpty(t, token)
+				opts, err = list.NewOptionsFromToken(token, 1)
+				require.NoError(t, err)
+			}
+			require.ElementsMatch(t, ids, got)
+		})
+	}
+}

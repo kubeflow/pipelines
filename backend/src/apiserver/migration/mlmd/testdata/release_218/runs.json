@@ -1,0 +1,57 @@
+[
+  {
+    "case": "success-first",
+    "run_id": "b7f421f1-43bf-4e29-9d0f-06e41b7ed7d2",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "success-cache",
+    "run_id": "8aaae3b5-c40f-4772-9aea-0f6ffd3e8fd9",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "success-long",
+    "run_id": "ddd9700a-1bc0-460b-8895-bbd8dea9c9bc",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "success-optional",
+    "run_id": "c826cb4d-47ab-4335-985a-4d973eb51862",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "structure",
+    "run_id": "50582c9a-85e0-4932-83d9-350a6618555f",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "intentional-failure",
+    "run_id": "9e743f36-9499-4ecc-a5bf-affa3250de5c",
+    "status": "FAILED"
+  },
+  {
+    "case": "success-sparse",
+    "run_id": "b3071f69-945a-4d47-9ff2-d5af6c2b2a79",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "math",
+    "run_id": "41b48d5d-ec23-4951-a09f-4aa14a304872",
+    "status": "FAILED"
+  },
+  {
+    "case": "parameters",
+    "run_id": "09ee45e9-ba70-4d7a-9756-6bcd6295a1cd",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "parameters-cached",
+    "run_id": "c281f97f-c3b3-4fc7-9bad-5e5b6df7b212",
+    "status": "SUCCEEDED"
+  },
+  {
+    "case": "metrics",
+    "run_id": "589c5e8a-cafd-4061-b177-72d9fd2fea00",
+    "status": "SUCCEEDED"
+  }
+]

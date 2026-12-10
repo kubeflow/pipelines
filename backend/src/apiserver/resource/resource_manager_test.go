@@ -56,6 +56,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -315,8 +316,9 @@ func (d *countingTerminalReportDispatcher) PluginsRegistered() bool {
 
 type serviceAccountMutatingDispatcher struct {
 	apiserverPlugins.NoOpDispatcher
-	output    *apiv2.PluginOutput
-	endedRuns []*apiserverPlugins.PersistedRun
+	output       *apiv2.PluginOutput
+	endedRuns    []*apiserverPlugins.PersistedRun
+	rejectedRuns []*apiserverPlugins.PendingRun
 }
 
 func (serviceAccountMutatingDispatcher) PluginsRegistered() bool {
@@ -331,6 +333,11 @@ func (d *serviceAccountMutatingDispatcher) OnBeforeRunCreation(_ context.Context
 func (d *serviceAccountMutatingDispatcher) OnRunEnd(_ context.Context, run *apiserverPlugins.PersistedRun) bool {
 	d.endedRuns = append(d.endedRuns, run)
 	return true
+}
+
+func (d *serviceAccountMutatingDispatcher) OnRunCreationRejected(_ context.Context, run *apiserverPlugins.PendingRun) error {
+	d.rejectedRuns = append(d.rejectedRuns, run)
+	return nil
 }
 
 type patchCountingSwfClient struct {
@@ -471,6 +478,247 @@ func TestReadPipelineSpecConfiguredLimit(t *testing.T) {
 	t.Setenv(common.MaxPipelineSpecBytesEnv, "invalid")
 	_, err = manager.readPipelineSpecFromObjectStore(context.Background(), "pipeline-spec.yaml")
 	require.ErrorContains(t, err, "Invalid pipeline size limit configuration")
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContext(t *testing.T) {
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	pv := &model.PipelineVersion{
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestFetchTemplateFromPipelineSpecPropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	spec := &model.PipelineSpec{
+		PipelineId:        p.UUID,
+		PipelineVersionId: pvCreated.UUID,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err = manager.fetchTemplateFromPipelineSpec(ctx, spec)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestGetPipelineLatestTemplatePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.getPipelineLatestTemplate(ctx, p.UUID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+func TestPrepareJobWorkflowUnpinnedPipelinePropagatesCanceledContext(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+	objectStore := &cancelAwareObjectStore{
+		readerOnlyObjectStore: &readerOnlyObjectStore{
+			files: map[string][]byte{
+				"spec-uri.yaml": []byte(v2SpecHelloWorld),
+			},
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	_, err = store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = manager.prepareJobWorkflow(ctx, job)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), context.Canceled.Error())
+}
+
+type fallbackCancelObjectStore struct {
+	*readerOnlyObjectStore
+	onGetFileReader func(ctx context.Context, filePath string) (io.ReadCloser, error)
+}
+
+func (m *fallbackCancelObjectStore) GetFileReader(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if m.onGetFileReader != nil {
+		return m.onGetFileReader(ctx, filePath)
+	}
+	return m.readerOnlyObjectStore.GetFileReader(ctx, filePath)
+}
+
+func TestFetchTemplateFromPipelineVersionPropagatesCanceledContextOnFallback(t *testing.T) {
+	pv := &model.PipelineVersion{
+		PipelineId:      "pipeline-1",
+		UUID:            "version-1",
+		PipelineSpecURI: "missing-uri.yaml",
+	}
+
+	readerStore := &readerOnlyObjectStore{
+		files: map[string][]byte{},
+	}
+	versionKey := readerStore.GetPipelineKey(pv.UUID)
+	pipelineKey := readerStore.GetPipelineKey(pv.PipelineId)
+
+	versionStarted := make(chan struct{})
+	objectStore := &fallbackCancelObjectStore{
+		readerOnlyObjectStore: readerStore,
+		onGetFileReader: func(ctx context.Context, filePath string) (io.ReadCloser, error) {
+			readerStore.getFileReaderPaths = append(readerStore.getFileReaderPaths, filePath)
+			if filePath == versionKey {
+				close(versionStarted)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, util.NewInternalServerError(errors.New("not found"), "file not found")
+		},
+	}
+	manager := &ResourceManager{objectStore: objectStore}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-versionStarted
+		cancel()
+	}()
+
+	_, _, err := manager.fetchTemplateFromPipelineVersion(ctx, pv)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"missing-uri.yaml", versionKey}, readerStore.getFileReaderPaths)
+	assert.NotContains(t, readerStore.getFileReaderPaths, pipelineKey)
+}
+
+func TestCreateJobUnpinnedPipelineOversizedTemplatePreservesInvalidArgument(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer store.Close()
+
+	t.Setenv(common.MaxPipelineSpecBytesEnv, "16")
+	objectStore := &readerOnlyObjectStore{
+		files: map[string][]byte{
+			"spec-uri.yaml": bytes.Repeat([]byte("x"), 32),
+		},
+	}
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+	manager.objectStore = objectStore
+
+	p, err := store.PipelineStore().CreatePipeline(createPipelineV1("test-p"))
+	require.NoError(t, err)
+
+	pv := &model.PipelineVersion{
+		PipelineId:      p.UUID,
+		Name:            "v1",
+		Status:          model.PipelineVersionReady,
+		PipelineSpecURI: "spec-uri.yaml",
+	}
+	pvCreated, err := store.PipelineStore().CreatePipelineVersion(pv)
+	require.NoError(t, err)
+
+	job := &model.Job{
+		DisplayName: "test-job",
+		Enabled:     true,
+		PipelineSpec: model.PipelineSpec{
+			PipelineId: p.UUID,
+		},
+	}
+
+	_, err = manager.CreateJob(context.Background(), job)
+	require.Error(t, err)
+	grpcErr := util.ToGRPCError(err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(grpcErr))
+	assert.Equal(
+		t,
+		[]string{
+			"spec-uri.yaml",
+			objectStore.GetPipelineKey(pvCreated.UUID),
+			objectStore.GetPipelineKey(p.UUID),
+		},
+		objectStore.getFileReaderPaths,
+	)
 }
 
 // Util function to create an initial state with pipeline uploaded
@@ -3268,6 +3516,116 @@ func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *
 	assert.NotEmpty(t, preservedSucceededTask.OutputParameters)
 }
 
+func TestRetryRun_ReplayedArtifactWriteAfterCleanupIsStaleAttempt(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	experiment, err := manager.CreateExperiment(&model.Experiment{Name: "e1", Namespace: "ns1"})
+	require.NoError(t, err)
+	runDetail, err := manager.CreateRun(context.Background(), &model.Run{
+		DisplayName: "run1",
+		PipelineSpec: model.PipelineSpec{
+			PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+			RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`},
+		},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+	failedWorkflow := util.NewWorkflow(testWorkflow.DeepCopy())
+	failedWorkflow.Spec.ServiceAccountName = common.DefaultPipelineRunnerServiceAccount
+	failedWorkflow.SetLabels(util.LabelKeyWorkflowRunId, runDetail.UUID)
+	failedWorkflow.Status.Phase = v1alpha1.WorkflowFailed
+	failedWorkflow.Status.Nodes = map[string]v1alpha1.NodeStatus{
+		"node1": {Name: "pod1", Type: v1alpha1.NodeTypePod, Phase: v1alpha1.NodeFailed},
+	}
+	syncWorkflowReportWithFakeCluster(t, store, failedWorkflow)
+	_, err = manager.ReportWorkflowResource(context.Background(), failedWorkflow)
+	require.NoError(t, err)
+
+	createTask := func(name string, state apiv2.PipelineTask_TaskState) *model.Task {
+		task, err := store.TaskStore().CreateTask(&model.Task{
+			Namespace:   "ns1",
+			RunUUID:     runDetail.UUID,
+			Name:        name,
+			ScopePath:   "root." + name,
+			Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+			State:       model.TaskStatus(state),
+			Fingerprint: "fp-" + name,
+			TypeAttrs:   model.JSONData{},
+		})
+		require.NoError(t, err)
+		return task
+	}
+	failedTask := createTask("failed-task", apiv2.PipelineTask_FAILED)
+	succeededTask := createTask("succeeded-task", apiv2.PipelineTask_SUCCEEDED)
+
+	newArtifact := func(name string) *model.Artifact {
+		return &model.Artifact{
+			Namespace: "ns1",
+			Type:      model.ArtifactType(apiv2.Artifact_Artifact),
+			URI:       util.StringPointer("s3://bucket/" + name),
+			Name:      name,
+		}
+	}
+	newLink := func(task *model.Task, key string) *model.ArtifactTask {
+		producer, err := model.ProtoMessageToJSONData(&apiv2.IOProducer{TaskName: task.Name})
+		require.NoError(t, err)
+		return &model.ArtifactTask{
+			TaskID:      task.UUID,
+			RunUUID:     runDetail.UUID,
+			Type:        model.IOType(apiv2.IOType_OUTPUT),
+			Producer:    producer,
+			ArtifactKey: key,
+		}
+	}
+	countRows := func(query string, args ...any) int {
+		var count int
+		require.NoError(t, store.DB().QueryRow(query, args...).Scan(&count))
+		return count
+	}
+	requireCode := func(err error, code codes.Code) {
+		require.Error(t, err)
+		var userErr *util.UserError
+		require.True(t, errors.As(err, &userErr), "expected *util.UserError, got %T: %v", err, err)
+		assert.Equal(t, code, userErr.ExternalStatusCode(), "unexpected status for error: %v", err)
+	}
+
+	staleArtifact, _, err := manager.CreateArtifactWithTask(newArtifact("stale-model"), newLink(failedTask, "model"), "operation-failed-attempt")
+	require.NoError(t, err)
+	siblingArtifact, siblingLink, err := manager.CreateArtifactWithTask(newArtifact("sibling-model"), newLink(succeededTask, "model"), "operation-sibling")
+	require.NoError(t, err)
+
+	require.NoError(t, manager.RetryRun(context.Background(), runDetail.UUID))
+	require.Equal(t, 0, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
+
+	_, _, err = manager.CreateArtifactWithTask(newArtifact("stale-model"), newLink(failedTask, "model"), "operation-failed-attempt")
+	requireCode(err, codes.FailedPrecondition)
+	assert.Equal(t, 0, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID),
+		"a stale replay must not restore the old attempt's output link")
+
+	replayedSibling, replayedSiblingLink, err := manager.CreateArtifactWithTask(newArtifact("sibling-model"), newLink(succeededTask, "model"), "operation-sibling")
+	require.NoError(t, err)
+	assert.Equal(t, siblingArtifact.UUID, replayedSibling.UUID)
+	assert.Equal(t, siblingLink.UUID, replayedSiblingLink.UUID)
+
+	newAttemptArtifact, _, err := manager.CreateArtifactWithTask(newArtifact("new-model"), newLink(failedTask, "model"), "operation-new-attempt")
+	require.NoError(t, err)
+	assert.NotEqual(t, staleArtifact.UUID, newAttemptArtifact.UUID)
+	assert.Equal(t, 1, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
+
+	artifactsBeforeBatch := countRows("SELECT count(*) FROM artifacts")
+	_, _, err = manager.CreateArtifactsWithTasks(
+		[]*model.Artifact{newArtifact("batch-model"), newArtifact("stale-model")},
+		[]*model.ArtifactTask{newLink(failedTask, "batch"), newLink(failedTask, "model")},
+		[]string{"operation-batch", "operation-failed-attempt"},
+	)
+	requireCode(err, codes.FailedPrecondition)
+	assert.Equal(t, artifactsBeforeBatch, countRows("SELECT count(*) FROM artifacts"), "the batch must roll back as a whole")
+	assert.Equal(t, 1, countRows("SELECT count(*) FROM artifact_tasks WHERE TaskID = ?", failedTask.UUID))
+}
+
 func TestRetryRun_RunNotExist(t *testing.T) {
 	store := NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
 	defer store.Close()
@@ -4209,12 +4567,25 @@ func TestReportWorkflowResource_DoesNotOverwriteConcurrentTermination(t *testing
 	assert.Equal(t, beforeTermination.WorkflowRuntimeManifest, persistedRun.WorkflowRuntimeManifest)
 	assertStateHistoryEndsWithSingleCancel(t, beforeTermination.StateHistory, persistedRun.StateHistory)
 
-	// Model a retry after the first request committed CANCELING but exited
-	// before patching the Workflow. The repeated termination must finish it.
-	require.NoError(t, manager.TerminateRun(ctx, run.UUID))
 	isTerminated, err := store.ExecClientFake.IsTerminatedInNamespace(run.Namespace, run.K8SName)
 	require.NoError(t, err)
-	assert.True(t, isTerminated)
+	assert.True(t, isTerminated, "a rejected report re-terminates the Workflow of a canceling run")
+	require.NoError(t, manager.TerminateRun(ctx, run.UUID))
+}
+
+func TestTerminateRun_RetryPatchesWorkflowOfUnpatchedCancelingRun(t *testing.T) {
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+	require.NoError(t, manager.runStore.TerminateRun(run.UUID))
+	live, err := store.ExecClientFake.Execution(run.Namespace).Get(context.Background(), run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	require.False(t, live.IsTerminating())
+
+	require.NoError(t, manager.TerminateRun(context.Background(), run.UUID))
+
+	isTerminated, err := store.ExecClientFake.IsTerminatedInNamespace(run.Namespace, run.K8SName)
+	require.NoError(t, err)
+	assert.True(t, isTerminated, "a repeated TerminateRun patches a Workflow the first attempt missed")
 }
 
 func TestReportWorkflowResource_DoesNotOverwriteExistingCancellation(t *testing.T) {
@@ -4245,6 +4616,324 @@ func TestReportWorkflowResource_DoesNotOverwriteExistingCancellation(t *testing.
 	assert.Equal(t, "Terminating", persistedRun.Conditions)
 	assert.Equal(t, beforeTermination.WorkflowRuntimeManifest, persistedRun.WorkflowRuntimeManifest)
 	assertStateHistoryEndsWithSingleCancel(t, beforeTermination.StateHistory, persistedRun.StateHistory)
+	isTerminated, err := store.ExecClientFake.IsTerminatedInNamespace(run.Namespace, run.K8SName)
+	require.NoError(t, err)
+	assert.True(t, isTerminated, "a stale RUNNING report re-terminates the canceling run's Workflow")
+}
+
+func TestReportWorkflowResource_CancelingRunWithUnpatchedWorkflowIsReterminated(t *testing.T) {
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+	ctx := context.Background()
+
+	workflowClient := store.ExecClientFake.Execution("ns1")
+	require.NoError(t, manager.runStore.TerminateRun(run.UUID))
+	live, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, live.ExecutionObjectMeta().UID)
+	assert.Equal(t, storedWorkflowUID(t, run), live.ExecutionObjectMeta().UID)
+	require.NotEmpty(t, live.Version())
+	require.False(t, live.IsTerminating())
+	_, err = manager.ReportWorkflowResource(ctx, util.NewWorkflow(live.(*util.Workflow).DeepCopy()))
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+	after, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	assert.True(t, after.IsTerminating(), "report path should re-issue the termination patch")
+}
+
+// setWorkflowPhase stores phase on the run's live Workflow, as Argo does.
+func setWorkflowPhase(t *testing.T, store *FakeClientManager, run *model.Run, phase v1alpha1.WorkflowPhase) util.ExecutionSpec {
+	t.Helper()
+	ctx := context.Background()
+	workflowClient := store.ExecClient().Execution(run.Namespace)
+	live, err := workflowClient.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	workflow := live.(*util.Workflow)
+	workflow.Status.Phase = phase
+	if phase == v1alpha1.WorkflowFailed {
+		workflow.Status.FinishedAt = v1.Now()
+	}
+	updated, err := workflowClient.Update(ctx, workflow, v1.UpdateOptions{})
+	require.NoError(t, err)
+	return updated
+}
+
+func runtimeStates(history []*model.RuntimeStatus) []model.RuntimeState {
+	states := make([]model.RuntimeState, 0, len(history))
+	for _, status := range history {
+		states = append(states, status.State)
+	}
+	return states
+}
+
+func TestReportWorkflowResource_ReterminatedRunEndsLikeANormalCancel(t *testing.T) {
+	ctx := context.Background()
+
+	// A normal cancel: TerminateRun commits CANCELING and patches the Workflow.
+	normalStore, normalManager, normalRun := initWithOneTimeRun(t)
+	defer normalStore.Close()
+	setWorkflowPhase(t, normalStore, normalRun, v1alpha1.WorkflowRunning)
+	require.NoError(t, normalManager.TerminateRun(ctx, normalRun.UUID))
+	_, err := normalManager.ReportWorkflowResource(ctx, setWorkflowPhase(t, normalStore, normalRun, v1alpha1.WorkflowFailed))
+	require.NoError(t, err)
+	normalFinal, err := normalManager.GetRun(normalRun.UUID)
+	require.NoError(t, err)
+
+	// A crash after CANCELING was committed but before the Workflow was patched.
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+	running := setWorkflowPhase(t, store, run, v1alpha1.WorkflowRunning)
+	require.NoError(t, manager.runStore.TerminateRun(run.UUID))
+	_, err = manager.ReportWorkflowResource(ctx, running)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+	isTerminated, err := store.ExecClientFake.IsTerminatedInNamespace(run.Namespace, run.K8SName)
+	require.NoError(t, err)
+	require.True(t, isTerminated, "the running report re-terminates the Workflow")
+	_, err = manager.ReportWorkflowResource(ctx, setWorkflowPhase(t, store, run, v1alpha1.WorkflowFailed))
+	require.NoError(t, err)
+	final, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+
+	assert.Equal(t, normalFinal.State, final.State, "a re-terminated run ends in the same state as a normal cancel")
+	assert.Equal(t, runtimeStates(normalFinal.StateHistory), runtimeStates(final.StateHistory))
+}
+
+func TestReportWorkflowResource_LostReterminateResponseIsNotRepatched(t *testing.T) {
+	store, manager, run := initWithOneTimeRun(t)
+	defer store.Close()
+	ctx := context.Background()
+	setWorkflowPhase(t, store, run, v1alpha1.WorkflowRunning)
+	rec := &recordingWorkflowClient{
+		ExecutionInterface: store.ExecClientFake.Execution(run.Namespace),
+		lostResponse:       fmt.Errorf("connection reset after the patch was applied"),
+	}
+	manager.execClient = &retryWorkflowExecClient{workflowClient: rec}
+	require.NoError(t, manager.runStore.TerminateRun(run.UUID))
+
+	live, err := rec.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	_, err = manager.ReportWorkflowResource(ctx, live)
+	require.Error(t, err)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.Unavailable))
+
+	// The patch was applied even though its response was lost, so the next
+	// report sees a terminating Workflow, agrees with CANCELING and succeeds.
+	live, err = rec.Get(ctx, run.K8SName, v1.GetOptions{})
+	require.NoError(t, err)
+	require.True(t, live.IsTerminating())
+	_, err = manager.ReportWorkflowResource(ctx, live)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, rec.patchCalls, "an applied patch is not sent again")
+	persistedRun, err := manager.GetRun(run.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeStateCancelling, persistedRun.State)
+	isTerminated, err := store.ExecClientFake.IsTerminatedInNamespace(run.Namespace, run.K8SName)
+	require.NoError(t, err)
+	assert.True(t, isTerminated)
+}
+
+type recordingWorkflowClient struct {
+	util.ExecutionInterface
+	patchCalls  int
+	lastPatch   []byte
+	beforePatch func()
+	// beforeEveryPatch runs before every patch, after beforePatch.
+	beforeEveryPatch func()
+	getError         error
+	// lostResponse is returned once after a patch was applied, like a
+	// response lost after the API server committed it.
+	lostResponse error
+}
+
+func (c *recordingWorkflowClient) Get(ctx context.Context, name string, opts v1.GetOptions) (util.ExecutionSpec, error) {
+	if c.getError != nil {
+		return nil, c.getError
+	}
+	return c.ExecutionInterface.Get(ctx, name, opts)
+}
+
+func (c *recordingWorkflowClient) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts v1.PatchOptions, subresources ...string) (util.ExecutionSpec, error) {
+	c.patchCalls++
+	c.lastPatch = append([]byte(nil), data...)
+	if hook := c.beforePatch; hook != nil {
+		c.beforePatch = nil
+		hook()
+	}
+	if c.beforeEveryPatch != nil {
+		c.beforeEveryPatch()
+	}
+	patched, err := c.ExecutionInterface.Patch(ctx, name, pt, data, opts, subresources...)
+	if err == nil && c.lostResponse != nil {
+		err, c.lostResponse = c.lostResponse, nil
+		return nil, err
+	}
+	return patched, err
+}
+
+func TestReterminateCancelingWorkflow(t *testing.T) {
+	ctx := context.Background()
+	zero := int64(0)
+	mutateLive := func(t *testing.T, base util.ExecutionInterface, name string, mutate func(*util.Workflow)) {
+		t.Helper()
+		cur, err := base.Get(ctx, name, v1.GetOptions{})
+		require.NoError(t, err)
+		wf := util.NewWorkflow(cur.(*util.Workflow).DeepCopy())
+		mutate(wf)
+		_, err = base.Update(ctx, wf, v1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+	type prepareFn func(t *testing.T, base util.ExecutionInterface, rec *recordingWorkflowClient, run *model.Run, id *storedWorkflowIdentity)
+	cases := []struct {
+		name          string
+		prepare       prepareFn
+		wantPatches   int
+		wantApplied   bool // workflow is terminating at the end
+		wantNotFound  bool
+		wantLastPatch bool // the last patch is the merge patch built from the read workflow
+	}{
+		{name: "patches a canceling run with matching identity", wantPatches: 1, wantApplied: true, wantLastPatch: true},
+		{name: "empty stored UID", wantPatches: 0,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, _ *recordingWorkflowClient, _ *model.Run, id *storedWorkflowIdentity) {
+				id.uid = ""
+			}},
+		{name: "different stored UID with same name and namespace", wantPatches: 0,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, _ *recordingWorkflowClient, _ *model.Run, id *storedWorkflowIdentity) {
+				id.uid = "other-uid"
+			}},
+		{name: "empty stored name and namespace fall back to the report", wantPatches: 1, wantApplied: true,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, _ *recordingWorkflowClient, _ *model.Run, id *storedWorkflowIdentity) {
+				id.name, id.namespace = "", ""
+			}},
+		{name: "fallback does not bypass the UID check", wantPatches: 0,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, _ *recordingWorkflowClient, _ *model.Run, id *storedWorkflowIdentity) {
+				id.name, id.namespace, id.uid = "", "", "other-uid"
+			}},
+		{name: "run not canceling", wantPatches: 0,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				run.State = model.RuntimeStateRunning
+			}},
+		{
+			name:        "missing generation annotation on positive generation",
+			wantPatches: 0,
+			prepare: func(
+				t *testing.T,
+				base util.ExecutionInterface,
+				_ *recordingWorkflowClient,
+				run *model.Run,
+				_ *storedWorkflowIdentity,
+			) {
+				run.RetryGeneration = 1
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) {
+					delete(
+						wf.ExecutionObjectMeta().Annotations,
+						util.AnnotationKeyRetryGeneration,
+					)
+				})
+			},
+		},
+		{
+			name:        "different retry generation",
+			wantPatches: 0,
+			prepare: func(
+				t *testing.T,
+				base util.ExecutionInterface,
+				_ *recordingWorkflowClient,
+				run *model.Run,
+				_ *storedWorkflowIdentity,
+			) {
+				run.RetryGeneration = 1
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) {
+					if wf.ExecutionObjectMeta().Annotations == nil {
+						wf.ExecutionObjectMeta().Annotations = map[string]string{}
+					}
+					wf.ExecutionObjectMeta().Annotations[util.AnnotationKeyRetryGeneration] = "2"
+				})
+			},
+		},
+		{name: "missing generation annotation at generation 0 keeps legacy termination", wantPatches: 1, wantApplied: true,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				run.RetryGeneration = 0
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) {
+					delete(wf.ExecutionObjectMeta().Annotations, util.AnnotationKeyRetryGeneration)
+				})
+			}},
+		{name: "malformed generation annotation at generation 0", wantPatches: 0,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				run.RetryGeneration = 0
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.SetAnnotations(util.AnnotationKeyRetryGeneration, "invalid") })
+			}},
+		{name: "already terminating", wantPatches: 0, wantApplied: true,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.Spec.ActiveDeadlineSeconds = &zero })
+			}},
+		{name: "final state", wantPatches: 0,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.Status.Phase = v1alpha1.WorkflowSucceeded })
+			}},
+		{name: "workflow not found", wantPatches: 0, wantNotFound: true,
+			prepare: func(t *testing.T, base util.ExecutionInterface, _ *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				require.NoError(t, base.Delete(ctx, run.K8SName, v1.DeleteOptions{}))
+			}},
+		{name: "transient get error", wantPatches: 0,
+			prepare: func(t *testing.T, _ util.ExecutionInterface, rec *recordingWorkflowClient, _ *model.Run, _ *storedWorkflowIdentity) {
+				rec.getError = errors.New("boom")
+			}},
+		{name: "a conflicting status update is retried with the new resourceVersion", wantPatches: 2, wantApplied: true,
+			prepare: func(t *testing.T, base util.ExecutionInterface, rec *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				rec.beforePatch = func() {
+					mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.SetAnnotations("test/touched", "1") })
+				}
+			}},
+		{name: "repeated conflicts stop after the attempt limit", wantPatches: reterminateConflictAttempts, wantApplied: false,
+			prepare: func(t *testing.T, base util.ExecutionInterface, rec *recordingWorkflowClient, run *model.Run, _ *storedWorkflowIdentity) {
+				rec.beforeEveryPatch = func() {
+					mutateLive(t, base, run.K8SName, func(wf *util.Workflow) { wf.SetAnnotations("test/touched", wf.Version()) })
+				}
+			}},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			store, manager, run := initWithOneTimeRun(t)
+			defer store.Close()
+			base := store.ExecClientFake.Execution("ns1")
+			rec := &recordingWorkflowClient{ExecutionInterface: base}
+			manager.execClient = &retryWorkflowExecClient{workflowClient: rec}
+
+			live, err := base.Get(ctx, run.K8SName, v1.GetOptions{})
+			require.NoError(t, err)
+			versionAtRead := live.Version()
+			reported := util.NewWorkflow(live.(*util.Workflow).DeepCopy())
+			identity, err := manager.storedWorkflowIdentityForRun(run)
+			require.NoError(t, err)
+			require.NotEmpty(t, identity.uid, "fixture must have a stored UID")
+			run.State = model.RuntimeStateCancelling
+
+			if c.prepare != nil {
+				c.prepare(t, base, rec, run, &identity)
+			}
+			manager.reterminateCancelingWorkflow(ctx, run, identity, reported)
+
+			assert.Equal(t, c.wantPatches, rec.patchCalls)
+
+			after, getErr := base.Get(ctx, run.K8SName, v1.GetOptions{})
+			if c.wantNotFound {
+				require.Error(t, getErr)
+				require.True(t, apierrors.IsNotFound(getErr))
+			} else {
+				require.NoError(t, getErr)
+				assert.Equal(t, c.wantApplied, after.IsTerminating())
+			}
+			if c.wantLastPatch {
+				assert.JSONEq(t, fmt.Sprintf(
+					`{"metadata":{"uid":%q,"resourceVersion":%q},"spec":{"activeDeadlineSeconds":0}}`,
+					identity.uid, versionAtRead), string(rec.lastPatch))
+			}
+		})
+	}
 }
 
 func TestReportWorkflowResource_UsesLiveWorkflowState(t *testing.T) {
@@ -8739,9 +9428,200 @@ func TestCreateRun_ServiceAccountSAR_PluginMutationUnauthorized_CleansUpPlugins(
 	require.NotEmpty(t, run.UUID)
 	_, err = manager.GetRun(run.UUID)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "a rejected run should not be persisted")
-	require.Len(t, dispatcher.endedRuns, 1, "plugin resources must be cleaned up after post-hook authorization fails")
-	assert.Equal(t, run.UUID, dispatcher.endedRuns[0].RunID)
-	assert.True(t, proto.Equal(dispatcher.output, dispatcher.endedRuns[0].PluginsOutput[apiservermlflow.PluginName]), "cleanup must receive the output identifying the plugin resources")
+	assert.Empty(t, dispatcher.endedRuns, "cleanup of a rejected creation must not go through OnRunEnd, which persists plugin output")
+	require.Len(t, dispatcher.rejectedRuns, 1, "plugin resources must be cleaned up after post-hook authorization fails")
+	assertRejectedRunOutput(t, run.UUID, dispatcher.output, dispatcher.rejectedRuns[0])
+}
+
+// runtimeEnvFailingDispatcher records plugin output for a created parent and
+// then fails, like a dispatcher whose runtime env injection failed.
+type runtimeEnvFailingDispatcher struct {
+	apiserverPlugins.NoOpDispatcher
+	output       *apiv2.PluginOutput
+	err          error
+	endedRuns    []*apiserverPlugins.PersistedRun
+	rejectedRuns []*apiserverPlugins.PendingRun
+}
+
+func (runtimeEnvFailingDispatcher) PluginsRegistered() bool {
+	return true
+}
+
+func (d *runtimeEnvFailingDispatcher) OnBeforeRunCreation(_ context.Context, run *apiserverPlugins.PendingRun, _ util.ExecutionSpec) error {
+	if d.output != nil {
+		if err := apiserverPlugins.SetPendingRunPluginOutput(run, apiservermlflow.PluginName, d.output); err != nil {
+			return err
+		}
+	}
+	return d.err
+}
+
+func (d *runtimeEnvFailingDispatcher) OnRunEnd(_ context.Context, run *apiserverPlugins.PersistedRun) bool {
+	d.endedRuns = append(d.endedRuns, run)
+	return true
+}
+
+func (d *runtimeEnvFailingDispatcher) OnRunCreationRejected(_ context.Context, run *apiserverPlugins.PendingRun) error {
+	d.rejectedRuns = append(d.rejectedRuns, run)
+	return nil
+}
+
+func TestCreateRun_PluginRuntimeEnvInjectionFailure_CleansUpPlugins(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	dispatcher := &runtimeEnvFailingDispatcher{
+		output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+		err:    fmt.Errorf("failed to inject MLflow runtime env for run %q: template %q has invalid runtime_args; recompile the pipeline", "run", "driver-plugin"),
+	}
+	manager.pluginDispatcher = dispatcher
+
+	run := &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	}
+	_, err := manager.CreateRun(context.Background(), run)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to inject MLflow runtime env")
+	assert.Zero(t, store.ExecClientFake.GetWorkflowCount(), "no Workflow should be created when runtime env injection fails")
+	require.NotEmpty(t, run.UUID)
+	_, err = manager.GetRun(run.UUID)
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "a rejected run should not be persisted")
+	assert.Empty(t, dispatcher.endedRuns, "cleanup of a rejected creation must not go through OnRunEnd, which persists plugin output")
+	require.Len(t, dispatcher.rejectedRuns, 1, "plugin resources created before the failure must be cleaned up")
+	assertRejectedRunOutput(t, run.UUID, dispatcher.output, dispatcher.rejectedRuns[0])
+}
+
+// createResultWorkflowClient returns err from Create, after storing the
+// Workflow when stored is true (the API server persisted it but the response
+// was lost).
+type createResultWorkflowClient struct {
+	*client.FakeWorkflowClient
+	stored  bool
+	err     error
+	created util.ExecutionSpec
+}
+
+func (c *createResultWorkflowClient) Create(ctx context.Context, execSpec util.ExecutionSpec, opts v1.CreateOptions) (util.ExecutionSpec, error) {
+	if c.stored {
+		created, err := c.FakeWorkflowClient.Create(ctx, execSpec, opts)
+		if err != nil {
+			return nil, err
+		}
+		c.created = created
+	}
+	return nil, c.err
+}
+
+func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection(t *testing.T) {
+	workflows := schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}
+	tests := []struct {
+		name         string
+		stored       bool
+		err          error
+		wantRejected bool
+	}{
+		{name: "lost response", stored: true, err: io.ErrUnexpectedEOF},
+		{name: "server timeout", stored: true, err: apierrors.NewServerTimeout(workflows, "create", 1)},
+		{name: "internal error", err: apierrors.NewInternalError(errors.New("etcd unavailable"))},
+		{name: "forbidden", err: apierrors.NewForbidden(workflows, "", errors.New("denied")), wantRejected: true},
+		{name: "invalid", err: apierrors.NewInvalid(schema.GroupKind{Group: "argoproj.io", Kind: "Workflow"}, "", nil), wantRejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, manager, experiment := initWithExperiment(t)
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			workflowClient := &createResultWorkflowClient{FakeWorkflowClient: client.NewWorkflowClientFake(), stored: tt.stored, err: tt.err}
+			manager.execClient = &retryWorkflowExecClient{workflowClient: workflowClient}
+
+			run := &model.Run{
+				DisplayName:  "run1",
+				PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+				ExperimentId: experiment.UUID,
+			}
+			_, err := manager.CreateRun(context.Background(), run)
+			require.Error(t, err)
+			if tt.stored {
+				require.NotNil(t, workflowClient.created)
+				_, err := workflowClient.Get(context.Background(), workflowClient.created.ExecutionName(), v1.GetOptions{})
+				require.NoError(t, err, "the Workflow created before the error must still be live")
+			}
+			assert.Empty(t, dispatcher.endedRuns)
+			if !tt.wantRejected {
+				assert.Empty(t, dispatcher.rejectedRuns, "the parent of a Workflow that may exist must stay open")
+				return
+			}
+			require.Len(t, dispatcher.rejectedRuns, 1, "a confirmed rejection must clean up the created parent")
+			assertRejectedRunOutput(t, run.UUID, dispatcher.output, dispatcher.rejectedRuns[0])
+		})
+	}
+}
+
+func TestCreateRun_RunStoreFailureAfterWorkflowCreated_LeavesPluginParentsOpen(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recurring=%t", recurring), func(t *testing.T) {
+			var store *FakeClientManager
+			var manager *ResourceManager
+			run := &model.Run{DisplayName: "run1"}
+			if recurring {
+				var job *model.Job
+				store, manager, job = initWithJob(t)
+				run.ExperimentId, run.RecurringRunId = job.ExperimentId, job.UUID
+				run.Namespace, run.PipelineSpec = job.Namespace, job.PipelineSpec
+			} else {
+				var experiment *model.Experiment
+				store, manager, experiment = initWithExperiment(t)
+				run.ExperimentId = experiment.UUID
+				run.PipelineSpec = model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}}
+			}
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			manager.runStore = &lostRowRunStore{RunStoreInterface: manager.runStore}
+
+			_, err := manager.CreateRun(context.Background(), run)
+
+			require.Error(t, err)
+			assert.Equal(t, 1, store.ExecClientFake.GetWorkflowCount(), "the Workflow was created and keeps running")
+			assert.Empty(t, dispatcher.endedRuns, "the parent of a running Workflow must not be ended")
+			assert.Empty(t, dispatcher.rejectedRuns, "the Workflow exists, so this is not a rejected creation")
+		})
+	}
+}
+
+func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
+	t.Helper()
+	assert.Equal(t, runID, rejected.RunID)
+	outputs, err := apiserverPlugins.DeserializePluginsOutput((*model.LargeText)(rejected.PluginsOutput))
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(want, outputs[apiservermlflow.PluginName]), "cleanup must receive the output identifying the plugin resources")
+}
+
+func TestCreateRun_PluginInputValidationFailure_SkipsPluginCleanup(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	dispatcher := &runtimeEnvFailingDispatcher{
+		err: util.NewBadRequestError(fmt.Errorf("invalid input"), "Failed to create a run due to invalid MLflow plugin input"),
+	}
+	manager.pluginDispatcher = dispatcher
+
+	run := &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	}
+	_, err := manager.CreateRun(context.Background(), run)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid MLflow plugin input")
+	assert.Zero(t, store.ExecClientFake.GetWorkflowCount())
+	assert.Empty(t, dispatcher.endedRuns, "nothing was created, so there is nothing to clean up")
+	assert.Empty(t, dispatcher.rejectedRuns, "nothing was created, so there is nothing to clean up")
 }
 
 func TestCreateJob_ServiceAccountSAR_TemplateSA_Unauthorized_NoScheduledWorkflowCreated(t *testing.T) {
