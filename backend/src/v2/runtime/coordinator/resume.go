@@ -124,18 +124,20 @@ func (p *progress) failedIn(d dag, tasks map[string]*pipelinespec.PipelineTaskSp
 	return false
 }
 
-// iteration reports what an earlier execution recorded for one iteration of
-// the loop d: whether any of its tasks had started, and whether one of them
-// failed.
-func (p *progress) iteration(d dag, index int) (started, failed bool) {
+// iterations reports what an earlier execution recorded for the count
+// iterations of the loop d: which of them had a task that started, and
+// whether a task of any of them failed. The recorded tasks are read once,
+// however many iterations there are.
+func (p *progress) iterations(d dag, count int) (started []bool, failed bool) {
+	started = make([]bool, count)
 	if p == nil {
-		return false, false
+		return started, false
 	}
 	for key, task := range p.tasks {
-		if key.parent != d.taskID || key.iteration != index {
+		if key.parent != d.taskID || key.iteration < 0 || key.iteration >= count {
 			continue
 		}
-		started = true
+		started[key.iteration] = true
 		failed = failed || task.GetState() == apiv2.PipelineTask_FAILED
 	}
 	return started, failed
