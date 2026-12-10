@@ -1126,16 +1126,59 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
         os.path.realpath(root / 'made' / instance.DATABASE)
     )
 
-    # Links that lead back to themselves are not followed.
-    assert lock_of(dangling('loop', root / 'loop' / instance.DATABASE)) == (
-        'loop/metadata.sqlite.worker.lock'
+    # More links than an operating system follows when it opens a file are
+    # followed too, to where they end: 41 and 60 of them here. The lock was
+    # beside the first of 41, and so not where a server put it that was
+    # given the database by its own name.
+    def chain(name: str, links: int, end: str) -> pathlib.Path:
+        (root / name).mkdir()
+        for number in range(links):
+            link = instance.DATABASE if number == 0 else f'link-{number}'
+            target = end if number == links - 1 else f'link-{number + 1}'
+            (root / name / link).symlink_to(target)
+        return root / name
+
+    for links in (41, 60):
+        data_dir = chain(f'chain-of-{links}', links, '../elsewhere/real.sqlite')
+        assert lock_of(data_dir) == 'elsewhere/real.sqlite.worker.lock'
+
+    # Links that do not come to an end give the database no name, and so no
+    # lock: there is none that a server reaching it another way would
+    # share. They used to give the name of the link. More than 255 links
+    # are taken for such.
+    for data_dir in (
+        dangling('loop', root / 'loop' / instance.DATABASE),
+        chain('loop-of-two', 2, instance.DATABASE),
+        chain('chain-of-256', 256, '../elsewhere/real.sqlite'),
+    ):
+        for lock_path in (instance.worker_lock_path, instance.use_lock_path):
+            with pytest.raises(instance.InstanceError) as endless:
+                lock_path(data_dir)
+            assert str(data_dir / instance.DATABASE) in str(endless.value)
+            assert 'do not come to an end' in str(endless.value)
+
+
+# Not being able to look at a part of a name is not the same as nothing
+# being there: what is there may be a link. Such a name has no lock either.
+@pytest.mark.skipif(os.geteuid() == 0, reason='root may look at anything')
+def test_a_database_whose_name_cannot_be_looked_at_has_no_lock(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = instance.resolve_data_dir(str(tmp_path))
+    (root / 'closed').mkdir()
+    (root / 'closed' / 'real.sqlite').write_text('')
+    (root / 'data').mkdir()
+    (root / 'data' / instance.DATABASE).symlink_to(
+        root / 'closed' / 'real.sqlite'
     )
-    (root / 'loop-of-two').mkdir()
-    (root / 'loop-of-two' / 'second').symlink_to(instance.DATABASE)
-    (root / 'loop-of-two' / instance.DATABASE).symlink_to('second')
-    assert lock_of(root / 'loop-of-two') == (
-        'loop-of-two/metadata.sqlite.worker.lock'
-    )
+    os.chmod(root / 'closed', 0)
+    try:
+        with pytest.raises(instance.InstanceError) as closed:
+            instance.worker_lock_path(root / 'data')
+    finally:
+        os.chmod(root / 'closed', 0o700)
+    assert str(root / 'closed' / 'real.sqlite') in str(closed.value)
+    assert 'cannot be looked at' in str(closed.value)
 
 
 # The server names its locks from the path it is configured with, which can
@@ -1167,8 +1210,9 @@ def test_a_name_is_walked_as_the_operating_system_walks_it(
         assert instance._one_name(name) == str(root / walked), name
         if os.path.exists(name):
             assert instance._one_name(name) == os.path.realpath(name), name
-    # A link that leads back to itself leaves the name as it was written.
-    assert instance._one_name('data/./loop') == 'data/loop'
+    # A link that leads back to itself has no name.
+    with pytest.raises(instance.InstanceError, match='do not come to an end'):
+        instance._one_name('data/./loop')
     # A ".." written in the name itself is walked like one in a link's
     # target: from where the link before it led, as the system takes it.
     assert instance._one_name('data/pivot/../new.sqlite') == str(
@@ -1660,6 +1704,52 @@ def test_looking_for_tasks_in_flight_leaves_nothing_beside_a_linked_database(
         'real.sqlite.use.lock',
         'real.sqlite.worker.lock',
     ]
+
+
+# A database that is reached through more links than the launcher followed
+# had its locks named beside the first of them. A server that had the
+# database open by its own name held the lock beside the database, which
+# the deletion never looked at: the logs, the artifacts and the link were
+# deleted under it. And for links that do not end there is no telling which
+# database it is at all.
+def test_data_is_not_deleted_by_a_name_the_database_is_not_locked_by(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    artifact = data_dir / instance.ARTIFACTS / 'run' / 'model'
+    database = data_dir / instance.DATABASE
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'real.sqlite').write_text('')
+    # Through 41 links, which is more than a system follows to open a file.
+    for number in range(41):
+        link = database if number == 0 else data_dir / f'link-{number}'
+        link.symlink_to(
+            elsewhere / 'real.sqlite' if number == 40 else f'link-{number + 1}'
+        )
+    use_lock = elsewhere / 'real.sqlite.use.lock'
+    server = subprocess.Popen(
+        [sys.executable, '-c', _DATABASE_USER, str(use_lock)],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert server.stdout.readline() == b'open\n'
+        with pytest.raises(instance.InstanceError) as refused:
+            instance.delete_data(data_dir)
+        assert str(use_lock) in str(refused.value)
+        assert artifact.exists() and database.is_symlink()
+    finally:
+        server.kill()
+        server.wait()
+
+    # Links that lead back to themselves.
+    (data_dir / 'link-40').unlink()
+    (data_dir / 'link-40').symlink_to(database)
+    with pytest.raises(instance.InstanceError) as endless:
+        instance.delete_data(data_dir)
+    assert 'do not come to an end' in str(endless.value)
+    assert artifact.exists() and database.is_symlink()
 
 
 def test_data_is_not_deleted_while_something_may_use_it(

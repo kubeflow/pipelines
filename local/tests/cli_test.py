@@ -1012,6 +1012,25 @@ def test_the_server_executes_runs_itself_whatever_the_shell_says(
     assert launcher.interrupt() == 0
 
 
+# The API server does not start over a database whose links do not come to
+# an end: such a database has no name to lock it by. The launcher named the
+# lock beside the link all the same, found it free, and started the server.
+def test_no_server_is_started_over_a_database_whose_links_do_not_end(
+    launcher: Launcher,
+) -> None:
+    launcher.data_dir.mkdir(parents=True)
+    database = launcher.data_dir / instance.DATABASE
+    database.symlink_to(database)
+
+    launcher.begin('server')
+
+    assert launcher.process.wait(timeout=20) == 1
+    assert 'do not come to an end' in launcher.text()
+    assert 'Traceback' not in launcher.text()
+    assert launcher.servers() == []
+    assert not (launcher.data_dir / instance.LOGS).exists()
+
+
 def test_a_server_that_ignores_the_stop_request_is_killed(
     launcher: Launcher,
 ) -> None:

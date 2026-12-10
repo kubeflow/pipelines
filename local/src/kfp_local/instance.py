@@ -27,6 +27,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import time
 import urllib.parse
@@ -725,18 +726,19 @@ def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
     return pathlib.Path(_one_name(str(data_dir / DATABASE)) + suffix)
 
 
-# How many links are followed in one name, as the operating system bounds
-# them.
-_MAX_LINK_HOPS = 40
+# How many links are followed in one name. That is well above what an
+# operating system follows when it opens a file, so that every name a
+# database can be opened by has its links followed to the end.
+_MAX_LINK_HOPS = 255
 
 
 def _one_name(name: str) -> str:
     """Returns a path with the symbolic links in it followed, also those that
     lead to something that does not exist yet.
 
-    This is oneName in backend/src/apiserver/kfpruntime/lock.go, step for
-    step: the two have to give the same name for the same path, since that
-    name is where the server and the launcher look for the same lock.
+    This is resolveName in backend/src/apiserver/kfpruntime/lock.go, step
+    for step: the two have to give the same name for the same path, since
+    that name is where the server and the launcher look for the same lock.
 
     The name is walked one part at a time from the root, a relative one
     from the working directory, as the operating system walks it. A part
@@ -745,23 +747,27 @@ def _one_name(name: str) -> str:
     after a link is not where the name as written would have it, whether
     the ".." is in a link's target or in the name itself. A part
     that does not exist is kept as it is named. For a file that exists the
-    result is its real path. Links that lead back to themselves end the
-    walk after _MAX_LINK_HOPS of them, with the name as it was given.
+    result is its real path.
+
+    Raises:
+      InstanceError: If the name cannot be followed to an end: its links
+        lead back to themselves, which more than _MAX_LINK_HOPS of them
+        are taken for, or a part of it cannot be looked at. No lock is
+        named after such a name. It would be the name as it was written,
+        and the same database reached another way would have another lock;
+        the server does not start over it either.
     """
-    original = os.path.normpath(name)
-    if original.startswith('//'):
-        # Two slashes at the start are kept by normpath, and by nothing
-        # else here.
-        original = '/' + original.lstrip('/')
     # Made absolute without tidying it: a ".." written in the name is for
     # the walk to take, like one that a link's target brings.
     absolute = name
     if not os.path.isabs(absolute):
         try:
             absolute = os.getcwd() + os.sep + name
-        except OSError:
-            # No working directory to take a relative name from.
-            return original
+        except OSError as error:
+            raise InstanceError(
+                f'{name} is relative, and the working directory cannot be '
+                f'read: {error.strerror}.'
+            ) from error
     pending = _parts(absolute)
     resolved = os.sep
     hops = 0
@@ -771,17 +777,40 @@ def _one_name(name: str) -> str:
             resolved = os.path.dirname(resolved)
             continue
         following = os.path.join(resolved, part)
-        if not os.path.islink(following):
+        try:
+            is_link = stat.S_ISLNK(os.lstat(following).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            # Nothing yet.
+            is_link = False
+        except OSError as error:
+            # Not being able to look is not the same as nothing being
+            # there: what is there may be a link.
+            raise InstanceError(
+                f'{following}, a part of {name}, cannot be looked at: '
+                f'{error.strerror}. Where that name leads cannot be told, '
+                'so it is not known which database it is.'
+            ) from error
+        if not is_link:
             # A file or directory, or nothing yet.
             resolved = following
             continue
         try:
             target = os.readlink(following)
-        except OSError:
-            return original
+        except OSError as error:
+            raise InstanceError(
+                f'The link {following}, a part of {name}, cannot be '
+                f'followed: {error.strerror}. Where that name leads cannot '
+                'be told, so it is not known which database it is.'
+            ) from error
         hops += 1
         if hops > _MAX_LINK_HOPS:
-            return original
+            raise InstanceError(
+                f'The symbolic links in {name} do not come to an end: it '
+                f'leads through more than {_MAX_LINK_HOPS} of them, which '
+                'is taken for links that lead back to themselves. Where '
+                'that name leads cannot be told, so it is not known which '
+                'database it is.'
+            )
         if os.path.isabs(target):
             resolved = os.sep
         pending = _parts(target) + pending
