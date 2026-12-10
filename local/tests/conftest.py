@@ -40,20 +40,24 @@ if os.environ.get('FAKE_API_SERVER') == 'slow':
     time.sleep(60)
 if os.environ.get('FAKE_API_SERVER') == 'stubborn':
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-# As the real server: one worker per database, by a lock it holds beside
-# the database for as long as it runs, with its process ID and the ID of the
-# launch it was started for.
+# As the real server: it executes runs itself unless RUNTIME_WORKER says that
+# an independent worker does. Then one worker per database, by a lock it
+# holds beside the database for as long as it runs, with its process ID and
+# the ID of the launch it was started for.
 import fcntl
-lock = os.environ['DBCONFIG_SQLITECONFIG_PATH'] + '.worker.lock'
-held = open(lock, 'a+')
-try:
-    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except OSError:
-    print('process', open(lock).read().split()[0], 'already executes the runs of this installation')
-    sys.exit(4)
-held.truncate(0)
-held.write(str(os.getpid()) + '\\n' + os.environ.get('KFP_RUNTIME_LAUNCH_ID', '') + '\\n')
-held.flush()
+worker = os.environ.get('RUNTIME_WORKER') or 'embedded'
+print('worker', worker, flush=True)
+if worker == 'embedded':
+    lock = os.environ['DBCONFIG_SQLITECONFIG_PATH'] + '.worker.lock'
+    held = open(lock, 'a+')
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print('process', open(lock).read().split()[0], 'already executes the runs of this installation')
+        sys.exit(4)
+    held.truncate(0)
+    held.write(str(os.getpid()) + '\\n' + os.environ.get('KFP_RUNTIME_LAUNCH_ID', '') + '\\n')
+    held.flush()
 # As the real server: each task attempt has a directory under the staging
 # root, which is beside the artifacts unless the server is told another one.
 # FAKE_TASK=running leaves one there, as a task does that is still running
