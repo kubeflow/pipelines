@@ -385,6 +385,64 @@ func TestNewExecutor_ValidatesOptions(t *testing.T) {
 	assert.False(t, executor.Capabilities().SupportsMultiUser)
 }
 
+// A container runs as its image's user, root unless the image says otherwise,
+// and on a Linux host what root writes with a restrictive mode is unreadable
+// to a worker that is not root. The task succeeded: its outputs are read
+// through the container, and published. (Where the host shares directories
+// with containers through a virtual machine, as on macOS, the worker can read
+// them directly and this passes either way.)
+func TestExecutor_CollectsOutputsOnlyTheContainersUserCanRead(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("an output parameter, the executor output file and an artifact directory", func(t *testing.T) {
+		fixture, identity := newExecutorFixture(t)
+		script := `set -e
+umask 077
+echo 3 > "$3"
+mkdir -p "$4/nested"
+echo "private weights" > "$4/nested/weights"
+printf '{"artifacts":{"model":{"artifacts":[{"metadata":{"framework":"none"}}]}}}' > /tmp/kfp_outputs/output_metadata.json`
+		request := fixture.request(t, identity, script)
+
+		reference, err := fixture.executor.Submit(ctx, request)
+		require.NoError(t, err)
+		for range 2 {
+			// Twice: collection can be repeated after a restart.
+			result, err := fixture.executor.Wait(ctx, reference)
+			require.NoError(t, err)
+			require.Nil(t, result.Failure, "%+v", result.Failure)
+			assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+			assert.Equal(t, "none", result.OutputArtifacts["model"].GetArtifacts()[0].GetMetadata().GetFields()["framework"].GetStringValue())
+		}
+		published, err := os.ReadFile(filepath.Join(fixture.artifactRoot, "pipeline", "run", "train-"+identity.AttemptID, "model", "nested", "weights"))
+		require.NoError(t, err)
+		assert.Equal(t, "private weights\n", string(published))
+
+		require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+		assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(identity))
+	})
+
+	t.Run("an artifact that is a link to a file beside it", func(t *testing.T) {
+		fixture, identity := newExecutorFixture(t)
+		script := `set -e
+umask 077
+echo 3 > "$3"
+echo "private weights" > "$4.real"
+ln -s "$(basename "$4").real" "$4"`
+		request := fixture.request(t, identity, script)
+
+		reference, err := fixture.executor.Submit(ctx, request)
+		require.NoError(t, err)
+		result, err := fixture.executor.Wait(ctx, reference)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		published, err := os.ReadFile(filepath.Join(fixture.artifactRoot, "pipeline", "run", "train-"+identity.AttemptID, "model"))
+		require.NoError(t, err)
+		assert.Equal(t, "private weights\n", string(published))
+		require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+	})
+}
+
 // What a container wrote to a directory it shared with the worker can be
 // deleted from a container, by root, when the worker may not delete it.
 func TestExecutor_EmptyDirectoryRemovesWhatContainersLeft(t *testing.T) {

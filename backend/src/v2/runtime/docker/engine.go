@@ -381,10 +381,15 @@ func (e *Engine) Wait(ctx context.Context, id string) (ContainerState, error) {
 
 // Copy copies a file or directory from the container's filesystem to
 // destination on the host, which must not exist. It works on a container
-// that has exited.
+// that has exited, and on what the container has in a directory mounted from
+// the host. The daemon reads the content, whoever in the container owns it,
+// and the copy belongs to this process's user.
+//
+// A containerPath that is a link is followed, inside the container: the copy
+// is the content, not a link that would lead somewhere else on the host.
 func (e *Engine) Copy(ctx context.Context, id, containerPath, destination string) error {
 	var stderr bytes.Buffer
-	if err := e.run(ctx, nil, io.Discard, &stderr, "cp", id+":"+containerPath, destination); err != nil {
+	if err := e.run(ctx, nil, io.Discard, &stderr, "cp", "--follow-link", id+":"+containerPath, destination); err != nil {
 		return fmt.Errorf("failed to copy %q from container %s: %s", containerPath, id, strings.TrimSpace(stderr.String()))
 	}
 	return nil
