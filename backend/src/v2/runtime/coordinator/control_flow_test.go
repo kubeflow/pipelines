@@ -16,6 +16,7 @@ package coordinator
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -278,10 +279,20 @@ func TestExecute_ExitHandlerWaitsForAnOutcomeThatCouldNotBeStored(t *testing.T) 
 		// The API is away for the writes that record this task, and back
 		// for everything after. The task beside it is recorded first, so
 		// that the outage is this task's alone.
+		// This is not the test's goroutine: a missed prerequisite is
+		// reported and returned as an error, since ending this goroutine
+		// would leave the run waiting for its result.
+		var prerequisite error
 		outage.Do(func() {
-			require.Eventually(t, func() bool { return f.taskStates(t)["print-op-2"] == "SUCCEEDED" }, 10*time.Second, time.Millisecond)
+			if !assert.Eventually(t, func() bool { return f.taskStates(t)["print-op-2"] == "SUCCEEDED" }, 10*time.Second, time.Millisecond) {
+				prerequisite = errors.New("print-op-2 was not recorded as succeeded")
+				return
+			}
 			f.api.failingUpdates.Store(2)
 		})
+		if prerequisite != nil {
+			return runtime.TaskExecutionResult{}, prerequisite
+		}
 		return fails("the component exited with code 1")(request)
 	}
 
