@@ -582,6 +582,11 @@ func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 		PublishLogs:      "true",
 		PluginDispatcher: plugins.NoOpDispatcher{},
 		LauncherConfig:   r.launcherConfig,
+		// A cached result is reused only on the executor that computed it.
+		// The subprocess executor runs a component with the host's Python
+		// in place of its image, so the same task can compute something
+		// else there than in its container.
+		ExecutionEnvironment: c.options.Executor.Type(),
 	}
 
 	options := r.base
