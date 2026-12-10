@@ -37,6 +37,7 @@ describe('preview parent identity', () => {
     ['file:///var/kfp/artifacts/run/dataset', 'var/kfp/artifacts/run/dataset'],
     ['file:///var/kfp/artifacts/run/dataset/', 'var/kfp/artifacts/run/dataset'],
     ['file:///var/kfp/100%/a b', 'var/kfp/100%/a b'],
+    ['file:///var/kfp*demo/run/*', 'var/kfp*demo/run/*'],
   ])('reads a local path literally: %s', (uri, key) => {
     expect(parsePreviewParentUri(uri)).toEqual({
       source: 'file',
@@ -55,7 +56,6 @@ describe('preview parent identity', () => {
     'file:///var//kfp/dataset',
     'file:///var/kfp/dataset?query',
     'file:///var/kfp/dataset#fragment',
-    'file:///var/kfp/*',
     `file:///${'a'.repeat(1024)}`,
     's3://bucket/',
     's3://bucket/parent//',
@@ -66,6 +66,8 @@ describe('preview parent identity', () => {
     's3://bucket/parent/%3Fanother',
     's3://bucket/parent/%',
     's3://bucket/parent/%2a',
+    's3://bucket/parent/*',
+    'gs://bucket/kfp*demo/parent',
     's3://bucket/parent?',
     's3://bucket/parent#fragment',
     'https://example.com/parent',
