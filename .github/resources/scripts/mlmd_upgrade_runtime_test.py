@@ -387,7 +387,9 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(['Running', 'Succeeded'], result.stdout.splitlines())
 
-    def test_startup_schema_accepts_new_artifact_write_identities(self):
+    def test_startup_schema_requires_native_tables_and_preserves_ids(
+        self,
+    ) -> None:
         before = {
             'jobs': 1104,
             'run_details': 1113,
@@ -402,11 +404,26 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             'artifact_tasks': 1137,
             'mlmd_migration_complete': 1138,
             'artifact_write_identities': 1139,
+            'recurring_run_report_states': 1140,
         }
         missing_identity = ready.copy()
         del missing_identity['artifact_write_identities']
+        missing_fence = ready.copy()
+        del missing_fence['recurring_run_report_states']
         for case, ready_ids, restarted_ids, expected_failure in (
             ('expected cutover', ready, ready, None),
+            (
+                'missing generation fence table',
+                missing_fence,
+                missing_fence,
+                'Missing expected native table recurring_run_report_states',
+            ),
+            (
+                'rebuilt generation fence table on restart',
+                ready,
+                {**ready, 'recurring_run_report_states': 1141},
+                '+mlpipeline/recurring_run_report_states\t1141',
+            ),
             (
                 'missing native table',
                 missing_identity,
@@ -415,21 +432,21 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             ),
             (
                 'unexpected native table',
-                {**ready, 'unexpected': 1140},
-                {**ready, 'unexpected': 1140},
+                {**ready, 'unexpected': 1141},
+                {**ready, 'unexpected': 1141},
                 '+mlpipeline/unexpected',
             ),
             (
                 'rebuilt released table',
-                {**ready, 'jobs': 1140},
-                {**ready, 'jobs': 1140},
-                '+mlpipeline/jobs\t1140',
+                {**ready, 'jobs': 1141},
+                {**ready, 'jobs': 1141},
+                '+mlpipeline/jobs\t1141',
             ),
             (
                 'rebuilt native table on restart',
                 ready,
-                {**ready, 'artifact_write_identities': 1140},
-                '+mlpipeline/artifact_write_identities\t1140',
+                {**ready, 'artifact_write_identities': 1141},
+                '+mlpipeline/artifact_write_identities\t1141',
             ),
         ):
             with (

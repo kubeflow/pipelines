@@ -15,8 +15,11 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
@@ -31,7 +34,7 @@ type ExperimentStoreInterface interface {
 	GetExperiment(uuid string) (*model.Experiment, error)
 	GetExperimentByNameNamespace(name string, namespace string) (*model.Experiment, error)
 	ListExperiments(filterContext *model.FilterContext, opts *list.Options) ([]*model.Experiment, int, string, error)
-	ArchiveExperiment(expId string) error
+	ArchiveExperiment(expID string, jobGenerations map[string]int64) error
 	UnarchiveExperiment(expId string) error
 	DeleteExperiment(uuid string) error
 	SetLastRunTimestamp(run *model.Run) error
@@ -336,7 +339,7 @@ func (s *ExperimentStore) DeleteExperiment(id string) error {
 	return nil
 }
 
-func (s *ExperimentStore) ArchiveExperiment(expId string) error {
+func (s *ExperimentStore) ArchiveExperiment(expID string, jobGenerations map[string]int64) error {
 	// ArchiveExperiment results in
 	// 1. The experiment getting archived
 	// 2. All the runs in the experiment getting archived no matter what previous storage state they are in
@@ -357,12 +360,12 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 		q("ResourceType"),
 	)
 
-	sql, args, err := qb.
+	archiveExperimentSQL, args, err := qb.
 		Update(q("experiments")).
 		SetMap(sq.Eq{
 			q("StorageState"): model.StorageStateArchived.ToString(),
 		}).
-		Where(sq.Eq{q("UUID"): expId}).
+		Where(sq.Eq{q("UUID"): expID}).
 		ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to archive experiment")
@@ -383,7 +386,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 		Where(sq.Expr(
 			fmt.Sprintf("%s IN (%s)", q("UUID"), resourceReferenceSubquery),
 			model.ExperimentResourceType, // ReferenceType
-			expId,                        // ReferenceUUID
+			expID,                        // ReferenceUUID
 			model.RunResourceType,        // ResourceType
 		)).
 		Where(sq.NotEq{q("StorageState"): model.StorageStateArchived.ToString()}).
@@ -395,56 +398,48 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 	updateRunsWithExperimentUUIDSql, updateRunsWithExperimentUUIDArgs, err := qb.
 		Update(q("run_details")).
 		SetMap(archiveRun).
-		Where(sq.Eq{q("ExperimentUUID"): expId}).
+		Where(sq.Eq{q("ExperimentUUID"): expID}).
 		Where(sq.NotEq{q("StorageState"): model.StorageStateArchived.ToString()}).
 		ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to archive runs by ExperimentUUID")
 	}
 
-	// Disable jobs via resource_references
-	updateJobsSQL, updateJobsArgs, err := qb.
-		Update(q("jobs")).
-		SetMap(sq.Eq{
-			q("Enabled"):        false,
-			q("UpdatedAtInSec"): now,
-		}).
-		Where(sq.Expr(
-			fmt.Sprintf("%s IN (%s)", q("UUID"), resourceReferenceSubquery),
-			model.ExperimentResourceType, // ReferenceType
-			expId,                        // ReferenceUUID
-			model.JobResourceType,        // ResourceType
-		)).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to disable jobs")
+	ctx := context.Background()
+	mysql := s.dbDialect.Name() == "mysql"
+	txOptions := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	if mysql {
+		// InnoDB's STATEMENT binlog cannot write at READ COMMITTED.
+		txOptions = nil
 	}
-
-	// Disable jobs via ExperimentUUID (v2-style jobs that have ExperimentUUID set but no resource_references row).
-	// Include already-disabled rows so an in-flight report cannot bypass archival.
-	updateJobsWithExperimentUUIDSQL, updateJobsWithExperimentUUIDArgs, err := qb.
-		Update(q("jobs")).
-		SetMap(sq.Eq{
-			q("Enabled"):        false,
-			q("UpdatedAtInSec"): now,
-		}).
-		Where(sq.Eq{q("ExperimentUUID"): expId}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to disable jobs by ExperimentUUID")
-	}
-
-	// In a single transaction, we update experiments, run_details and jobs tables.
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, txOptions)
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create transaction to archive experiment")
 	}
 	defer tx.Rollback()
 
-	_, err = tx.Exec(sql, args...)
+	_, err = tx.Exec(archiveExperimentSQL, args...)
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to archive experiment")
+	}
+
+	// At InnoDB's default REPEATABLE READ, lock every patched job before a
+	// subquery or ordinary SELECT can establish the fence read's snapshot.
+	if mysql && len(jobGenerations) > 0 {
+		// An IN list can turn into a locking index scan on a dense experiment,
+		// even with FORCE INDEX (PRIMARY). Equality on the unique key locks
+		// only that job. Use the same acquisition order for overlapping requests.
+		lock, _, err := qb.Select(q("UUID")).From(q("jobs")).Where(q("UUID") + " = ?").ToSql()
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to build archive job lock")
+		}
+		lock = s.dbDialect.SelectForUpdate(lock)
+		for _, id := range slices.Sorted(maps.Keys(jobGenerations)) {
+			if _, err := tx.ExecContext(ctx, lock, id); err != nil {
+				return util.NewInternalServerError(err, "Failed to lock patched job %s for experiment %s", id, expID)
+			}
+		}
 	}
 
 	_, err = tx.Exec(updateRunsSQL, updateRunsArgs...)
@@ -459,16 +454,8 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 		return util.NewInternalServerError(err, "Failed to archive runs via ExperimentUUID")
 	}
 
-	_, err = tx.Exec(updateJobsSQL, updateJobsArgs...)
-	if err != nil {
-		tx.Rollback()
-		return util.NewInternalServerError(err, "Failed to disable jobs via resource_references")
-	}
-
-	_, err = tx.Exec(updateJobsWithExperimentUUIDSQL, updateJobsWithExperimentUUIDArgs...)
-	if err != nil {
-		tx.Rollback()
-		return util.NewInternalServerError(err, "Failed to disable jobs via ExperimentUUID")
+	if err := s.disableArchivedJobs(ctx, tx, expID, jobGenerations, now); err != nil {
+		return err
 	}
 
 	err = tx.Commit()
@@ -477,6 +464,91 @@ func (s *ExperimentStore) ArchiveExperiment(expId string) error {
 		return util.NewInternalServerError(err, "Failed to commit transaction")
 	}
 
+	return nil
+}
+
+// Archive uses the recorded experiment ID when present. Only legacy rows
+// without it fall back to an experiment reference.
+func archiveJobQuery(d dialect.DBDialect, expID string, columns ...string) sq.SelectBuilder {
+	q := d.QuoteIdentifier
+	refs := fmt.Sprintf("%s IN (SELECT %s FROM %s WHERE %s = ? AND %s = ? AND %s = ?)",
+		q("UUID"), q("ResourceUUID"), q("resource_references"), q("ReferenceType"), q("ReferenceUUID"), q("ResourceType"))
+	return d.QueryBuilder().Select(dialect.QuoteAll(q, columns)...).From(q("jobs")).Where(sq.Or{
+		sq.Eq{q("ExperimentUUID"): expID},
+		sq.And{
+			sq.Expr(fmt.Sprintf("COALESCE(%s, '') = ''", q("ExperimentUUID"))),
+			sq.Expr(refs, model.ExperimentResourceType, expID, model.JobResourceType),
+		},
+	}).OrderBy(q("UUID"))
+}
+
+func (s *JobStore) ListJobsForExperimentArchive(expID, afterID string, limit int) ([]*model.Job, error) {
+	if limit <= 0 {
+		return nil, util.NewInvalidInputError("Archive page size must be positive")
+	}
+	query := archiveJobQuery(s.dbDialect, expID, "UUID", "Name", "Namespace")
+	if afterID != "" {
+		query = query.Where(sq.Gt{s.dbDialect.QuoteIdentifier("UUID"): afterID})
+	}
+	statement, args, err := query.Limit(uint64(limit)).ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []*model.Job
+	for rows.Next() {
+		var job model.Job
+		if err := rows.Scan(&job.UUID, &job.K8SName, &job.Namespace); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, &job)
+	}
+	return jobs, rows.Err()
+}
+
+func (s *ExperimentStore) disableArchivedJobs(ctx context.Context, tx *sql.Tx, expID string, generations map[string]int64, now int64) error {
+	statement, args, err := archiveJobQuery(s.dbDialect, expID, "UUID").ToSql()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to build archive membership query")
+	}
+	// MySQL already locked the patched primary keys before taking a snapshot.
+	// Locking this membership scan would also lock rows from other experiments.
+	if s.dbDialect.Name() != "mysql" {
+		statement = s.dbDialect.SelectForUpdate(statement)
+	}
+	rows, err := tx.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to list jobs for experiment %s", expID)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return util.NewInternalServerError(err, "Failed to read experiment job")
+		}
+		generation, ok := generations[id]
+		if !ok {
+			return util.NewBadRequestError(fmt.Errorf("missing patched generation for job %s", id), "Jobs changed while archiving experiment %s; retry archive", expID)
+		}
+		if generation < DeletedScheduledWorkflowGeneration {
+			return util.NewInvalidInputError("Invalid ScheduledWorkflow generation %d", generation)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return util.NewInternalServerError(err, "Failed to list experiment jobs")
+	}
+	buildUpdate := func() (sq.UpdateBuilder, error) { return jobModeUpdate(s.dbDialect, false, now), nil }
+	for _, id := range ids {
+		if _, err := updateLockedJobAtGeneration(ctx, tx, s.dbDialect, id, generations[id], buildUpdate, nil); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
