@@ -33,11 +33,12 @@ func TestRecurringRunOperationErrors(t *testing.T) {
 	}{
 		{"missing CR", apierrors.NewNotFound(resource, "schedule"), codes.NotFound, "delete and recreate this recurring run through the KFP API"},
 		{"changed identity", recurringRunIdentityError("schedule"), codes.FailedPrecondition, "use the original resource or delete and recreate"},
-		{"conflict", apierrors.NewConflict(resource, "schedule", errors.New("resource version changed")), codes.Unavailable, "retry shortly"},
-		{"Kubernetes timeout", apierrors.NewTimeoutError("timeout", 1), codes.Unavailable, "retry shortly"},
+		{"conflict", apierrors.NewConflict(resource, "schedule", errors.New("resource version changed")), codes.Unavailable, "Service unavailable"},
+		{"Kubernetes timeout", apierrors.NewTimeoutError("timeout", 1), codes.Unavailable, "Service unavailable"},
 		{"deadline", context.DeadlineExceeded, codes.DeadlineExceeded, "retry the operation"},
 		{"canceled", context.Canceled, codes.Canceled, "retry the operation if still needed"},
-		{"database", errors.New("database connection failed"), codes.Internal, "inspect the API-server logs"},
+		{"typed upstream error", status.Error(codes.Aborted, "private upstream detail"), codes.Aborted, "Synchronization of recurring run schedule failed"},
+		{"database", errors.New("database connection failed"), codes.Internal, "Internal Server Error"},
 		{"deleted job", gorm.ErrRecordNotFound, codes.NotFound, "refresh the recurring-run list"},
 		{"forbidden", apierrors.NewForbidden(resource, "schedule", errors.New("forbidden")), codes.PermissionDenied, "restore its Kubernetes permissions"},
 		{"existing not found", util.NewNotFoundError(errors.New("missing"), "Recurring run was deleted"), codes.NotFound, "Recurring run was deleted"},
@@ -45,8 +46,10 @@ func TestRecurringRunOperationErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := recurringRunOperationError(tc.err, "schedule")
-			require.Equal(t, tc.code, status.Code(err))
-			require.Contains(t, status.Convert(err).Message(), tc.message)
+			var public *util.UserError
+			require.ErrorAs(t, err, &public)
+			require.Contains(t, public.ExternalMessage(), tc.message)
+			require.Equal(t, tc.code, status.Code(util.ToGRPCError(err)))
 		})
 	}
 	require.NoError(t, recurringRunOperationError(nil, "schedule"))
@@ -83,13 +86,16 @@ func TestRecurringRunModeErrorsHaveActionableStatus(t *testing.T) {
 	}{
 		{name: "missing original CR", readError: apierrors.NewNotFound(schema.GroupResource{Resource: "scheduledworkflows"}, "schedule"), code: codes.NotFound, message: "delete and recreate this recurring run through the KFP API"},
 		{name: "replaced CR", replacementUID: true, code: codes.FailedPrecondition, message: "use the original resource or delete and recreate"},
+		{name: "Kubernetes request canceled", readError: context.Canceled, code: codes.Canceled, message: "retry the operation if still needed"},
 		{name: "Kubernetes request expired", readError: context.DeadlineExceeded, code: codes.DeadlineExceeded, message: "retry the operation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, clients := onlineAdoptionManager(t)
 			job := onlineLegacyJob(t, clients, false)
 			manager.swfClient = &recurringRunErrorCR{ScheduledWorkflowInterface: clients.SwfClient().ScheduledWorkflow("ns1"), readError: tc.readError, replacementUID: tc.replacementUID}
-			err := manager.changeAdoptableJobMode(context.Background(), job, true)
+			err := manager.ChangeJobMode(context.Background(), job.UUID, true)
+			// The job server wraps the error before the gRPC interceptor converts it.
+			err = util.ToGRPCError(util.Wrap(err, "Failed to enable a recurring run"))
 			require.Equal(t, tc.code, status.Code(err))
 			require.Contains(t, status.Convert(err).Message(), tc.message)
 			stored, err := clients.JobStore().GetJob(job.UUID)
@@ -106,6 +112,9 @@ func TestRecurringRunModeDatabaseFailureIsInternal(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Migrator().DropTable("jobs"))
 	err = manager.changeAdoptableJobMode(context.Background(), job, true)
-	require.Equal(t, codes.Internal, status.Code(err))
-	require.Contains(t, status.Convert(err).Message(), "inspect the API-server logs")
+	var public *util.UserError
+	require.ErrorAs(t, err, &public)
+	require.Equal(t, "Internal Server Error", public.ExternalMessage())
+	require.Equal(t, codes.Internal, status.Code(util.ToGRPCError(err)))
+	require.ErrorContains(t, err, "inspect the API-server logs")
 }

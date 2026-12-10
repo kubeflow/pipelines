@@ -156,10 +156,15 @@ func NewUnavailableServerError(err error, messageFormat string, a ...interface{}
 		codes.Unavailable)
 }
 
+// NewPublicStatusError preserves a caller-safe gRPC status at the API boundary.
+func NewPublicStatusError(code codes.Code, message string) *UserError {
+	return newUserError(errors.New(message), message, code)
+}
+
 // NewUnavailableError returns a caller-safe, actionable retry message.
 func NewUnavailableError(messageFormat string, a ...interface{}) *UserError {
 	message := fmt.Sprintf(messageFormat, a...)
-	return newUserError(errors.New(message), message, codes.Unavailable)
+	return NewPublicStatusError(codes.Unavailable, message)
 }
 
 func NewNotFoundError(err error, externalMessageFormat string,

@@ -24,14 +24,14 @@ func recurringRunOperationError(err error, id string) error {
 		return nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return status.Errorf(codes.DeadlineExceeded, "Synchronization of recurring run %s timed out; retry the operation", id)
+		return util.NewPublicStatusError(codes.DeadlineExceeded, fmt.Sprintf("Synchronization of recurring run %s timed out; retry the operation", id))
 	}
 	if errors.Is(err, context.Canceled) {
-		return status.Errorf(codes.Canceled, "Synchronization of recurring run %s was canceled; retry the operation if still needed", id)
+		return util.NewPublicStatusError(codes.Canceled, fmt.Sprintf("Synchronization of recurring run %s was canceled; retry the operation if still needed", id))
 	}
 	var userError *util.UserError
 	if errors.As(err, &userError) {
-		return err
+		return userError
 	}
 	if apierrors.IsNotFound(err) {
 		return util.NewNotFoundError(err, "The backing ScheduledWorkflow for recurring run %s is missing; refresh the recurring-run list and, if its backing resource was deleted, delete and recreate this recurring run through the KFP API", id)
@@ -48,8 +48,8 @@ func recurringRunOperationError(err error, id string) error {
 	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
 		return util.NewFailedPreconditionError(err, "The ScheduledWorkflow for recurring run %s cannot be synchronized; correct the invalid Kubernetes resource before retrying", id)
 	}
-	if code := status.Code(err); code != codes.Unknown {
-		return err
+	if st, ok := status.FromError(err); ok {
+		return util.NewPublicStatusError(st.Code(), fmt.Sprintf("Synchronization of recurring run %s failed (%s)", id, st.Code()))
 	}
 	return util.NewInternalServerError(err, "Cannot synchronize recurring run %s; retry and inspect the API-server logs if the problem persists", id)
 }
