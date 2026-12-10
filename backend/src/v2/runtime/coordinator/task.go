@@ -431,6 +431,10 @@ func (r *run) release(identity runtime.TaskAttemptIdentity, result attemptOutcom
 		glog.Warningf("The record of attempt %s could not be removed: %v", identity.AttemptID, err)
 		return false
 	}
+	// An attempt that kept its capacity when an earlier execution of the
+	// run left it, and was continued here without acquiring any, gives that
+	// capacity back now that its workload is over.
+	c.returnSlot(identity.AttemptID)
 	return true
 }
 
@@ -685,7 +689,9 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 			}
 			result.resolved = true
 			result.failure = terminatedMessage
-			result.logUnretained = !r.retainLogs(reference, executorInput)
+			// A workload that was removed before it started has no log,
+			// and nothing is left to ask for one.
+			result.logUnretained = !cancellation.NeverRan && !r.retainLogs(reference, executorInput)
 			return result
 		}
 		recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer)

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -185,6 +186,10 @@ func (c *checker) reject(task, feature string) {
 
 // checkDAG checks the tasks of a DAG component and of the DAGs below it. It
 // returns an error only for a spec that is malformed rather than unsupported.
+// maxTaskNameLength is the width of the Name and DisplayName columns of a
+// task's record (model.Task).
+const maxTaskNameLength = 128
+
 func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 	tasks := component.GetDag().GetTasks()
 	if err := checkDependencies(tasks); err != nil {
@@ -195,6 +200,13 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 		child := c.plan.spec.GetComponents()[referenced]
 		if child == nil {
 			return fmt.Errorf("task %q references component %q, which the pipeline spec does not define", name, referenced)
+		}
+		if utf8.RuneCountInString(name) > maxTaskNameLength || utf8.RuneCountInString(task.GetTaskInfo().GetName()) > maxTaskNameLength {
+			// The record of a task holds its name and display name in
+			// columns of this width. A database server refuses a longer
+			// one every time, so a run with such a task could never record
+			// it, and would never end.
+			c.reject(name, fmt.Sprintf("a name longer than %d characters, which the record of a task cannot hold", maxTaskNameLength))
 		}
 		if task.GetArtifactIterator() != nil {
 			c.reject(name, "a loop over a list of artifacts")

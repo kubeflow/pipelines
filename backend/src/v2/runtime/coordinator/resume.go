@@ -435,7 +435,9 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			return fmt.Errorf("its execution reference is unreadable: %w", err)
 		}
 	}
-	workloadGone := false
+	// workloadGone means no workload is left to stop; stopped, that one was
+	// found and its termination confirmed here.
+	workloadGone, stopped := false, false
 	if recoverer, ok := c.options.Executor.(runtime.LostTaskRecoverer); ok {
 		// Looked for only: what is settled is stopped, never started.
 		recovered, err := find(ctx, recoverer, identity, reference, false)
@@ -479,6 +481,7 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			if cancellation.State != runtime.TerminationConfirmed {
 				return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
 			}
+			stopped = true
 			// A workload that never ran has no log, and is gone.
 			workloadGone = cancellation.NeverRan
 		}
@@ -500,7 +503,14 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 	if err := c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID); err != nil {
 		return err
 	}
-	// Its workload is stopped and gone: the capacity it kept is free again.
-	c.returnSlot(attempt.AttemptID)
+	if workloadGone || stopped {
+		// Its workload is stopped or gone: the capacity it kept is free
+		// again. An attempt without a reference, on an executor that cannot
+		// look for a workload by the attempt, says nothing about a
+		// workload: one may have been launched and never written down. Its
+		// record goes, as there is nothing to settle it with, and the
+		// capacity stays taken until the worker restarts.
+		c.returnSlot(attempt.AttemptID)
+	}
 	return nil
 }
