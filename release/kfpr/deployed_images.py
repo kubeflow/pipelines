@@ -10,17 +10,21 @@ from pathlib import Path
 
 import yaml
 
-SOURCE_PATHS = (
+DEPLOY_INSTALLER = '.github/resources/scripts/deploy-kfp.sh'
+CI_ISTIO_INSTALLER = '.github/resources/scripts/ci-istio.sh'
+_BASE_SOURCE_PATHS = (
     'manifests/kustomize',
-    '.github/resources/scripts/deploy-kfp.sh',
+    DEPLOY_INSTALLER,
     'backend/Makefile',
     'backend/src/apiserver/config/config.json',
     'backend/src/crd/controller/viewer/reconciler/reconciler.go',
     'frontend/src/components/viewers/Tensorboard.tsx',
     'backend/src/cache/server/mutation.go',
 )
+SOURCE_PATHS = (*_BASE_SOURCE_PATHS, CI_ISTIO_INSTALLER)
 CACHE_CONSUMER = SOURCE_PATHS[6]
 ISTIO_OVERLAY = 'manifests/kustomize/third-party/istio/install'
+ISTIO_LOCAL_APPLY = 'kubectl apply -k "' + ISTIO_OVERLAY + '"'
 ISTIO_INPUTS = (
     ISTIO_OVERLAY + '/kustomization.yaml',
     ISTIO_OVERLAY + '/injector-values.json',
@@ -239,29 +243,58 @@ def _match(pattern, text, label):
     return matches[0]
 
 
+def _istio_installer_path(installer):
+    if re.search(
+        r'^source "\$\{C_DIR\}/ci-istio\.sh"[ \t]*$', installer, re.MULTILINE
+    ):
+        return CI_ISTIO_INSTALLER
+    return DEPLOY_INSTALLER
+
+
 def _pins(sources):
-    sha = _match(
-        r'^KUBEFLOW_MANIFESTS_SHA=["\']([0-9a-f]{40})["\']',
-        sources[SOURCE_PATHS[1]],
-        'prerequisite commit',
-    )
+    installer = sources[DEPLOY_INSTALLER]
+    istio_path = _istio_installer_path(installer)
+    istio_installer = sources[istio_path]
+    assignment = r'^[ \t]*KUBEFLOW_MANIFESTS_SHA=(.*)$'
+    pin = _match(assignment, istio_installer, 'prerequisite commit')
+    sha_match = re.fullmatch(r"([\"'])([0-9a-f]{40})\1[ \t]*", pin)
+    if not sha_match or (
+        istio_path == CI_ISTIO_INSTALLER
+        and re.search(assignment, installer, re.MULTILINE)
+    ):
+        raise ValueError(
+            'Cannot identify prerequisite commit; update the inventory parser'
+        )
+    sha = sha_match[2]
     version = _match(
         r'^CERT_MANAGER_VERSION\s*\?=\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$',
         sources[SOURCE_PATHS[2]],
         'cert-manager version',
     )
-    installer = sources[SOURCE_PATHS[1]]
-    local_istio = 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in installer
+    local_istio = ISTIO_LOCAL_APPLY in istio_installer
+    if istio_path == CI_ISTIO_INSTALLER and not re.search(
+        r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE
+    ):
+        raise ValueError(
+            'Prerequisite installer location changed; update the inventory parser'
+        )
     for name, path in PREREQUISITES.items():
         if name == 'istio' and local_istio:
             _local_istio(sources, sha)
             continue
-        expected = (
-            'https://github.com/kubeflow/community-distribution/'
-            + path
-            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
-        )
-        if expected not in installer:
+        if name == 'istio' and istio_path == CI_ISTIO_INSTALLER:
+            lines = {line.strip() for line in istio_installer.splitlines()}
+            valid = {
+                'local base=https://github.com/kubeflow/community-distribution/common/istio',
+                'kubectl apply -k "$base/istio-install/base?ref=$KUBEFLOW_MANIFESTS_SHA"',
+            } <= lines
+        else:
+            valid = (
+                'https://github.com/kubeflow/community-distribution/'
+                + path
+                + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
+            ) in installer
+        if not valid:
             raise ValueError(
                 'Prerequisite installer location changed; update the inventory parser'
             )
@@ -273,7 +306,7 @@ def _pins(sources):
         raise ValueError(
             'Certificate installer location changed; update the inventory parser'
         )
-    return {
+    return sha, {
         **{
             name: ISTIO_OVERLAY
             if name == 'istio' and local_istio
@@ -298,7 +331,7 @@ def capture(source, kustomize, output):
     source, output = Path(source), Path(output)
     missing = [
         path
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
         if path != CACHE_CONSUMER and not (source / path).is_file()
     ]
     if missing:
@@ -310,9 +343,16 @@ def capture(source, kustomize, output):
     output.mkdir(parents=True, exist_ok=False)
     sources = {
         path: (source / path).read_text() if (source / path).is_file() else None
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
     }
-    if 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in sources[SOURCE_PATHS[1]]:
+    istio_path = _istio_installer_path(sources[DEPLOY_INSTALLER])
+    if istio_path == CI_ISTIO_INSTALLER:
+        if not (source / istio_path).is_file():
+            raise ValueError(
+                f'Missing inventory source: {istio_path}; fetch the complete source'
+            )
+        sources[istio_path] = (source / istio_path).read_text()
+    if ISTIO_LOCAL_APPLY in sources[istio_path]:
         sources.update(
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
@@ -324,11 +364,12 @@ def capture(source, kustomize, output):
         if path.name
         in ('kustomization.yaml', 'kustomization.yml', 'Kustomization')
     }
+    _, prerequisites = _pins(sources)
     catalog = {
         'sources': sources,
         'kustomizations': kustomizations,
         'profiles': profiles,
-        'prerequisites': _pins(sources),
+        'prerequisites': prerequisites,
     }
     (output / 'inputs.json').write_text(json.dumps(catalog, sort_keys=True))
     renders = {}
@@ -407,15 +448,6 @@ def discover(output):
         raise ValueError(
             'Profile catalog differs from source kustomizations; collect fresh inventory'
         )
-    expected_sources = set(SOURCE_PATHS[1:])
-    if 'kubectl apply -k "' + ISTIO_OVERLAY + '"' in sources.get(
-        SOURCE_PATHS[1], ''
-    ):
-        expected_sources.update(ISTIO_INPUTS)
-    if set(sources) != expected_sources:
-        raise ValueError(
-            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
-        )
     if any(
         not isinstance(content, str)
         and not (path == CACHE_CONSUMER and content is None)
@@ -424,7 +456,16 @@ def discover(output):
         raise ValueError(
             'Invalid inventory source content; collect fresh inputs'
         )
-    pins = _pins(sources)
+    expected_sources = set(_BASE_SOURCE_PATHS[1:])
+    istio_path = _istio_installer_path(sources.get(DEPLOY_INSTALLER, ''))
+    expected_sources.add(istio_path)
+    if ISTIO_LOCAL_APPLY in sources.get(istio_path, ''):
+        expected_sources.update(ISTIO_INPUTS)
+    if set(sources) != expected_sources:
+        raise ValueError(
+            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
+        )
+    sha, pins = _pins(sources)
     if inputs['prerequisites'] != pins or set(renders) != set(profiles) | {
         'prerequisite/' + name for name in pins
     }:
@@ -432,11 +473,6 @@ def discover(output):
             'Incomplete inventory renders; collect every profile and prerequisite'
         )
     if pins['istio'] == ISTIO_OVERLAY:
-        sha = _match(
-            r'^KUBEFLOW_MANIFESTS_SHA=[\"\']([0-9a-f]{40})[\"\']',
-            sources[SOURCE_PATHS[1]],
-            'prerequisite commit',
-        )
         _validate_istio_render(sources, renders['prerequisite/istio'], sha)
     targets = {}
 

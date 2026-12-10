@@ -632,6 +632,9 @@ full-inventory security qualification or the approved-exceptions policy.
 
 Each run retains rendered inventories, source commits, immutable Docker image
 IDs and registry digests, complete OSV JSON and raw SARIF, and scanner diagnostics for seven days (the repository artifact-retention cap).
+If inventory collection fails, the inventory job remains failed and uploads any
+partial evidence; the aggregate job skips instead of waiting for `inventory.json`.
+With a complete inventory, scan failures still reach the aggregate job.
 The aggregate job preserves verified counts alongside explicit unknown coverage
 when a scanner cannot identify packages, then fails the coverage gate. Unknown
 is never zero; all production SARIF uploads remain blocked until coverage is

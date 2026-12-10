@@ -41,6 +41,7 @@ def write_inventory_fixture(directory, image='example.org/controller:v1'):
         'kubectl apply -f https://github.com/cert-manager/'
         'cert-manager/releases/download/$(CERT_MANAGER_VERSION)/cert-manager.yaml\n'
     )
+    _, prerequisites = inventory._pins(sources)
     inputs = {
         'profiles': profiles,
         'sources': sources,
@@ -48,7 +49,7 @@ def write_inventory_fixture(directory, image='example.org/controller:v1'):
             profile + '/kustomization.yaml': 'resources: []'
             for profile in profiles
         },
-        'prerequisites': inventory._pins(sources),
+        'prerequisites': prerequisites,
     }
     rendered = 'spec:\n  containers:\n  - image: ' + image + '\n'
     renders = {profile: rendered for profile in profiles}
@@ -90,6 +91,101 @@ class InventoryTest(unittest.TestCase):
                 '/unused/kustomize',
                 self.path / 'output',
             )
+
+    def test_capture_sourced_istio_installer_preserves_both_prerequisite_pins(
+        self,
+    ):
+        inputs = json.loads((self.path / 'inputs.json').read_text())
+        source = self.path / 'source'
+        installer = '.github/resources/scripts/deploy-kfp.sh'
+        helper = '.github/resources/scripts/ci-istio.sh'
+        sha = '2b97be072f7d8889a2404c00fcaac2027bdac17c'
+        distribution = 'https://github.com/kubeflow/community-distribution'
+        profiles = 'applications/dashboard/upstream/profile-controller/overlays/kubeflow'
+        inputs['sources'][installer] = (
+            'source "${C_DIR}/ci-istio.sh"\n'
+            '  apply_ci_istio\n'
+            f'  kubectl apply -k "{distribution}/{profiles}'
+            '?ref=${KUBEFLOW_MANIFESTS_SHA}"\n'
+        )
+        helper_content = (
+            f'KUBEFLOW_MANIFESTS_SHA="{sha}"\n'
+            'apply_ci_istio() {\n'
+            f'  local base={distribution}/common/istio\n'
+            '  kubectl apply -k "$base/istio-install/base?ref=$KUBEFLOW_MANIFESTS_SHA"\n'
+            '}\n'
+        )
+        inputs['sources'][helper] = helper_content
+        for relative, content in {
+            **inputs['sources'],
+            **inputs['kustomizations'],
+        }.items():
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        output = self.path / 'captured'
+        istio = f'{distribution}/common/istio/istio-install/base?ref={sha}'
+        rendered = (
+            'spec:\n  containers:\n  - image: docker.io/istio/pilot:1.31.4\n'
+        )
+        with (
+            mock.patch.object(
+                inventory.subprocess, 'check_output', return_value=rendered
+            ) as render,
+            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+        ):
+            urlopen.return_value.__enter__.return_value.read.return_value = (
+                b'kind: Certificate\n'
+            )
+            result = inventory.capture(source, '/tools/kustomize', output)
+        self.assertIn(
+            mock.call(
+                ['/tools/kustomize', 'build', istio], text=True, timeout=300
+            ),
+            render.call_args_list,
+        )
+        captured = json.loads((output / 'inputs.json').read_text())
+        self.assertEqual(captured['sources'][helper], helper_content)
+        self.assertEqual(captured['prerequisites']['istio'], istio)
+        self.assertEqual(
+            captured['prerequisites']['profiles'],
+            f'{distribution}/{profiles}?ref={sha}',
+        )
+        self.assertEqual(
+            result['profiles']['prerequisite/istio'],
+            ['docker.io/istio/pilot:1.31.4'],
+        )
+        for updates, error in (
+            ({}, 'Missing or unexpected inventory source'),
+            (
+                {
+                    helper: helper_content.replace(
+                        'istio-install/base', 'another-install/base'
+                    )
+                },
+                'installer location changed',
+            ),
+            (
+                {
+                    installer: f'KUBEFLOW_MANIFESTS_SHA="{sha}"\n'
+                    + captured['sources'][installer],
+                    helper: helper_content,
+                },
+                'Cannot identify prerequisite commit',
+            ),
+        ):
+            with self.subTest(error=error):
+                sources = {
+                    key: value
+                    for key, value in captured['sources'].items()
+                    if key != helper
+                }
+                sources.update(updates)
+                (output / 'inputs.json').write_text(
+                    json.dumps({**captured, 'sources': sources})
+                )
+                with self.assertRaisesRegex(ValueError, error):
+                    inventory.discover(output)
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())
@@ -469,7 +565,7 @@ class IstioPatchInventoryTest(unittest.TestCase):
         }
         sources[inventory.ISTIO_INPUTS[0]] = yaml.safe_dump(self.overlay)
         sources[inventory.ISTIO_INPUTS[1]] = json.dumps(values)
-        self.inputs['prerequisites'] = inventory._pins(sources)
+        _, self.inputs['prerequisites'] = inventory._pins(sources)
         self.documents = [
             {
                 'kind': 'Pod',
