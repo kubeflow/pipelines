@@ -154,18 +154,16 @@ test-e2e: ## Run pipelines on a real server, end to end, on both executors (abou
 clean: ## Remove the virtual environment, the payload and built wheels; keeps the data
 	rm -rf $(VENV) $(PAYLOAD) $(LOCAL)/dist
 
-# Stopping the server leaves running tasks running, for the next start to pick
-# up. What says which containers and processes are theirs is the database:
-# deleting it while a task has not been released leaves them with nothing that
-# will ever stop or remove them. A task's directory under runtime/staging is
-# there from its start until it is released.
+# The launcher deletes the data, since it is the launcher that knows when that
+# is safe: delete_data in src/kfp_standalone/instance.py holds what a launcher
+# and an API server hold while they run, and refuses while tasks that were
+# running when the server stopped have not been released. Looking first and
+# deleting afterwards, as a shell command does, leaves room for either to
+# start in between.
+#
+# It needs the launcher's sources and no package, so after "make clean" has
+# removed the virtual environment, python3 from PATH runs it.
 .PHONY: clean-data
 clean-data: ## Delete the installation's runs, artifacts and logs
-	@if [ -f "$(DATA_DIR)/instance.json" ]; then echo "An installation may be running over $(DATA_DIR); stop it first."; exit 1; fi
-	@if [ -n "$$(ls -A "$(DATA_DIR)/runtime/staging" 2>/dev/null)" ]; then \
-		echo "Tasks of the installation over $(DATA_DIR) have not been released, and may still be running:"; \
-		ls -A "$(DATA_DIR)/runtime/staging" | sed 's/^/  /'; \
-		echo "Start it again, wait for its runs to end or terminate them, run 'make -C local gc' and stop it. Then clean."; \
-		exit 1; \
-	fi
-	rm -rf "$(DATA_DIR)"
+	@python="$(PYTHON)"; [ -x "$$python" ] || python=python3; \
+	PYTHONPATH="$(LOCAL)/src" "$$python" -c 'import sys; from kfp_standalone import runtime; sys.exit(runtime.delete_data(sys.argv[1]))' "$(DATA_DIR)"

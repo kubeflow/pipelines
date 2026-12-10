@@ -120,11 +120,28 @@ be picked up by another server.
 | Containers of running tasks | `docker ps --filter name=kfp-` |
 
 `make -C local gc` releases what finished runs still hold. `make -C local
-clean-data` deletes the runs, artifacts and logs. It refuses while the
-installation runs, and while a task that was running when it stopped has not
-been released: the database is what says which containers are that task's.
-`make -C local clean` removes the virtual environment, the payload and built
-wheels and keeps the data.
+clean` removes the virtual environment, the payload and built wheels and keeps
+the data.
+
+`make -C local clean-data` deletes the runs, artifacts and logs. The launcher
+does it (`delete_data` in `src/kfp_standalone/instance.py`), holding what a
+start holds: the lock on the data directory that `kfp local` takes, and the
+worker lock that an API server holds while it runs, whoever started it. Both
+are held until everything is deleted, so nothing can start over data that is
+being deleted. It refuses, and deletes nothing:
+
+| While | What to do |
+| --- | --- |
+| The installation runs, or is starting or stopping | Stop it |
+| A `kfp local` that was killed has left `instance.json`, and maybe servers | Start it again, which stops them, and stop it |
+| An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
+| A task that was running when the server stopped has not been released: the database is what says which containers are that task's | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
+
+The two lock files, `lock` and `metadata.sqlite.worker.lock`, stay in the
+otherwise empty data directory: a lock that is deleted keeps nobody out. The
+next start begins from nothing all the same. The target uses the virtual
+environment's Python and, when `make -C local clean` has removed that,
+`python3` from `PATH`, which must be 3.11 or newer.
 
 ### Test
 

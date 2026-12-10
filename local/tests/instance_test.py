@@ -15,6 +15,7 @@
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -532,6 +533,109 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     # Through a link to the directory, as the server is given the name.
     (root / 'alias').symlink_to(root / 'plain')
     assert lock_of(root / 'alias') == 'plain/metadata.sqlite.worker.lock'
+
+
+def _installation(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A data directory as a stopped installation leaves it."""
+    data_dir = instance.resolve_data_dir(str(tmp_path / 'data'))
+    (data_dir / instance.ARTIFACTS / 'run').mkdir(parents=True)
+    (data_dir / instance.ARTIFACTS / 'run' / 'model').write_text('weights')
+    (data_dir / instance.LOGS).mkdir()
+    (data_dir / instance.DATABASE).write_text('')
+    return data_dir
+
+
+# Deleting the data must not be something a start can get in between of: a
+# launcher that took the directory after it was found free would have its
+# database and artifacts deleted under it, and so would an API server.
+def test_the_data_is_held_by_its_deletion_until_it_is_deleted(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = _installation(tmp_path)
+    rmtree = shutil.rmtree
+    deleted = []
+
+    def while_deleting(path: pathlib.Path, *args: Any, **kwargs: Any) -> None:
+        # What a launcher is told that starts now, and what the next one
+        # would be told of an API server that started now.
+        with pytest.raises(instance.InstanceError, match='already running'):
+            with instance.exclusive(data_dir):
+                pass
+        with pytest.raises(instance.InstanceError) as held:
+            instance.stop_unrecorded_server(data_dir, '')
+        assert f'by process {os.getpid()}' in str(held.value)
+        deleted.append(pathlib.Path(path).name)
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', while_deleting)
+
+    instance.delete_data(data_dir)
+
+    assert sorted(deleted) == [instance.ARTIFACTS, instance.LOGS]
+    # The locks stay: deleted, they would keep nobody out.
+    assert sorted(entry.name for entry in data_dir.iterdir()) == [
+        instance.LOCK_FILE,
+        'metadata.sqlite.worker.lock',
+    ]
+    # And are free again, for an installation that starts from nothing.
+    with instance.exclusive(data_dir):
+        pass
+    assert instance.stop_unrecorded_server(data_dir, '') is None
+
+
+def test_data_is_not_deleted_while_something_may_use_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = _installation(tmp_path)
+    database = data_dir / instance.DATABASE
+
+    # A launcher that was killed: its servers may still be there, and its
+    # record is what the next start finds them by.
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    instance.write_instance(
+        data_dir,
+        _record(data_dir, finished.pid, started='Mon Jan  1 00:00:00 2001'),
+    )
+    with pytest.raises(instance.InstanceError, match='without stopping'):
+        instance.delete_data(data_dir)
+    assert database.exists()
+    instance.remove_instance(data_dir)
+
+    # A task that was running when the server was stopped.
+    attempt = data_dir / instance.STAGING / 'attempt-of-a-running-task'
+    attempt.mkdir(parents=True)
+    with pytest.raises(instance.InstanceError) as unreleased:
+        instance.delete_data(data_dir)
+    assert 'have not been released' in str(unreleased.value)
+    assert 'attempt-of-a-running-task' in str(unreleased.value)
+    assert database.exists()
+    attempt.rmdir()
+
+    # A server over a database that a link leads to, by its lock there.
+    database.unlink()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'real.sqlite').write_text('')
+    database.symlink_to(elsewhere / 'real.sqlite')
+    server = _hold(elsewhere / 'real.sqlite.worker.lock', '')
+    try:
+        with pytest.raises(instance.InstanceError) as executing:
+            instance.delete_data(data_dir)
+        assert f'by process {server.pid}' in str(executing.value)
+        assert (data_dir / instance.ARTIFACTS / 'run' / 'model').exists()
+    finally:
+        server.kill()
+        server.wait()
+
+    instance.delete_data(data_dir)
+    assert [entry.name for entry in data_dir.iterdir()] == [instance.LOCK_FILE]
+    # The link is deleted, not what it led to.
+    assert (elsewhere / 'real.sqlite').exists()
+
+    # Nothing to delete is not an error, and makes no directory.
+    instance.delete_data(data_dir.parent / 'absent')
+    assert not (data_dir.parent / 'absent').exists()
 
 
 def test_unreadable_instance_file_is_ignored(tmp_path: pathlib.Path) -> None:
