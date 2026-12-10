@@ -214,4 +214,22 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	require.NoError(t, os.Symlink(second, first))
 	require.NoError(t, os.Symlink(first, second))
 	assert.Equal(t, first, oneName(first))
+	// Such a name is no name to lock by, and says so when asked.
+	require.ErrorContains(t, CheckName(first), "symbolic links")
+	require.NoError(t, CheckName(link))
+	require.NoError(t, CheckName(""))
+
+	// A long chain of links that does end is followed to its end, further
+	// than an operating system follows one when it opens a file: whatever
+	// name a database can be opened by leads to the one lock.
+	require.NoError(t, os.WriteFile(database, nil, 0o600))
+	previous := database
+	for hop := 1; hop <= 60; hop++ {
+		next := filepath.Join(alias, fmt.Sprintf("hop-%d", hop))
+		require.NoError(t, os.Symlink(previous, next))
+		previous = next
+	}
+	require.NoError(t, CheckName(previous))
+	assert.Equal(t, database, oneName(previous), "a database reached through many links has a lock of its own")
+	assert.Equal(t, WorkerLockPath(database, ""), WorkerLockPath(previous, ""))
 }

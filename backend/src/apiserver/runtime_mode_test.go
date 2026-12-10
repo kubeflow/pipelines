@@ -337,6 +337,17 @@ func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) 
 	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", nil)
 	require.ErrorContains(t, err, "needs the claim to its installation")
 
+	// A database path whose links lead back to themselves names no
+	// database. Nothing is locked by such a name, and nothing opened.
+	loop := filepath.Join(data, "loop.sqlite")
+	require.NoError(t, os.Symlink(loop, loop))
+	viper.Set("DBConfig.SQLiteConfig.Path", loop)
+	_, err = useKFPRuntimeDatabase()
+	require.ErrorContains(t, err, "cannot be told from others by its path")
+	_, err = claimKFPRuntimeInstallation(true)
+	require.ErrorContains(t, err, "cannot be told from others by its paths")
+	viper.Set("DBConfig.SQLiteConfig.Path", database)
+
 	// With a database server and no directories configured there is no
 	// lock to take. That is not the problem the operator is told about:
 	// the missing settings are.
