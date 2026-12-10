@@ -282,7 +282,9 @@ function NewRunV2(props: NewRunV2Props) {
       ? !cloneOrigin.recurringRun.no_catchup
       : true;
   const [needCatchup, setNeedCatchup] = useState(initialCatchup);
-  const [useLatestVersion, setUseLatestVersion] = useState(false);
+  const [isLatestVersionRequested, setUseLatestVersion] = useState(false);
+  // Only a recurring run can follow the latest version, and only its form has the checkbox.
+  const useLatestVersion = isRecurringRun && isLatestVersionRequested;
   const existingRunDisplayName = existingRun?.display_name;
   const existingRecurringRunDisplayName = existingRecurringRun?.display_name;
   const existingPipelineVersionDisplayName = existingPipelineVersion?.display_name;
@@ -365,7 +367,11 @@ function NewRunV2(props: NewRunV2Props) {
     isTemplatePullSuccess,
   );
   const isStartButtonEnabled =
-    !!templateString && !validationErrorMessage && isParameterValid && isMaxConcurrentRunValid;
+    !!templateString &&
+    !validationErrorMessage &&
+    isParameterValid &&
+    // Max concurrency is an input of the trigger controls, which only a recurring run has.
+    (!isRecurringRun || isMaxConcurrentRunValid);
 
   const titleVerb = cloneOrigin.isClone ? 'Clone' : 'Start';
   const titleAdjective = cloneOrigin.isClone ? '' : 'new';

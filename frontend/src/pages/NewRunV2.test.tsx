@@ -886,6 +886,22 @@ describe('NewRunV2', () => {
         expect(startButton.closest('button')?.disabled).toEqual(true);
       });
     });
+
+    it('enables the start button again when a run with an invalid max concurrent run is made one-off', async () => {
+      renderNewRunV2({ chosenExperiment: DEFAULT_EXPERIMENT });
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '10a' } });
+      const startButton = await screen.findByText('Start');
+      await waitFor(() => {
+        expect(startButton.closest('button')).toBeDisabled();
+      });
+
+      fireEvent.click(screen.getByLabelText('One-off'));
+
+      await waitFor(() => {
+        expect(startButton.closest('button')).toBeEnabled();
+      });
+    });
   });
 
   describe('on a deployment without recurring runs', () => {
@@ -955,6 +971,48 @@ describe('NewRunV2', () => {
       rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
 
       await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run when an invalid max concurrency was entered before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.change(screen.getByDisplayValue('10'), { target: { value: '10a' } });
+      await waitFor(() => {
+        expect(screen.getByText('Start').closest('button')).toBeDisabled();
+      });
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      // The field that holds the invalid value is gone with the trigger controls.
+      await expectStartCreatesOneOffRun();
+    });
+
+    it('starts a one-off run of the selected version when the latest version was asked for before the capability loaded', async () => {
+      const { rerender } = render(withBuildInfo(undefined, buildNewRunV2Element()));
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.click(screen.getByLabelText('Always use the latest pipeline version'));
+      await waitFor(() => {
+        expect(screen.queryByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME)).toBeNull();
+      });
+
+      rerender(withBuildInfo(WITHOUT_RECURRING_RUNS, buildNewRunV2Element()));
+
+      expect(
+        screen.queryByLabelText('Always use the latest pipeline version'),
+      ).not.toBeInTheDocument();
+      await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME);
+      expect(document.getElementById('choosePipelineVersionBtn')).toBeEnabled();
+      expect(screen.getByTestId('pipeline-version-input-field')).toBeRequired();
+
+      await expectStartCreatesOneOffRun();
+      expect(Apis.runServiceApiV2.createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pipeline_version_reference: {
+            pipeline_id: ORIGINAL_TEST_PIPELINE_ID,
+            pipeline_version_id: ORIGINAL_TEST_PIPELINE_VERSION_ID,
+          },
+        }),
+      );
     });
 
     it('starts a one-off run from a clone of a recurring run, and says why', async () => {
@@ -1325,6 +1383,21 @@ describe('NewRunV2', () => {
       await waitFor(() => {
         expect(screen.queryByDisplayValue(OTHER_TEST_PIPELINE_VERSION_NAME)).toBeNull();
       });
+    });
+
+    it('should show the selected version again when the run is made one-off', async () => {
+      renderNewRunV2();
+      fireEvent.click(screen.getByLabelText('Recurring'));
+      fireEvent.click(screen.getByLabelText('Always use the latest pipeline version'));
+      await waitFor(() => {
+        expect(screen.queryByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME)).toBeNull();
+      });
+
+      fireEvent.click(screen.getByLabelText('One-off'));
+
+      await screen.findByDisplayValue(ORIGINAL_TEST_PIPELINE_VERSION_NAME);
+      expect(document.getElementById('choosePipelineVersionBtn')).toBeEnabled();
+      expect(screen.getByTestId('pipeline-version-input-field')).toBeRequired();
     });
 
     it('should submit correct payload with only pipeline_id when checked', async () => {
