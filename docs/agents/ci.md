@@ -940,3 +940,10 @@ Publication dry-runs use the Docker archive exporter with BuildKit attestations
 disabled because that exporter cannot encode attestation manifest lists. Registry
 publication retains `--provenance=mode=min` and its artifact attestation; both
 paths still verify and preserve the separate binary-provenance evidence.
+
+GHCR publication retries precise not-found errors for just-pushed SHA-256
+references: the platform pull before binary verification, and both the staged
+index inspection and its source resolution during promotion. Each lookup gets
+at most three retries (after 1, 2, and 4 seconds). Missing digests still fail
+after exhaustion; other errors, tag lookups, and validation failures are not
+retried.

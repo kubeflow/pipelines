@@ -124,15 +124,32 @@ def validate_index(index, platforms):
     }
 
 
-def imagetools(*args):
-    return subprocess.check_output(
-        ['docker', 'buildx', 'imagetools', *args], text=True
+def imagetools(*args, retry_digest=None):
+    command = ['docker', 'buildx', 'imagetools', *args]
+    if retry_digest is None:
+        return subprocess.check_output(command, text=True)
+    # The release CLI imports this file by path and uses only ordinary lookups.
+    from ghcr_digest import retry_digest_lookup
+
+    result = retry_digest_lookup(
+        command,
+        retry_digest,
+        (f'ERROR: {retry_digest}: not found',),
+        stdout=subprocess.PIPE,
     )
+    result.check_returncode()
+    return result.stdout
 
 
-def inspect(reference):
+def inspect(reference, *, just_pushed=False):
     return json.loads(
-        imagetools('inspect', '--format', '{{json .Manifest}}', reference)
+        imagetools(
+            'inspect',
+            '--format',
+            '{{json .Manifest}}',
+            reference,
+            retry_digest=reference if just_pushed else None,
+        )
     )
 
 
@@ -166,7 +183,7 @@ def publish(args):
             ]
         )
         reference = f'{args.image}@{created_digest}'
-        index = inspect(reference)
+        index = inspect(reference, just_pushed=True)
         if index.get('digest') != created_digest:
             raise ValueError('Registry returned a different index digest')
         if validate_index(index, platforms) != source_inventory:
@@ -177,12 +194,19 @@ def publish(args):
             raise ValueError('Run tag does not resolve to the verified index')
 
         # Promote the checked digest, never read a mutable tag back as a source.
+        # Buildx resolves that source before any writes; copy/push errors
+        # carry additional context and are not retried.
         tags = ['-t', f'{args.image}:{args.target_tag}']
         if args.set_latest == 'true':
             tags.extend(['-t', f'{args.image}:latest'])
         promotion = Path(temporary) / 'promotion.json'
         imagetools(
-            'create', '--metadata-file', str(promotion), *tags, reference
+            'create',
+            '--metadata-file',
+            str(promotion),
+            *tags,
+            reference,
+            retry_digest=reference,
         )
         promoted_digest = json.loads(promotion.read_text())[
             'containerimage.descriptor'
