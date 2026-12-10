@@ -79,7 +79,7 @@ export function getPreviewObjectSuffix(descriptor: unknown): ArtifactPreviewObje
  * path without its leading slash, which is what the UI sends for the artifact.
  */
 function parseLocalPreviewParentUri(uri: string): ArtifactCoordinates<'file'> {
-  const localPath = /^file:\/\/(\/[^?#*]*)$/.exec(uri)?.[1].replace(/\/+$/, '');
+  const localPath = /^file:\/\/(\/[^?#]*)$/.exec(uri)?.[1].replace(/\/+$/, '');
   if (
     !localPath ||
     // One spelling per directory: the preview is read at this path plus a suffix.

@@ -313,6 +313,26 @@ describe('UI server without Kubernetes', () => {
       expect(response.text).toBe(content);
     });
 
+    it('reads a preview under a directory with an asterisk in its name', async () => {
+      const parent = temporaryDirectory();
+      const root = path.join(parent, 'kfp*demo');
+      const metadata = { _kfp_preview: { version: 2, storage: 'sibling' } };
+      fs.mkdirSync(path.join(root, 'run', 'dataset'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'run', 'dataset.kfp-preview.json'), content);
+      register({ uri: `file://${path.join(root, 'run', 'dataset')}`, metadata });
+
+      const response = await preview(root);
+      await app?.close();
+      expect(response.status).toBe(200);
+      expect(response.text).toBe(content);
+
+      // The asterisk is a character of the name, not a pattern for other directories.
+      fs.mkdirSync(path.join(parent, 'kfp-other-demo', 'dataset'), { recursive: true });
+      fs.writeFileSync(path.join(parent, 'kfp-other-demo', 'dataset.kfp-preview.json'), content);
+      register({ uri: `file://${path.join(parent, 'kfp-other-demo', 'dataset')}`, metadata });
+      expect((await preview(root)).status).toBe(404);
+    });
+
     it('reports a preview that is absent, or not inside the root, as missing', async () => {
       const root = temporaryDirectory();
       const outside = temporaryDirectory();
