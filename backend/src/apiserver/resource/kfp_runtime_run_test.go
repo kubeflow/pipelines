@@ -169,6 +169,49 @@ func TestCreateRun_KFPRuntimeRejectsAPipelineRootItCannotWriteTo(t *testing.T) {
 	require.NoError(t, submit("file://"+filepath.ToSlash(artifactRoot)+"/mine"))
 }
 
+// A run of the KFP runtime records its tasks through the API as it executes,
+// and each of those writes needs the run's experiment. Deleted under a run
+// that is still executing, the experiment left the run failing on every
+// write and being taken up again every 30 seconds, until somebody terminated
+// it. An experiment with unfinished runs is not deleted; the answer names
+// them.
+func TestDeleteExperiment_KFPRuntimeKeepsAnExperimentWhoseRunsAreNotFinished(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	ctx := context.Background()
+	created, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+
+	for _, state := range []model.RuntimeState{model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling} {
+		stored, err := store.RunStore().GetRun(created.UUID, false)
+		require.NoError(t, err)
+		stored.State = state
+		require.NoError(t, store.RunStore().UpdateRun(stored))
+
+		err = manager.DeleteExperiment(experiment.UUID)
+		require.Error(t, err, "the experiment of a run that is %s was deleted", state)
+		assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+		assert.Contains(t, err.Error(), "1 of its runs is not finished")
+		assert.Contains(t, err.Error(), created.UUID)
+		_, err = manager.GetExperiment(experiment.UUID)
+		require.NoError(t, err, "a refused deletion deletes nothing")
+	}
+
+	// Once its runs are over, it goes as before.
+	stored, err := store.RunStore().GetRun(created.UUID, false)
+	require.NoError(t, err)
+	stored.State = model.RuntimeStateSucceeded
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+	_, err = manager.GetExperiment(experiment.UUID)
+	require.Error(t, err)
+}
+
 // A database can hold recurring runs from when Argo Workflows executed its
 // pipelines. Archiving an experiment disables its recurring runs through
 // their ScheduledWorkflow objects, which a server on the KFP runtime has no

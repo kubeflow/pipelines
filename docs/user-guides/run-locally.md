@@ -155,6 +155,8 @@ its process.
   a new run. The UI disables both and says why.
 - A task's log can be read when the task has finished, also while its run is
   still going. It is not streamed while the task runs.
+- An experiment cannot be deleted while one of its runs is pending, running
+  or being stopped. Wait for the runs or terminate them first.
 - The UI does not use a cluster, also not the one that your kubeconfig
   selects. What it reads from a cluster elsewhere, such as the details of a
   pod and TensorBoard viewers, is not available, and it says so.
