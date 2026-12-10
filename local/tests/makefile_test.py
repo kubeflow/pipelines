@@ -68,6 +68,7 @@ def test_clean_data_keeps_the_records_of_tasks_that_were_not_released(
     attempt.mkdir(parents=True)
     database = data_dir / 'metadata.sqlite'
     database.write_text('')
+    (data_dir / 'lock').touch()
 
     refused = _clean_data(data_dir)
 
@@ -119,6 +120,70 @@ def test_clean_data_keeps_what_a_launcher_or_a_server_holds(
     cleaned = _clean_data(data_dir)
     assert cleaned.returncode == 0, cleaned.stderr
     assert _left(data_dir) == _LOCKS
+
+
+def _project(directory: pathlib.Path) -> List[str]:
+    """Makes a directory with somebody's work in it, under names an
+    installation uses too, and returns what is in it."""
+    (directory / 'logs').mkdir(parents=True)
+    (directory / 'logs' / 'training.log').write_text('epoch 1')
+    (directory / 'artifacts').mkdir()
+    (directory / 'artifacts' / 'model.bin').write_text('weights')
+    (directory / 'notebooks').mkdir()
+    (directory / 'notebooks' / 'explore.ipynb').write_text('{}')
+    (directory / 'train.py').write_text('print("training")')
+    return _left(directory)
+
+
+# The target deleted whatever was in the directory it was given. Given a
+# directory that is not an installation, a mistyped DATA_DIR say, it deleted
+# that and reported that no runs were left in it.
+def test_clean_data_leaves_a_directory_that_is_not_an_installation(
+    tmp_path: pathlib.Path,
+) -> None:
+    project = tmp_path / 'project'
+    there = _project(project)
+
+    refused = _clean_data(project)
+
+    assert refused.returncode != 0
+    assert 'is not the data directory' in refused.stderr
+    assert _left(project) == there
+    assert (project / 'artifacts' / 'model.bin').read_text() == 'weights'
+    assert (project / 'logs' / 'training.log').exists()
+
+
+# "kfp local ui --data-dir ." in a project makes the project an installation
+# as well. What is deleted of it is what the installation keeps there.
+def test_clean_data_deletes_only_what_an_installation_keeps(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = tmp_path / 'project'
+    (data_dir / 'notebooks').mkdir(parents=True)
+    (data_dir / 'notebooks' / 'explore.ipynb').write_text('{}')
+    (data_dir / 'train.py').write_text('print("training")')
+    # As a launcher and its servers leave it.
+    (data_dir / 'lock').touch()
+    for name in (
+        'metadata.sqlite',
+        'metadata.sqlite-wal',
+        'metadata.sqlite-shm',
+    ):
+        (data_dir / name).write_text('')
+    for directory in (
+        'artifacts/v2',
+        'logs',
+        'runtime/staging',
+        'runtime/workspaces',
+    ):
+        (data_dir / directory).mkdir(parents=True)
+    (data_dir / 'logs' / 'apiserver.log').write_text('started')
+
+    cleaned = _clean_data(data_dir)
+
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert _left(data_dir) == [*_LOCKS, 'notebooks', 'train.py']
+    assert (data_dir / 'notebooks' / 'explore.ipynb').exists()
 
 
 def test_clean_data_of_no_data_does_nothing(tmp_path: pathlib.Path) -> None:
