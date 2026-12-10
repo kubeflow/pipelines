@@ -33,7 +33,9 @@ import (
 // getFingerPrint generates a fingerprint for caching. The PVC names are included in the fingerprint since it's assumed
 // PVCs have side effects (e.g. files written for tasks later on in the run) on the execution. If the PVC names are
 // different, the execution shouldn't be reused for the cache.
-// If a custom cache key is set, all automatic inputs, image, command, arguments, env, and PVC names are ignored.
+// An engine that names its execution environment has it included as well: a result is reused only where it was computed.
+// If a custom cache key is set, all automatic inputs, image, command, arguments, env, PVC names and the execution
+// environment are ignored.
 // Instead, the custom key is combined with the component name (to avoid cross-component cache collisions) and hashed.
 func getFingerPrint(opts common.Options, executorInput *pipelinespec.ExecutorInput, pvcNames []string) (string, error) {
 	if opts.Task.GetCachingOptions() != nil && opts.Task.GetCachingOptions().GetCacheKey() != "" {
@@ -45,7 +47,17 @@ func getFingerPrint(opts common.Options, executorInput *pipelinespec.ExecutorInp
 		hash.Write([]byte(opts.Task.GetCachingOptions().GetCacheKey()))
 		return hex.EncodeToString(hash.Sum(nil)), nil
 	}
-	return cacheutils.AutomaticFingerprint(executorInput, opts.Component.GetOutputDefinitions(), opts.Container, pvcNames, &opts.PipelineName)
+	fingerPrint, err := cacheutils.AutomaticFingerprint(executorInput, opts.Component.GetOutputDefinitions(), opts.Container, pvcNames, &opts.PipelineName)
+	if err != nil || opts.ExecutionEnvironment == "" {
+		return fingerPrint, err
+	}
+	// The same image, command and inputs do not compute the same thing in
+	// another execution environment: see Options.ExecutionEnvironment.
+	hash := sha256.New()
+	hash.Write([]byte(fingerPrint))
+	hash.Write([]byte{0})
+	hash.Write([]byte(opts.ExecutionEnvironment))
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // getFingerPrintsAndID computes the cache fingerprint for the current task and,

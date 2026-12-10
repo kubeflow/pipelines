@@ -409,6 +409,8 @@ type fakeExecutor struct {
 	// cancelUnconfirmed makes every cancellation end without confirmation
 	// that the workload stopped.
 	cancelUnconfirmed bool
+	// kind is the executor's type, "fake" when empty.
+	kind string
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -419,7 +421,12 @@ var fullCapabilities = runtime.ExecutorCapabilities{
 	SupportedWorkspaceProvisioners: []string{"fake-directory"},
 }
 
-func (e *fakeExecutor) Type() string { return "fake" }
+func (e *fakeExecutor) Type() string {
+	if e.kind != "" {
+		return e.kind
+	}
+	return "fake"
+}
 func (e *fakeExecutor) Capabilities() runtime.ExecutorCapabilities {
 	if e.capabilities != nil {
 		return *e.capabilities
@@ -1656,6 +1663,47 @@ func TestExecute_RefusesARunStartedWithAnotherExecutor(t *testing.T) {
 	require.Len(t, f.runs.transitions, 1)
 	assert.Contains(t, f.runs.transitions[0], "FAILED: executor-mismatch")
 	assert.Empty(t, f.executor.submitted)
+}
+
+// A task's cached result is reused by a later run on the same executor, and
+// not on another one. Docker runs a component in its image and subprocess
+// with the host's Python in its place, so the same task can compute
+// something else on each: a run on Docker must not be handed what a host
+// process computed.
+func TestExecute_ACachedResultIsReusedOnlyOnTheExecutorThatComputedIt(t *testing.T) {
+	cached := strings.ReplaceAll(twoStepPipeline, "        taskInfo: {name: ", "        cachingOptions: {enableCache: true}\n        taskInfo: {name: ")
+	require.Equal(t, 2, strings.Count(cached, "enableCache"))
+	job := jobFromYAML(t, cached)
+	f := newFixtureForJob(t, job, func(_ *fakeExecutor, options *Options) { options.CacheDisabled = false })
+	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	execute := func(runID, executor string) {
+		t.Helper()
+		if runID != "run-1" {
+			f.api.mock.AddRun(&apiv2.Run{RunId: runID, DisplayName: runID, PipelineSource: &apiv2.Run_PipelineSpec{PipelineSpec: job.GetPipelineSpec()}})
+		}
+		// Each run is claimed by the executor that starts it.
+		f.runs.mutex.Lock()
+		f.runs.claimedBy = ""
+		f.runs.mutex.Unlock()
+		f.executor.kind = executor
+		require.NoError(t, f.coordinator.Execute(context.Background(), runID))
+	}
+
+	execute("run-1", "subprocess")
+	require.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+
+	execute("run-2", "subprocess")
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "the same executor ran a task again that it has a result for")
+
+	execute("run-3", "docker")
+	assert.Equal(t, []string{"produce", "consume", "produce", "consume"}, f.executor.ran(), "a run on another executor was given the result of this one")
+
+	execute("run-4", "docker")
+	assert.Len(t, f.executor.ran(), 4)
+	for _, transition := range f.transitions() {
+		assert.NotContains(t, transition, "FAILED")
+	}
 }
 
 // A task that takes a list of other tasks' outputs waits for each of them,
