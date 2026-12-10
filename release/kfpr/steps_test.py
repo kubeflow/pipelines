@@ -2393,6 +2393,20 @@ class UvReleasePackagesTest(unittest.TestCase):
                 'sdk/python/kfp/server_api/__init__.py': 'from kfp.version import __version__\n',
                 'sdk/python/kfp/kubernetes/__init__.py': 'from kfp.version import __version__\n',
                 '.github/resources/scripts/export_python_requirements.sh': '#!/bin/bash\n',
+                # kfp-local is released with the SDK, and each pins the
+                # other exactly.
+                'sdk/python/pyproject.toml': (
+                    '[project.optional-dependencies]\n'
+                    'kubernetes = []\n'
+                    'local = ["kfp-local==2.17.0"]\n'
+                ),
+                'local/pyproject.toml': (
+                    '[project]\nname = "kfp-local"\n'
+                    'dependencies = ["click>=8.1,<9", "kfp==2.17.0"]\n'
+                ),
+                'local/src/kfp_local/__init__.py': (
+                    "CLI_PROTOCOL = 1\n__version__ = '2.17.0'\n"
+                ),
             }
             for relative, content in files.items():
                 path = root / relative
@@ -2416,6 +2430,20 @@ class UvReleasePackagesTest(unittest.TestCase):
             self.assertEqual((root / 'VERSION').read_text(), '2.18.0\n')
             self.assertIn(
                 '3.0.0', (root / 'sdk/python/kfp/version.py').read_text()
+            )
+            # Left behind, the extra of the new SDK would ask for a
+            # kfp-local that asks for the old SDK.
+            self.assertIn(
+                'local = ["kfp-local==3.0.0"]',
+                (root / 'sdk/python/pyproject.toml').read_text(),
+            )
+            self.assertIn(
+                '"click>=8.1,<9", "kfp==3.0.0"',
+                (root / 'local/pyproject.toml').read_text(),
+            )
+            self.assertEqual(
+                (root / 'local/src/kfp_local/__init__.py').read_text(),
+                "CLI_PROTOCOL = 1\n__version__ = '3.0.0'\n",
             )
             self.assertEqual(
                 runner.run.call_args_list[:2],
