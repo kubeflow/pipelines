@@ -105,7 +105,9 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertNotIn(':dummy', init['image'])
         if os.environ.get('CI_PRELOADED_STORAGE') == 'true':
-            self.assertEqual('kind-registry:5000/apiserver:latest', init['image'])
+            self.assertEqual(
+                'kind-registry:5000/apiserver:latest', init['image']
+            )
             self.assertEqual('IfNotPresent', init['imagePullPolicy'])
         else:
             self.assertEqual('Always', init['imagePullPolicy'])

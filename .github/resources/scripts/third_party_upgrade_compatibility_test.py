@@ -746,7 +746,9 @@ class CompatibilityTest(unittest.TestCase):
         ):
             self.assertEqual(
                 compatibility.exercise_profile(
-                    ('admin', 'key'), Path(directory)
+                    ('admin', 'key'),
+                    Path(directory),
+                    namespace='compat-after-upgrade',
                 ),
                 secret,
             )
@@ -771,10 +773,16 @@ class CompatibilityTest(unittest.TestCase):
             'deployment/kubeflow-pipelines-profile-controller',
         )
         rollback.assert_called_once_with(
-            receipt['image'], secret, ('admin', 'key'), Path(directory), 'compat-user'
+            receipt['image'],
+            secret,
+            ('admin', 'key'),
+            Path(directory),
+            'compat-after-upgrade',
         )
         self.assertEqual(sync.call_count, 3)
-        self.assertEqual(sync.call_args.args[-1], secret)
+        self.assertEqual(
+            sync.call_args.args[-2:], ('compat-after-upgrade', secret)
+        )
 
     def test_profile_rollback_preserves_credentials_and_objects_both_ways(
         self,

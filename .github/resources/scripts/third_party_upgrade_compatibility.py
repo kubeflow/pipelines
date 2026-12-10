@@ -773,9 +773,7 @@ def exercise_profile_rollback(
                         f'Profile {phase} replaced existing credentials'
                     )
         with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-            with closing(
-                client(endpoint, *admin_credentials)
-            ) as administrator:
+            with closing(client(endpoint, *admin_credentials)) as administrator:
                 verify_state(administrator)
             with closing(client(endpoint, *secret_credentials(secret))) as user:
                 for key in keys:
@@ -865,10 +863,7 @@ def exercise_profile(
         PROFILE_PORT,
         evidence,
     ) as webhook:
-        if (
-            sync_profile(webhook, namespace, secret)['data']
-            != secret['data']
-        ):
+        if sync_profile(webhook, namespace, secret)['data'] != secret['data']:
             raise AssertionError(
                 'Profile restart replaced existing credentials'
             )
