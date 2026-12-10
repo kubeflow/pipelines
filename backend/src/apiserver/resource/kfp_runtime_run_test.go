@@ -16,6 +16,7 @@ package resource
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,6 +123,50 @@ func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.
 	_, total, _, err := store.RunStore().ListRuns(&model.FilterContext{}, list.EmptyOptions(), false)
 	require.NoError(t, err)
 	assert.Zero(t, total, "a rejected run is not stored")
+}
+
+// A pipeline root that nothing can be written under is rejected when the run
+// is submitted, with the reason. Accepted, every task of the run would
+// execute and then have nowhere to publish its outputs or its log.
+func TestCreateRun_KFPRuntimeRejectsAPipelineRootItCannotWriteTo(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	useKFPRuntime(t)
+	artifactRoot, err := objectstore.SetLocalRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
+	submit := func(pipelineRoot string) error {
+		_, err := manager.CreateRun(context.Background(), &model.Run{
+			DisplayName: "run1",
+			PipelineSpec: model.PipelineSpec{
+				PipelineSpecManifest: model.LargeText(v2SpecHelloWorld),
+				RuntimeConfig:        model.RuntimeConfig{Parameters: `{"text":"world"}`, PipelineRoot: model.LargeText(pipelineRoot)},
+			},
+			ExperimentId: experiment.UUID,
+		})
+		return err
+	}
+
+	for root, reason := range map[string]string{
+		"file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "elsewhere")): "is outside the local artifact root",
+		"file://" + filepath.ToSlash(artifactRoot) + "/../elsewhere":          "parent-directory segment",
+		"some/directory": "parse bucket config failed",
+	} {
+		err := submit(root)
+		require.Error(t, err, "a run with the pipeline root %q was accepted", root)
+		assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), err)
+		assert.Contains(t, err.Error(), "pipeline root")
+		assert.Contains(t, err.Error(), reason)
+	}
+	_, total, _, err := store.RunStore().ListRuns(&model.FilterContext{}, list.EmptyOptions(), false)
+	require.NoError(t, err)
+	assert.Zero(t, total, "a rejected run is not stored")
+
+	// A directory inside the artifact root is fine.
+	require.NoError(t, submit("file://"+filepath.ToSlash(artifactRoot)+"/mine"))
 }
 
 func TestCreateRun_KFPRuntimeRecordsAWorkspaceRequest(t *testing.T) {

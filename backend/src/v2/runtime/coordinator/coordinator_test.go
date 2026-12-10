@@ -984,6 +984,28 @@ func TestRetainLogs_DoesNotWaitForALogThatHasNowhereToGo(t *testing.T) {
 	assert.Empty(t, f.retainedLogs(t))
 }
 
+// A run whose pipeline root can never be written to fails when it starts,
+// with the reason, and nothing of it is executed: every task would run and
+// then fail to publish what it produced. The server rejects such a run when
+// it is submitted; this is for a run that was stored before, or whose root
+// was usable when it was.
+func TestExecute_ARunWhoseRootCannotBeWrittenToFailsBeforeAnyTaskRuns(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	stored, err := f.api.mock.GetRun(context.Background(), &apiv2.GetRunRequest{RunId: "run-1"})
+	require.NoError(t, err)
+	stored.RuntimeConfig = &apiv2.RuntimeConfig{PipelineRoot: "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "elsewhere"))}
+	f.api.mock.AddRun(stored)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	require.Len(t, transitions, 2, "%v", transitions)
+	assert.Equal(t, "RUNNING", transitions[0])
+	assert.Contains(t, transitions[1], "FAILED: the run's pipeline root cannot be used")
+	assert.Contains(t, transitions[1], "is outside the local artifact root")
+	assert.Empty(t, f.executor.ran(), "a task ran that had nowhere to put its outputs")
+}
+
 // A run that is recorded as over holds nothing: its tasks' workloads are
 // released first, whether the tasks succeeded or failed. Otherwise whoever
 // sees the run finished finds its containers still there, and deleting it is

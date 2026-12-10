@@ -22,6 +22,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/executors"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/workspace"
@@ -50,6 +51,14 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	}
 	if err := coordinator.Validate(job, platform, capabilities); err != nil {
 		return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run")
+	}
+	// A root of the run's own that nothing can be written under: every task
+	// would execute, and then have nowhere to publish its outputs or its
+	// log. The server's default root is checked when the worker starts.
+	if pipelineRoot := job.GetRuntimeConfig().GetGcsOutputDirectory(); pipelineRoot != "" {
+		if err := objectstore.CheckRoot(pipelineRoot); err != nil {
+			return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run: its pipeline root cannot be used")
+		}
 	}
 	manifest, err := protojson.Marshal(job)
 	if err != nil {

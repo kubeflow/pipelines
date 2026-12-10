@@ -33,6 +33,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/kfpruntime"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	kfpruntimeplugin "github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime/docker"
@@ -232,6 +233,11 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 		// staging directory there is nothing to claim, and what is missing
 		// is what the operator has to be told.
 		return nil, errors.New("the KFP runtime worker needs the claim to its installation, which is taken before the database is opened")
+	}
+	// Runs without a root of their own store their outputs here. A root that
+	// cannot be written to would fail every one of them.
+	if err := objectstore.CheckRoot(pipelineRoot); err != nil {
+		return nil, fmt.Errorf("the default pipeline root (%s) cannot be used: %w", runtimeDefaultPipelineRoot, err)
 	}
 	workspaces, err := workspace.NewHostDirectory(workspaceRoot)
 	if err != nil {

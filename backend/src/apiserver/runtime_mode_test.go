@@ -29,6 +29,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/kfpruntime"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -359,6 +360,32 @@ func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) 
 	require.Nil(t, held)
 	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", held)
 	require.ErrorContains(t, err, "needs a staging directory, a workspace directory and a default pipeline root")
+}
+
+// Runs that name no pipeline root of their own use the server's. One that
+// nothing can be written under, such as a directory outside the artifact
+// root, is refused when the worker starts: every such run would execute its
+// tasks and then have nowhere to publish what they produced.
+func TestNewKFPRuntimeWorker_RefusesADefaultPipelineRootItCannotWriteTo(t *testing.T) {
+	data := t.TempDir()
+	artifacts, err := objectstore.SetLocalRoot(filepath.Join(data, "artifacts"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+		viper.Set(objectStoreLocalRoot, nil)
+		viper.Set(runtimeDefaultPipelineRoot, nil)
+	})
+	useKFPRuntime(t, "subprocess")
+	viper.Set(objectStoreLocalRoot, artifacts)
+	viper.Set(runtimeDefaultPipelineRoot, "file://"+filepath.ToSlash(filepath.Join(data, "elsewhere")))
+	held, err := kfpruntime.HoldWorkerLock(filepath.Join(data, "worker.lock"), "")
+	require.NoError(t, err)
+	defer held.Release()
+
+	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", held)
+	require.ErrorContains(t, err, "the default pipeline root (Runtime.DefaultPipelineRoot) cannot be used")
+	require.ErrorContains(t, err, "is outside the local artifact root")
 }
 
 // The locks are named after where the database is, links followed. A link
