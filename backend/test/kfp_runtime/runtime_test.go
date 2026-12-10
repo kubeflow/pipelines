@@ -407,6 +407,45 @@ func TestTasksShareAWorkspace(t *testing.T) {
 	}
 }
 
+// A container runs as its image's user, root unless the image says otherwise.
+// On a Linux host, where the server is usually not root, what such a
+// container writes with a restrictive mode is unreadable to the server. The
+// task succeeded all the same: its outputs are recorded and published, and
+// nothing of it is left behind. (On macOS the server can read what a
+// container wrote whatever its mode, and this passes either way.)
+func TestCollectsOutputsOnlyTheContainersUserCanRead(t *testing.T) {
+	requireSuite(t)
+	s := newServer(t)
+	s.start()
+	pipelineID, versionID := s.uploadPipeline("private-outputs", "private_outputs.yaml")
+
+	var created run
+	status, message := s.call(http.MethodPost, "/runs", map[string]any{
+		"display_name":               "private outputs",
+		"pipeline_version_reference": map[string]string{"pipeline_id": pipelineID, "pipeline_version_id": versionID},
+	}, &created)
+	require.Equal(t, http.StatusOK, status, message)
+	finished := s.waitFor(created.RunID, "SUCCEEDED", "FAILED")
+	tasks := s.tasks(created.RunID)
+	require.Equal(t, "SUCCEEDED", finished.State, "train: %s; evaluate: %s",
+		tasks["train"].StatusMetadata.Message, tasks["evaluate"].StatusMetadata.Message)
+
+	assert.EqualValues(t, 15, tasks["train"].outputParameter(t, "size"))
+	weights, err := os.ReadFile(filepath.Join(tasks["train"].artifactPath(t, "model"), "nested", "weights"))
+	require.NoError(t, err)
+	assert.Equal(t, "private weights", string(weights))
+	// "evaluate" exits nonzero unless the model and the size it received
+	// agree, and prints both.
+	log, err := os.ReadFile(tasks["evaluate"].artifactPath(t, "executor-logs"))
+	require.NoError(t, err)
+	assert.Equal(t, "weights: private weights size: 15\n", string(log))
+
+	assert.Empty(t, attemptContainers(t))
+	assert.Empty(t, stagingEntries(t, s))
+	status, message = s.call(http.MethodDelete, "/runs/"+created.RunID, nil, nil)
+	assert.Equal(t, http.StatusOK, status, message)
+}
+
 // The worker can be a process of its own beside an API server that executes
 // nothing itself, sharing its database.
 func TestRunsAreExecutedByAnIndependentWorker(t *testing.T) {
