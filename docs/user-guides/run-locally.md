@@ -107,7 +107,7 @@ pins for another version may not install.
 
 A run stays with the executor that started it, and so does a cached result:
 a task that ran under `subprocess` is run again under `docker`, not answered
-from the cache. While runs are unfinished, the installation only starts with
+from the cache, and so is one that ran under another version of Python. While runs are unfinished, the installation only starts with
 the executor they belong to.
 
 ## What is in the data directory

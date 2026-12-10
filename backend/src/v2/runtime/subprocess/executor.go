@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +106,9 @@ type Executor struct {
 	mutex sync.Mutex
 	// attempts holds the attempts this process started, by attempt ID.
 	attempts map[string]*attempt
+	// interpreter is what the Python interpreter said it is when it was
+	// last checked, or "" when it did not say.
+	interpreter string
 }
 
 // attempt is a process started by this Executor.
@@ -164,7 +168,7 @@ func (e *Executor) CheckRequirements(ctx context.Context) error {
 	if !processGroupsSupported {
 		return errors.New("the subprocess executor is not available on this operating system; use the Docker executor")
 	}
-	output, err := exec.CommandContext(ctx, e.python, "-c", "import venv, ensurepip").CombinedOutput()
+	output, err := exec.CommandContext(ctx, e.python, "-c", interpreterCheck).CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(output))
 		if detail == "" {
@@ -172,8 +176,39 @@ func (e *Executor) CheckRequirements(ctx context.Context) error {
 		}
 		return fmt.Errorf("the Python interpreter %q cannot create virtual environments, which the subprocess executor needs for every task; install Python with its venv and ensurepip modules (on Debian and Ubuntu: python3-venv), or name another interpreter: %s", e.python, detail)
 	}
+	// What it says of itself is its last line: an interpreter may print
+	// warnings before.
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	interpreter := strings.TrimSpace(lines[len(lines)-1])
+	if !interpreterName.MatchString(interpreter) {
+		interpreter = ""
+	}
+	e.mutex.Lock()
+	e.interpreter = interpreter
+	e.mutex.Unlock()
 	return nil
 }
+
+// interpreterCheck is what an interpreter is asked before it is used: that
+// it can create virtual environments, and which interpreter it is.
+const interpreterCheck = "import venv, ensurepip, sys; print(sys.implementation.name, '%d.%d.%d' % sys.version_info[:3])"
+
+// interpreterName is the form of an interpreter's answer, such as
+// "cpython 3.11.9".
+var interpreterName = regexp.MustCompile(`^[a-z0-9_]+ [0-9]+\.[0-9]+\.[0-9]+$`)
+
+// ExecutionEnvironment names the interpreter that tasks run with, such as
+// "cpython 3.11.9". A component runs with it whatever image it declares, so
+// what the component computes can differ from one interpreter to the next:
+// the runtime keeps a cached result with the interpreter that computed it.
+// It is known once the executor has started.
+func (e *Executor) ExecutionEnvironment() string {
+	e.mutex.Lock()
+	defer e.mutex.Unlock()
+	return e.interpreter
+}
+
+var _ runtime.ExecutionEnvironmentDescriber = (*Executor)(nil)
 
 func (e *Executor) Start(ctx context.Context) error {
 	if err := e.CheckRequirements(ctx); err != nil {

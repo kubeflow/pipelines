@@ -371,6 +371,22 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	return err
 }
 
+// executionEnvironment names what the executor runs a task's workload in, for
+// the task's cache fingerprint: the executor's type and, for an executor
+// that says more, what it says. The subprocess executor runs a component
+// with the host's Python in place of its image, so the same task can compute
+// one thing there and another in its container, and one thing with one
+// version of the interpreter and another with the next.
+func (c *Coordinator) executionEnvironment() string {
+	environment := c.options.Executor.Type()
+	if describer, describes := c.options.Executor.(runtime.ExecutionEnvironmentDescriber); describes {
+		if more := describer.ExecutionEnvironment(); more != "" {
+			environment += "/" + more
+		}
+	}
+	return environment
+}
+
 // provisionedWorkspace is a run's workspace and the plugin that provides it.
 type provisionedWorkspace struct {
 	provisioner runtime.WorkspaceProvisionerPlugin
@@ -587,11 +603,9 @@ func (r *run) executeRoot(job *pipelinespec.PipelineJob) outcome {
 		PublishLogs:      "true",
 		PluginDispatcher: plugins.NoOpDispatcher{},
 		LauncherConfig:   r.launcherConfig,
-		// A cached result is reused only on the executor that computed it.
-		// The subprocess executor runs a component with the host's Python
-		// in place of its image, so the same task can compute something
-		// else there than in its container.
-		ExecutionEnvironment: c.options.Executor.Type(),
+		// A cached result is reused only where the same task computes the
+		// same thing: see executionEnvironment.
+		ExecutionEnvironment: c.executionEnvironment(),
 	}
 
 	options := r.base

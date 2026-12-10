@@ -375,6 +375,21 @@ type WorkloadLocator interface {
 	Locate(ctx context.Context, identity TaskAttemptIdentity, reference *ExecutionReference) (RecoveryResult, error)
 }
 
+// ExecutionEnvironmentDescriber is implemented by an executor whose workloads
+// run in something that the executor's type does not determine and that a
+// task does not declare, such as the host's Python interpreter in place of
+// the task's image.
+//
+// The runtime makes the description part of a task's automatic cache
+// fingerprint, next to the executor's type: a result is reused only where
+// the same task would compute the same thing.
+type ExecutionEnvironmentDescriber interface {
+	// ExecutionEnvironment names what the workloads run in, in a form that
+	// is the same whenever the environment is, across restarts as well. It
+	// is asked after Start, and "" means there is nothing to tell apart.
+	ExecutionEnvironment() string
+}
+
 // WorkspaceProvisionerPlugin manages shared run storage separately from
 // artifacts. Provision and Cleanup must be idempotent, including after a
 // crash before the reference was recorded.
