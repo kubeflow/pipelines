@@ -382,7 +382,14 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
-	if r.runtimeStore != nil && common.UsesKFPRuntime() {
+	if r.runtimeStore != nil {
+		// Whatever this server runs pipelines on: a database can be served
+		// by a server on the KFP runtime as well, and a run that one
+		// accepted needs its experiment whoever is asked to delete it.
+		// Where the runtime has no unfinished run in the experiment, which
+		// is every deployment on Argo Workflows alone, this is one query by
+		// experiment and state, and the deletion is what it was.
+		//
 		// Decided in the transaction that deletes, on the experiment's
 		// row, which a run that is being submitted holds as well: a run
 		// can neither be missed because it was submitted a moment ago nor
@@ -416,7 +423,7 @@ func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID stri
 	}
 	return util.NewFailedPreconditionError(
 		fmt.Errorf("experiment %s has unfinished runs", experimentID),
-		"Failed to delete experiment %v: %d of its runs %s not finished (%s). A run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
 		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 

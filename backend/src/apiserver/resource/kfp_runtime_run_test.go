@@ -196,7 +196,7 @@ func TestDeleteExperiment_KFPRuntimeKeepsAnExperimentWhoseRunsAreNotFinished(t *
 		err = manager.DeleteExperiment(experiment.UUID)
 		require.Error(t, err, "the experiment of a run that is %s was deleted", state)
 		assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
-		assert.Contains(t, err.Error(), "1 of its runs is not finished")
+		assert.Contains(t, err.Error(), "1 of its runs on the KFP runtime is not finished")
 		assert.Contains(t, err.Error(), created.UUID)
 		_, err = manager.GetExperiment(experiment.UUID)
 		require.NoError(t, err, "a refused deletion deletes nothing")
@@ -209,6 +209,65 @@ func TestDeleteExperiment_KFPRuntimeKeepsAnExperimentWhoseRunsAreNotFinished(t *
 	require.NoError(t, store.RunStore().UpdateRun(stored))
 	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
 	_, err = manager.GetExperiment(experiment.UUID)
+	require.Error(t, err)
+}
+
+// A database can be served by a server on the KFP runtime and by one on Argo
+// Workflows. A run that the first accepted is the runtime's whichever server
+// is asked to delete its experiment: the worker loses the experiment it
+// records the run's tasks under just the same. The experiment is kept by a
+// server on Argo Workflows as well, and an experiment whose unfinished runs
+// are all Argo's is deleted there as it always was.
+func TestDeleteExperiment_AServerOnArgoKeepsAnExperimentWithUnfinishedKFPRuntimeRuns(t *testing.T) {
+	store, manager, experiment := initWithExperiment(t)
+	defer store.Close()
+	ctx := context.Background()
+	previous := viper.Get(common.RuntimeExecutor)
+	t.Cleanup(func() { viper.Set(common.RuntimeExecutor, previous) })
+
+	// Accepted by a server on the KFP runtime, and still pending.
+	viper.Set(common.RuntimeExecutor, "docker")
+	created, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "run1",
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}},
+		ExperimentId: experiment.UUID,
+	})
+	require.NoError(t, err)
+
+	// The request to delete its experiment reaches a server on Argo
+	// Workflows.
+	viper.Set(common.RuntimeExecutor, "")
+	require.False(t, common.UsesKFPRuntime())
+	err = manager.DeleteExperiment(experiment.UUID)
+	require.Error(t, err, "a server on Argo Workflows deleted the experiment of a run the KFP runtime has still to execute")
+	assert.True(t, util.IsUserErrorCodeMatch(err, codes.FailedPrecondition), err)
+	assert.Contains(t, err.Error(), created.UUID)
+	_, err = manager.GetExperiment(experiment.UUID)
+	require.NoError(t, err, "a refused deletion deletes nothing")
+
+	// Once the run is over, the same server deletes the experiment.
+	stored, err := store.RunStore().GetRun(created.UUID, false)
+	require.NoError(t, err)
+	stored.State = model.RuntimeStateSucceeded
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+	require.NoError(t, manager.DeleteExperiment(experiment.UUID))
+	_, err = manager.GetExperiment(experiment.UUID)
+	require.Error(t, err)
+}
+
+// An unfinished run that Argo Workflows executes does not keep its
+// experiment: deleting it is what it was before the KFP runtime existed.
+func TestDeleteExperiment_AnUnfinishedArgoRunDoesNotKeepItsExperiment(t *testing.T) {
+	store, manager, run := initWithOneTimeRunV2(t)
+	defer store.Close()
+	stored, err := store.RunStore().GetRun(run.UUID, false)
+	require.NoError(t, err)
+	// Made one that is still executing, whatever the fixture left it as.
+	stored.State = model.RuntimeStateRunning
+	require.NoError(t, store.RunStore().UpdateRun(stored))
+
+	require.NoError(t, manager.DeleteExperiment(run.ExperimentId))
+	_, err = manager.GetExperiment(run.ExperimentId)
 	require.Error(t, err)
 }
 
