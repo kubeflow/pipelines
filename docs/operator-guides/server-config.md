@@ -231,12 +231,10 @@ The server retrieves the original URI without appending the hostname or
 `reports/` a second time. Existing artifact URIs do not need rewriting. In this
 form, the request's scheme, host, and effective port must match the configured
 origin, and its path must stay within the configured path boundary. For example,
-`/reports-other/file` and `/private/file` are outside `/reports/`. Redirects must
-remain in the same approved origin/path and also pass
-`ALLOWED_ARTIFACT_DOMAIN_REGEX`. Use a common approved path prefix if your storage
-server redirects into a different download directory. Do not widen the boundary
-to destinations that should not receive artifact requests or configured HTTP
-credentials.
+`/reports-other/file` and `/private/file` are outside `/reports/`. Every redirect
+must stay within that origin and path and pass `ALLOWED_ARTIFACT_DOMAIN_REGEX`.
+Use a common approved path prefix if your server redirects into a different
+download directory on the same origin.
 
 A fully qualified base cannot contain credentials, a query, or a fragment.
 Configure supported HTTP authentication through `HTTP_AUTHORIZATION_KEY` and
@@ -252,9 +250,22 @@ logical bucket `dataset` and key `result.json`, still fetches
 Keep that form if you intentionally use gateway bucket/path mapping. Adding a
 scheme selects the original-URI behavior above; it is not a cosmetic change to a
 gateway setting. Neither form permits fetching an arbitrary request-selected
-host with an unset base. Gateway redirects still pass the destination allowlist;
-configured HTTP authentication is stripped on an origin change. An allowed
-redirect destination does not independently establish tenant ownership.
+host with an unset base.
+
+For a **scheme-less gateway**, the server checks every redirect:
+
+- On the base hostname, the target must stay within the configured path on the
+  same origin. An HTTP-to-HTTPS upgrade on the standard ports (80 to 443) is
+  allowed within that path. Subsequent hops back to the gateway require HTTPS. Adding the base hostname to the redirect allowlist
+  cannot widen its path or authorize another port.
+- For a redirect to a different hostname, set `ALLOWED_ARTIFACT_REDIRECT_ORIGINS`
+  in `pipeline-install-config` to a comma-separated list of trusted, exact HTTP(S)
+  origins, for example `https://downloads.example:9443,https://cdn.example`.
+  Each entry authorizes paths on that origin. The default is empty. If a gateway
+  serves downloads through a separate CDN, add its origin before upgrading.
+- Every hop must also pass `ALLOWED_ARTIFACT_DOMAIN_REGEX`. The server strips
+  configured HTTP authentication on an origin change, including a scheme upgrade.
+  Approving a destination does not establish tenant ownership.
 
 Both forms validate the configured path before URL normalization. Use a base
 without raw or percent-encoded `.`/`..` path segments, backslashes, invalid
@@ -262,10 +273,11 @@ percent encoding, or embedded ASCII control characters (literal or percent-encod
 Correct these values in the installation configuration; they are rejected with
 HTTP 400 on artifact requests, without preventing server startup.
 
-The base is read at process startup. After applying the ConfigMap, restart
-`ml-pipeline-ui` when it serves HTTP directly. With namespace proxies enabled,
+The serving process reads the base and redirect allowlist at startup. After
+applying the ConfigMap, restart `ml-pipeline-ui` when it serves HTTP directly. With namespace proxies enabled,
 configure HTTP authentication on each serving namespace receiver. The stock
-profile controller propagates `HTTP_BASE_URL` but does not provision
+profile controller propagates `HTTP_BASE_URL` and
+`ALLOWED_ARTIFACT_REDIRECT_ORIGINS` but does not provision
 `HTTP_AUTHORIZATION_KEY` or `HTTP_AUTHORIZATION_DEFAULT_VALUE`. Supply those
 credentials through an operator-owned template or controller customization that
 preserves them during reconciliation; editing a generated Deployment alone is
@@ -277,28 +289,28 @@ ownership: importer-created records and broad serving credentials can still expo
 another tenant's objects. The secure backend replacement is required before this
 policy can be described as full artifact remediation.
 
-The installation also propagates the base to profile proxies for their direct
-HTTP serving configuration. Restart `kubeflow-pipelines-profile-controller` and
-wait for its rollout to finish. The controller watches enabled Namespace objects;
+To roll out either setting to namespace receivers, restart
+`kubeflow-pipelines-profile-controller` and wait for its rollout to finish. The controller watches enabled Namespace objects;
 restarting its webhook does not enqueue them. Wait for the next hourly resync or
 change an annotation on each affected Namespace, as shown in the
 [profile-proxy rollout example](https://github.com/kubeflow/pipelines/blob/master/manifests/kustomize/README.md#upgrade-example-custom-s3-storage).
 Confirm each generated `ml-pipeline-ui-artifact` pod template contains the expected
-`HTTP_BASE_URL` before checking its rollout status, which could otherwise report
+`HTTP_BASE_URL` and `ALLOWED_ARTIFACT_REDIRECT_ORIGINS` before checking its
+rollout status, which could otherwise report
 the previous rollout's completion. Updated receivers enforce the configured
 HTTP destination and credential restrictions; older receivers retain their own
 behavior until replacement. Preserve the setting and namespace-local credentials
 in your installation manifests for later upgrades.
 
-When upgrading from manifests that did not emit `HTTP_BASE_URL` into profile
-proxy pods, the first reconciliation adds the entry even when its value is empty.
+When upgrading from manifests that omitted either setting from profile proxy
+pods, the first reconciliation adds its entry even when its value is empty.
 With `ARTIFACTS_PROXY_ENABLED=true`, this changes existing artifact-proxy pod
 templates and causes a one-time rollout. Subsequent resyncs do not roll unchanged
 templates.
 
 Test an existing artifact preview and download after rollout. A missing base
 returns HTTP 400 naming `HTTP_BASE_URL`; an invalid base, mismatched origin/path,
-or out-of-base redirect also returns HTTP 400 without fetching the disallowed
+or redirect outside the permitted destinations also returns HTTP 400 without fetching the disallowed
 destination. Domain-regex rejection remains an additional restriction. Endpoint
 configuration does not bypass namespace authorization or artifact ownership
 checks. Artifact responses remain attachments, and HTTP archive bytes remain
@@ -533,3 +545,44 @@ warnings, restoring the associated security exposure. It does not disable
 existing authentication or namespace authorization. See the
 [scope, rollout, and migration instructions](scheduled-service-accounts.md#temporary-audit-mode-for-migration).
 Audit mode is planned for removal in 3.0.0 ([#14367](https://github.com/kubeflow/pipelines/issues/14367)).
+
+## Runtime API RPC deadlines and retries
+
+Every call that the v2 runtime (driver and launcher) makes to the KFP API server is time-bounded, so a server that accepts a call but never replies cannot leave a runtime component waiting forever. The policy is method-aware:
+
+- **Reads** (`GetRun`, `ListRuns`, `GetTask`, `ListTasks`, `FindCachedTask`, `ListArtifacts`, `ListArtifactTasks` and `GetPipelineVersion`) are retried with randomized, capped exponential backoff. Only `UNAVAILABLE` and a locally enforced per-attempt timeout are retried. Every other status, including `PERMISSION_DENIED`, `UNAUTHENTICATED`, `INVALID_ARGUMENT`, `NOT_FOUND` and a `DEADLINE_EXCEEDED` returned by the server, is returned after the first attempt.
+- **Writes** (`CreateTask`, `UpdateTask`, `UpdateTasksBulk`, `CreateArtifact`, `CreateArtifactsBulk`, `CreateArtifactTask` and `CreateArtifactTasksBulk`) get a single attempt bounded by `KFP_RUNTIME_RPC_WRITE_TIMEOUT` and are never retried automatically. A write that times out may still have been committed by the server.
+- The caller's own deadline and cancellation always take precedence, including while waiting between retries.
+- The timeouts apply to individual RPCs only. They are never applied to the execution of a user component.
+
+The following environment variables configure the policy:
+
+| Environment variable | Description | Default |
+| --- | --- | --- |
+| `KFP_RUNTIME_RPC_ATTEMPT_TIMEOUT` | Maximum duration of one read attempt | `5s` |
+| `KFP_RUNTIME_RPC_TOTAL_TIMEOUT` | Maximum total duration of a read, including all attempts and backoff. It is not reset between attempts | `15s` |
+| `KFP_RUNTIME_RPC_MAX_ATTEMPTS` | Maximum read attempts, including the initial call | `3` |
+| `KFP_RUNTIME_RPC_INITIAL_BACKOFF` | Initial upper bound for the randomized retry delay | `100ms` |
+| `KFP_RUNTIME_RPC_MAX_BACKOFF` | Maximum upper bound for the randomized retry delay | `1s` |
+| `KFP_RUNTIME_RPC_WRITE_TIMEOUT` | Maximum duration of the single attempt of a write | `30s` |
+
+Duration values use Go duration syntax, such as `500ms`, `5s`, or `1m`. Timeouts must be positive, the maximum attempts value must be a positive integer, and the maximum backoff must not be smaller than the initial backoff. Invalid configuration makes runtime API client initialization fail with an error that names the setting or constraint.
+
+The write timeout is longer than the read budget because a timed-out write is not retried and its outcome is unknown, so a timeout that is too short turns a slow but successful write into a task failure.
+
+### Where to set the values
+
+- **Launcher** (container and importer executors): set the variables on the API server. Like the `ML_PIPELINE_GRPC_*` settings, values that are set are written into the launcher containers when a run is compiled, so a change applies to runs created after the API server picks it up. Unset variables keep the defaults above.
+- **Driver**: the Argo executor driver plugin reads the variables from its own environment. Add them to the `env` list of `sidecar.container` in the `ml-pipeline-driver-agent` ConfigMap.
+
+### Results and logs
+
+| Situation | Result returned to the driver or launcher |
+| --- | --- |
+| The caller's deadline passes or the caller cancels | The caller's error (`context.DeadlineExceeded` or `context.Canceled`); no further attempt is made |
+| A read exhausts `KFP_RUNTIME_RPC_TOTAL_TIMEOUT` | `context.DeadlineExceeded` |
+| A read exhausts `KFP_RUNTIME_RPC_MAX_ATTEMPTS` | The status of the last attempt |
+| A write exceeds `KFP_RUNTIME_RPC_WRITE_TIMEOUT` | gRPC `DEADLINE_EXCEEDED`, with a message that the write may or may not have been committed |
+| Any other error | The server's status, unchanged, after one attempt |
+
+Each retry and each success after a retry is logged at the default (info) level, and every call that ends in a final failure, an exhausted budget or a caller cancellation after it started is logged as a warning. Log lines contain the operation name, attempt count, gRPC status code and elapsed time. Credentials and request payloads are not logged.

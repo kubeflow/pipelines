@@ -86,11 +86,15 @@ mixed_run_pages() {
 # The checked-out image has already initialized the test DB. Retain an
 # independently addressable source replica before removing the disposable
 # completion marker, so its own startup cannot consume the pending fixture.
+# The pinned source image serves all probes on the API health endpoint.
 "${k[@]}" get deployment ml-pipeline -o json | jq --arg image "$source_image" '
   .metadata = {name:"backfill-source",namespace:"kubeflow"} | del(.status) |
   .spec.replicas=1 | .spec.selector.matchLabels={app:"backfill-source"} |
   .spec.template.metadata.labels.app="backfill-source" |
-  (.spec.template.spec.containers[] | select(.name=="ml-pipeline-api-server") | .image)=$image
+  (.spec.template.spec.containers[] | select(.name=="ml-pipeline-api-server")) |= (
+    .image=$image |
+    (.startupProbe.httpGet, .livenessProbe.httpGet, .readinessProbe.httpGet)={path:"/apis/v2/healthz",port:8888}
+  )
 ' | "${k[@]}" apply -f -
 "${k[@]}" rollout status deployment/backfill-source --timeout=180s
 forward backfill-source 18889

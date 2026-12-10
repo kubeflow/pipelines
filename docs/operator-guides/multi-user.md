@@ -157,3 +157,30 @@ boundary. On an untrusted path, a forged identity header is not proof of identit
 The following resources do not currently support isolation and are shared without access control:
 
 * Artifacts, Executions, and other metadata entities in [Machine Learning Metadata (MLMD)](https://www.tensorflow.org/tfx/guide/mlmd).
+
+## Roll back the profile controller runtime
+
+If profiles stop reconciling after switching to the KFP profile-controller image,
+restore the previous runtime in your installation's Kustomize overlay. The
+following example uses the Alpine image shipped immediately before the switch:
+
+```yaml
+images:
+- name: ghcr.io/kubeflow/kfp-profile-controller
+  newName: docker.io/alpine/k8s
+  newTag: 1.37.3
+```
+
+If your installation used a different image, use its known-good tag or digest.
+Replace any existing override for this image, including its digest. Apply the
+overlay through your normal deployment process. This changes the runtime while
+preserving the mounted controller code, profile credentials, and stored artifacts.
+
+```bash
+kubectl -n kubeflow rollout status deployment/kubeflow-pipelines-profile-controller --timeout=360s
+```
+
+Use your installation namespace if it differs from `kubeflow`. Verify that a
+profile reconciles and can read and write artifacts with its existing credentials.
+To return to the KFP image, restore the original overlay, reapply it, and repeat
+these checks.

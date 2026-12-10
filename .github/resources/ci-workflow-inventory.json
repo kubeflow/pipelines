@@ -112,6 +112,13 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/bot-branch-cleanup.yml",
+      "name": "Bot Branch Cleanup",
+      "header_sha256": "160fd440a6b86061612aeaef009311234e58068b37026b71d387068a36a0d2ed",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/build-and-push.yml",
       "name": "Build and Push images",
       "header_sha256": "69c2fd667ef7aed48863a2273eb0ff65c101642a38f734aace901bf79aea32fb",
@@ -207,7 +214,7 @@
     {
       "path": ".github/workflows/ci-checks.yml",
       "name": "CI Check",
-      "header_sha256": "242a51ecef9497916aa12a6f770c7435437711e0823e31e3a256d216199e9826",
+      "header_sha256": "ccd20e04296c3628711a40c333b8ebd70877cc48eefe2a0400cf5c143f6fa79c",
       "pull_request": null,
       "merge_group": null
     },
@@ -219,9 +226,16 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/ci-image-recovery.yml",
+      "name": "CI image artifact recovery",
+      "header_sha256": "86e6d4f0e55d93638db1bc62d332e540d6b7ba6d41f04e6d21f01d17509b1334",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/ci-images.yml",
       "name": "Shared CI Images",
-      "header_sha256": "b1e6919533df14d98f4961be5a6bb93c734c207cb1650810ed37ddfe7728e890",
+      "header_sha256": "6f23bc9f8a16ad135fa1d03f06a109a07bff8cad48d762419d527fc8173f3198",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
@@ -252,13 +266,19 @@
           ".github/workflows/kfp-kubernetes-native-migration-tests.yaml",
           ".github/workflows/kfp-sdk-client-tests.yml",
           ".github/workflows/kfp-webhooks.yml",
+          ".github/workflows/upgrade-test.yml",
           ".github/workflows/legacy-v2-api-integration-tests.yml",
           "api/**",
           "api/v2alpha1/**",
           "backend/**",
+          "backend/Dockerfile",
+          "backend/api/v2/**",
+          "backend/api/v2beta1/**",
+          "backend/src/**",
           "backend/src/apiserver/**",
           "backend/src/common/**",
           "backend/test/constants/**",
+          "backend/test/v2/api/**",
           "frontend/**",
           "frontend/server/handlers/artifacts.ts",
           "go.mod",
@@ -314,6 +334,13 @@
       "path": ".github/workflows/ci-passed-stale-revoke.yml",
       "name": "Revoke Stale CI Passed",
       "header_sha256": "617dc16494df6d1e90ef984f887f23620ab754d2f43542916bb48df6b30819bd",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
+      "path": ".github/workflows/ci-publish-status.yml",
+      "name": "Publish CI status",
+      "header_sha256": "4e59c6140d6723c732e55149547b5628d3360d05dfd1c9c5f1d872fb7aabad0c",
       "pull_request": null,
       "merge_group": null
     },
@@ -952,6 +979,13 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/merge-queue-admission.yml",
+      "name": "Merge Queue Admission",
+      "header_sha256": "f944cbd280bb8a986c3bcb58b05e05a50d4a29c721ce11e3076cc8f09c9fd6fa",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/merge-queue-recovery.yml",
       "name": "Merge Queue Recovery",
       "header_sha256": "3075fac0a079af38e75e3d2ec17fb465fde59f67f6df9b5e54560cdde4fd8e4e",
@@ -1404,12 +1438,13 @@
     {
       "path": ".github/workflows/upgrade-test.yml",
       "name": "KFP upgrade tests",
-      "header_sha256": "cfe1081941a20ecc641929fda838ce0d7ff1c54682f4d739fb23b135f8a686e1",
+      "header_sha256": "bc833f569ee0db775924d01be7f1b94bd8da6c9c15b9b92027c775845f1e2fc6",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
           "uv.lock",
           ".github/workflows/upgrade-test.yml",
+          "backend/Dockerfile",
           ".github/workflows/image-builds.yml",
           ".github/workflows/ci-images.yml",
           ".github/workflows/shared-ci-images-ready.yml",
@@ -1440,8 +1475,7 @@
           "main",
           "release-2.18"
         ]
-      },
-      "disabled_for_migration": true
+      }
     },
     {
       "path": ".github/workflows/validate-generated-files.yml",

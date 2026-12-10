@@ -14,6 +14,7 @@
 # limitations under the License.
 import io
 import json
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -87,7 +88,11 @@ class CompatibilityTest(unittest.TestCase):
             patch.object(
                 compatibility,
                 'forward',
-                side_effect=lambda *args: nullcontext('http://localhost'),
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
             ),
             patch.object(compatibility, 'client') as client,
             patch.object(compatibility, 'verify_state'),
@@ -103,8 +108,8 @@ class CompatibilityTest(unittest.TestCase):
         )
         self.assertFalse(
             any(
-                obj['kind'] == 'Secret'
-                for obj in apply.call_args_list[0].args[0]
+                resource['kind'] == 'Secret'
+                for resource in apply.call_args_list[0].args[0]
             )
         )
         self.assertEqual(apply.call_args_list[1].args[0], storage)
@@ -186,6 +191,373 @@ class CompatibilityTest(unittest.TestCase):
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
         )
+
+    def test_profile_uses_candidate_build_and_preserves_credentials_after_restart(
+        self,
+    ):
+        profile = [
+            {
+                'kind': 'Deployment',
+                'metadata': {'name': 'kubeflow-pipelines-profile-controller'},
+                'spec': {
+                    'template': {
+                        'spec': {
+                            'containers': [
+                                {
+                                    'name': 'profile-controller',
+                                    'image': 'unpublished:tag',
+                                }
+                            ]
+                        }
+                    }
+                },
+            }
+        ]
+        secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        webhook_secret = json.dumps(
+            {'data': {'token': 'dGVzdA==', 'ca.crt': 'Y2E='}}
+        )
+        receipt = {'image': 'kfp-profile-controller:compat-source'}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(compatibility, 'rendered', return_value=profile),
+            patch.object(
+                compatibility,
+                'image_reference',
+                return_value='ghcr.io/kubeflow/kfp-profile-controller:master',
+            ),
+            patch.object(
+                compatibility, 'build_profile_image', return_value=receipt
+            ),
+            patch.object(
+                compatibility,
+                'run',
+                side_effect=['a' * 40, '', '[{"Id":"sha256:built"}]'],
+            ) as run,
+            patch.object(compatibility, 'apply'),
+            patch.object(compatibility, 'wait_ready'),
+            patch.object(
+                compatibility, 'kubectl', return_value=webhook_secret
+            ) as kubectl,
+            patch.object(
+                compatibility.ssl, 'create_default_context'
+            ) as make_tls,
+            patch.object(
+                compatibility,
+                'forward',
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
+            ),
+            patch.object(
+                compatibility, 'sync_profile', return_value=secret
+            ) as sync,
+            patch.object(compatibility, 'client'),
+            patch.object(compatibility, 'verify_payload'),
+            patch.object(compatibility, 'verify_state'),
+            patch.object(
+                compatibility, 'exercise_profile_rollback'
+            ) as rollback,
+        ):
+            self.assertEqual(
+                compatibility.exercise_profile(
+                    ('admin', 'key'), Path(directory)
+                ),
+                secret,
+            )
+            self.assertTrue((Path(directory) / 'profile-runtime.json').exists())
+        container = profile[0]['spec']['template']['spec']['containers'][0]
+        self.assertEqual(container['image'], receipt['image'])
+        self.assertEqual(container['imagePullPolicy'], 'Never')
+        self.assertIn(
+            (
+                'kind',
+                'load',
+                'docker-image',
+                '--name',
+                compatibility.CLUSTER,
+                receipt['image'],
+            ),
+            [call.args for call in run.call_args_list],
+        )
+        kubectl.assert_any_call(
+            'rollout',
+            'restart',
+            'deployment/kubeflow-pipelines-profile-controller',
+        )
+        rollback.assert_called_once_with(
+            receipt['image'],
+            'test',
+            make_tls.return_value,
+            secret,
+            ('admin', 'key'),
+            Path(directory),
+        )
+        self.assertTrue(
+            all(
+                call.args[:4]
+                == (
+                    'https://localhost',
+                    'compat-user',
+                    'test',
+                    make_tls.return_value,
+                )
+                for call in sync.call_args_list
+            )
+        )
+        self.assertEqual(sync.call_count, 3)
+        self.assertEqual(sync.call_args.args[-1], secret)
+
+    def test_profile_rollback_preserves_credentials_and_objects_both_ways(
+        self,
+    ) -> None:
+        secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        context = ssl.create_default_context()
+        objects = {
+            'private-artifacts/compat-user/after-upgrade': compatibility.PAYLOAD
+        }
+        user = Mock()
+
+        def put_object(*, Bucket: str, Key: str, Body: bytes) -> None:
+            objects[Key] = Body
+
+        def get_object(*, Bucket: str, Key: str) -> dict:
+            return {'Body': io.BytesIO(objects[Key])}
+
+        user.put_object.side_effect = put_object
+        user.get_object.side_effect = get_object
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(compatibility, 'run') as run,
+            patch.object(compatibility, 'kubectl') as kubectl,
+            patch.object(compatibility, 'wait_ready'),
+            patch.object(
+                compatibility,
+                'profile_running_image',
+                side_effect=lambda image: {
+                    'image': image,
+                    'image_id': 'sha256:test',
+                },
+            ) as running,
+            patch.object(
+                compatibility,
+                'forward',
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
+            ),
+            patch.object(
+                compatibility, 'sync_profile', return_value=secret
+            ) as sync,
+            patch.object(compatibility, 'client', return_value=user) as client,
+            patch.object(compatibility, 'verify_state'),
+        ):
+            compatibility.exercise_profile_rollback(
+                'candidate:tested',
+                'test',
+                context,
+                secret,
+                ('admin', 'key'),
+                Path(directory),
+            )
+            receipts = json.loads(
+                (Path(directory) / 'profile-rollback.json').read_text()
+            )
+        self.assertEqual(
+            [call.args[-1] for call in kubectl.call_args_list],
+            [
+                f'profile-controller={compatibility.PROFILE_ROLLBACK_IMAGE}',
+                'profile-controller=candidate:tested',
+            ],
+        )
+        self.assertEqual(
+            [call.args[0] for call in running.call_args_list],
+            [compatibility.PROFILE_ROLLBACK_IMAGE, 'candidate:tested'],
+        )
+        self.assertEqual(
+            [item['phase'] for item in receipts], ['rollback', 'restore']
+        )
+        self.assertEqual(user.close.call_count, 4)
+        self.assertEqual(sync.call_count, 4)
+        self.assertTrue(
+            all(
+                call.args
+                == ('https://localhost', 'compat-user', 'test', context, secret)
+                for call in sync.call_args_list
+            )
+        )
+        self.assertEqual(
+            [call.args[1:] for call in client.call_args_list],
+            [('admin', 'key'), ('user', 'key')] * 2,
+        )
+        self.assertEqual(
+            [call.kwargs['Key'] for call in user.get_object.call_args_list],
+            [
+                'private-artifacts/compat-user/after-upgrade',
+                'private-artifacts/compat-user/after-rollback',
+                'private-artifacts/compat-user/after-upgrade',
+                'private-artifacts/compat-user/after-rollback',
+                'private-artifacts/compat-user/after-restore',
+            ],
+        )
+        self.assertEqual(
+            run.call_args_list[0].args[-1], compatibility.PROFILE_ROLLBACK_IMAGE
+        )
+        save = run.call_args_list[1].args
+        self.assertEqual(
+            save[:4], ('docker', 'save', '--platform=linux/amd64', '-o')
+        )
+        self.assertEqual(save[5], compatibility.PROFILE_ROLLBACK_IMAGE)
+        self.assertEqual(
+            run.call_args_list[2].args,
+            (
+                'kind',
+                'load',
+                'image-archive',
+                '--name',
+                compatibility.CLUSTER,
+                save[4],
+            ),
+        )
+
+    def test_profile_rollback_fails_on_credential_rotation_in_either_direction(
+        self,
+    ) -> None:
+        secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        for responses in ([{'data': {}}], [secret, secret, {'data': {}}]):
+            with (
+                self.subTest(responses=responses),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(compatibility, 'run'),
+                patch.object(compatibility, 'kubectl'),
+                patch.object(compatibility, 'wait_ready'),
+                patch.object(
+                    compatibility, 'profile_running_image', return_value={}
+                ),
+                patch.object(
+                    compatibility,
+                    'forward',
+                    side_effect=lambda *args, **kwargs: nullcontext(
+                        'https://localhost'
+                        if kwargs.get('tls_context')
+                        else 'http://localhost'
+                    ),
+                ),
+                patch.object(
+                    compatibility, 'sync_profile', side_effect=responses
+                ),
+                patch.object(compatibility, 'client'),
+                patch.object(compatibility, 'verify_state'),
+                patch.object(compatibility, 'verify_payload'),
+            ):
+                with self.assertRaisesRegex(
+                    AssertionError, 'replaced existing credentials'
+                ):
+                    compatibility.exercise_profile_rollback(
+                        'candidate:tested',
+                        'test',
+                        ssl.create_default_context(),
+                        secret,
+                        ('admin', 'key'),
+                        Path(directory),
+                    )
+                self.assertFalse(
+                    (Path(directory) / 'profile-rollback.json').exists()
+                )
+
+    def test_profile_rollback_failures_do_not_write_success_receipt(
+        self,
+    ) -> None:
+        secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        for failed_step in (
+            'wait_ready',
+            'profile_running_image',
+            'forward',
+            'verify_payload',
+        ):
+            with (
+                self.subTest(failed_step=failed_step),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(compatibility, 'run'),
+                patch.object(compatibility, 'kubectl'),
+                patch.object(compatibility, 'wait_ready'),
+                patch.object(
+                    compatibility, 'profile_running_image', return_value={}
+                ),
+                patch.object(
+                    compatibility,
+                    'forward',
+                    side_effect=lambda *args, **kwargs: nullcontext(
+                        'https://localhost'
+                        if kwargs.get('tls_context')
+                        else 'http://localhost'
+                    ),
+                ),
+                patch.object(
+                    compatibility, 'sync_profile', return_value=secret
+                ),
+                patch.object(compatibility, 'client'),
+                patch.object(compatibility, 'verify_state'),
+                patch.object(compatibility, 'verify_payload'),
+            ):
+                getattr(compatibility, failed_step).side_effect = RuntimeError(
+                    'smoke failed'
+                )
+                with self.assertRaisesRegex(RuntimeError, 'smoke failed'):
+                    compatibility.exercise_profile_rollback(
+                        'candidate:tested',
+                        'test',
+                        ssl.create_default_context(),
+                        secret,
+                        ('admin', 'key'),
+                        Path(directory),
+                    )
+                self.assertFalse(
+                    (Path(directory) / 'profile-rollback.json').exists()
+                )
+
+    def test_profile_running_image_requires_requested_ready_runtime(
+        self,
+    ) -> None:
+        pod = {
+            'metadata': {'uid': 'pod'},
+            'spec': {
+                'containers': [
+                    {'name': 'profile-controller', 'image': 'candidate:tested'}
+                ]
+            },
+            'status': {
+                'containerStatuses': [
+                    {
+                        'name': 'profile-controller',
+                        'ready': True,
+                        'state': {'running': {}},
+                        'imageID': 'sha256:test',
+                    }
+                ]
+            },
+        }
+        with patch.object(
+            compatibility, 'kubectl', return_value=json.dumps({'items': [pod]})
+        ):
+            self.assertEqual(
+                compatibility.profile_running_image('candidate:tested')[
+                    'image_id'
+                ],
+                'sha256:test',
+            )
+            with self.assertRaisesRegex(AssertionError, 'requested image'):
+                compatibility.profile_running_image('prior:tested')
+        pod['status']['containerStatuses'][0]['ready'] = False
+        with patch.object(
+            compatibility, 'kubectl', return_value=json.dumps({'items': [pod]})
+        ):
+            with self.assertRaisesRegex(AssertionError, 'requested image'):
+                compatibility.profile_running_image('candidate:tested')
 
     def test_ambiguous_baseline_image_fails(self):
         with self.assertRaisesRegex(ValueError, 'Expected one'):
@@ -269,7 +641,8 @@ class CompatibilityTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Lifecycle configuration'):
             compatibility.verify_state(s3)
 
-    def test_reconciliation_sends_existing_credentials(self):
+    def test_reconciliation_sends_existing_credentials(self) -> None:
+        context = ssl.create_default_context()
         secret = {
             'kind': 'Secret',
             'metadata': {'name': 'mlpipeline-minio-artifact'},
@@ -291,11 +664,12 @@ class CompatibilityTest(unittest.TestCase):
                     'https://localhost',
                     'user',
                     'test-webhook-token',
-                    object(),
+                    context,
                     secret,
                 ),
                 secret,
             )
+        self.assertIs(request.call_args.kwargs['context'], context)
         observed = json.loads(request.call_args.args[0].data)
         self.assertEqual(
             observed['attachments']['Secret.v1'],
@@ -305,6 +679,17 @@ class CompatibilityTest(unittest.TestCase):
             request.call_args.args[0].get_header('Authorization'),
             'Bearer test-webhook-token',
         )
+
+    def test_reconciliation_rejects_http_before_request(self) -> None:
+        with patch.object(compatibility.urllib.request, 'urlopen') as request:
+            with self.assertRaisesRegex(ValueError, 'requires HTTPS'):
+                compatibility.sync_profile(
+                    'http://localhost',
+                    'user',
+                    'test-token',
+                    ssl.create_default_context(),
+                )
+            request.assert_not_called()
 
     def test_reconciliation_rejects_missing_or_ambiguous_artifact_secret(self):
         secret = {

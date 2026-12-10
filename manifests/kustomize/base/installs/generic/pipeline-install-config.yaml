@@ -85,6 +85,10 @@ data:
   ## Include the full trusted path prefix, if needed; leave empty to disable HTTP
   ## artifacts. Shared UI and multi-user artifact proxies receive this same URL.
   HTTP_BASE_URL: ""
+  ## Exact HTTP(S) origins on other hosts permitted as redirect destinations for a
+  ## scheme-less HTTP_BASE_URL. Applies to the shared UI and namespace receivers.
+  ## Leave empty unless the gateway redirects to a trusted external origin.
+  ALLOWED_ARTIFACT_REDIRECT_ORIGINS: ""
   ## ALLOWED_ARTIFACT_ENDPOINTS: Comma-separated HTTP(S) origins that secret-backed
   ## S3-compatible provider configurations may contact in addition to the server's
   ## configured MinIO and AWS S3 origins. Required when bucketProviders use a custom

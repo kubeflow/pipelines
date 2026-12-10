@@ -84,6 +84,7 @@ def artifact_server_environment(
     allowed_gcs_universe_domains='googleapis.com',
     http_base_url='',
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins='',
 ):
     return [
         {
@@ -136,6 +137,10 @@ def artifact_server_environment(
             'value': allowed_artifact_endpoints,
         },
         {
+            'name': 'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+            'value': allowed_artifact_redirect_origins,
+        },
+        {
             'name': 'ALLOWED_GCS_UNIVERSE_DOMAINS',
             'value': allowed_gcs_universe_domains,
         },
@@ -186,6 +191,7 @@ def get_settings_from_env(
     http_base_url=None,
     driver_agent_ca_cert_path=None,
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins=None,
     webhook_auth_token: str | None = None,
 ):
     """Returns a dict of settings from environment variables relevant to the
@@ -224,6 +230,11 @@ def get_settings_from_env(
         allowed_artifact_endpoints
         if allowed_artifact_endpoints is not None
         else os.environ.get('ALLOWED_ARTIFACT_ENDPOINTS', '')
+    )
+    settings['allowed_artifact_redirect_origins'] = (
+        allowed_artifact_redirect_origins
+        if allowed_artifact_redirect_origins is not None
+        else os.environ.get('ALLOWED_ARTIFACT_REDIRECT_ORIGINS', '')
     )
     settings['allowed_gcs_universe_domains'] = (
         allowed_gcs_universe_domains
@@ -294,6 +305,7 @@ def server_factory(
     http_base_url='',
     driver_agent_ca_cert_path='',
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins='',
     webhook_auth_token: str | None = None,
     tls_context: ssl.SSLContext | None = None,
 ):
@@ -314,7 +326,7 @@ def server_factory(
     expected_authorization = f'Bearer {webhook_auth_token}'.encode('ascii')
 
     class Controller(BaseHTTPRequestHandler):
-        def setup(self):
+        def setup(self) -> None:
             if tls_context is not None:
                 # Handshake on this request's worker so a stalled peer cannot
                 # block the accept loop or the Kubernetes health probes.
@@ -325,7 +337,7 @@ def server_factory(
                 self.request.settimeout(None)
             super().setup()
 
-        def finish(self):
+        def finish(self) -> None:
             try:
                 super().finish()
             finally:
@@ -726,6 +738,7 @@ def server_factory(
                                                     allowed_gcs_universe_domains,
                                                     http_base_url,
                                                     user_id_header,
+                                                    allowed_artifact_redirect_origins,
                                                 ),
                                                 'resources': {
                                                     'requests': {

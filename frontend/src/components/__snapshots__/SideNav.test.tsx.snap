@@ -22,7 +22,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -87,9 +87,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -104,7 +101,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -166,9 +163,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -183,7 +177,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -192,7 +186,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -207,9 +201,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -224,7 +215,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -233,7 +224,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -248,9 +239,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -265,7 +253,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -274,7 +262,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -301,9 +289,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -318,7 +303,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -327,7 +312,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -343,7 +328,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -353,9 +338,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -367,7 +349,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -386,7 +368,7 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -396,9 +378,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -406,14 +385,14 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -422,9 +401,6 @@ exports[`SideNav > display the correct GKE metadata 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -505,7 +481,7 @@ exports[`SideNav > populates the display build information using the default pro
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -570,9 +546,6 @@ exports[`SideNav > populates the display build information using the default pro
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -587,7 +560,7 @@ exports[`SideNav > populates the display build information using the default pro
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -649,9 +622,6 @@ exports[`SideNav > populates the display build information using the default pro
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -666,7 +636,7 @@ exports[`SideNav > populates the display build information using the default pro
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -675,7 +645,7 @@ exports[`SideNav > populates the display build information using the default pro
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -690,9 +660,6 @@ exports[`SideNav > populates the display build information using the default pro
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -707,7 +674,7 @@ exports[`SideNav > populates the display build information using the default pro
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -716,7 +683,7 @@ exports[`SideNav > populates the display build information using the default pro
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -731,9 +698,6 @@ exports[`SideNav > populates the display build information using the default pro
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -748,7 +712,7 @@ exports[`SideNav > populates the display build information using the default pro
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -757,7 +721,7 @@ exports[`SideNav > populates the display build information using the default pro
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -784,9 +748,6 @@ exports[`SideNav > populates the display build information using the default pro
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -801,7 +762,7 @@ exports[`SideNav > populates the display build information using the default pro
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -810,7 +771,7 @@ exports[`SideNav > populates the display build information using the default pro
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -826,7 +787,7 @@ exports[`SideNav > populates the display build information using the default pro
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -836,9 +797,6 @@ exports[`SideNav > populates the display build information using the default pro
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -850,7 +808,7 @@ exports[`SideNav > populates the display build information using the default pro
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -869,7 +827,7 @@ exports[`SideNav > populates the display build information using the default pro
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -879,9 +837,6 @@ exports[`SideNav > populates the display build information using the default pro
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -889,14 +844,14 @@ exports[`SideNav > populates the display build information using the default pro
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -905,9 +860,6 @@ exports[`SideNav > populates the display build information using the default pro
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -971,7 +923,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1036,9 +988,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1053,7 +1002,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1115,9 +1064,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1132,7 +1078,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1141,7 +1087,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1156,9 +1102,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1173,7 +1116,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1182,7 +1125,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1197,9 +1140,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1214,7 +1154,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1223,7 +1163,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1250,9 +1190,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -1267,7 +1204,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1276,7 +1213,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1292,7 +1229,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1302,9 +1239,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -1316,7 +1250,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1335,7 +1269,7 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1345,9 +1279,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -1355,14 +1286,14 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -1371,9 +1302,6 @@ exports[`SideNav > renders Pipelines as active page 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -1437,7 +1365,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1502,9 +1430,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1519,7 +1444,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1581,9 +1506,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1598,7 +1520,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1607,7 +1529,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1622,9 +1544,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1639,7 +1558,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1648,7 +1567,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1663,9 +1582,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1680,7 +1596,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1689,7 +1605,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1716,9 +1632,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -1733,7 +1646,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1742,7 +1655,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1758,7 +1671,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1768,9 +1681,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -1782,7 +1692,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1801,7 +1711,7 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -1811,9 +1721,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -1821,14 +1728,14 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -1837,9 +1744,6 @@ exports[`SideNav > renders Pipelines as active when on PipelineDetails page 1`] 
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -1903,7 +1807,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -1968,9 +1872,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -1985,7 +1886,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2047,9 +1948,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2064,7 +1962,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2073,7 +1971,7 @@ exports[`SideNav > renders collapsed state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2088,9 +1986,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2105,7 +2000,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2114,7 +2009,7 @@ exports[`SideNav > renders collapsed state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2129,9 +2024,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2146,7 +2038,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2155,7 +2047,7 @@ exports[`SideNav > renders collapsed state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2182,9 +2074,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -2199,7 +2088,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2208,7 +2097,7 @@ exports[`SideNav > renders collapsed state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2224,7 +2113,7 @@ exports[`SideNav > renders collapsed state 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2234,9 +2123,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -2248,7 +2134,7 @@ exports[`SideNav > renders collapsed state 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d collapsedButton_f52z2lz css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2267,7 +2153,7 @@ exports[`SideNav > renders collapsed state 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2277,9 +2163,6 @@ exports[`SideNav > renders collapsed state 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -2287,14 +2170,14 @@ exports[`SideNav > renders collapsed state 1`] = `
       />
       <button
         aria-label="Expand navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj collapsedChevron_f18a0vkk css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj collapsedChevron_f18a0vkk css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -2303,9 +2186,6 @@ exports[`SideNav > renders collapsed state 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -2369,7 +2249,7 @@ exports[`SideNav > renders expanded state 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2434,9 +2314,6 @@ exports[`SideNav > renders expanded state 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2451,7 +2328,7 @@ exports[`SideNav > renders expanded state 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2513,9 +2390,6 @@ exports[`SideNav > renders expanded state 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2530,7 +2404,7 @@ exports[`SideNav > renders expanded state 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2539,7 +2413,7 @@ exports[`SideNav > renders expanded state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2554,9 +2428,6 @@ exports[`SideNav > renders expanded state 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2571,7 +2442,7 @@ exports[`SideNav > renders expanded state 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2580,7 +2451,7 @@ exports[`SideNav > renders expanded state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2595,9 +2466,6 @@ exports[`SideNav > renders expanded state 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2612,7 +2480,7 @@ exports[`SideNav > renders expanded state 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2621,7 +2489,7 @@ exports[`SideNav > renders expanded state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2648,9 +2516,6 @@ exports[`SideNav > renders expanded state 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -2665,7 +2530,7 @@ exports[`SideNav > renders expanded state 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2674,7 +2539,7 @@ exports[`SideNav > renders expanded state 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2690,7 +2555,7 @@ exports[`SideNav > renders expanded state 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2700,9 +2565,6 @@ exports[`SideNav > renders expanded state 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -2714,7 +2576,7 @@ exports[`SideNav > renders expanded state 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2733,7 +2595,7 @@ exports[`SideNav > renders expanded state 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -2743,9 +2605,6 @@ exports[`SideNav > renders expanded state 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -2753,14 +2612,14 @@ exports[`SideNav > renders expanded state 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -2769,9 +2628,6 @@ exports[`SideNav > renders expanded state 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -2835,7 +2691,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2900,9 +2756,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2917,7 +2770,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -2979,9 +2832,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -2996,7 +2846,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3005,7 +2855,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3020,9 +2870,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3037,7 +2884,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3046,7 +2893,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3061,9 +2908,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3078,7 +2922,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3087,7 +2931,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3114,9 +2958,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -3131,7 +2972,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3140,7 +2981,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3156,7 +2997,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3166,9 +3007,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -3180,7 +3018,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3199,7 +3037,7 @@ exports[`SideNav > renders experiments as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3209,9 +3047,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -3219,14 +3054,14 @@ exports[`SideNav > renders experiments as active page 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -3235,9 +3070,6 @@ exports[`SideNav > renders experiments as active page 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -3301,7 +3133,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3366,9 +3198,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3383,7 +3212,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3445,9 +3274,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3462,7 +3288,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3471,7 +3297,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3486,9 +3312,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3503,7 +3326,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3512,7 +3335,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3527,9 +3350,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3544,7 +3364,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3553,7 +3373,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3580,9 +3400,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -3597,7 +3414,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3606,7 +3423,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3622,7 +3439,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3632,9 +3449,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -3646,7 +3460,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3665,7 +3479,7 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3675,9 +3489,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -3685,14 +3496,14 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -3701,9 +3512,6 @@ exports[`SideNav > renders experiments as active page when on AllRuns page 1`] =
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -3767,7 +3575,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3832,9 +3640,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3849,7 +3654,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3911,9 +3716,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3928,7 +3730,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3937,7 +3739,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3952,9 +3754,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -3969,7 +3768,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -3978,7 +3777,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -3993,9 +3792,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4010,7 +3806,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4019,7 +3815,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4046,9 +3842,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -4063,7 +3856,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4072,7 +3865,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4088,7 +3881,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4098,9 +3891,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -4112,7 +3902,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4131,7 +3921,7 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4141,9 +3931,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -4151,14 +3938,14 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -4167,9 +3954,6 @@ exports[`SideNav > renders experiments as active page when on Compare page 1`] =
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -4233,7 +4017,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4298,9 +4082,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4315,7 +4096,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4377,9 +4158,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4394,7 +4172,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4403,7 +4181,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4418,9 +4196,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4435,7 +4210,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4444,7 +4219,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4459,9 +4234,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4476,7 +4248,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4485,7 +4257,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4512,9 +4284,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -4529,7 +4298,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4538,7 +4307,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4554,7 +4323,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4564,9 +4333,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -4578,7 +4344,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4597,7 +4363,7 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4607,9 +4373,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -4617,14 +4380,14 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -4633,9 +4396,6 @@ exports[`SideNav > renders experiments as active page when on NewExperiment page
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -4699,7 +4459,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4764,9 +4524,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4781,7 +4538,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4843,9 +4600,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4860,7 +4614,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4869,7 +4623,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4884,9 +4638,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4901,7 +4652,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4910,7 +4661,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4925,9 +4676,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -4942,7 +4690,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -4951,7 +4699,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -4978,9 +4726,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -4995,7 +4740,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5004,7 +4749,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5020,7 +4765,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5030,9 +4775,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -5044,7 +4786,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5063,7 +4805,7 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5073,9 +4815,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -5083,14 +4822,14 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -5099,9 +4838,6 @@ exports[`SideNav > renders experiments as active page when on NewRun page 1`] = 
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -5165,7 +4901,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5230,9 +4966,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5247,7 +4980,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5309,9 +5042,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5326,7 +5056,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5335,7 +5065,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5350,9 +5080,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5367,7 +5094,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5376,7 +5103,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5391,9 +5118,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5408,7 +5132,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5417,7 +5141,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5444,9 +5168,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -5461,7 +5182,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5470,7 +5191,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5486,7 +5207,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5496,9 +5217,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -5510,7 +5228,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5529,7 +5247,7 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5539,9 +5257,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -5549,14 +5264,14 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -5565,9 +5280,6 @@ exports[`SideNav > renders experiments as active page when on RecurringRunDetail
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -5631,7 +5343,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5696,9 +5408,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5713,7 +5422,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5775,9 +5484,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5792,7 +5498,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5801,7 +5507,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5816,9 +5522,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5833,7 +5536,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5842,7 +5545,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5857,9 +5560,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -5874,7 +5574,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5883,7 +5583,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5910,9 +5610,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -5927,7 +5624,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5936,7 +5633,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5952,7 +5649,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -5962,9 +5659,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -5976,7 +5670,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -5995,7 +5689,7 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6005,9 +5699,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -6015,14 +5706,14 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -6031,9 +5722,6 @@ exports[`SideNav > renders experiments as active page when on RunDetails page 1`
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -6097,7 +5785,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6162,9 +5850,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6179,7 +5864,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6241,9 +5926,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6258,7 +5940,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6267,7 +5949,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6282,9 +5964,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6299,7 +5978,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6308,7 +5987,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6323,9 +6002,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6340,7 +6016,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6349,7 +6025,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6376,9 +6052,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -6393,7 +6066,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6402,7 +6075,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6418,7 +6091,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6428,9 +6101,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -6442,7 +6112,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6461,7 +6131,7 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6471,9 +6141,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -6481,14 +6148,14 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -6497,9 +6164,6 @@ exports[`SideNav > renders experiments as active when on ExperimentDetails page 
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -6563,7 +6227,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6628,9 +6292,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6645,7 +6306,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6707,9 +6368,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6724,7 +6382,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6733,7 +6391,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6748,9 +6406,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6765,7 +6420,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6774,7 +6429,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6789,9 +6444,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -6806,7 +6458,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6815,7 +6467,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6842,9 +6494,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -6859,7 +6508,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6868,7 +6517,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6884,7 +6533,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6894,9 +6543,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -6908,7 +6554,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -6927,7 +6573,7 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -6937,9 +6583,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -6947,14 +6590,14 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -6963,9 +6606,6 @@ exports[`SideNav > renders jobs as active page when on JobDetails page 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -7029,7 +6669,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7094,9 +6734,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7111,7 +6748,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7173,9 +6810,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7190,7 +6824,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7199,7 +6833,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7214,9 +6848,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7231,7 +6862,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7240,7 +6871,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7255,9 +6886,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7272,7 +6900,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7281,7 +6909,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7308,9 +6936,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -7325,7 +6950,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7334,7 +6959,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7350,7 +6975,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7360,9 +6985,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -7374,7 +6996,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7393,7 +7015,7 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7403,9 +7025,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -7413,14 +7032,14 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -7429,9 +7048,6 @@ exports[`SideNav > renders recurring runs as active page 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div
@@ -7495,7 +7111,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         id="pipelinesBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7560,9 +7176,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               Pipelines
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7577,7 +7190,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         id="experimentsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7639,9 +7252,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               Experiments
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7656,7 +7266,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         id="runsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d active_f17ohq9e css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7665,7 +7275,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="DirectionsRunIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7680,9 +7290,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7697,7 +7304,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         id="recurringRunsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7706,7 +7313,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="AlarmIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7721,9 +7328,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               Recurring Runs
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <div
@@ -7738,7 +7342,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         id="artifactsBtn"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7747,7 +7351,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="BubbleChartIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7774,9 +7378,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               Artifacts
             </span>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -7789,7 +7390,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7798,7 +7399,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
               data-testid="CodeIcon"
               focusable="false"
               style="height: 20px; width: 20px;"
@@ -7815,7 +7416,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7825,9 +7426,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -7842,7 +7440,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7851,7 +7449,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
           >
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium icon_f1e8lhs7 css-1umw9bq-MuiSvgIcon-root"
               data-testid="DescriptionIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7867,7 +7465,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7877,9 +7475,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <a
@@ -7891,7 +7486,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
         target="_blank"
       >
         <button
-          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit MuiButton-root MuiButton-text MuiButton-textInherit MuiButton-sizeMedium MuiButton-textSizeMedium MuiButton-colorInherit button_f17w3f2d css-1y942vo-MuiButtonBase-root-MuiButton-root"
+          class="MuiButtonBase-root MuiButton-root MuiButton-text MuiButton-sizeMedium MuiButton-colorInherit button_f17w3f2d css-1gujc4h-MuiButtonBase-root-MuiButton-root"
           tabindex="0"
           type="button"
         >
@@ -7910,7 +7505,7 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
             </span>
             <svg
               aria-hidden="true"
-              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-i4bv87-MuiSvgIcon-root"
+              class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium openInNewTabIcon_fiish9a css-1umw9bq-MuiSvgIcon-root"
               data-testid="OpenInNewIcon"
               focusable="false"
               viewBox="0 0 24 24"
@@ -7920,9 +7515,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
               />
             </svg>
           </div>
-          <span
-            class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-          />
         </button>
       </a>
       <hr
@@ -7930,14 +7522,14 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
       />
       <button
         aria-label="Collapse navigation"
-        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-mf1cb5-MuiButtonBase-root-MuiIconButton-root"
+        class="MuiButtonBase-root MuiIconButton-root MuiIconButton-sizeLarge chevron_f1eaw8uj css-sravn7-MuiButtonBase-root-MuiIconButton-root"
         data-testid="chevron-toggle"
         tabindex="0"
         type="button"
       >
         <svg
           aria-hidden="true"
-          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-i4bv87-MuiSvgIcon-root"
+          class="MuiSvgIcon-root MuiSvgIcon-fontSizeMedium css-1umw9bq-MuiSvgIcon-root"
           data-testid="ChevronLeftIcon"
           focusable="false"
           viewBox="0 0 24 24"
@@ -7946,9 +7538,6 @@ exports[`SideNav > show jupyterhub link if accessible 1`] = `
             d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"
           />
         </svg>
-        <span
-          class="MuiTouchRipple-root css-8je8zh-MuiTouchRipple-root"
-        />
       </button>
     </div>
     <div

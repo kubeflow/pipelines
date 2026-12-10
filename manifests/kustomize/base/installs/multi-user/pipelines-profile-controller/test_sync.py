@@ -666,6 +666,7 @@ def test_allowed_gcs_universe_domains_default_and_override():
             **ENV_IMAGES,
             'HTTP_BASE_URL': 'https://artifacts.example.com:9443/pipelines/',
             'ALLOWED_ARTIFACT_ENDPOINTS': 'https://objects.example.com:9443',
+            'ALLOWED_ARTIFACT_REDIRECT_ORIGINS': 'https://cdn.example.com',
             'ALLOWED_GCS_UNIVERSE_DOMAINS': 'googleapis.com,gdc.example',
             'USERID_HEADER': 'x-company-user',
         }
@@ -685,6 +686,10 @@ def test_artifact_proxy_receives_allowed_endpoints(sync_server):
     assert {
         'name': 'ALLOWED_ARTIFACT_ENDPOINTS',
         'value': 'https://objects.example.com:9443',
+    } in environment
+    assert {
+        'name': 'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+        'value': 'https://cdn.example.com',
     } in environment
     assert {
         'name': 'ALLOWED_GCS_UNIVERSE_DOMAINS',
@@ -898,10 +903,12 @@ def test_webhook_secret_initializer_fills_stub_without_erasing_data(tmp_path):
     }
     writes = []
 
-    def request(method, body):
+    def request(method: str, body: dict | None) -> dict:
         if method == 'GET':
             return secret
+        assert body is not None
         writes.append(copy.deepcopy(body))
+        return body
 
     init_webhook_auth.initialize_webhook_secret(
         request, 'test-install', tmp_path
@@ -934,7 +941,7 @@ def test_webhook_secret_initializer_uses_winner_after_conflict(tmp_path):
     )
     calls = []
 
-    def request(method, body):
+    def request(method: str, body: dict | None) -> dict:
         calls.append(method)
         if calls == ['GET']:
             return {'metadata': {'resourceVersion': '5'}}

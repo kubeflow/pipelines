@@ -22,6 +22,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -37,7 +38,7 @@ TLS_DIR = Path('/var/run/kfp-webhook-tls')
 TLS_KEYS = {'tls.crt', 'tls.key', 'ca.crt'}
 
 
-def generate_tls_data(namespace, directory):
+def generate_tls_data(namespace: str, directory: Path) -> dict[str, str]:
     """Pin a per-install certificate for the Service and local port
     forwards."""
     dns = f'kubeflow-pipelines-profile-controller.{namespace}'
@@ -81,7 +82,12 @@ def generate_tls_data(namespace, directory):
         }
 
 
-def initialize_webhook_secret(request, namespace, directory, wait=time.sleep):
+def initialize_webhook_secret(
+    request: Callable[[str, dict | None], dict],
+    namespace: str,
+    directory: Path,
+    wait: Callable[[float], None] = time.sleep,
+) -> dict[str, str]:
     """Fill a pre-created Secret using a resource-version guarded update."""
     for attempt in range(60):
         try:
@@ -123,7 +129,7 @@ def initialize_webhook_secret(request, namespace, directory, wait=time.sleep):
             ) from None
 
 
-def main():
+def main() -> None:
     namespace = (SERVICE_ACCOUNT / 'namespace').read_text().strip()
     service_token = (SERVICE_ACCOUNT / 'token').read_text().strip()
     host = os.environ['KUBERNETES_SERVICE_HOST']
@@ -137,7 +143,7 @@ def main():
     context = ssl.create_default_context(cafile=str(SERVICE_ACCOUNT / 'ca.crt'))
     opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
 
-    def request(method, secret):
+    def request(method: str, secret: dict | None) -> dict:
         body = None if secret is None else json.dumps(secret).encode('utf-8')
         headers = {'Authorization': f'Bearer {service_token}'}
         if body is not None:
