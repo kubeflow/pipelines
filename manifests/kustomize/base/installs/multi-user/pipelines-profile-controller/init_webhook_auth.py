@@ -98,10 +98,8 @@ def initialize_webhook_secret(
                 token = base64.b64decode(existing, validate=True).decode(
                     'ascii'
                 )
-                if (
-                    len(token) < 32
-                    or not token.isascii()
-                    or any(character.isspace() for character in token)
+                if len(token) < 32 or any(
+                    not '!' <= char <= '~' for char in token
                 ):
                     raise ValueError('invalid existing webhook token')
             else:

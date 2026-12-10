@@ -809,10 +809,14 @@ def test_webhook_rejects_forged_requests_before_sync(
         assert sync_call.call_count == 0
 
 
-def test_webhook_rejects_missing_auth_configuration(
+@pytest.mark.parametrize('token', [None, 'a' * 32 + '\x01', 'a' * 32 + '\x7f'])
+def test_webhook_rejects_invalid_auth_configuration(
     monkeypatch: pytest.MonkeyPatch,
+    token: str | None,
 ) -> None:
     monkeypatch.delenv('WEBHOOK_AUTH_TOKEN', raising=False)
+    if token is not None:
+        monkeypatch.setenv('WEBHOOK_AUTH_TOKEN', token)
     with pytest.raises(ValueError, match='WEBHOOK_AUTH_TOKEN'):
         server_factory(
             frontend_image='image',
@@ -938,13 +942,17 @@ def test_webhook_secret_initializer_fills_stub_without_erasing_data(
     assert len(token) >= 32
 
 
+@pytest.mark.parametrize(
+    'token', [b'short', b'a' * 32 + b'\x01', b'a' * 32 + b'\x7f']
+)
 def test_webhook_secret_initializer_rejects_invalid_existing_key(
     tmp_path: Path,
+    token: bytes,
 ) -> None:
     request = mock.Mock(
         return_value={
             'metadata': {'resourceVersion': '5'},
-            'data': {'token': base64.b64encode(b'short').decode('ascii')},
+            'data': {'token': base64.b64encode(token).decode('ascii')},
         }
     )
     with pytest.raises(ValueError, match='invalid existing webhook token'):

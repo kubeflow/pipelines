@@ -32,8 +32,9 @@ The policy restricts network callers, while the token authenticates webhook
 requests even when another policy allows more sources. Keep the Secret, init
 container, scoped RBAC, and `DecoratorController` authorization together in
 custom overlays. Upgrades preserve the existing token. To rotate it, generate
-a new random token of at least 32 ASCII characters with no whitespace. Update
-the Secret, restart the profile-controller pod, and update the
+a random token of at least 32 printable ASCII characters with no whitespace
+or control characters. Python’s `secrets.token_urlsafe(32)` generates a
+header-safe token and matches the initializer. Update the Secret, restart the profile-controller pod, and update the
 `DecoratorController` spec so Metacontroller reloads the credential. Update
 any direct callers to use the new token.
 Kustomize namespace overrides update both the webhook Service and Secret

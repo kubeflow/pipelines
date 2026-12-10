@@ -316,11 +316,10 @@ def server_factory(
     if (
         not webhook_auth_token
         or len(webhook_auth_token) < 32
-        or not webhook_auth_token.isascii()
-        or any(character.isspace() for character in webhook_auth_token)
+        or any(not '!' <= char <= '~' for char in webhook_auth_token)
     ):
         raise ValueError(
-            'WEBHOOK_AUTH_TOKEN must be at least 32 ASCII characters without whitespace'
+            'WEBHOOK_AUTH_TOKEN must be at least 32 printable ASCII characters without whitespace'
         )
 
     expected_authorization = f'Bearer {webhook_auth_token}'.encode('ascii')
