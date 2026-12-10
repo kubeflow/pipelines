@@ -232,6 +232,36 @@ def collect_garbage(api_endpoint: str) -> dict:
         ) from error
 
 
+def delete_data(
+    data_dir: str,
+    out: TextIO = sys.stdout,
+    err: TextIO = sys.stderr,
+) -> int:
+    """Deletes the data of an installation that is not running.
+
+    This is what "make -C local clean-data" runs. It is not a command of
+    "kfp local", and needs nothing but the standard library, so that it
+    also runs without the virtual environment.
+
+    Returns:
+      The process exit code.
+    """
+    try:
+        if not data_dir:
+            # Not the default one, which is where "kfp local" keeps the
+            # user's own installation.
+            raise instance.InstanceError(
+                'No data directory was named, so none is deleted.'
+            )
+        resolved = instance.resolve_data_dir(data_dir)
+        instance.delete_data(resolved)
+    except instance.InstanceError as error:
+        err.write(f'Error: {error}\n')
+        return 1
+    out.write(f'No runs, artifacts or logs are left in {resolved}.\n')
+    return 0
+
+
 def serve(
     options: Options,
     out: TextIO = sys.stdout,

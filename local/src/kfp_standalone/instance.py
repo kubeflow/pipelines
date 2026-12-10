@@ -22,6 +22,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -32,6 +33,9 @@ from typing import Any, Collection, Dict, Iterator, List, Optional
 DATABASE = 'metadata.sqlite'
 ARTIFACTS = 'artifacts'
 LOGS = 'logs'
+# Holds a directory for each task attempt, from its start until it is
+# released. The API server makes it.
+STAGING = os.path.join('runtime', 'staging')
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'
 # What the API server adds to the name of its database for the lock it holds
@@ -520,6 +524,98 @@ def stop_unrecorded_server(
         f'The server left by an earlier "kfp local" over {data_dir} '
         f'(process {pid}) did not stop. Stop it, then start again.'
     )
+
+
+@contextlib.contextmanager
+def _as_worker(data_dir: pathlib.Path) -> Iterator[None]:
+    """Holds the installation's worker lock, as the API server does while it
+    runs, so that none can start to execute runs over the database meanwhile.
+
+    Raises:
+      InstanceError: If a server holds it.
+    """
+    lock = worker_lock_path(data_dir)
+    with open(lock, 'a+') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.seek(0)
+            holder = handle.read().split('\n')[0].strip()
+            raise InstanceError(
+                f'Pipelines are being executed over {data_dir} by '
+                + (f'process {holder}' if holder.isdigit() else 'a process')
+                + f', which holds {lock}. Stop it first.'
+            ) from None
+        # The holder, as the server records it, for a server that is started
+        # meanwhile and says who is in its way.
+        handle.truncate(0)
+        handle.write(f'{os.getpid()}\n\n')
+        handle.flush()
+        # Closing the file gives the lock back.
+        yield
+
+
+def delete_data(data_dir: pathlib.Path) -> None:
+    """Deletes what an installation that is not running keeps: its database,
+    artifacts and logs.
+
+    It goes about it as a start does. It holds the data directory, which a
+    launcher holds from before it looks at what is there until its servers
+    have stopped, and the worker lock, which an API server holds while it
+    executes runs, whoever started it. Both are held until everything is
+    deleted, so that neither can start over data that is on its way out.
+
+    The two lock files are what that rests on, and they stay, in a directory
+    that is otherwise empty. Deleted, a lock no longer keeps out a process
+    that opened the file a moment before, nor one that makes the file anew.
+
+    Stopping the server leaves running tasks running, for the next start to
+    pick up, and only the database says which containers and processes are
+    theirs. Each task attempt has a directory under runtime/staging from its
+    start until it is released; while there is one, nothing is deleted.
+
+    Args:
+      data_dir: The data directory, as resolve_data_dir returns it.
+
+    Raises:
+      InstanceError: If a launcher or a server holds the data, if a launcher
+        that was killed may have left servers running, or if tasks have not
+        been released.
+    """
+    if not data_dir.is_dir():
+        return
+    with exclusive(data_dir):
+        if (data_dir / INSTANCE_FILE).exists():
+            # No launcher holds the directory, so the one on record is gone,
+            # and the record is how the next start finds what it left.
+            raise InstanceError(
+                f'A "kfp local" over {data_dir} ended without stopping its '
+                'servers, which may still be running. Start it again, which '
+                'stops them, and stop it. Then delete the data.'
+            )
+        with _as_worker(data_dir):
+            try:
+                attempts = sorted(os.listdir(data_dir / STAGING))
+            except (FileNotFoundError, NotADirectoryError):
+                attempts = []
+            if attempts:
+                raise InstanceError(
+                    f'Tasks of the installation over {data_dir} have not '
+                    'been released, and may still be running:\n'
+                    + ''.join(f'  {attempt}\n' for attempt in attempts)
+                    + 'Start it again, wait for its runs to end or terminate '
+                    'them, run "kfp local gc" and stop it. Then delete the '
+                    'data.'
+                )
+            # Named before the database goes, which the second is named by.
+            locks = (data_dir / LOCK_FILE, worker_lock_path(data_dir))
+            for entry in data_dir.iterdir():
+                if entry in locks:
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
 
 
 def _exists(pid: int) -> bool:
