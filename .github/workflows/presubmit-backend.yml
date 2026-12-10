@@ -41,6 +41,11 @@ on:
       # runs components through the SDK's executor. Its packaging decides
       # what is installed, so all of it counts.
       - 'sdk/python/**'
+      # The launcher of "kfp local", which the smoke test job builds into a
+      # wheel with the API server and the UI and then runs. A change to the
+      # UI alone does not start this workflow for a pull request; the merge
+      # queue and pushes run it whatever changed.
+      - 'local/**'
 
 
 concurrency:
@@ -207,3 +212,47 @@ jobs:
           ./backend/src/v2/runtime/... \
           ./backend/src/apiserver/kfpruntime/... \
           ./backend/test/kfp_runtime/...
+
+  kfp-local-smoke-test:
+    name: kfp local from its wheel
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version-file: frontend/.nvmrc
+        cache: npm
+        cache-dependency-path: |
+          frontend/package-lock.json
+          frontend/server/package-lock.json
+
+    # Also the Python that the pipeline's components run with: the
+    # subprocess executor takes the one on PATH.
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    # The launcher's tests start stand-in servers, and the runtime's tests
+    # start the API server without the launcher. This is the one place where
+    # the three real parts run together, as a user gets them: the wheel is
+    # built and installed with the SDK of this commit, "kfp local ui" starts
+    # the API server and the UI server, a pipeline runs, and all of it stops.
+    - name: Build the wheel, start kfp local ui and run a pipeline
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        python3 local/smoke.py
