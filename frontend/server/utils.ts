@@ -322,9 +322,15 @@ async function getPathOfOpenDirectory(directory: FileHandle): Promise<string> {
 /**
  * Lists the directory that an open handle refers to. Use it for a handle that
  * passed a containment check, instead of listing the path it was opened from.
+ *
+ * Names are the bytes that the filesystem holds. A name need not be UTF-8, and
+ * one that is not no longer names its entry once it has been decoded.
  */
-export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dirent[]> {
-  return fsPromises.readdir(await getPathOfOpenDirectory(directory), { withFileTypes: true });
+export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dirent<Buffer>[]> {
+  return fsPromises.readdir(await getPathOfOpenDirectory(directory), {
+    encoding: 'buffer',
+    withFileTypes: true,
+  });
 }
 
 /**

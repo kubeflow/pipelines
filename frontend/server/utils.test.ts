@@ -370,7 +370,7 @@ describe('utils', () => {
 
         const entries = await readDirectoryOfHandle(directory!);
         expect(
-          entries.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort(),
+          entries.map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`).sort(),
         ).toEqual(['data.csv', 'nested/']);
       } finally {
         await directory?.close();
