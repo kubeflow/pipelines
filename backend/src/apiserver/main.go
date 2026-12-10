@@ -435,6 +435,12 @@ func main() {
 			if err != nil {
 				refuseToStart("Failed to configure the KFP runtime worker: %v", err)
 			}
+			// Asked here, before any server of this process is started:
+			// a refusal is then the last thing the process prints, which
+			// is what whoever started it shows of it.
+			if err := worker.CheckUnfinishedRuns(); err != nil {
+				refuseToStart("The KFP runtime worker cannot start: %v", err)
+			}
 			kfpRuntimeGarbageCollector = worker
 			wg.Add(1)
 			go func() {

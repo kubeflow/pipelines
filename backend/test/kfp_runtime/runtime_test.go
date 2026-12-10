@@ -467,10 +467,14 @@ func TestUnfinishedRunsKeepAnInstallationWithTheirExecutor(t *testing.T) {
 	output := s.startSecond(60 * time.Second)
 	require.Contains(t, output, "1 unfinished runs were started with another executor than subprocess")
 	require.Contains(t, output, slow.RunID+" (docker)")
+	// Whoever started the server shows the end of what it printed: "kfp
+	// local" its last fifteen lines. The reason is there, and nothing of
+	// the server was started over these runs first.
 	lines := strings.Split(strings.TrimSpace(output), "\n")
-	assert.Contains(t, lines[len(lines)-1], "Start with the executor they belong to",
-		"the reason is not what the server printed last, which is what whoever started it shows")
+	shown := strings.Join(lines[max(0, len(lines)-15):], "\n")
+	assert.Contains(t, shown, "Start with the executor they belong to", "the reason is not in what the server printed last")
 	assert.NotContains(t, output, "goroutine ", "the reason is followed by a dump of the server's stacks")
+	assert.NotContains(t, output, "Starting RPC server", "the server began to serve before it refused to start")
 	require.Equal(t, []string{container}, attemptContainers(t))
 
 	// Nothing about the run was changed, and its executor continues it.
