@@ -121,7 +121,7 @@ be picked up by another server.
 | UI server log | `local/.data/logs/ui.log` |
 | A task's log and artifacts | `local/.data/artifacts/`, and in the UI |
 | Files of tasks that are running | `local/.data/runtime/staging/` |
-| The database | `local/.data/metadata.sqlite`; open it with `sqlite3` |
+| The database | `local/.data/metadata.sqlite`; open it with `sqlite3`, and close it again before `make -C local clean-data` |
 | The launcher and its server processes, while it runs | `local/.data/instance.json`, and beside it `instance.apiserver` and `instance.ui`, in which each server's process records itself before it becomes the server |
 | Containers of running tasks | `docker ps --filter name=kfp-` |
 
@@ -136,7 +136,15 @@ worker lock that an API server holds while it executes runs, whoever started
 it. It also holds, alone, the lock that every process shares while it has the
 database open (`metadata.sqlite.use.lock`), which it only gets when none has.
 All are held until everything is deleted, so nothing can start over data that
-is being deleted. It refuses, and deletes nothing:
+is being deleted.
+
+That covers the processes of Kubeflow Pipelines: the launcher, the API server
+and a worker take these locks. Another program with the database open takes
+none of them, and the target cannot see it. Close a `sqlite3` session, a
+database browser or anything else of yours that has `metadata.sqlite` open
+before you run the target: it would delete the database under them.
+
+It refuses, and deletes nothing:
 
 | While | What to do |
 | --- | --- |
