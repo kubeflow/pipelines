@@ -446,6 +446,54 @@ func TestCollectsOutputsOnlyTheContainersUserCanRead(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, message)
 }
 
+// A run that was in flight when the server stopped belongs to the executor
+// that started it. Started with the other executor, the server does not
+// come up: it says which runs keep it from doing so, as the last thing it
+// prints, and leaves them as they are. Started again with their executor, it
+// continues them.
+func TestUnfinishedRunsKeepAnInstallationWithTheirExecutor(t *testing.T) {
+	requireSuite(t)
+	s := newServer(t)
+	s.start()
+	pipelineID, versionID := s.uploadPipeline("greet", "greet.yaml")
+	slow := s.createRun("greet slow", pipelineID, versionID, "slow")
+	require.Eventually(t, func() bool { return len(attemptContainers(t)) == 1 }, time.Minute, 200*time.Millisecond,
+		"the task's container must be running before the server stops")
+	container := attemptContainers(t)[0]
+	require.NoError(t, s.terminate(10*time.Second))
+	require.Equal(t, []string{container}, attemptContainers(t), "stopping the server leaves a running task running")
+
+	s.executor = "subprocess"
+	output := s.startSecond(60 * time.Second)
+	require.Contains(t, output, "1 unfinished runs were started with another executor than subprocess")
+	require.Contains(t, output, slow.RunID+" (docker)")
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	assert.Contains(t, lines[len(lines)-1], "Start with the executor they belong to",
+		"the reason is not what the server printed last, which is what whoever started it shows")
+	assert.NotContains(t, output, "goroutine ", "the reason is followed by a dump of the server's stacks")
+	require.Equal(t, []string{container}, attemptContainers(t))
+
+	// Nothing about the run was changed, and its executor continues it.
+	s.executor = "docker"
+	s.start()
+	var kept run
+	s.get("/runs/"+slow.RunID, &kept)
+	require.Equal(t, "RUNNING", kept.State, "a server that could not execute the run gave it another state")
+	time.Sleep(2 * time.Second)
+	require.Equal(t, []string{container}, attemptContainers(t), "the run is continued with the container it had")
+
+	status, message := s.call(http.MethodPost, "/runs/"+slow.RunID+":terminate", nil, nil)
+	require.Equal(t, http.StatusOK, status, message)
+	canceled := s.waitFor(slow.RunID, "CANCELED", "FAILED", "SUCCEEDED")
+	require.Equal(t, "CANCELED", canceled.State)
+	require.Eventually(t, func() bool { return len(attemptContainers(t)) == 0 }, time.Minute, 200*time.Millisecond)
+
+	// With nothing unfinished, the other executor starts.
+	require.NoError(t, s.terminate(10*time.Second))
+	s.executor = "subprocess"
+	s.start()
+}
+
 // The worker can be a process of its own beside an API server that executes
 // nothing itself, sharing its database.
 func TestRunsAreExecutedByAnIndependentWorker(t *testing.T) {
