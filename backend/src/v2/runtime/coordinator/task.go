@@ -656,14 +656,13 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 		err = nil
 	}
 	if err != nil {
-		if _, recovers := c.options.Executor.(runtime.LostTaskRecoverer); !recovers {
-			result.failure = fmt.Sprintf("the task was started but its execution reference could not be recorded: %v", err)
-			return result
-		}
-		// The workload runs, and may well succeed. Its attempt is recorded,
-		// and this executor finds a workload by its attempt, so it can be
-		// found and stopped without the reference too. It is waited for.
-		glog.Warningf("Run %s: the execution reference of attempt %s could not be recorded; its workload is waited for and can be found by the attempt: %v", r.id, identity.AttemptID, err)
+		// The workload runs, and may well succeed. It is waited for with
+		// the reference at hand: failing the task now would leave a workload
+		// running that nobody watches or stops. What is lost without the
+		// record is only the way back to it for another worker, if this one
+		// stops first, and an executor that finds a workload by its attempt
+		// does not need the reference even then.
+		glog.Warningf("Run %s: the execution reference of attempt %s could not be recorded; its workload is waited for all the same: %v", r.id, identity.AttemptID, err)
 	}
 
 	var executed runtime.TaskExecutionResult
