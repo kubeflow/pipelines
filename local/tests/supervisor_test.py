@@ -16,6 +16,7 @@ import os
 import pathlib
 import socket
 import sys
+from typing import Optional
 
 import pytest
 from kfp_standalone import supervisor
@@ -50,9 +51,14 @@ def test_the_servers_are_stopped_when_the_stop_cannot_be_announced(
     tmp_path: pathlib.Path,
 ) -> None:
     processes = supervisor.Supervisor()
-    first, second = _server(tmp_path, 'first'), _server(tmp_path, 'second')
+    first = _server(tmp_path, 'first')
+    second: Optional[supervisor.Process] = None
     try:
         processes.start(first)
+        # Its port is picked while the first server listens on its own. The
+        # probe for a port is over before the server is started, so two
+        # ports picked ahead can be one and the same.
+        second = _server(tmp_path, 'second')
         processes.start(second)
         first.handle.kill()
         first.handle.wait()
@@ -66,6 +72,8 @@ def test_the_servers_are_stopped_when_the_stop_cannot_be_announced(
         assert second.exit_code() is not None, 'a server was left running'
     finally:
         for process in (first, second):
+            if process is None:
+                continue
             if process.handle is not None and process.handle.poll() is None:
                 process.handle.kill()
                 process.handle.wait()
