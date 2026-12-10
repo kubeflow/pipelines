@@ -36,7 +36,6 @@ from typing import (
     Iterator,
     List,
     Optional,
-    Tuple,
 )
 
 # Names within the data directory.
@@ -667,7 +666,8 @@ def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
     return pathlib.Path(_one_name(str(data_dir / DATABASE)) + suffix)
 
 
-# How many links that lead nowhere are followed in one name.
+# How many links are followed in one name, as the operating system bounds
+# them.
 _MAX_LINK_HOPS = 40
 
 
@@ -679,47 +679,54 @@ def _one_name(name: str) -> str:
     step: the two have to give the same name for the same path, since that
     name is where the server and the launcher look for the same lock.
 
-    The longest leading part of the name that exists is resolved. If that
-    is all of it, that is the name. If what comes next is no link, it does
-    not exist, and the rest is kept as it is. If it is a link, which then
-    leads to something that does not exist, the name goes on from where the
-    link points, and is looked at again. Links that lead back to
-    themselves end this after _MAX_LINK_HOPS rounds, with the name as it
-    was given.
+    The name is walked one part at a time from the root, a relative one
+    from the working directory, as the operating system walks it. A part
+    that is a link is replaced by what the link names, and the walk goes on
+    through that. A ".." goes up from where the walk is by then, which
+    after a link is not where the name as written would have it. A part
+    that does not exist is kept as it is named. For a file that exists the
+    result is its real path. Links that lead back to themselves end the
+    walk after _MAX_LINK_HOPS of them, with the name as it was given.
     """
-    name = os.path.normpath(name)
-    original = name
-    for _ in range(_MAX_LINK_HOPS):
-        found = _longest_resolvable(name)
-        if found is None:
+    original = os.path.normpath(name)
+    if original.startswith('//'):
+        # Two slashes at the start are kept by normpath, and by nothing
+        # else here.
+        original = '/' + original.lstrip('/')
+    try:
+        pending = _parts(os.path.abspath(name))
+    except OSError:
+        # No working directory to take a relative name from.
+        return original
+    resolved = os.sep
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part == '..':
+            resolved = os.path.dirname(resolved)
+            continue
+        following = os.path.join(resolved, part)
+        if not os.path.islink(following):
+            # A file or directory, or nothing yet.
+            resolved = following
+            continue
+        try:
+            target = os.readlink(following)
+        except OSError:
             return original
-        resolved, rest = found
-        if not rest:
-            return resolved
-        try:
-            target = os.readlink(os.path.join(resolved, rest[0]))
-        except OSError:
-            return os.path.join(resolved, *rest)
-        if not os.path.isabs(target):
-            target = os.path.join(resolved, target)
-        name = os.path.normpath(os.path.join(target, *rest[1:]))
-    return original
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            return original
+        if os.path.isabs(target):
+            resolved = os.sep
+        pending = _parts(target) + pending
+    return resolved
 
 
-def _longest_resolvable(name: str) -> Optional[Tuple[str, List[str]]]:
-    """Returns the resolution of the longest leading part of a path that
-    exists, and the components after it, or None if no part of it does."""
-    rest: List[str] = []
-    current = name
-    while True:
-        try:
-            return os.path.realpath(current, strict=True), rest
-        except OSError:
-            parent = os.path.dirname(current)
-            if parent == current:
-                return None
-            rest.insert(0, os.path.basename(current))
-            current = parent
+def _parts(path: str) -> List[str]:
+    """Returns the parts of a path between its separators, without the empty
+    ones and the ones that mean "here"."""
+    return [part for part in path.split('/') if part not in ('', '.')]
 
 
 def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
