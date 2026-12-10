@@ -68,7 +68,7 @@ google-api-core[grpc]==2.32.0
     #   google-cloud-core
     #   google-cloud-storage
     #   google-cloud-storage-control
-google-api-python-client==2.202.0
+google-api-python-client==2.203.0
     # via -r requirements.in
 google-auth==2.40.3
     # via
