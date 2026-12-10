@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -34,6 +35,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // Retry defaults of the pipeline spec.
@@ -166,6 +168,19 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	// parameter, and arguments may be structured or name input parameters.
 	// What is left for the executor are the placeholders of outputs.
 	container, err := driver.ResolveContainer(e.container, e.component, e.executorInput)
+	if deferred := workspaceParametersLeft(e.executorInput); err == nil && deferred != nil {
+		// Where the run's workspace is, is for the executor to say: a
+		// workload that runs in place of a container is given the directory
+		// itself, not the path it is mounted at. An input parameter that
+		// names the workspace is therefore left in the command and the
+		// arguments as its placeholder, which the executor substitutes with
+		// the value its workload sees, as it does the placeholders of
+		// outputs.
+		var left *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec
+		if left, err = driver.ResolveContainer(e.container, e.component, deferred); err == nil {
+			container.Command, container.Args = left.GetCommand(), left.GetArgs()
+		}
+	}
 	if err != nil {
 		// Nothing is launched; the task is recorded as failed.
 		return r.record(e, uuid.NewString(), e.executorInput, attemptOutcome{resolved: true, failure: err.Error(), condition: runtime.FatalInfrastructureFailure})
@@ -795,4 +810,44 @@ func (c *Coordinator) copyLogs(ctx context.Context, reference runtime.ExecutionR
 		return err
 	}
 	return writer.Close()
+}
+
+// workspaceParametersLeft returns the executor input with each input
+// parameter whose value names the run's workspace replaced by the parameter's
+// own placeholder, so that resolving against it leaves that placeholder where
+// it is. It returns nil when no parameter names the workspace.
+func workspaceParametersLeft(executorInput *pipelinespec.ExecutorInput) *pipelinespec.ExecutorInput {
+	var left *pipelinespec.ExecutorInput
+	for name, value := range executorInput.GetInputs().GetParameterValues() {
+		if !mentions(value, component.WorkspaceMountPath) {
+			continue
+		}
+		if left == nil {
+			left = proto.Clone(executorInput).(*pipelinespec.ExecutorInput)
+		}
+		left.Inputs.ParameterValues[name] = structpb.NewStringValue(fmt.Sprintf("{{$.inputs.parameters['%s']}}", name))
+	}
+	return left
+}
+
+// mentions reports whether a string held by value, at any depth, contains
+// text.
+func mentions(value *structpb.Value, text string) bool {
+	switch kind := value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		return strings.Contains(kind.StringValue, text)
+	case *structpb.Value_ListValue:
+		for _, element := range kind.ListValue.GetValues() {
+			if mentions(element, text) {
+				return true
+			}
+		}
+	case *structpb.Value_StructValue:
+		for _, field := range kind.StructValue.GetFields() {
+			if mentions(field, text) {
+				return true
+			}
+		}
+	}
+	return false
 }

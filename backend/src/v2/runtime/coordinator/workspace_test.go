@@ -131,6 +131,45 @@ func TestWorkspace_IsProvisionedAttachedWhereUsedAndCleanedUp(t *testing.T) {
 	assert.Empty(t, f.runs.workspaceReference)
 }
 
+// Where the workspace is depends on the executor: a container has it mounted
+// at one path, and a workload that runs in place of a container is given the
+// directory itself. The executor substitutes that in what it is handed, so an
+// input parameter that names the workspace must reach it as a placeholder in
+// the arguments, like the placeholders of outputs. Substituted here, the
+// argument would name the container's path to every workload.
+func TestWorkspace_ArgumentsThatNameItAreLeftForTheExecutor(t *testing.T) {
+	pipeline := strings.Replace(workspacePipeline,
+		"container: {image: produce, command: [produce]}",
+		`container:
+        image: produce
+        command: [produce]
+        args:
+        - "{{$.inputs.parameters['location']}}"
+        - '{"Concat": ["--in=", "{{$.inputs.parameters[''location'']}}", "/part"]}'
+        - "{{$.outputs.parameters['rows'].output_file}}"`, 1)
+	require.NotEqual(t, workspacePipeline, pipeline, "the test pipeline was not derived")
+	provisioner := &fakeProvisioner{}
+	f := newFixtureForJob(t, jobFromYAML(t, pipeline), func(_ *fakeExecutor, options *Options) {
+		options.WorkspaceProvisioners = []runtime.WorkspaceProvisionerPlugin{provisioner}
+	})
+	f.runs.workspaceProvisioner = provisioner.Type()
+	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+	f.executor.behaviors["consume"] = succeedWith(nil)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions)
+
+	produce := submittedFor(t, f, "produce")
+	assert.Equal(t, []string{
+		"{{$.inputs.parameters['location']}}",
+		"--in={{$.inputs.parameters['location']}}/part",
+		"{{$.outputs.parameters['rows'].output_file}}",
+	}, produce.Container.GetArgs())
+	// The executor substitutes them from the input it is given, which holds
+	// the path the workspace has in a container, for it to translate.
+	assert.Equal(t, "/kfp-workspace/data", produce.ExecutorInput.GetInputs().GetParameterValues()["location"].GetStringValue())
+}
+
 // A run that is recorded as over can be deleted, and has nothing left on
 // disk. The workspace therefore goes first: deleting one can take a moment,
 // and a run seen as finished meanwhile would refuse its deletion.
