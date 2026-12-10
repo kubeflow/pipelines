@@ -376,6 +376,115 @@ def test_stop_orphans_leaves_a_running_installation_alone(
         server.wait()
 
 
+# Holds a lock the way the API server holds its worker lock: for as long as
+# it runs, with its process ID and the ID of the launch it was started for.
+_LOCK_HOLDER = """\
+import fcntl, os, sys, time
+held = open(sys.argv[1], 'a+')
+fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+held.truncate(0)
+held.write(str(os.getpid()) + '\\n' + sys.argv[2] + '\\n')
+held.flush()
+time.sleep(120)
+"""
+
+
+def _hold(lock: pathlib.Path, launch_id: str) -> subprocess.Popen:
+    """Starts a process that holds the lock, and waits until it does."""
+    holder = subprocess.Popen(
+        [sys.executable, '-c', _LOCK_HOLDER, str(lock), launch_id]
+    )
+    deadline = time.monotonic() + 30
+    while not (lock.exists() and lock.read_text().count('\n') == 2):
+        assert holder.poll() is None, 'the lock could not be taken'
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return holder
+
+
+# The API server follows the links in the name of its database before it
+# puts its lock beside it. The launcher looked beside the link, found no
+# lock there, and started a second server over the database of a server
+# that a killed launcher had left running.
+def test_the_server_over_a_linked_database_is_found_by_its_lock(
+    tmp_path: pathlib.Path,
+) -> None:
+    data_dir = instance.resolve_data_dir(str(tmp_path / 'data'))
+    data_dir.mkdir()
+    elsewhere = data_dir.parent / 'elsewhere'
+    elsewhere.mkdir()
+    database = elsewhere / 'real.sqlite'
+    database.write_text('')
+    (data_dir / instance.DATABASE).symlink_to(database)
+    # Where the server puts it.
+    lock = elsewhere / 'real.sqlite.worker.lock'
+    server = _hold(lock, 'the-launch')
+    try:
+        # Not a server of the launch on record: it is named, and left alone.
+        with pytest.raises(instance.InstanceError) as refused:
+            instance.stop_unrecorded_server(data_dir, 'another-launch')
+        assert f'by process {server.pid}' in str(refused.value)
+        assert str(lock) in str(refused.value)
+        assert server.poll() is None
+
+        # The server of the launch on record is stopped.
+        assert (
+            instance.stop_unrecorded_server(data_dir, 'the-launch')
+            == server.pid
+        )
+        assert server.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        server.kill()
+        server.wait()
+
+
+# By the rules of WorkerLockPath in backend/src/apiserver/kfpruntime/lock.go.
+def test_the_worker_lock_is_named_as_the_server_names_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = instance.resolve_data_dir(str(tmp_path))
+    elsewhere = root / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / 'real.sqlite').write_text('')
+
+    def lock_of(data_dir: pathlib.Path) -> str:
+        return os.path.relpath(instance.worker_lock_path(data_dir), root)
+
+    # Before the database exists, and before its directory does.
+    (root / 'new').mkdir()
+    assert lock_of(root / 'new') == 'new/metadata.sqlite.worker.lock'
+    assert lock_of(root / 'no' / 'such') == (
+        'no/such/metadata.sqlite.worker.lock'
+    )
+
+    (root / 'plain').mkdir()
+    (root / 'plain' / instance.DATABASE).write_text('')
+    assert lock_of(root / 'plain') == 'plain/metadata.sqlite.worker.lock'
+
+    # Beside what a link leads to, also over a second link and a relative
+    # one.
+    (root / 'linked').mkdir()
+    (root / 'linked' / 'second').symlink_to('../elsewhere/real.sqlite')
+    (root / 'linked' / instance.DATABASE).symlink_to(root / 'linked' / 'second')
+    assert lock_of(root / 'linked') == 'elsewhere/real.sqlite.worker.lock'
+
+    # A link that leads nowhere, or to itself, is not followed.
+    (root / 'dangling').mkdir()
+    (root / 'dangling' / instance.DATABASE).symlink_to(elsewhere / 'absent')
+    assert lock_of(root / 'dangling') == (
+        'dangling/metadata.sqlite.worker.lock'
+    )
+    (root / 'loop').mkdir()
+    (root / 'loop' / instance.DATABASE).symlink_to(
+        root / 'loop' / instance.DATABASE
+    )
+    assert lock_of(root / 'loop') == 'loop/metadata.sqlite.worker.lock'
+
+    # Through a link to the directory, as the server is given the name.
+    (root / 'alias').symlink_to(root / 'plain')
+    assert lock_of(root / 'alias') == 'plain/metadata.sqlite.worker.lock'
+
+
 def test_unreadable_instance_file_is_ignored(tmp_path: pathlib.Path) -> None:
     (tmp_path / instance.INSTANCE_FILE).write_text('{"pid": ')
     assert instance.read_instance(tmp_path) is None

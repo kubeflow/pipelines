@@ -34,10 +34,10 @@ ARTIFACTS = 'artifacts'
 LOGS = 'logs'
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'
-# Held by the API server for as long as it runs. It is beside the database,
-# which is what two servers must not share, and holds the server's process
-# ID and, on the next line, the launch ID it was started with.
-WORKER_LOCK = DATABASE + '.worker.lock'
+# What the API server adds to the name of its database for the lock it holds
+# for as long as it runs; see worker_lock_path. The lock holds the server's
+# process ID and, on the next line, the launch ID it was started with.
+_WORKER_LOCK_SUFFIX = '.worker.lock'
 # Tells the API server which launch it belongs to.
 LAUNCH_ID_ENV = 'KFP_RUNTIME_LAUNCH_ID'
 
@@ -400,10 +400,44 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     return orphans
 
 
+def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
+    """Returns the file the API server over the data directory holds.
+
+    The lock is beside the database, which is what two servers must not
+    share. The server follows the symbolic links in the database's name
+    first, so that a database reached under two names has one lock: when
+    metadata.sqlite is a link, the lock is beside what it leads to. This
+    names the file by the same rules, those of WorkerLockPath in
+    backend/src/apiserver/kfpruntime/lock.go. A database that does not
+    exist yet, or a link that leads nowhere, is named through its nearest
+    existing directory, and the rest of the name is kept as it is.
+
+    Args:
+      data_dir: The data directory, as resolve_data_dir returns it.
+    """
+    name = os.path.normpath(data_dir / DATABASE)
+    rest: List[str] = []
+    current = name
+    while True:
+        try:
+            resolved = os.path.join(
+                os.path.realpath(current, strict=True), *rest
+            )
+            break
+        except OSError:
+            parent = os.path.dirname(current)
+            if parent == current:
+                resolved = name
+                break
+            rest.insert(0, os.path.basename(current))
+            current = parent
+    return pathlib.Path(resolved + _WORKER_LOCK_SUFFIX)
+
+
 def _worker_lock_is_free(data_dir: pathlib.Path) -> bool:
     """Reports whether no server holds the installation's worker lock."""
     try:
-        handle = open(data_dir / WORKER_LOCK, 'r+')
+        handle = open(worker_lock_path(data_dir), 'r+')
     except FileNotFoundError:
         return True
     with handle:
@@ -443,7 +477,7 @@ def stop_unrecorded_server(
       InstanceError: If a server holds the lock that no dead launcher is
         known to have started, or if the server does not stop.
     """
-    lock = data_dir / WORKER_LOCK
+    lock = worker_lock_path(data_dir)
     if _worker_lock_is_free(data_dir):
         return None
     try:
