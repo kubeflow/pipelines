@@ -202,6 +202,10 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	opened, err := filepath.EvalSymlinks(climbing)
 	require.NoError(t, err)
 	assert.Equal(t, opened, oneName(climbing))
+	// The same for a ".." that is written in the name itself.
+	written := filepath.Join(data, "pivot") + "/../new.sqlite"
+	assert.Equal(t, created, oneName(written), "a '..' in the name was taken from how the name is written")
+	assert.Equal(t, filepath.Join(real, "elsewhere", "later.sqlite"), oneName(filepath.Join(data, "pivot")+"/../later.sqlite"))
 
 	// What is simply missing stays where it is named, and links that lead
 	// back to themselves leave the name as it is.

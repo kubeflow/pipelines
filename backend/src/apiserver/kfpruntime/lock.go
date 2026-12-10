@@ -59,13 +59,20 @@ func WorkerLockPath(sqlitePath, stagingRoot string) string {
 // will be, so that its lock is in one place before and after. The name is
 // walked one part at a time, as the operating system walks it: a ".." is
 // taken from where the links before it led, not from how the name was
-// written. What does not exist is kept as it is named. Links that lead back
-// to themselves leave the name unchanged.
+// written, whether it is in a link's target or in the name itself. What does
+// not exist is kept as it is named. Links that lead back to themselves leave
+// the name unchanged.
 func oneName(name string) string {
 	original := filepath.Clean(name)
-	absolute, err := filepath.Abs(name)
-	if err != nil {
-		return original
+	// Made absolute without tidying it: a ".." written in the name is for
+	// the walk to take, like one that a link's target brings.
+	absolute := name
+	if !filepath.IsAbs(absolute) {
+		directory, err := os.Getwd()
+		if err != nil {
+			return original
+		}
+		absolute = directory + string(filepath.Separator) + name
 	}
 	volume := filepath.VolumeName(absolute)
 	root := volume + string(filepath.Separator)

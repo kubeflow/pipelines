@@ -742,7 +742,8 @@ def _one_name(name: str) -> str:
     from the working directory, as the operating system walks it. A part
     that is a link is replaced by what the link names, and the walk goes on
     through that. A ".." goes up from where the walk is by then, which
-    after a link is not where the name as written would have it. A part
+    after a link is not where the name as written would have it, whether
+    the ".." is in a link's target or in the name itself. A part
     that does not exist is kept as it is named. For a file that exists the
     result is its real path. Links that lead back to themselves end the
     walk after _MAX_LINK_HOPS of them, with the name as it was given.
@@ -752,11 +753,16 @@ def _one_name(name: str) -> str:
         # Two slashes at the start are kept by normpath, and by nothing
         # else here.
         original = '/' + original.lstrip('/')
-    try:
-        pending = _parts(os.path.abspath(name))
-    except OSError:
-        # No working directory to take a relative name from.
-        return original
+    # Made absolute without tidying it: a ".." written in the name is for
+    # the walk to take, like one that a link's target brings.
+    absolute = name
+    if not os.path.isabs(absolute):
+        try:
+            absolute = os.getcwd() + os.sep + name
+        except OSError:
+            # No working directory to take a relative name from.
+            return original
+    pending = _parts(absolute)
     resolved = os.sep
     hops = 0
     while pending:

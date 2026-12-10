@@ -1169,12 +1169,13 @@ def test_a_name_is_walked_as_the_operating_system_walks_it(
             assert instance._one_name(name) == os.path.realpath(name), name
     # A link that leads back to itself leaves the name as it was written.
     assert instance._one_name('data/./loop') == 'data/loop'
-    # A ".." written in the name itself is taken as written, before the
-    # walk: the name is made absolute first, which the server does the same
-    # way. After a part that is a link this is not what the system opens,
-    # and the two agree on it all the same, which is what a lock needs.
+    # A ".." written in the name itself is walked like one in a link's
+    # target: from where the link before it led, as the system takes it.
     assert instance._one_name('data/pivot/../new.sqlite') == str(
-        root / 'data' / 'new.sqlite'
+        root / 'elsewhere' / 'new.sqlite'
+    )
+    assert instance._one_name('data/pivot/../real.sqlite') == os.path.realpath(
+        'data/pivot/../real.sqlite'
     )
 
 
