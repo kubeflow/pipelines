@@ -33,11 +33,27 @@ from typing import Any, Collection, Dict, Iterator, List, Optional
 DATABASE = 'metadata.sqlite'
 ARTIFACTS = 'artifacts'
 LOGS = 'logs'
+# What tasks and runs use while they run.
+RUNTIME = 'runtime'
 # Holds a directory for each task attempt, from its start until it is
 # released. The API server makes it, here because the launcher tells it to.
-STAGING = os.path.join('runtime', 'staging')
+STAGING = os.path.join(RUNTIME, 'staging')
 INSTANCE_FILE = 'instance.json'
 LOCK_FILE = 'lock'
+# What an installation keeps in its data directory, besides the launcher's
+# record and the locks: the database first, then the files SQLite keeps
+# beside it, and the directories. delete_data deletes these and nothing
+# else, since a data directory can be one that holds other things as well.
+_KEPT_BY_AN_INSTALLATION = (
+    DATABASE,
+    DATABASE + '-wal',
+    DATABASE + '-shm',
+    DATABASE + '-journal',
+    ARTIFACTS,
+    LOGS,
+    RUNTIME,
+    INSTANCE_FILE + '.tmp',
+)
 # What the API server adds to the name of its database for the lock it holds
 # for as long as it runs; see worker_lock_path. The lock holds the server's
 # process ID and, on the next line, the launch ID it was started with.
@@ -597,16 +613,29 @@ def delete_data(data_dir: pathlib.Path) -> None:
     theirs. Each task attempt has a directory under runtime/staging from its
     start until it is released; while there is one, nothing is deleted.
 
+    A directory is only taken for a data directory when a launcher has run
+    over it, which leaves its lock file there for good. And only what an
+    installation keeps is deleted from it: a directory that was given by
+    mistake keeps everything, and one that holds other things beside an
+    installation keeps those.
+
     Args:
       data_dir: The data directory, as resolve_data_dir returns it.
 
     Raises:
-      InstanceError: If a launcher or a server holds the data, if a launcher
-        that was killed may have left servers running, or if tasks have not
-        been released.
+      InstanceError: If no launcher has run over the directory, if a
+        launcher or a server holds the data, if a launcher that was killed
+        may have left servers running, or if tasks have not been released.
     """
     if not data_dir.is_dir():
         return
+    # Looked for before the directory is taken, which makes the file.
+    if not (data_dir / LOCK_FILE).is_file():
+        raise InstanceError(
+            f'{data_dir} is not the data directory of a "kfp local": none '
+            f'has run over it, which would have left a file named '
+            f'{LOCK_FILE} there. Nothing is deleted.'
+        )
     with exclusive(data_dir):
         if (data_dir / INSTANCE_FILE).exists():
             # No launcher holds the directory, so the one on record is gone,
@@ -635,22 +664,18 @@ def delete_data(data_dir: pathlib.Path) -> None:
                     'them, run "kfp local gc" and stop it. Then delete the '
                     'data.'
                 )
-            locks = (data_dir / LOCK_FILE, *worker_locks)
-            # The database goes first. Until then a server names its lock
-            # through it, and that lock is still where it was; afterwards
-            # only by the name in the data directory. Were a directory that
-            # a link leads into deleted before the link, the lock in it
-            # would go while a server still looked for it there.
-            database = data_dir / DATABASE
-            for entry in sorted(
-                data_dir.iterdir(), key=lambda entry: entry != database
-            ):
-                if entry in locks:
-                    continue
+            # The database goes first, as it is the first of them. Until
+            # then a server names its lock through it, and that lock is
+            # still where it was; afterwards only by the name in the data
+            # directory. Were a directory that a link leads into deleted
+            # before the link, the lock in it would go while a server still
+            # looked for it there.
+            for name in _KEPT_BY_AN_INSTALLATION:
+                entry = data_dir / name
                 if entry.is_dir() and not entry.is_symlink():
                     shutil.rmtree(entry)
                 else:
-                    entry.unlink()
+                    entry.unlink(missing_ok=True)
 
 
 def _exists(pid: int) -> bool:

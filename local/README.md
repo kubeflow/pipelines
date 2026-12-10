@@ -137,14 +137,18 @@ being deleted. It refuses, and deletes nothing:
 
 | While | What to do |
 | --- | --- |
+| No `kfp local` has ever run over the directory: it has no file named `lock`, and is taken for something else, a mistyped `DATA_DIR` say | Check `DATA_DIR` |
 | The installation runs, or is starting or stopping | Stop it |
 | A `kfp local` that was killed has left `instance.json`, and maybe servers | Start it again, which stops them, and stop it |
 | An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
 | A task that was running when the server stopped has not been released: the database is what says which containers are that task's | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
 
-The two lock files, `lock` and `metadata.sqlite.worker.lock`, stay in the
-otherwise empty data directory: a lock that is deleted keeps nobody out. The
-next start begins from nothing all the same. When `metadata.sqlite` is a link,
+Only what an installation keeps is deleted: `metadata.sqlite` and the files
+SQLite keeps beside it, `artifacts/`, `logs/` and `runtime/`. Anything else in
+the directory stays, so a project that was used as a data directory keeps its
+own files. The two lock files, `lock` and `metadata.sqlite.worker.lock`, stay
+as well: a lock that is deleted keeps nobody out. The next start begins from
+nothing all the same. When `metadata.sqlite` is a link,
 the worker lock beside its target is held as well as the one in the data
 directory, and the link is deleted, not the database it leads to. The target
 uses the virtual environment's Python and, when `make -C local clean` has

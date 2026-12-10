@@ -631,6 +631,8 @@ def _installation(tmp_path: pathlib.Path) -> pathlib.Path:
     (data_dir / instance.ARTIFACTS / 'run' / 'model').write_text('weights')
     (data_dir / instance.LOGS).mkdir()
     (data_dir / instance.DATABASE).write_text('')
+    # What its launcher held while it ran.
+    (data_dir / instance.LOCK_FILE).touch()
     return data_dir
 
 
