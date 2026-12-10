@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import contextlib
+import ipaddress
 import logging
 import pathlib
 import re
@@ -77,6 +78,39 @@ def _has_unsafe_dependency_url(value: str) -> bool:
     return False
 
 
+def _is_valid_trusted_host(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    # A bare IPv6 address has no port. Brackets disambiguate an IPv6 port.
+    if not value.startswith('[') and value.count(':') > 1:
+        ipv6 = value
+    else:
+        match = re.fullmatch(
+            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::0*([0-9]{1,5}))?',
+            value,
+        )
+        if not match:
+            return False
+        hostname, ipv6, port = match.groups()
+        if port is not None and not 1 <= int(port) <= 65535:
+            return False
+    if ipv6 is not None:
+        # IPv6Address permits arbitrary text as a scope ID.
+        _, separator, scope = ipv6.partition('%')
+        if separator and not re.fullmatch(r'[A-Za-z0-9_.-]+', scope):
+            return False
+        try:
+            ipaddress.IPv6Address(ipv6)
+        except ipaddress.AddressValueError:
+            return False
+        return True
+    labels = hostname.removesuffix('.').split('.')
+    return all(
+        label and len(label) <= 63 and label[0] != '-' and label[-1] != '-'
+        for label in labels
+    )
+
+
 # Location at which v2 Python function-based components will stored
 # in containerized components.
 _COMPONENT_ROOT_DIR = pathlib.Path('/usr/local/src/kfp/components')
@@ -92,6 +126,8 @@ def _registered_modules():
     component_factory.REGISTERED_MODULES = registered_modules
     try:
         yield registered_modules
+    except component_factory.TrustedHostTypeError as error:
+        raise click.ClickException(str(error)) from error
     finally:
         component_factory.REGISTERED_MODULES = None
 
@@ -273,16 +309,23 @@ class ComponentBuilder:
             raise sys.exit(1)
         logging.info(f'Using target image: {self._target_image}')
 
-        pip_index_urls = []
-        pip_trusted_hosts = []
-        for comp in self._components:
-            if comp.pip_index_urls is not None:
-                pip_index_urls.extend(comp.pip_index_urls)
-            if comp.pip_trusted_hosts is not None:
-                pip_trusted_hosts.extend(comp.pip_trusted_hosts)
+        pip_index_urls = [
+            url
+            for comp in self._components
+            for url in comp.pip_index_urls or []
+        ]
         if pip_index_urls:
             self._pip_index_urls = list(dict.fromkeys(pip_index_urls))
-        if pip_trusted_hosts:
+            pip_trusted_hosts = []
+            for comp in self._components:
+                for index, host in enumerate(comp.pip_trusted_hosts or []):
+                    if not _is_valid_trusted_host(host):
+                        raise click.ClickException(
+                            f'{comp.function_name}: pip_trusted_hosts[{index}] must be a hostname or '
+                            'IPv6 address. Use brackets for an IPv6 address with a port. '
+                            'Ports must be between 1 and 65535.'
+                        )
+                    pip_trusted_hosts.append(host)
             self._pip_trusted_hosts = list(dict.fromkeys(pip_trusted_hosts))
 
     def _maybe_write_file(

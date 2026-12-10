@@ -116,3 +116,36 @@ jobs:
       run: |
         export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
         ./test/presubmit-backend-test.sh
+
+    - name: Test MariaDB migration
+      run: |
+        mariadb_id=
+        trap 'if [[ -n "$mariadb_id" ]]; then docker stop "$mariadb_id" >/dev/null; fi' EXIT
+        start_mariadb() {
+          mariadb_id=$(docker run --detach --rm --publish 127.0.0.1::3306 \
+            --env MARIADB_ROOT_PASSWORD=kfp_test --env MARIADB_ROOT_HOST='%' \
+            --health-cmd 'healthcheck.sh --connect --innodb_initialized' \
+            --health-interval 2s --health-timeout 5s --health-retries 24 \
+            mariadb:10.11 --performance-schema=ON \
+            --performance-schema-instrument=wait/lock/metadata/sql/mdl=ON "$@")
+          deadline=$((SECONDS + 60))
+          until [[ $(docker inspect --format '{{.State.Health.Status}}' "$mariadb_id") == healthy ]]; do
+            if (( SECONDS >= deadline )); then
+              docker logs "$mariadb_id"
+              return 1
+            fi
+            sleep 1
+          done
+          mariadb_addr=$(docker port "$mariadb_id" 3306/tcp)
+        }
+
+        start_mariadb
+        KFP_MLMD_MARIADB_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
+          go test ./backend/src/apiserver/migration/mlmd -run '^TestMariaDB' -count=1 -v
+        docker stop "$mariadb_id" >/dev/null
+        mariadb_id=
+
+        start_mariadb --innodb-page-size=8192 --skip-innodb-file-per-table
+        KFP_MLMD_MARIADB_SMALL_PAGES_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
+          go test ./backend/src/apiserver/migration/mlmd \
+          -run '^TestMariaDBMigrationPreflightWithSmallPagesAndSharedSpace$' -count=1 -v
