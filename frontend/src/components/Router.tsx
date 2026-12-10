@@ -45,6 +45,7 @@ import PrivateAndSharedPipelines, {
 } from 'src/pages/PrivateAndSharedPipelines';
 import RecurringRunDetailsRouter from 'src/pages/RecurringRunDetailsRouter';
 import SideNavigation from './SideNav';
+import { GitHubStarPrompt } from './GitHubStarPrompt';
 import Toolbar, { ToolbarProps } from './Toolbar';
 import { BuildInfoContext } from 'src/lib/BuildInfo';
 
@@ -479,6 +480,7 @@ const SideNavLayout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <SideNavigation page={location.pathname} />
         {children}
       </div>
+      {KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT && <GitHubStarPrompt />}
     </div>
   );
 };
