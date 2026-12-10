@@ -439,6 +439,20 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			return errors.New("the executor cannot tell whether its workload still exists")
 		default:
 			if recovered.Reference != nil {
+				if attempt.Reference == "" {
+					// A launch that was not recorded, found only now. Its
+					// reference is recorded before anything is stopped:
+					// stopping can remove the workload, and if this pass
+					// ends before the cleanup, the reference is all that
+					// leads the next one to what was staged for it.
+					encoded, err := json.Marshal(recovered.Reference)
+					if err == nil {
+						err = c.options.Runs.SetAttemptReference(attempt.TaskID, attempt.AttemptID, string(encoded))
+					}
+					if err != nil {
+						return fmt.Errorf("the reference of its workload could not be recorded: %w", err)
+					}
+				}
 				reference = recovered.Reference
 			}
 		}
@@ -452,6 +466,10 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			if cancellation.State != runtime.TerminationConfirmed {
 				return fmt.Errorf("its workload has not stopped yet (%s)", cancellation.State)
 			}
+			// A workload that never ran has no log, and is gone.
+			workloadGone = cancellation.NeverRan
+		}
+		if !workloadGone {
 			// The workload's resources may be the only place its log is:
 			// because the copy failed when the task ended, or because the
 			// workload is only stopped now. The log is copied before they

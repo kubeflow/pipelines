@@ -313,7 +313,7 @@ func (e *Executor) Cancel(ctx context.Context, reference runtime.ExecutionRefere
 		if err := e.engine.Remove(ctx, containerID); err != nil {
 			return runtime.CancellationResult{State: runtime.TerminationUnknown}, failed(runtime.ObservationError, err)
 		}
-		return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
+		return runtime.CancellationResult{State: runtime.TerminationConfirmed, NeverRan: true}, nil
 	}
 	if err := e.engine.Stop(ctx, containerID, e.stopGrace); err != nil {
 		return runtime.CancellationResult{State: runtime.TerminationUnknown}, failed(runtime.ObservationError, err)

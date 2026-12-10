@@ -461,6 +461,39 @@ func TestSettle_CleansUpAfterAWorkloadThatIsAlreadyGone(t *testing.T) {
 	assert.Empty(t, f.attemptsInFlight())
 }
 
+// A worker can stop between the creation of a workload and its start, before
+// any reference to it is recorded. Settling finds the workload by the
+// attempt's identity and removes it without its having run. What was staged
+// for it is still the executor's to remove, in this pass or, if this pass
+// does not get that far, in the next, when the workload itself is gone.
+func TestSettle_CleansUpAfterAWorkloadThatWasCreatedAndNeverStarted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	f.runs.mutex.Lock()
+	delete(f.runs.references, inFlight[0])
+	f.runs.mutex.Unlock()
+	f.executor.mutex.Lock()
+	f.executor.createdOnly = map[string]bool{inFlight[0]: true}
+	f.executor.cleanupFailures = 1
+	f.executor.mutex.Unlock()
+
+	// The workload is removed, and the cleanup fails this once.
+	released, err := f.coordinator.Settle(ctx, "run-1")
+	require.ErrorContains(t, err, "the daemon is busy", "a workload that never ran has no log to wait for")
+	assert.Zero(t, released)
+	assert.Equal(t, inFlight, f.executor.canceled)
+	assert.Equal(t, inFlight, f.attemptsInFlight(), "the attempt is kept for the next pass")
+
+	released, err = f.coordinator.Settle(ctx, "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, released)
+	assert.Equal(t, inFlight, f.executor.cleaned, "what was staged for the workload was left behind with no attempt to lead to it")
+	assert.Empty(t, f.attemptsInFlight())
+}
+
 func TestSettle_ReleasesWhatAFinishedRunStillHolds(t *testing.T) {
 	ctx := context.Background()
 	f, provisioner := newWorkspaceFixture(t, true)

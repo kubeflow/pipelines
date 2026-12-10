@@ -392,6 +392,11 @@ type fakeExecutor struct {
 	// searches for a workload fail before they work again.
 	cleanupFailures int
 	locateFailures  int
+	// createdOnly names the attempts whose workload was created and not
+	// started. Canceling one removes it, as Docker's executor does, and
+	// nothing of it is left to read a log from.
+	createdOnly map[string]bool
+	removed     map[string]bool
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -552,6 +557,14 @@ func (e *fakeExecutor) Cancel(_ context.Context, reference runtime.ExecutionRefe
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.canceled = append(e.canceled, reference.Identity.AttemptID)
+	if e.createdOnly[reference.Identity.AttemptID] {
+		delete(e.requests, reference.Identity.AttemptID)
+		if e.removed == nil {
+			e.removed = map[string]bool{}
+		}
+		e.removed[reference.Identity.AttemptID] = true
+		return runtime.CancellationResult{State: runtime.TerminationConfirmed, NeverRan: true}, nil
+	}
 	return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
 }
 
@@ -571,6 +584,9 @@ func (e *fakeExecutor) Logs(_ context.Context, reference runtime.ExecutionRefere
 			e.logFailures--
 		}
 		return nil, errors.New("the log cannot be read right now")
+	}
+	if e.removed[reference.Identity.AttemptID] {
+		return nil, errors.New("no such container")
 	}
 	return fakeLog{identity: reference.Identity}, nil
 }
