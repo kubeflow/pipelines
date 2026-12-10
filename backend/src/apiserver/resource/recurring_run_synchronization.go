@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -71,6 +73,11 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 	if err != nil {
 		return err
 	}
+	names := &swfapi.ScheduledWorkflow{Spec: swfapi.ScheduledWorkflowSpec{PipelineId: resolved.PipelineId, PipelineVersionId: resolved.PipelineVersionId}}
+	namesErr := r.setScheduledWorkflowPipelineNames(names)
+	if namesErr != nil {
+		glog.Warningf("Could not resolve all pipeline names on ScheduledWorkflow %s/%s: %v", resolved.Namespace, resolved.K8SName, namesErr)
+	}
 	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return storage.SynchronizeLegacyRecurringRunAdoption(db.WithContext(syncCtx), id, func(raw *model.Job, state *model.RecurringRunState) error {
@@ -107,6 +114,14 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 			original := live
 			live = live.DeepCopy()
 			live.Spec = canonical.Spec
+			live.Spec.PipelineName = names.Spec.PipelineName
+			if live.Spec.PipelineName == "" && live.Spec.PipelineId != "" && live.Spec.PipelineId == original.Spec.PipelineId {
+				live.Spec.PipelineName = original.Spec.PipelineName
+			}
+			live.Spec.PipelineVersionName = names.Spec.PipelineVersionName
+			if live.Spec.PipelineVersionName == "" && live.Spec.PipelineVersionId != "" && live.Spec.PipelineVersionId == original.Spec.PipelineVersionId {
+				live.Spec.PipelineVersionName = original.Spec.PipelineVersionName
+			}
 			// A mode reconciliation must not acknowledge an in-flight claim.
 			if !state.Pending {
 				live.Status.Trigger.LastIndex = util.Int64Pointer(state.LastRunIndex)

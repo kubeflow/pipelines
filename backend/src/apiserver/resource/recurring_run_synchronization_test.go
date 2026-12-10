@@ -16,6 +16,8 @@ import (
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/spf13/viper"
@@ -219,6 +221,61 @@ func TestOnlineScheduleMutationsWaitForWriterHandoff(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, created.UUID)
 			require.NoError(t, manager.RequireRecurringRunAdoptionReady(ctx, created.UUID))
+		})
+	}
+}
+
+type synchronizationPipelineNames struct {
+	storage.PipelineStoreInterface
+	pipeline    *model.Pipeline
+	version     *model.PipelineVersion
+	pipelineErr error
+	versionErr  error
+}
+
+func (p synchronizationPipelineNames) GetPipeline(string) (*model.Pipeline, error) {
+	return p.pipeline, p.pipelineErr
+}
+func (p synchronizationPipelineNames) GetPipelineVersion(string) (*model.PipelineVersion, error) {
+	return p.version, p.versionErr
+}
+
+func TestStartupSynchronizationPreservesPipelineNames(t *testing.T) {
+	missing := util.NewResourceNotFoundError("pipeline", "missing")
+	for _, tc := range []struct {
+		label                     string
+		names                     synchronizationPipelineNames
+		oldPipelineID             string
+		wantPipeline, wantVersion string
+	}{
+		{"both resolved", synchronizationPipelineNames{pipeline: &model.Pipeline{Name: "pipeline"}, version: &model.PipelineVersion{Name: "version"}}, "p", "pipeline", "version"},
+		{"pipeline missing", synchronizationPipelineNames{pipelineErr: missing, version: &model.PipelineVersion{Name: "version"}}, "p", "old pipeline", "version"},
+		{"pipeline unavailable", synchronizationPipelineNames{pipelineErr: fmt.Errorf("lookup failed"), version: &model.PipelineVersion{Name: "version"}}, "p", "old pipeline", "version"},
+		{"version missing", synchronizationPipelineNames{pipeline: &model.Pipeline{Name: "pipeline"}, versionErr: missing}, "p", "pipeline", "old version"},
+		{"different pipeline", synchronizationPipelineNames{pipelineErr: missing, versionErr: missing}, "unrelated", "", "old version"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			manager, clients := onlineAdoptionManager(t)
+			job := onlineLegacyJob(t, clients, false)
+			db, err := manager.recurringRunAdoptionDB(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&model.Job{}).Where(&model.Job{UUID: job.UUID}).Updates(map[string]any{"PipelineId": "p", "PipelineVersionId": "v"}).Error)
+			wf := clients.SwfClient().ScheduledWorkflow(job.Namespace)
+			swf, err := wf.Get(context.Background(), job.K8SName, metav1.GetOptions{})
+			require.NoError(t, err)
+			swf.Spec.PipelineId, swf.Spec.PipelineName = tc.oldPipelineID, "old pipeline"
+			swf.Spec.PipelineVersionId, swf.Spec.PipelineVersionName = "v", "old version"
+			_, err = wf.Update(context.Background(), swf)
+			require.NoError(t, err)
+			tc.names.PipelineStoreInterface = manager.pipelineStore
+			manager.pipelineStore = tc.names
+			_, err = manager.PrepareRecurringRunStartupRepairs(context.Background(), "", 100)
+			require.NoError(t, err)
+			require.NoError(t, manager.SynchronizeRecurringRun(context.Background(), job.UUID))
+			swf, err = wf.Get(context.Background(), job.K8SName, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantPipeline, swf.Spec.PipelineName)
+			require.Equal(t, tc.wantVersion, swf.Spec.PipelineVersionName)
 		})
 	}
 }

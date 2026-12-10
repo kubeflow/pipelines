@@ -2058,10 +2058,11 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 // pipelines or versions are left empty.
 func (r *ResourceManager) setScheduledWorkflowPipelineNames(scheduledWorkflow *scheduledworkflow.ScheduledWorkflow) error {
 	spec := &scheduledWorkflow.Spec
+	var lookupErr error
 	if spec.PipelineId != "" {
 		pipeline, err := r.GetPipeline(spec.PipelineId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
-			return util.Wrap(err, "Failed to read the pipeline name")
+			lookupErr = util.Wrap(err, "Failed to read the pipeline name")
 		}
 		if pipeline != nil {
 			spec.PipelineName = pipeline.Name
@@ -2070,13 +2071,13 @@ func (r *ResourceManager) setScheduledWorkflowPipelineNames(scheduledWorkflow *s
 	if spec.PipelineVersionId != "" {
 		pipelineVersion, err := r.GetPipelineVersion(spec.PipelineVersionId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
-			return util.Wrap(err, "Failed to read the pipeline version name")
+			lookupErr = stderrors.Join(lookupErr, util.Wrap(err, "Failed to read the pipeline version name"))
 		}
 		if pipelineVersion != nil {
 			spec.PipelineVersionName = pipelineVersion.Name
 		}
 	}
-	return nil
+	return lookupErr
 }
 
 // Enables or disables a recurring run with given id.
