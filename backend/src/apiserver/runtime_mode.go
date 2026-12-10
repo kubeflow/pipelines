@@ -308,6 +308,9 @@ func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
 	if kfpruntime.DatabaseUsePath(database) == "" {
 		return nil, nil
 	}
+	if err := kfpruntime.CheckName(database); err != nil {
+		return nil, fmt.Errorf("the database cannot be told from others by its path, so it is not opened: %w", err)
+	}
 	return holdByName(func() string { return kfpruntime.DatabaseUsePath(database) }, kfpruntime.UseDatabase)
 }
 
@@ -372,6 +375,11 @@ func claimKFPRuntimeInstallation(workerOnly bool) (*kfpruntime.WorkerLock, error
 	if sqliteDatabase == "" && stagingRoot == "" {
 		// Reported with what else the worker needs, where it is built.
 		return nil, nil
+	}
+	for _, name := range []string{sqliteDatabase, stagingRoot} {
+		if err := kfpruntime.CheckName(name); err != nil {
+			return nil, fmt.Errorf("the installation cannot be told from others by its paths, so it is not claimed: %w", err)
+		}
 	}
 	return holdByName(
 		func() string { return kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot) },

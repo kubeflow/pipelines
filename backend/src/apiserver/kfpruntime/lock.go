@@ -15,11 +15,14 @@
 package kfpruntime
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // LaunchIDEnv names the environment variable by which whatever starts a
@@ -60,17 +63,38 @@ func WorkerLockPath(sqlitePath, stagingRoot string) string {
 // walked one part at a time, as the operating system walks it: a ".." is
 // taken from where the links before it led, not from how the name was
 // written, whether it is in a link's target or in the name itself. What does
-// not exist is kept as it is named. Links that lead back to themselves leave
-// the name unchanged.
+// not exist is kept as it is named.
+//
+// Links that do not come to an end, because they lead back to themselves,
+// give no name at all: resolveName reports them, and oneName, for a name that
+// was checked with CheckName, is never asked about them.
 func oneName(name string) string {
-	original := filepath.Clean(name)
+	resolved, err := resolveName(name)
+	if err != nil {
+		return filepath.Clean(name)
+	}
+	return resolved
+}
+
+// CheckName reports a name that cannot be followed to an end. No lock may be
+// named after such a name: it would be the name as it was written, and the
+// same database reached by another name would have another lock.
+func CheckName(name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := resolveName(name)
+	return err
+}
+
+func resolveName(name string) (string, error) {
 	// Made absolute without tidying it: a ".." written in the name is for
 	// the walk to take, like one that a link's target brings.
 	absolute := name
 	if !filepath.IsAbs(absolute) {
 		directory, err := os.Getwd()
 		if err != nil {
-			return original
+			return "", fmt.Errorf("%q is relative, and the working directory cannot be read: %w", name, err)
 		}
 		absolute = directory + string(filepath.Separator) + name
 	}
@@ -87,6 +111,11 @@ func oneName(name string) string {
 		}
 		next := filepath.Join(resolved, part)
 		info, err := os.Lstat(next)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			// Not being able to look is not the same as nothing being
+			// there: what is there may be a link.
+			return "", fmt.Errorf("look at %q in %q: %w", next, name, err)
+		}
 		if err != nil || info.Mode()&os.ModeSymlink == 0 {
 			// A file or directory, or nothing yet.
 			resolved = next
@@ -94,10 +123,10 @@ func oneName(name string) string {
 		}
 		target, err := os.Readlink(next)
 		if err != nil {
-			return original
+			return "", fmt.Errorf("follow the link %q in %q: %w", next, name, err)
 		}
 		if hops++; hops > maxLinkHops {
-			return original
+			return "", fmt.Errorf("%q leads through more than %d symbolic links, which is taken for links that lead back to themselves", name, maxLinkHops)
 		}
 		if filepath.IsAbs(target) {
 			volume = filepath.VolumeName(target)
@@ -106,12 +135,14 @@ func oneName(name string) string {
 		}
 		pending = append(parts(target), pending...)
 	}
-	return resolved
+	return resolved, nil
 }
 
-// maxLinkHops bounds how many links are followed in one name, as the
-// operating system bounds them.
-const maxLinkHops = 40
+// maxLinkHops bounds how many links are followed in one name. It is the bound
+// of the standard library's own resolution, and well above what an operating
+// system follows when it opens a file, so that every name a database can be
+// opened by has its links followed to the end.
+const maxLinkHops = 255
 
 // parts returns the parts of a path between its separators, without the
 // empty ones and the ones that mean "here".
