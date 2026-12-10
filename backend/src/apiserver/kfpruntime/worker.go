@@ -122,6 +122,21 @@ func (w *Worker) dueAgain() []string {
 	return due
 }
 
+// CheckUnfinishedRuns reports why this worker must not start over the runs
+// that are unfinished, or nil: see othersRuns. Run checks it as well. A
+// server asks before it starts anything else, so that the reason is the
+// last thing it prints and nothing of it listens meanwhile.
+//
+// A pending run counts too: it can have been started by a worker that
+// stopped before it recorded the run as running.
+func (w *Worker) CheckUnfinishedRuns() error {
+	unfinished, err := w.runs.ListRunIDsInState(model.RuntimeStatePending, model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	if err != nil {
+		return err
+	}
+	return w.othersRuns(unfinished)
+}
+
 // othersRuns returns an error that names those of the unfinished runs that
 // another executor started, or nil when there are none.
 //
@@ -175,14 +190,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Before anything is started or changed: see othersRuns. A pending run
-	// can have been started as well, by a worker that stopped before it
-	// recorded the run as running.
-	pending, err := w.runs.ListRunIDsInState(model.RuntimeStatePending)
-	if err != nil {
-		return err
-	}
-	if err := w.othersRuns(append(append([]string{}, interrupted...), pending...)); err != nil {
+	// Before anything is started or changed.
+	if err := w.CheckUnfinishedRuns(); err != nil {
 		return err
 	}
 	if err := w.executor.Start(ctx); err != nil {

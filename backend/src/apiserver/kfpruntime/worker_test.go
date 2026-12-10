@@ -342,7 +342,11 @@ func TestWorker_DoesNotStartOverTheInterruptedRunsOfAnotherExecutor(t *testing.T
 	executor := newFakeRunExecutor(queue)
 	plugin := &fakePlugin{}
 
-	err := NewWorker(queue, plugin, executor, time.Millisecond, 0).Run(context.Background())
+	// What a server asks before it starts anything else, and what the
+	// worker answers again when it is run all the same.
+	worker := NewWorker(queue, plugin, executor, time.Millisecond, 0)
+	require.ErrorContains(t, worker.CheckUnfinishedRuns(), "2 unfinished runs were started with another executor")
+	err := worker.Run(context.Background())
 
 	require.ErrorContains(t, err, "2 unfinished runs were started with another executor")
 	require.ErrorContains(t, err, "interrupted (docker)")
