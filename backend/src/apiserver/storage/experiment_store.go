@@ -32,7 +32,7 @@ type ExperimentStoreInterface interface {
 	GetExperiment(uuid string) (*model.Experiment, error)
 	GetExperimentByNameNamespace(name string, namespace string) (*model.Experiment, error)
 	ListExperiments(filterContext *model.FilterContext, opts *list.Options) ([]*model.Experiment, int, string, error)
-	ArchiveExperiment(expId string, jobGenerations map[string]int64) error
+	ArchiveExperiment(expID string, jobGenerations map[string]int64) error
 	UnarchiveExperiment(expId string) error
 	DeleteExperiment(uuid string) error
 	SetLastRunTimestamp(run *model.Run) error
@@ -337,7 +337,7 @@ func (s *ExperimentStore) DeleteExperiment(id string) error {
 	return nil
 }
 
-func (s *ExperimentStore) ArchiveExperiment(expId string, jobGenerations map[string]int64) error {
+func (s *ExperimentStore) ArchiveExperiment(expID string, jobGenerations map[string]int64) error {
 	// ArchiveExperiment results in
 	// 1. The experiment getting archived
 	// 2. All the runs in the experiment getting archived no matter what previous storage state they are in
@@ -363,7 +363,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string, jobGenerations map[str
 		SetMap(sq.Eq{
 			q("StorageState"): model.StorageStateArchived.ToString(),
 		}).
-		Where(sq.Eq{q("UUID"): expId}).
+		Where(sq.Eq{q("UUID"): expID}).
 		ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to archive experiment")
@@ -384,7 +384,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string, jobGenerations map[str
 		Where(sq.Expr(
 			fmt.Sprintf("%s IN (%s)", q("UUID"), resourceReferenceSubquery),
 			model.ExperimentResourceType, // ReferenceType
-			expId,                        // ReferenceUUID
+			expID,                        // ReferenceUUID
 			model.RunResourceType,        // ResourceType
 		)).
 		Where(sq.NotEq{q("StorageState"): model.StorageStateArchived.ToString()}).
@@ -396,7 +396,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string, jobGenerations map[str
 	updateRunsWithExperimentUUIDSql, updateRunsWithExperimentUUIDArgs, err := qb.
 		Update(q("run_details")).
 		SetMap(archiveRun).
-		Where(sq.Eq{q("ExperimentUUID"): expId}).
+		Where(sq.Eq{q("ExperimentUUID"): expID}).
 		Where(sq.NotEq{q("StorageState"): model.StorageStateArchived.ToString()}).
 		ToSql()
 	if err != nil {
@@ -430,7 +430,7 @@ func (s *ExperimentStore) ArchiveExperiment(expId string, jobGenerations map[str
 		return util.NewInternalServerError(err, "Failed to archive runs via ExperimentUUID")
 	}
 
-	if err := s.disableArchivedJobs(ctx, tx, expId, jobGenerations, now); err != nil {
+	if err := s.disableArchivedJobs(ctx, tx, expID, jobGenerations, now); err != nil {
 		return err
 	}
 
