@@ -37,6 +37,9 @@ on:
       - 'test/presubmit-backend-test.sh'
       # Run by the KFP runtime job on both of its executors.
       - 'test_data/sdk_compiled_pipelines/valid/**'
+      # Installed from the checked-out commit by the KFP runtime job, which
+      # runs components through the SDK's executor.
+      - 'sdk/python/kfp/**'
 
 
 concurrency:
