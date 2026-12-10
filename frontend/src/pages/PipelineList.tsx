@@ -201,7 +201,7 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   }
 
   private async _reload(request: ListRequest): Promise<string> {
-    let response: V2ListPipelinesResponse | null = null;
+    let response: V2ListPipelinesResponse;
     let displayPipelines: DisplayPipeline[];
     try {
       response = await Apis.pipelineServiceApiV2.listPipelines(
