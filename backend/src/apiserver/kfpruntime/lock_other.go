@@ -23,3 +23,8 @@ import "os"
 func lockExclusively(*os.File) (bool, error) {
 	return true, nil
 }
+
+// lockShared reports the lock as taken: see lockExclusively.
+func lockShared(*os.File) (bool, error) {
+	return true, nil
+}

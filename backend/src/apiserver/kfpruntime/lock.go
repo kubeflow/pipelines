@@ -117,6 +117,60 @@ func HoldWorkerLock(path, launchID string) (*WorkerLock, error) {
 	return &WorkerLock{file: file}, nil
 }
 
+// DatabaseUse is the mark of one process that it has an installation's SQLite
+// database open. It is held until Release or until the process ends.
+type DatabaseUse struct {
+	file *os.File
+}
+
+// DatabaseUsePath returns the file that every process with the installation's
+// SQLite database open holds a shared lock on, or "" when the database is
+// not a file on this machine. It is beside the worker lock, under the one
+// name the database has however it is reached.
+func DatabaseUsePath(sqlitePath string) string {
+	if sqlitePath == "" {
+		return ""
+	}
+	return oneName(sqlitePath) + ".use.lock"
+}
+
+// UseDatabase marks this process as having the database open, by a shared
+// lock on path, and is called before the database is opened.
+//
+// The worker lock keeps a second worker out; it says nothing about an API
+// server whose runs an independent worker executes, which has the database
+// open all the same. Whoever deletes an installation's data takes this lock
+// exclusively first: it gets it only while no process has the database open,
+// and while it holds it none can open it.
+func UseDatabase(path string) (*DatabaseUse, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create the directory of the database's lock %q: %w", path, err)
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the database's lock %q: %w", path, err)
+	}
+	held, err := lockShared(file)
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock %q: %w", path, err)
+	}
+	if !held {
+		file.Close()
+		return nil, fmt.Errorf("the data of this installation is being deleted (%q is held for that); start again when that is done", path)
+	}
+	return &DatabaseUse{file: file}, nil
+}
+
+// Release gives the mark up. A released or nil mark can be released again.
+func (u *DatabaseUse) Release() {
+	if u == nil || u.file == nil {
+		return
+	}
+	u.file.Close()
+	u.file = nil
+}
+
 // Release gives the claim up. A released or nil lock can be released again.
 func (l *WorkerLock) Release() {
 	if l == nil || l.file == nil {

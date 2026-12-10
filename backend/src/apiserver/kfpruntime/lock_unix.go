@@ -31,3 +31,13 @@ func lockExclusively(file *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// lockShared takes a shared advisory lock on the open file without waiting.
+// It reports false when another open file holds the lock exclusively.
+func lockShared(file *os.File) (bool, error) {
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	return err == nil, err
+}

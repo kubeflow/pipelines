@@ -104,3 +104,48 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 	// per staging directory is all this machine can enforce.
 	assert.Equal(t, "/data/runtime/staging.lock", WorkerLockPath("", "/data/runtime/staging/"))
 }
+
+// Every process with the database open holds the database's lock, shared.
+// Whoever deletes the installation's data needs it exclusively: it is refused
+// while a process has the database open, and no process opens the database
+// while it holds it.
+func TestUseDatabase_ExcludesWhoeverDeletesTheData(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "metadata.sqlite")
+	path := DatabaseUsePath(database)
+	assert.Equal(t, oneName(database)+".use.lock", path)
+	assert.Empty(t, DatabaseUsePath(""), "a database server has no file to lock beside")
+	deleter := func() (*os.File, bool) {
+		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		require.NoError(t, err)
+		held, err := lockExclusively(file)
+		require.NoError(t, err)
+		return file, held
+	}
+
+	// A server and its independent worker both have the database open.
+	server, err := UseDatabase(path)
+	require.NoError(t, err)
+	worker, err := UseDatabase(path)
+	require.NoError(t, err)
+	file, held := deleter()
+	assert.False(t, held, "the data could be deleted under a process that has the database open")
+	file.Close()
+
+	// Only when the last of them is gone.
+	server.Release()
+	file, held = deleter()
+	assert.False(t, held)
+	file.Close()
+	worker.Release()
+	file, held = deleter()
+	require.True(t, held)
+
+	// And while the data is being deleted, nothing opens the database.
+	_, err = UseDatabase(path)
+	require.ErrorContains(t, err, "is being deleted")
+	file.Close()
+	again, err := UseDatabase(path)
+	require.NoError(t, err)
+	again.Release()
+	again.Release()
+}

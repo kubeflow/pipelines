@@ -293,7 +293,14 @@ func main() {
 
 	ctrllog.SetLogger(zap.New(zap.UseFlagOptions(&zap.Options{Level: zapLevel})))
 
-	// Before the database is opened: see claimKFPRuntimeInstallation.
+	// Both before the database is opened: see useKFPRuntimeDatabase and
+	// claimKFPRuntimeInstallation.
+	databaseUse, err := useKFPRuntimeDatabase()
+	if err != nil {
+		glog.Fatalf("Failed to open the database: %v", err)
+	}
+	// Held for as long as this process lives.
+	defer databaseUse.Release()
 	kfpRuntimeClaim, err := claimKFPRuntimeInstallation(*runtimeWorkerOnly)
 	if err != nil {
 		glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
