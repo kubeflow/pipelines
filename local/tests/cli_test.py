@@ -792,6 +792,30 @@ def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
     assert launcher.servers() == []
 
 
+# The API server stages its tasks where RUNTIME_STAGINGROOT says, and the
+# launcher handed it the one of the user's shell with the rest of the
+# environment. The staging directory under the data directory is where
+# deleting the data looks for tasks that may still be running: it found
+# none, and deleted the database under a container that went on.
+def test_tasks_are_staged_under_the_data_directory_whatever_the_shell_says(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
+    elsewhere = tmp_path / 'elsewhere'
+    launcher.environment['RUNTIME_STAGINGROOT'] = str(elsewhere)
+    launcher.environment['FAKE_TASK'] = 'running'
+    launcher.start('server')
+    assert launcher.interrupt() == 0
+    data_dir = instance.resolve_data_dir(str(launcher.data_dir))
+
+    with pytest.raises(instance.InstanceError) as unreleased:
+        instance.delete_data(data_dir)
+
+    assert 'have not been released' in str(unreleased.value)
+    assert 'attempt-of-a-running-task' in str(unreleased.value)
+    assert (data_dir / instance.LOGS / 'apiserver.log').exists()
+    assert not elsewhere.exists()
+
+
 def test_a_server_that_ignores_the_stop_request_is_killed(
     launcher: Launcher,
 ) -> None:

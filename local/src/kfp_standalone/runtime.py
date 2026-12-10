@@ -142,6 +142,11 @@ def api_server_process(
             'DBDRIVERNAME': 'sqlite',
             'DBCONFIG_SQLITECONFIG_PATH': str(data_dir / instance.DATABASE),
             'OBJECTSTORECONFIG_LOCALROOT': str(data_dir / instance.ARTIFACTS),
+            # Where the server would stage its tasks anyway. It is set so
+            # that a RUNTIME_STAGINGROOT of the user's shell does not move
+            # them: instance.delete_data looks here, and nowhere else, for
+            # tasks that may still be running.
+            'RUNTIME_STAGINGROOT': str(data_dir / instance.STAGING),
             'RUNTIME_EXECUTOR': executor,
             'POD_NAMESPACE': NAMESPACE,
             'MULTIUSER': 'false',
