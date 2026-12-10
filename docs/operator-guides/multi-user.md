@@ -184,16 +184,19 @@ before applying it. Keep the previous runtime in the mirror for rollback.
 
 If profiles stop reconciling after switching to the KFP profile-controller image,
 restore the previous runtime in your installation's Kustomize overlay. The
-following example uses the Alpine image shipped immediately before the switch:
+following example uses a mirrored copy of the Alpine runtime shipped immediately
+before the switch. For an air-gapped cluster, substitute the repository and tag
+available in your mirror, or replace `newTag` with its verified `digest`:
 
 ```yaml
 images:
 - name: ghcr.io/kubeflow/kfp-profile-controller
-  newName: docker.io/alpine/k8s
+  newName: registry.example.com/alpine/k8s
   newTag: 1.37.3
 ```
 
-If your installation used a different image, use its known-good tag or digest.
+If your cluster pulls directly from Docker Hub, use `docker.io/alpine/k8s` as
+the `newName`. If you used a different runtime, use its known-good tag or digest.
 Replace any existing override for this image, including its digest. Apply the
 overlay through your normal deployment process. This changes the runtime while
 preserving the mounted controller code, profile credentials, and stored artifacts.

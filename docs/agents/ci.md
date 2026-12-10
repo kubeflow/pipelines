@@ -882,7 +882,8 @@ dequeue that PR. Entries sharing a candidate SHA must all pass policy checks.
 Unknown queue membership or a failed global policy snapshot still fails closed.
 
 On main and release-2.18, `ghcr.io/kubeflow/kfp-profile-controller` is a
-first-party image covered by the AMD64 and ARM64 source image matrix.
+first-party image. Main's `osv-scanner.yml` scans the published Linux AMD64
+image. The release-2.18 source image scan matrix covers both AMD64 and ARM64.
 `osv_manifest_images.py` classifies manifest images by repository. An older
 manifest that references `docker.io/alpine/k8s` still contributes that image
 to the third-party inventory. Unknown KFP repositories still fail closed.

@@ -82,9 +82,12 @@ class ProfileControllerRuntimeTests(unittest.TestCase):
         self.assertIn('libc6', install)
         self.assertIn('libc-bin', install)
         self.assertIn('zlib1g', install)
-        self.assertIn('dpkg --compare-versions', recipe)
-        self.assertIn('dpkg-query -W', recipe)
-        self.assertIn('2.41-12+deb13u5', recipe)
+        for package in ('libc6', 'libc-bin'):
+            self.assertIn(
+                "dpkg --compare-versions \"$(dpkg-query -W -f='${Version}' "
+                f"{package})\" ge '2.41-12+deb13u5'",
+                recipe,
+            )
         self.assertLess(recipe.index('apt-get install'), recipe.index('USER '))
 
     def test_runtime_upgrades_packages_with_debian_security_fixes(self) -> None:
