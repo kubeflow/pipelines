@@ -1225,6 +1225,99 @@ func TestSettle_ReturnsTheCapacityAnUnconfirmedWorkloadKept(t *testing.T) {
 	assert.Empty(t, f.coordinator.slots)
 }
 
+// An executor that cannot look for a workload by its attempt has nothing to
+// settle an attempt without a reference with: it cannot tell a workload that
+// was never launched from one that was launched and never written down. The
+// attempt's record goes, but capacity is not handed out again for a process
+// that nobody stopped.
+func TestSettle_KeepsTheCapacityOfAWorkloadItCouldNotLookFor(t *testing.T) {
+	one := 1
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, options *Options) {
+		executor.capacity = &one
+		options.Executor = &processExecutor{backend: executor, known: map[string]bool{}}
+	})
+	f.runs.referenceFailures = -1
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	require.Len(t, f.runs.attempts, 1, "the attempt of a workload that may run is kept")
+	require.Len(t, f.coordinator.slots, 1, "and so is its capacity")
+
+	released, err := f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, released)
+	assert.Empty(t, f.executor.canceled, "nothing could be stopped")
+	assert.Len(t, f.coordinator.slots, 1, "capacity was returned for a process that nobody stopped")
+}
+
+// A run left unfinished with an attempt that kept its capacity is continued
+// by the same worker, which takes the attempt up without acquiring capacity.
+// When the attempt then ends, the capacity it kept comes back with it: no
+// record is left for a later settlement to return it by.
+func TestExecute_AContinuedAttemptReturnsTheCapacityItKept(t *testing.T) {
+	one := 1
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, _ *Options) {
+		executor.capacity = &one
+		executor.hold = make(chan struct{})
+		executor.cancelUnconfirmed = true
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.active == 1
+	}, 10*time.Second, time.Millisecond)
+	// Stopped, not confirmed stopped, and its outcome not stored.
+	f.api.failingUpdates.Store(2)
+	f.runs.cancelRequested.Store(true)
+	select {
+	case err := <-done:
+		require.Error(t, err, "the run is left unfinished")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped run did not end")
+	}
+	require.Len(t, f.runs.attempts, 1)
+	require.Len(t, f.coordinator.slots, 1, "the attempt keeps its capacity")
+
+	// The same worker continues the run, and this time the workload stops.
+	f.executor.mutex.Lock()
+	f.executor.cancelUnconfirmed = false
+	f.executor.mutex.Unlock()
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	assert.True(t, strings.HasPrefix(transitions[len(transitions)-1], "CANCELED"), transitions[len(transitions)-1])
+	assert.Empty(t, f.runs.attempts)
+	assert.Empty(t, f.coordinator.slots, "the capacity the attempt kept was not returned when it ended")
+}
+
+// A stopped run's workload that was created and never started is removed
+// when it is found, and has no log. None is asked for: waiting for one would
+// keep the attempt and what was staged for it for a later settlement.
+func TestSubmitAndObserve_AWorkloadThatNeverRanHasNoLogToKeepItsAttemptFor(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.answersLost = map[string]bool{"produce": true}
+	f.executor.createdOnly = map[string]bool{"attempt": true}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	execution := &run{coordinator: f.coordinator, ctx: context.Background(), active: stopped, id: "run-1"}
+	request := runtime.TaskExecutionRequest{
+		Identity:  runtime.TaskAttemptIdentity{RunID: "run-1", TaskID: "task", AttemptID: "attempt"},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "produce", Command: []string{"produce"}},
+	}
+
+	// The task has a log to be kept, as every container task has.
+	withLog := &pipelinespec.ExecutorInput{Outputs: &pipelinespec.ExecutorInput_Outputs{Artifacts: map[string]*pipelinespec.ArtifactList{
+		executorLogsKey: {Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "executor-logs"))}}},
+	}}}
+
+	outcome := execution.submitAndObserve(request, withLog)
+
+	assert.Equal(t, []string{"attempt"}, f.executor.canceled)
+	assert.True(t, outcome.resolved)
+	assert.False(t, outcome.logUnretained, "the attempt is kept for the log of a workload that never ran")
+}
+
 // A driver or an importer that fails stores its task's failure itself, unless
 // the API cannot be reached at that moment. The run is failed over the task
 // only once the task is stored as failed; otherwise it has no outcome.
@@ -1527,6 +1620,14 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 	require.NoError(t, Validate(jobFromYAML(t, conditioned), nil, fullCapabilities), "an importer without a condition is accepted")
 	conditioned = strings.Replace(conditioned, "        taskInfo: {name: produce}", "        taskInfo: {name: produce}\n        triggerPolicy: {condition: \"false\"}", 1)
 	require.ErrorContains(t, Validate(jobFromYAML(t, conditioned), nil, fullCapabilities), `task "produce" uses a condition on a task that imports an artifact`)
+
+	// The record of a task cannot hold a longer name. A database server
+	// refuses it every time, so the run could never record the task.
+	longName := strings.Repeat("n", 129)
+	named := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}", "        taskInfo: {name: "+longName+"}", 1)
+	require.ErrorContains(t, Validate(jobFromYAML(t, named), nil, fullCapabilities), `task "produce" uses a name longer than 128 characters`)
+	atTheLimit := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}", "        taskInfo: {name: "+longName[1:]+"}", 1)
+	require.NoError(t, Validate(jobFromYAML(t, atTheLimit), nil, fullCapabilities))
 
 	modelcar := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
 		"importer: {artifactUri: {constant: \"oci://registry.example/model:1\"}, typeSchema: {schemaTitle: system.Model}}", 1)
