@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"math"
@@ -27,15 +28,19 @@ import (
 )
 
 type recurringRunStateQueryer interface {
-	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // GetRecurringRunState fetches scheduling progress that cannot be changed by CR reports.
 func (s *JobStore) GetRecurringRunState(jobID string) (*model.RecurringRunState, error) {
-	return s.getRecurringRunState(s.db, jobID, false)
+	return s.GetRecurringRunStateWithContext(context.Background(), jobID)
 }
 
-func (s *JobStore) getRecurringRunState(db recurringRunStateQueryer, jobID string, lock bool) (*model.RecurringRunState, error) {
+func (s *JobStore) GetRecurringRunStateWithContext(ctx context.Context, jobID string) (*model.RecurringRunState, error) {
+	return s.getRecurringRunState(ctx, s.db, jobID, false)
+}
+
+func (s *JobStore) getRecurringRunState(ctx context.Context, db recurringRunStateQueryer, jobID string, lock bool) (*model.RecurringRunState, error) {
 	q := s.dbDialect.QuoteIdentifier
 	query, args, err := s.dbDialect.QueryBuilder().
 		Select(q("JobUUID"), q("RequestKey"), q("PipelineVersionID"), q("LastRunUUID"), q("LastRunIndex"), q("LastScheduledAtInSec"), q("LastCreatedAtInSec"), q("Pending")).
@@ -47,7 +52,7 @@ func (s *JobStore) getRecurringRunState(db recurringRunStateQueryer, jobID strin
 		query = s.dbDialect.SelectForUpdate(query)
 	}
 	state := &model.RecurringRunState{}
-	err = db.QueryRow(query, args...).Scan(&state.JobUUID, &state.RequestKey, &state.PipelineVersionID, &state.LastRunUUID, &state.LastRunIndex,
+	err = db.QueryRowContext(ctx, query, args...).Scan(&state.JobUUID, &state.RequestKey, &state.PipelineVersionID, &state.LastRunUUID, &state.LastRunIndex,
 		&state.LastScheduledAtInSec, &state.LastCreatedAtInSec, &state.Pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, util.NewFailedPreconditionError(err,
@@ -92,7 +97,7 @@ func (s *JobStore) ClaimRecurringRun(jobID, requestKey string, expectedIndex, sc
 		return nil, util.NewFailedPreconditionError(errors.New("recurring run is disabled"),
 			"Enable recurring run %s through the KFP API before triggering runs", jobID)
 	}
-	state, err := s.getRecurringRunState(tx, jobID, true)
+	state, err := s.getRecurringRunState(context.Background(), tx, jobID, true)
 	if err != nil {
 		return nil, err
 	}

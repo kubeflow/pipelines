@@ -60,27 +60,27 @@ func (r *ResourceManager) SynchronizeRecurringRun(ctx context.Context, id string
 	if !common.IsMultiUserMode() {
 		return nil
 	}
-	db, err := r.recurringRunAdoptionDB(ctx)
+	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	db, err := r.recurringRunAdoptionDB(syncCtx)
 	if err != nil {
 		return err
 	}
-	if _, err := r.jobStore.GetRecurringRunState(id); err != nil {
+	if _, err := r.jobStore.GetRecurringRunStateWithContext(syncCtx, id); err != nil {
 		return err
 	}
 	// Resolve immutable, reference-backed identity before taking the SQL lock;
 	// callback reads no second connection while the transaction owns the job.
-	resolved, err := r.jobStore.GetJob(id)
+	resolved, err := r.jobStore.GetJobWithContext(syncCtx, id)
 	if err != nil {
 		return err
 	}
 	names := &swfapi.ScheduledWorkflow{Spec: swfapi.ScheduledWorkflowSpec{PipelineId: resolved.PipelineId, PipelineVersionId: resolved.PipelineVersionId}}
-	namesErr := r.setScheduledWorkflowPipelineNames(names)
+	namesErr := r.setScheduledWorkflowPipelineNames(syncCtx, names)
 	if namesErr != nil {
 		glog.Warningf("Could not resolve all pipeline names on ScheduledWorkflow %s/%s: %v", resolved.Namespace, resolved.K8SName, namesErr)
 	}
-	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return storage.SynchronizeLegacyRecurringRunAdoption(db.WithContext(syncCtx), id, func(raw *model.Job, state *model.RecurringRunState) error {
+	return storage.SynchronizeLegacyRecurringRunAdoption(db, id, func(raw *model.Job, state *model.RecurringRunState) error {
 		job := *raw
 		if job.Namespace == "" {
 			job.Namespace = resolved.Namespace

@@ -1058,7 +1058,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 		}
 		// The names are informational, so a failed lookup keeps the current
 		// names instead of blocking reconciliation.
-		namesErr := r.setScheduledWorkflowPipelineNames(newScheduledWorkflow)
+		namesErr := r.setScheduledWorkflowPipelineNames(ctx, newScheduledWorkflow)
 		if namesErr != nil {
 			glog.Warningf("Keeping the pipeline names of ScheduledWorkflow %v/%v: %v", jobs[i].Namespace, jobs[i].K8SName, namesErr)
 		}
@@ -2055,7 +2055,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		return nil, util.Wrap(err, "Failed to create a recurring run due to service account authorization error")
 	}
 	// The names are informational, so a failed lookup must not block creation.
-	if err := r.setScheduledWorkflowPipelineNames(scheduledWorkflow); err != nil {
+	if err := r.setScheduledWorkflowPipelineNames(ctx, scheduledWorkflow); err != nil {
 		glog.Warningf("Creating recurring run %q in namespace %q without pipeline names: %v", job.DisplayName, k8sNamespace, err)
 	}
 
@@ -2065,25 +2065,25 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 // setScheduledWorkflowPipelineNames records the names of the pipeline and
 // pipeline version the ScheduledWorkflow references by ID. Names of deleted
 // pipelines or versions are left empty.
-func (r *ResourceManager) setScheduledWorkflowPipelineNames(scheduledWorkflow *scheduledworkflow.ScheduledWorkflow) error {
+func (r *ResourceManager) setScheduledWorkflowPipelineNames(ctx context.Context, scheduledWorkflow *scheduledworkflow.ScheduledWorkflow) error {
 	spec := &scheduledWorkflow.Spec
 	var lookupErr error
 	if spec.PipelineId != "" {
-		pipeline, err := r.GetPipeline(spec.PipelineId)
+		name, err := r.pipelineStore.GetPipelineName(ctx, spec.PipelineId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
 			lookupErr = util.Wrap(err, "Failed to read the pipeline name")
 		}
-		if pipeline != nil {
-			spec.PipelineName = pipeline.Name
+		if err == nil {
+			spec.PipelineName = name
 		}
 	}
 	if spec.PipelineVersionId != "" {
-		pipelineVersion, err := r.GetPipelineVersion(spec.PipelineVersionId)
+		name, err := r.pipelineStore.GetPipelineVersionName(ctx, spec.PipelineVersionId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
 			lookupErr = stderrors.Join(lookupErr, util.Wrap(err, "Failed to read the pipeline version name"))
 		}
-		if pipelineVersion != nil {
-			spec.PipelineVersionName = pipelineVersion.Name
+		if err == nil {
+			spec.PipelineVersionName = name
 		}
 	}
 	return lookupErr

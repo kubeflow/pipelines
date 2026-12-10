@@ -226,6 +226,7 @@ func TestOnlineScheduleMutationsWaitForWriterHandoff(t *testing.T) {
 }
 
 type synchronizationPipelineNames struct {
+	t *testing.T
 	storage.PipelineStoreInterface
 	pipeline    *model.Pipeline
 	version     *model.PipelineVersion
@@ -233,11 +234,21 @@ type synchronizationPipelineNames struct {
 	versionErr  error
 }
 
-func (p synchronizationPipelineNames) GetPipeline(string) (*model.Pipeline, error) {
-	return p.pipeline, p.pipelineErr
+func (p synchronizationPipelineNames) GetPipelineName(ctx context.Context, id string) (string, error) {
+	_, ok := ctx.Deadline()
+	require.True(p.t, ok, "pipeline name lookup needs the record deadline")
+	if p.pipeline == nil {
+		return "", p.pipelineErr
+	}
+	return p.pipeline.Name, p.pipelineErr
 }
-func (p synchronizationPipelineNames) GetPipelineVersion(string) (*model.PipelineVersion, error) {
-	return p.version, p.versionErr
+func (p synchronizationPipelineNames) GetPipelineVersionName(ctx context.Context, id string) (string, error) {
+	_, ok := ctx.Deadline()
+	require.True(p.t, ok, "version name lookup needs the record deadline")
+	if p.version == nil {
+		return "", p.versionErr
+	}
+	return p.version.Name, p.versionErr
 }
 
 func TestStartupSynchronizationPreservesPipelineNames(t *testing.T) {
@@ -267,6 +278,7 @@ func TestStartupSynchronizationPreservesPipelineNames(t *testing.T) {
 			swf.Spec.PipelineVersionId, swf.Spec.PipelineVersionName = "v", "old version"
 			_, err = wf.Update(context.Background(), swf)
 			require.NoError(t, err)
+			tc.names.t = t
 			tc.names.PipelineStoreInterface = manager.pipelineStore
 			manager.pipelineStore = tc.names
 			_, err = manager.PrepareRecurringRunStartupRepairs(context.Background(), "", 100)

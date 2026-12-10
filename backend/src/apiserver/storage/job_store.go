@@ -73,6 +73,7 @@ type JobStoreInterface interface {
 
 	// Fetches a recurring run with a given id from the database.
 	GetJob(id string) (*model.Job, error)
+	GetJobWithContext(ctx context.Context, id string) (*model.Job, error)
 
 	// Fetches recurring runs from the database with the specified filtering and listing options.
 	ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error)
@@ -91,6 +92,7 @@ type JobStoreInterface interface {
 
 	// GetRecurringRunState fetches API-owned scheduling progress.
 	GetRecurringRunState(jobID string) (*model.RecurringRunState, error)
+	GetRecurringRunStateWithContext(ctx context.Context, jobID string) (*model.RecurringRunState, error)
 
 	// ClaimRecurringRun atomically reserves the next scheduled execution.
 	ClaimRecurringRun(jobID, requestKey string, expectedIndex, scheduledAt, createdAt int64, pipelineVersionID string) (*model.RecurringRunState, error)
@@ -212,6 +214,10 @@ func (s *JobStore) buildSelectJobsQuery(selectCount bool, opts *list.Options,
 }
 
 func (s *JobStore) GetJob(id string) (*model.Job, error) {
+	return s.GetJobWithContext(context.Background(), id)
+}
+
+func (s *JobStore) GetJobWithContext(ctx context.Context, id string) (*model.Job, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	getJobBuilder := s.addResourceReferences(
@@ -222,7 +228,7 @@ func (s *JobStore) GetJob(id string) (*model.Job, error) {
 		return nil, util.NewInternalServerError(err, "Failed to create query to get job: %v",
 			err.Error())
 	}
-	row, err := s.db.Query(sql, args...)
+	row, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get job: %v",
 			err.Error())

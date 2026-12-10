@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -67,6 +68,7 @@ type PipelineStoreInterface interface {
 	CreatePipeline(pipeline *model.Pipeline) (*model.Pipeline, error)
 	GetPipelineWithStatus(pipelineId string, status model.PipelineStatus) (*model.Pipeline, error)
 	GetPipeline(pipelineId string) (*model.Pipeline, error)
+	GetPipelineName(ctx context.Context, id string) (string, error)
 	GetPipelineByNameAndNamespace(name string, namespace string) (*model.Pipeline, error)
 	ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error)
 	UpdatePipelineStatus(pipelineId string, status model.PipelineStatus) error
@@ -83,6 +85,7 @@ type PipelineStoreInterface interface {
 	CreatePipelineVersion(pipelineVersion *model.PipelineVersion) (*model.PipelineVersion, error)
 	GetPipelineVersionWithStatus(pipelineVersionId string, status model.PipelineVersionStatus) (*model.PipelineVersion, error)
 	GetPipelineVersion(pipelineVersionId string) (*model.PipelineVersion, error)
+	GetPipelineVersionName(ctx context.Context, id string) (string, error)
 	GetPipelineVersionByName(pipelineID, versionName string) (*model.PipelineVersion, error)
 	GetDefaultPipelineVersion(pipelineID string) (*model.PipelineVersion, error)
 	// Returns the id of one of the pipeline's versions, or "" if it has none. The version is an
@@ -352,6 +355,33 @@ func (s *PipelineStore) scanPipelinesRowsWithNamespaces(rows *sql.Rows) ([]*mode
 		return nil, nil, err
 	}
 	return pipelines, namespaces, nil
+}
+
+// Schedule reconciliation only needs names, not tags or compiled pipeline specs.
+func (s *PipelineStore) GetPipelineName(ctx context.Context, id string) (string, error) {
+	return s.getReadyName(ctx, "pipelines", "Pipeline", id, string(model.PipelineReady))
+}
+
+func (s *PipelineStore) GetPipelineVersionName(ctx context.Context, id string) (string, error) {
+	return s.getReadyName(ctx, "pipeline_versions", "PipelineVersion", id, string(model.PipelineVersionReady))
+}
+
+func (s *PipelineStore) getReadyName(ctx context.Context, table, resource, id, status string) (string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	query, args, err := s.dbDialect.QueryBuilder().Select(q("Name")).From(q(table)).
+		Where(sq.Eq{q("UUID"): id, q("Status"): status}).ToSql()
+	if err != nil {
+		return "", util.NewInternalServerError(err, "Failed to build %s name lookup", resource)
+	}
+	var name string
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", util.NewResourceNotFoundError(resource, id)
+	}
+	if err != nil {
+		return "", util.NewInternalServerError(err, "Failed to get %s name for id %v", resource, id)
+	}
+	return name, nil
 }
 
 // GetPipeline returns a pipeline with status = PipelineReady, including its tags.
