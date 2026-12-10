@@ -118,9 +118,14 @@ the executor they belong to.
 | `artifacts/` | Artifacts and task logs |
 | `runtime/` | Files of tasks that are running, and the workspaces of running runs |
 | `logs/` | Logs of the API server and the UI server |
+| `kfp-local.installation` | Marks the directory as one that `kfp local` set up |
 
 Delete the directory to start over. Use a different `--data-dir` to keep
 several installations apart; each can run at the same time on its own ports.
+
+The directory can hold other files as well, but none under the names above:
+`kfp local` only sets up a directory that has none of them yet, so that what
+it later treats as its own data was never somebody else's.
 
 ## Stopping and restarting
 
@@ -170,6 +175,11 @@ its process.
 `The UI needs Node.js`
 : Install Node.js 24 or newer, or run `kfp local server` and use the SDK
   without the UI.
+
+`was not set up by "kfp local" and already holds ...`
+: The data directory contains `logs`, `artifacts`, `runtime` or a
+  `metadata.sqlite` that `kfp local` did not create. Use an empty directory,
+  or another `--data-dir`.
 
 `unfinished runs were started with another executor`
 : The installation was stopped while runs were in flight, and is now started

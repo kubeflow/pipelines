@@ -309,11 +309,17 @@ def serve(
     """
     payload = payload_lib.locate()
     data_dir = instance.resolve_data_dir(options.data_dir)
+    # Before anything is made in it, the lock file included: a directory
+    # that holds somebody else's files under the names an installation uses
+    # is left exactly as it is.
+    instance.claim(data_dir, mark=False)
     data_dir.mkdir(parents=True, exist_ok=True)
     # Held for as long as this launcher lives: no second one may look at
     # the directory, stop what it takes for orphans, or start servers over
     # the same database meanwhile.
     with instance.exclusive(data_dir) as held:
+        # And for good now that no other launcher can be setting it up.
+        instance.claim(data_dir)
         return _serve(options, payload, data_dir, held, out, browser)
 
 

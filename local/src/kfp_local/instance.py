@@ -56,6 +56,18 @@ API_SERVER = 'apiserver'
 UI_SERVER = 'ui'
 SERVERS = (API_SERVER, UI_SERVER)
 LOCK_FILE = 'lock'
+# What a launcher leaves in a directory it sets up as the data of an
+# installation, and what tells such a directory from any other: see claim.
+# Its first line is what counts; the rest is for whoever finds the file.
+MARKER_FILE = 'kfp-local.installation'
+_MARKER_LINE = 'kfp-local installation'
+MARKER_TEXT = (
+    f'{_MARKER_LINE}\n'
+    '"kfp local" keeps the data of an installation in this directory: its '
+    'database,\nartifacts and logs. This file is how it knows the directory '
+    'as one it set up.\nWithout it nothing here is deleted as the data of an '
+    'installation.\n'
+)
 # What an installation keeps in its data directory, besides the launcher's
 # record and the locks: the database first, then the files SQLite keeps
 # beside it, and the directories. delete_data deletes these and nothing
@@ -134,6 +146,82 @@ def resolve_data_dir(data_dir: Optional[str]) -> pathlib.Path:
             'contain. Choose another one with --data-dir.'
         )
     return path
+
+
+def is_installation(data_dir: pathlib.Path) -> bool:
+    """Reports whether a launcher has set the directory up as the data of an
+    installation; see claim."""
+    marker = data_dir / MARKER_FILE
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        with open(marker, encoding='utf-8', errors='replace') as file:
+            return file.readline().rstrip('\n') == _MARKER_LINE
+    except OSError:
+        return False
+
+
+def _held_already(data_dir: pathlib.Path) -> List[str]:
+    """Returns the names in the directory that an installation keeps its data
+    under, and that delete_data deletes."""
+    return [
+        name
+        for name in _KEPT_BY_AN_INSTALLATION
+        if os.path.lexists(data_dir / name)
+    ]
+
+
+def claim(data_dir: pathlib.Path, mark: bool = True) -> None:
+    """Sets a directory up as the data of an installation, or finds that it is
+    one already.
+
+    What an installation keeps in its data directory is deleted with its
+    data: the database and the directories named artifacts, logs and
+    runtime. A directory is therefore only set up while it holds none of
+    those names. One that does, and was not set up by a launcher before,
+    holds somebody else's files under them: a project that has a logs
+    directory of its own, say. Setting it up would make those the
+    installation's, to write into and later to delete.
+
+    The mark is what delete_data goes by. It is written once and stays for
+    good, like the lock files.
+
+    Args:
+      data_dir: The data directory, as resolve_data_dir returns it.
+      mark: Whether to write the mark. Without it the directory is only
+        checked, which a launcher does before it creates anything in it.
+
+    Raises:
+      InstanceError: If the directory holds what an installation would keep
+        there and was not set up as one.
+    """
+    if is_installation(data_dir):
+        return
+    held = _held_already(data_dir) if data_dir.is_dir() else []
+    if held:
+        marker = data_dir / MARKER_FILE
+        raise InstanceError(
+            f'{data_dir} was not set up by "kfp local" and already holds '
+            f'{", ".join(held)}. An installation keeps its data under '
+            'those names and deletes them with it. Use an empty directory, '
+            'or another --data-dir. If this is the data of an installation '
+            'from before installations were marked, mark it yourself and '
+            'start again:\n'
+            f"  printf '%s\\n' '{_MARKER_LINE}' > {shlex.quote(str(marker))}"
+        )
+    if not mark:
+        return
+    marker = data_dir / MARKER_FILE
+    if os.path.lexists(marker):
+        # Something else by that name, which is not ours to replace.
+        raise InstanceError(
+            f'{marker} exists and is not the mark of a "kfp local" '
+            'installation. Remove it, or use another --data-dir.'
+        )
+    # Whole or not at all: a mark that was half written would be none.
+    temporary = data_dir / (MARKER_FILE + '.tmp')
+    temporary.write_text(MARKER_TEXT, encoding='utf-8')
+    os.replace(temporary, marker)
 
 
 @contextlib.contextmanager
@@ -1108,17 +1196,18 @@ def delete_data(data_dir: pathlib.Path) -> None:
     for a server that stages its tasks somewhere else; see
     _attempts_in_flight.
 
-    A directory is only taken for a data directory when a launcher has run
-    over it, which leaves its lock file there for good. And only what an
-    installation keeps is deleted from it: a directory that was given by
-    mistake keeps everything, and one that holds other things beside an
-    installation keeps those.
+    A directory is only taken for a data directory when a launcher has set
+    it up as one, which leaves its mark there for good; see claim. A lock
+    file is no such evidence: anything can leave a file named lock. And
+    only what an installation keeps is deleted from it: a directory that
+    was given by mistake keeps everything, and one that holds other things
+    beside an installation keeps those.
 
     Args:
       data_dir: The data directory, as resolve_data_dir returns it.
 
     Raises:
-      InstanceError: If no launcher has run over the directory, if a
+      InstanceError: If no launcher has set the directory up, if a
         launcher or a server holds the data or has its database open, if a
         launcher that was killed may have left servers running, if tasks
         have not been released or the database cannot be read to see
@@ -1127,12 +1216,12 @@ def delete_data(data_dir: pathlib.Path) -> None:
     """
     if not data_dir.is_dir():
         return
-    # Looked for before the directory is taken, which makes the file.
-    if not (data_dir / LOCK_FILE).is_file():
+    # Looked for before the directory is taken, which makes a file in it.
+    if not is_installation(data_dir):
         raise InstanceError(
             f'{data_dir} is not the data directory of a "kfp local": none '
-            f'has run over it, which would have left a file named '
-            f'{LOCK_FILE} there. Nothing is deleted.'
+            'has set it up as one, which would have left its mark there, '
+            f'the file {MARKER_FILE}. Nothing is deleted.'
         )
     with exclusive(data_dir):
         if (data_dir / INSTANCE_FILE).exists():

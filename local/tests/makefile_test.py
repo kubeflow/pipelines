@@ -51,9 +51,22 @@ def _left(data_dir: pathlib.Path) -> List[str]:
     return sorted(entry.name for entry in data_dir.iterdir())
 
 
-# What stays in a data directory that was cleaned: the locks that a launcher
-# and an API server take, and nothing of the installation.
-_LOCKS = ['lock', 'metadata.sqlite.use.lock', 'metadata.sqlite.worker.lock']
+# What stays in a data directory that was cleaned: the launcher's mark, the
+# locks that a launcher and an API server take, and nothing of the
+# installation.
+_LOCKS = [
+    'kfp-local.installation',
+    'lock',
+    'metadata.sqlite.use.lock',
+    'metadata.sqlite.worker.lock',
+]
+
+
+def _set_up(data_dir: pathlib.Path) -> None:
+    """Leaves in a directory what a launcher leaves when it sets it up: its
+    mark, and the lock it held while it ran."""
+    (data_dir / instance.MARKER_FILE).write_text(instance.MARKER_TEXT)
+    (data_dir / 'lock').touch()
 
 
 # Stopping the server leaves a running task's container running, and only
@@ -68,7 +81,7 @@ def test_clean_data_keeps_the_records_of_tasks_that_were_not_released(
     attempt.mkdir(parents=True)
     database = data_dir / 'metadata.sqlite'
     database.write_text('')
-    (data_dir / 'lock').touch()
+    _set_up(data_dir)
 
     refused = _clean_data(data_dir)
 
@@ -97,6 +110,7 @@ def test_clean_data_keeps_what_a_launcher_or_a_server_holds(
     artifact.write_text('weights')
     database = data_dir / 'metadata.sqlite'
     database.write_text('')
+    (data_dir / instance.MARKER_FILE).write_text(instance.MARKER_TEXT)
 
     # A launcher, at any point between taking the directory and recording
     # itself.
@@ -170,7 +184,7 @@ def test_clean_data_deletes_only_what_an_installation_keeps(
     (data_dir / 'instance.apiserver').mkdir()
     (data_dir / 'instance.apiserver' / 'notes.txt').write_text('theirs')
     # As a launcher and its servers leave it.
-    (data_dir / 'lock').touch()
+    _set_up(data_dir)
     for name in (
         'metadata.sqlite',
         'metadata.sqlite-wal',
