@@ -291,10 +291,22 @@ func dependencies(task *pipelinespec.PipelineTaskSpec) []string {
 		if producer := parameter.GetTaskFinalStatus().GetProducerTask(); producer != "" {
 			names[producer] = true
 		}
+		// A list of outputs, as a fan-in takes. Nothing requires a pipeline
+		// spec to name its producers as dependencies as well.
+		for _, item := range parameter.GetParameterList().GetItems() {
+			if producer := item.GetTaskOutputParameter().GetProducerTask(); producer != "" {
+				names[producer] = true
+			}
+		}
 	}
 	for _, artifact := range task.GetInputs().GetArtifacts() {
 		if producer := artifact.GetTaskOutputArtifact().GetProducerTask(); producer != "" {
 			names[producer] = true
+		}
+		for _, item := range artifact.GetArtifactList().GetItems() {
+			if producer := item.GetTaskOutputArtifact().GetProducerTask(); producer != "" {
+				names[producer] = true
+			}
 		}
 	}
 	sorted := make([]string, 0, len(names))
