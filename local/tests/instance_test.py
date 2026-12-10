@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import dataclasses
 import fcntl
 import os
 import pathlib
@@ -520,6 +521,46 @@ def test_a_server_starts_where_its_start_time_cannot_be_read(
     assert ran.exists()
     assert record.read_text().splitlines()[1:] == ['', 'the-launch']
     assert instance._self_recorded(tmp_path, 'the-launch') == []
+
+
+# The launcher reads a server's start time once, and records the server
+# without one where ps fails it that once. Its entry replaced what the
+# server had recorded of itself, start time and all: the server was then not
+# one that a later start could tell from another process, it was left
+# running, and the record that named it was removed.
+def test_stop_orphans_goes_by_the_record_that_has_a_start_time(
+    tmp_path: pathlib.Path,
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    orphan = _sleeper()
+    try:
+        started = instance.process_start_time(orphan.pid)
+        assert started
+        instance.write_instance(
+            tmp_path,
+            dataclasses.replace(
+                _record(
+                    tmp_path,
+                    finished.pid,
+                    started='Mon Jan  1 00:00:00 2001',
+                    # As the launcher records a server whose start time it
+                    # could not read.
+                    servers=[{'pid': orphan.pid, 'started': ''}],
+                ),
+                launch_id='the-launch',
+            ),
+        )
+        # As the server recorded itself.
+        instance.server_record(tmp_path, instance.UI_SERVER).write_text(
+            f'{orphan.pid}\n{started}\nthe-launch\n'
+        )
+
+        assert instance.stop_orphans(tmp_path) == [orphan.pid]
+        assert orphan.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        orphan.kill()
+        orphan.wait()
 
 
 def _ignoring_requests_to_stop() -> subprocess.Popen:
