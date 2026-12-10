@@ -19,6 +19,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -272,6 +273,18 @@ def delete_data(
     return 0
 
 
+def _open_browser(browser: Callable[[str], bool], url: str) -> None:
+    """Opens the UI in a browser, and says so when that cannot be done."""
+    try:
+        opened = browser(url)
+    except Exception:  # pylint: disable=broad-except
+        opened = False
+    if not opened:
+        sys.stderr.write(
+            f'Warning: could not open a browser; open {url} yourself.\n'
+        )
+
+
 def serve(
     options: Options,
     out: TextIO = sys.stdout,
@@ -404,15 +417,18 @@ def _serve(
         out.write('Press Ctrl+C to stop.\n')
         out.flush()
         if ui_endpoint and options.open_browser:
-            try:
-                opened = browser(ui_endpoint)
-            except Exception:  # pylint: disable=broad-except
-                opened = False
-            if not opened:
-                sys.stderr.write(
-                    'Warning: could not open a browser; open '
-                    f'{ui_endpoint} yourself.\n'
-                )
+            # Beside the watch over the servers, not before it. A browser
+            # that runs in the foreground keeps the call that opens it
+            # until it is closed, and the servers have to be stopped on a
+            # signal, or when one of them exits, meanwhile. The thread does
+            # not keep the launcher from ending while such a browser is
+            # open.
+            threading.Thread(
+                target=_open_browser,
+                args=(browser, ui_endpoint),
+                name='browser',
+                daemon=True,
+            ).start()
 
         def stopping() -> None:
             out.write('\nStopping...\n')

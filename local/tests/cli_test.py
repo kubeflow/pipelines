@@ -925,6 +925,37 @@ def test_ui_opens_the_browser_once_it_is_ready(
     assert launcher.interrupt() == 0
 
 
+# A browser that runs in the foreground, a text browser say, keeps the call
+# that opens it until it is closed. The launcher waited in that call before
+# it began to watch its servers: asked to stop meanwhile, it noted the
+# request and went on waiting for the browser, with the servers running.
+def test_a_browser_that_stays_open_does_not_keep_the_servers_running(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
+    opened = tmp_path / 'opened'
+    browser = tmp_path / 'tools' / 'browser'
+    browser.write_text(
+        f'#!/bin/sh\necho $$ > {shlex.quote(str(opened))}\nexec sleep 60\n'
+    )
+    browser.chmod(0o755)
+    launcher.environment['BROWSER'] = str(browser)
+    launcher.start('ui')
+    deadline = time.monotonic() + 10
+    while not (opened.exists() and opened.read_text().strip()):
+        assert time.monotonic() < deadline, 'the browser was not opened'
+        time.sleep(0.05)
+    servers = launcher.servers()
+    assert len(servers) == 2
+    try:
+        launcher.process.send_signal(signal.SIGTERM)
+
+        assert launcher.process.wait(timeout=15) == 0
+        assert all(_gone(pid) for pid in servers)
+        assert 'Stopping...' in launcher.text()
+    finally:
+        os.kill(int(opened.read_text()), signal.SIGKILL)
+
+
 def test_a_browser_that_cannot_be_opened_is_a_warning(
     tmp_path: pathlib.Path,
     fake_payload: pathlib.Path,
@@ -958,6 +989,10 @@ def test_a_browser_that_cannot_be_opened_is_a_warning(
 
     assert code == 0
     assert len(asked) == 1 and asked[0] in out.getvalue()
-    assert (
-        f'could not open a browser; open {asked[0]}' in capsys.readouterr().err
-    )
+    # The browser is opened beside the watch over the servers, so the
+    # warning is not tied to the end of the command.
+    warning, deadline = '', time.monotonic() + 10
+    while 'could not open' not in warning and time.monotonic() < deadline:
+        warning += capsys.readouterr().err
+        time.sleep(0.01)
+    assert f'could not open a browser; open {asked[0]}' in warning
