@@ -161,6 +161,7 @@ It refuses, and deletes nothing:
 | An API server that `kfp local` did not start executes runs over the database | Stop that server; the message names its process |
 | A server has the database open without executing runs: an API server started with `RUNTIME_WORKER=external`, say | Stop that server; the message names the lock it holds |
 | A task that was running when the server stopped has not been released: the database is what says which containers are that task's | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
+| `metadata.sqlite` is a link whose links do not come to an end, or a part of where it leads cannot be looked at: which database it is cannot be told, and so not which locks are its own. The API server does not start over such a path either | Repair the link |
 | The database has task attempts in flight (rows in its table `runtime_tasks`), wherever they are staged: a server that somebody started by hand over this database can stage them outside the data directory | Start it again, let its runs end or terminate them, `make -C local gc`, stop it |
 | The database cannot be read to see that: it is damaged, or another program has it locked | Close the other program; delete a damaged database yourself |
 | `metadata.sqlite` is a link to a database inside `artifacts/`, `logs/` or `runtime/`: the database's lock would be deleted with the directory, and a deleted lock keeps no server out | Move the database out of that directory, or delete the data yourself |
