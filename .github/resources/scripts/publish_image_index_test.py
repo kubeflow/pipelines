@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterable
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
@@ -219,13 +220,13 @@ class PublicationTest(unittest.TestCase):
 
     def publish(
         self,
-        corrupt=None,
-        set_latest='true',
+        corrupt: str | None = None,
+        set_latest: str = 'true',
         *,
-        lookup=None,
-        errors=(),
-        fails=False,
-    ):
+        lookup: tuple[str, str] | None = None,
+        errors: Iterable[str] = (),
+        fails: bool = False,
+    ) -> tuple[list[tuple[str, ...]], Path, str]:
         calls = []
         stderr = io.StringIO()
         errors = iter(errors)
@@ -285,7 +286,9 @@ class PublicationTest(unittest.TestCase):
                     result['digest'] = digest(99)
             return json.dumps(result)
 
-        def docker(command, *, check=False, **kwargs):
+        def docker(
+            command: list[str], *, check: bool = False, **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
             self.assertEqual(command[:3], ['docker', 'buildx', 'imagetools'])
             args = tuple(command[3:])
             error = next(errors, '') if (args[0], args[-1]) == lookup else ''
@@ -358,7 +361,7 @@ class PublicationTest(unittest.TestCase):
             calls[-1][3:], ('-t', f'{IMAGE}:master', f'{IMAGE}@{digest(30)}')
         )
 
-    def test_staging_digest_delayed_visibility(self):
+    def test_staging_digest_delayed_visibility(self) -> None:
         reference = f'{IMAGE}@{digest(30)}'
         error = f'ERROR: {reference}: not found'
         for operation in ('inspect', 'create'):
@@ -388,7 +391,9 @@ class PublicationTest(unittest.TestCase):
                 sleep.assert_called_once_with(1)
                 self.assertIn(error, stderr)
 
-    def test_staging_digest_permanently_missing_or_unrelated_error(self):
+    def test_staging_digest_permanently_missing_or_unrelated_error(
+        self,
+    ) -> None:
         reference = f'{IMAGE}@{digest(30)}'
         missing = f'ERROR: {reference}: not found'
         for operation in ('inspect', 'create'):
@@ -423,7 +428,7 @@ class PublicationTest(unittest.TestCase):
                             any(f'{IMAGE}:master' in call for call in calls)
                         )
 
-    def test_source_digest_missing_is_not_retried(self):
+    def test_source_digest_missing_is_not_retried(self) -> None:
         reference = f'{IMAGE}@{digest(10)}'
         error = f'ERROR: {reference}: not found'
         with mock.patch('time.sleep') as sleep:
@@ -446,7 +451,7 @@ class PublicationTest(unittest.TestCase):
     def test_changed_staging_tag_not_promoted(self):
         self.publish(corrupt='tag')
 
-    def test_wrong_staging_digest_not_promoted(self):
+    def test_wrong_staging_digest_not_promoted(self) -> None:
         self.publish(corrupt='digest')
 
     def test_changed_promotion_digest_not_exported(self):

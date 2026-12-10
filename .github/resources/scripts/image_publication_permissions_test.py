@@ -196,7 +196,9 @@ class ImagePublicationPermissionsTest(unittest.TestCase):
         self.assertIn('--platform "$PLATFORM"', verify['run'])
         self.assertIn('--sha "$SOURCE_SHA"', verify['run'])
 
-    def test_provenance_requires_pull_of_exact_platform_and_digest(self):
+    def test_provenance_requires_pull_of_exact_platform_and_digest(
+        self,
+    ) -> None:
         verify = next(
             step
             for step in self.build_job(True)['steps']

@@ -17,22 +17,31 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Collection, Sequence
 
 
-def retry_digest_lookup(command, reference, missing_errors, *, stdout=None):
+def retry_digest_lookup(
+    command: Sequence[str],
+    reference: str,
+    missing_errors: Collection[str],
+    *,
+    stdout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
     retryable = re.fullmatch(r'ghcr\.io/[^@\s]+@sha256:[0-9a-f]{64}', reference)
-    for delay in (1, 2, 4, 0):
+    delays = [1, 2, 4]
+    while True:
         result = subprocess.run(
             command, stdout=stdout, stderr=subprocess.PIPE, text=True
         )
         sys.stderr.write(result.stderr)
         if not (
-            delay
+            delays
             and result.returncode
             and retryable
             and result.stderr.strip() in missing_errors
         ):
             return result
+        delay = delays.pop(0)
         print(
             f'Retrying GHCR digest lookup in {delay}s: {reference}',
             file=sys.stderr,
@@ -40,7 +49,7 @@ def retry_digest_lookup(command, reference, missing_errors, *, stdout=None):
         time.sleep(delay)
 
 
-def main():
+def main() -> None:
     platform, reference = sys.argv[1:]
     result = retry_digest_lookup(
         ['docker', 'pull', '--platform', platform, reference],

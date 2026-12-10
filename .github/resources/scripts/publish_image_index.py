@@ -124,7 +124,7 @@ def validate_index(index, platforms):
     }
 
 
-def imagetools(*args, retry_digest=None):
+def imagetools(*args: str, retry_digest: str | None = None) -> str:
     command = ['docker', 'buildx', 'imagetools', *args]
     if retry_digest is None:
         return subprocess.check_output(command, text=True)
@@ -141,7 +141,7 @@ def imagetools(*args, retry_digest=None):
     return result.stdout
 
 
-def inspect(reference, *, just_pushed=False):
+def inspect(reference: str, *, just_pushed: bool = False) -> dict:
     return json.loads(
         imagetools(
             'inspect',
