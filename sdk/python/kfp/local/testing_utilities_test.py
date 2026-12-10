@@ -29,6 +29,7 @@ class TestLocalPipelineSpecSetup(unittest.TestCase):
         original_component = dsl.component
         handler = docker_task_handler.DockerTaskHandler
         original_volumes = handler.get_volumes_to_mount
+
         class FixtureCase(testing_utilities.LocalPipelineSpecTestCase):
 
             def runTest(self):
