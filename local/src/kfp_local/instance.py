@@ -154,6 +154,12 @@ def exclusive(data_dir: pathlib.Path) -> Iterator[IO[str]]:
         handle.close()
 
 
+# What ps is asked for a start time with. It prints the time in the time zone
+# and the language of its environment, and a start time is recorded by one
+# process to be compared by another, which can have another TZ. Every start
+# time is therefore read this way, here and in _RECORD_THEN_RUN.
+_START_TIME_ENVIRONMENT = {'TZ': 'UTC', 'LC_ALL': 'C'}
+
 # Run by sh with the file to record in, the launch ID and the command of the
 # server. The process ID is that of the server to be: exec keeps it. Where ps
 # cannot tell the start time, the record is without one, as the launcher's
@@ -162,7 +168,7 @@ def exclusive(data_dir: pathlib.Path) -> Iterator[IO[str]]:
 _RECORD_THEN_RUN = """\
 record=$1 launch=$2
 shift 2
-started=$(ps -o lstart= -p $$ 2>/dev/null)
+started=$(TZ=UTC LC_ALL=C ps -o lstart= -p $$ 2>/dev/null)
 printf '%s\\n%s\\n%s\\n' $$ "$started" "$launch" > "$record.tmp" &&
     mv -f "$record.tmp" "$record" || {
     echo "kfp local: this process could not record itself in $record," \\
@@ -248,7 +254,7 @@ def _self_recorded(
 
 
 def process_start_time(pid: int) -> str:
-    """Returns when a process started, as ``ps`` prints it.
+    """Returns when a process started, as ``ps`` prints it in UTC.
 
     A process ID is reused by the operating system; together with its
     start time it names one process. Returns '' when the process does
@@ -257,6 +263,7 @@ def process_start_time(pid: int) -> str:
     try:
         return subprocess.run(
             ['ps', '-o', 'lstart=', '-p', str(pid)],
+            env={**os.environ, **_START_TIME_ENVIRONMENT},
             capture_output=True,
             text=True,
             check=False,

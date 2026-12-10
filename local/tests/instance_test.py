@@ -531,6 +531,73 @@ def test_a_server_starts_where_its_start_time_cannot_be_read(
     ]
 
 
+# ps prints a start time in the time zone, and the language, of whoever asks.
+# A server recorded by a launcher in one shell and looked at by the next
+# launcher in another, with another TZ, had two start times that did not
+# match: it was taken for a process that had ended and left its ID to
+# another, left running, and its record removed.
+@pytest.mark.parametrize('recorded_by', ['the launcher', 'the server itself'])
+def test_a_server_is_told_by_its_start_time_in_any_time_zone(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_by: str,
+) -> None:
+    finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+    finished.wait()
+    there = {'TZ': 'America/New_York', 'LC_ALL': 'de_DE.UTF-8'}
+    here = {'TZ': 'Asia/Tokyo', 'LC_ALL': 'C'}
+    # The record of the launcher that was killed, and the list it is in.
+    instance.write_instance(
+        tmp_path,
+        dataclasses.replace(
+            _record(tmp_path, finished.pid, started='Mon Jan  1 00:00:00 2001'),
+            launch_id='the-launch',
+        ),
+    )
+    record = instance.server_record(tmp_path, instance.API_SERVER)
+    if recorded_by == 'the server itself':
+        server = subprocess.Popen(
+            instance.recording(
+                [sys.executable, '-c', 'import time; time.sleep(120)'],
+                record,
+                'the-launch',
+            ),
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **there},
+        )
+    else:
+        server = _sleeper()
+    try:
+        if recorded_by == 'the server itself':
+            deadline = time.monotonic() + 30
+            while not record.exists():
+                assert server.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+        else:
+            for name, value in there.items():
+                monkeypatch.setenv(name, value)
+            instance.write_instance(
+                tmp_path,
+                dataclasses.replace(
+                    instance.read_record(tmp_path),
+                    servers=[
+                        {
+                            'pid': server.pid,
+                            'started': instance.process_start_time(server.pid),
+                        }
+                    ],
+                ),
+            )
+        for name, value in here.items():
+            monkeypatch.setenv(name, value)
+
+        assert instance.stop_orphans(tmp_path) == [server.pid]
+        assert server.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        server.kill()
+        server.wait()
+
+
 # The launcher reads a server's start time once, and records the server
 # without one where ps fails it that once. Its entry replaced what the
 # server had recorded of itself, start time and all: the server was then not
