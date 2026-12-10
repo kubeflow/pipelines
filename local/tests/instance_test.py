@@ -352,7 +352,9 @@ def test_stop_orphans_stops_what_a_dead_launcher_left(
         assert time.monotonic() - before < 10
         assert orphan.wait(timeout=10) == -signal.SIGTERM
         assert bystander.poll() is None
-        assert instance.read_record(tmp_path) is None
+        # The record stays for the caller: it also says which launch a
+        # server that was not recorded belongs to.
+        assert instance.read_record(tmp_path) is not None
     finally:
         for process in (orphan, bystander):
             process.kill()

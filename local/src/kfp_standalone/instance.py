@@ -365,9 +365,10 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
     ports and, worse, the database, which a second set of servers must not
     share. Only a process whose recorded start time matches is touched.
 
-    The record is kept until every one of them is seen to be gone, so that
-    a start that fails here is not followed by one that takes them for
-    stopped.
+    The record is not removed here. It is what the next start finds them
+    by if one of them is still there, and it says which launch a server
+    belongs to that the launcher did not get to record: the caller removes
+    it once stop_unrecorded_server has stopped that one too.
 
     Returns:
       The IDs of the processes that were stopped.
@@ -406,7 +407,6 @@ def stop_orphans(data_dir: pathlib.Path, timeout: float = 15.0) -> List[int]:
             f'(processes {", ".join(map(str, remaining))}) did not stop. '
             'Stop them, then start again.'
         )
-    remove_instance(data_dir)
     return orphans
 
 

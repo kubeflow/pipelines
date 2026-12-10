@@ -272,7 +272,7 @@ def _serve(
         check_docker(payload_lib.find_docker())
 
     # What a launcher that no longer runs left behind. Its record says which
-    # launch that was, and is gone once its recorded servers are stopped.
+    # launch that was.
     left = instance.read_record(data_dir)
     stopped = instance.stop_orphans(data_dir)
     # And the API server it started without getting to record it. Only a
@@ -283,6 +283,12 @@ def _serve(
     )
     if unrecorded is not None:
         stopped.append(unrecorded)
+    # Only now is nothing of that launch left. Had the record gone before
+    # the server that was not recorded, a start that ended in between, by
+    # Ctrl+C or because the server did not stop, would have left a server
+    # that no later start could recognize as one of "kfp local".
+    if left is not None:
+        instance.remove_instance(data_dir)
     if stopped:
         out.write(
             f'Stopped {len(stopped)} server processes that an earlier '

@@ -679,6 +679,59 @@ def test_a_server_its_launcher_did_not_get_to_record_is_stopped_by_the_next(
     assert launcher.interrupt() == 0
 
 
+# The record of the dead launcher is all that says which launch that was.
+# It was deleted once the recorded servers were stopped, before the server
+# that was not recorded. A restart that was interrupted in between, with
+# Ctrl+C while it waited for that server, left the server running with
+# nothing to recognize it by, and every later start refused to stop it.
+def test_an_interrupted_restart_still_knows_the_server_it_was_stopping(
+    launcher: Launcher,
+    fake_payload: pathlib.Path,
+    fake_tools: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kfp_standalone import runtime
+
+    launcher.start('server')
+    (unrecorded,) = launcher.servers()
+    launcher.started_servers.append(unrecorded)
+    launcher.process.kill()
+    launcher.process.wait()
+    record_file = launcher.data_dir / instance.INSTANCE_FILE
+    record = json.loads(record_file.read_text())
+    record['servers'] = []
+    record_file.write_text(json.dumps(record))
+
+    def interrupted(*args: Any, **kwargs: Any) -> Optional[int]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setenv(payload_lib.PAYLOAD_ENV, str(fake_payload))
+    monkeypatch.setenv('PATH', f'{fake_tools}{os.pathsep}/usr/bin:/bin')
+    with monkeypatch.context() as patch:
+        patch.setattr(instance, 'stop_unrecorded_server', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            runtime.serve(
+                runtime.Options(
+                    data_dir=str(launcher.data_dir),
+                    with_ui=False,
+                    open_browser=False,
+                ),
+                out=io.StringIO(),
+            )
+
+    assert _exists(unrecorded)
+    left = instance.read_record(launcher.data_dir)
+    assert left is not None, 'the launch of the server was forgotten'
+    assert left.launch_id == record['launch_id']
+
+    launcher.start('server')
+
+    assert 'Stopped 1 server processes' in launcher.text()
+    assert _gone(unrecorded), 'two servers execute runs over one database'
+    assert launcher.interrupt() == 0
+    assert not record_file.exists()
+
+
 # A server that executes pipelines over the data and that no launcher is
 # known to have started is somebody else's: one started by hand, say. It is
 # busy, which is a reason not to start, and no reason to stop it.
