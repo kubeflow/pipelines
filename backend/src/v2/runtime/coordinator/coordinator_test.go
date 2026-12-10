@@ -1777,11 +1777,20 @@ func TestValidate_RejectsSettingsAnExecutorWouldIgnore(t *testing.T) {
 		"container: {image: argostub/createpvc}", 1)
 	require.ErrorContains(t, Validate(jobFromYAML(t, pvc), nil, fullCapabilities), `task "produce" uses a Kubernetes operation`)
 
+	// A container with arguments only relies on its image's entrypoint,
+	// which this runtime does not run. The task could only fail when it is
+	// reached, after everything before it has executed.
+	argumentsOnly := strings.Replace(twoStepPipeline, "container: {image: produce, command: [produce]}",
+		"container: {image: produce, args: [--rows, \"3\"]}", 1)
+	err := Validate(jobFromYAML(t, argumentsOnly), nil, fullCapabilities)
+	require.ErrorContains(t, err, `task "produce" uses a container without a command`)
+	require.ErrorContains(t, err, "name the command in the component")
+
 	platform := &pipelinespec.PlatformSpec{Platforms: map[string]*pipelinespec.SinglePlatformSpec{"kubernetes": {
 		DeploymentSpec: &pipelinespec.PlatformDeploymentConfig{Executors: map[string]*structpb.Struct{"exec-consume": {}}},
 		PipelineConfig: &pipelinespec.PipelineConfig{ResourceTtlOnCompletion: 60},
 	}}}
-	err := Validate(jobFromYAML(t, twoStepPipeline), platform, fullCapabilities)
+	err = Validate(jobFromYAML(t, twoStepPipeline), platform, fullCapabilities)
 	require.ErrorContains(t, err, `task "consume" uses Kubernetes-specific settings`)
 	require.ErrorContains(t, err, "pipeline-level settings of the Argo Workflow")
 	assert.NotContains(t, err.Error(), `task "produce"`, "a task without Kubernetes settings is not blamed")

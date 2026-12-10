@@ -247,6 +247,10 @@ func (c *checker) checkDAG(component *pipelinespec.ComponentSpec) error {
 			continue
 		case driver.IsKubernetesPlatformOp(executor.GetContainer().GetImage()):
 			c.reject(name, "a Kubernetes operation, such as creating or deleting a PVC")
+		case len(executor.GetContainer().GetCommand()) == 0:
+			// Found here, not when the task is reached and everything
+			// before it has executed.
+			c.reject(name, "a container without a command, which would rely on its image's entrypoint; name the command in the component")
 		}
 		// These would run without effect on an executor that does not
 		// implement them, which is worse than not running.

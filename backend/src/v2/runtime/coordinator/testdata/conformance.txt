@@ -1,4 +1,4 @@
-# 136 of 158 compiled test pipelines accepted by the KFP runtime.
+# 135 of 158 compiled test pipelines accepted by the KFP runtime.
 # Regenerate: go test ./backend/src/v2/runtime/coordinator -run TestConformance -update-conformance
 arguments_parameters.yaml: accepted
 artifacts_complex.yaml: accepted
@@ -140,7 +140,7 @@ pipeline_with_task_final_status.yaml: accepted
 pipeline_with_task_final_status_yaml.yaml: accepted
 pipeline_with_task_using_ignore_upstream_failure.yaml: accepted
 pipeline_with_utils.yaml: accepted
-pipeline_with_various_io_types.yaml: accepted
+pipeline_with_various_io_types.yaml: rejected: task "downstream" uses a container without a command, which would rely on its image's entrypoint; name the command in the component; task "upstream" uses a container without a command, which would rely on its image's entrypoint; name the command in the component
 pipeline_with_volume.yaml: rejected: task "consumer" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "deletepvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "producer" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 pipeline_with_volume_no_cache.yaml: rejected: task "consumer" uses Kubernetes-specific settings, such as a Secret, volume or node selector; task "createpvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "deletepvc" uses a Kubernetes operation, such as creating or deleting a PVC; task "producer" uses Kubernetes-specific settings, such as a Secret, volume or node selector
 preprocess.yaml: accepted
