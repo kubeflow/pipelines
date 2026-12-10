@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -213,11 +214,31 @@ func TestWorkspace_IsKeptWhileAWorkloadMayStillRun(t *testing.T) {
 	f.executor.answersLost = map[string]bool{"produce": true}
 	f.executor.cannotLocate = true
 
-	require.NoError(t, f.coordinator.Execute(ctx, "run-1"))
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(ctx, "run-1") }()
+
+	// While nothing is known about the workload, the run has no outcome:
+	// the executor is asked again and again.
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return len(f.executor.recovered) >= 3
+	}, 10*time.Second, time.Millisecond)
+	assert.Equal(t, []string{"RUNNING"}, f.transitions(), "the run was given an outcome while its workload may run")
+
+	// The run is stopped. The workload still cannot be found, so it cannot
+	// be confirmed stopped either.
+	f.runs.cancelRequested.Store(true)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped run did not end")
+	}
 
 	transitions := f.transitions()
 	require.Len(t, transitions, 2)
-	assert.True(t, strings.HasPrefix(transitions[1], "FAILED"), transitions[1])
+	assert.True(t, strings.HasPrefix(transitions[1], "CANCELED"), transitions[1])
 	assert.Len(t, f.runs.attempts, 1, "the attempt of a workload that may run is kept")
 	assert.Empty(t, provisioner.cleaned, "the workspace was deleted under a workload that may still be running")
 	assert.NotEmpty(t, f.runs.workspaceReference)
