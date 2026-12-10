@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -208,14 +209,15 @@ const (
 //
 // apiEndpoint is the gRPC address of the API server the worker reports task
 // results to: this process's own for an embedded worker.
-func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpoint string) (*kfpruntime.Worker, error) {
-	localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, "")
-	stagingRoot := common.GetStringConfigWithDefault(runtimeStagingRoot, "")
-	if stagingRoot == "" && localRoot != "" {
-		// Beside the artifact root, so staged files and published artifacts
-		// share a filesystem.
-		stagingRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "staging")
+//
+// held is this process's claim to the installation, from
+// claimKFPRuntimeInstallation.
+func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpoint string, held *kfpruntime.WorkerLock) (*kfpruntime.Worker, error) {
+	if held == nil {
+		return nil, errors.New("the KFP runtime worker needs the claim to its installation, which is taken before the database is opened")
 	}
+	localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, "")
+	stagingRoot := kfpRuntimeStagingRoot()
 	workspaceRoot := common.GetStringConfigWithDefault(runtimeWorkspaceRoot, "")
 	if workspaceRoot == "" && localRoot != "" {
 		workspaceRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "workspaces")
@@ -277,19 +279,55 @@ func newKFPRuntimeWorker(clients *cm.ClientManager, tlsCfg *tls.Config, apiEndpo
 	if err != nil {
 		return nil, err
 	}
-	// Held while the worker runs: no second worker may execute the runs of
-	// this installation meanwhile, whatever became of what started this one.
-	// It is taken last, so that nothing above can fail while holding it, and
-	// before the worker does anything.
+	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns).Holding(held), nil
+}
+
+// kfpRuntimeStagingRoot returns the directory the KFP runtime stages tasks
+// in, or "" when none is configured.
+func kfpRuntimeStagingRoot() string {
+	stagingRoot := common.GetStringConfigWithDefault(runtimeStagingRoot, "")
+	if localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, ""); stagingRoot == "" && localRoot != "" {
+		// Beside the artifact root, so staged files and published artifacts
+		// share a filesystem.
+		stagingRoot = filepath.Join(filepath.Dir(filepath.Clean(localRoot)), "runtime", "staging")
+	}
+	return stagingRoot
+}
+
+// claimKFPRuntimeInstallation takes the lock that a process which executes
+// runs holds for as long as it lives: no second worker may execute the runs
+// of the installation meanwhile, whatever became of what started this one.
+// It returns nil for a process that executes no runs: one that does not use
+// the KFP runtime, or an API server whose runs an independent worker
+// executes.
+//
+// It is taken before the database is opened. Whoever deletes an
+// installation's data holds this lock while it does, and a process that had
+// opened the database first and taken the lock afterwards could come out of
+// that with connections to a database that is gone.
+func claimKFPRuntimeInstallation(workerOnly bool) (*kfpruntime.WorkerLock, error) {
+	if !common.UsesKFPRuntime() {
+		return nil, nil
+	}
+	layout, err := kfpRuntimeWorkerLayout()
+	if err != nil {
+		return nil, err
+	}
+	if (layout == embeddedWorker) == workerOnly {
+		// An API server without a worker; or a worker asked for beside a
+		// server that has one, which is refused where it would start.
+		return nil, nil
+	}
 	sqliteDatabase := ""
 	if common.GetStringConfigWithDefault("DBDriverName", "") == "sqlite" {
 		sqliteDatabase = common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", "")
 	}
-	held, err := kfpruntime.HoldWorkerLock(kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot), os.Getenv(kfpruntime.LaunchIDEnv))
-	if err != nil {
-		return nil, err
+	stagingRoot := kfpRuntimeStagingRoot()
+	if sqliteDatabase == "" && stagingRoot == "" {
+		// Reported with what else the worker needs, where it is built.
+		return nil, nil
 	}
-	return kfpruntime.NewWorker(runs, executor, runCoordinator, runtimePollInterval, kfpruntime.DefaultConcurrentRuns).Holding(held), nil
+	return kfpruntime.HoldWorkerLock(kfpruntime.WorkerLockPath(sqliteDatabase, stagingRoot), os.Getenv(kfpruntime.LaunchIDEnv))
 }
 
 // exitAfterTermination exits once a termination signal has canceled ctx and
@@ -352,7 +390,7 @@ func collectGarbageHandler(collector garbageCollector) http.HandlerFunc {
 // API, until ctx is canceled. The API server it works for must not execute
 // runs itself, and no other worker may run: nothing yet stops two workers
 // from executing the same run.
-func runIndependentWorker(ctx context.Context, clients *cm.ClientManager, tlsCfg *tls.Config) error {
+func runIndependentWorker(ctx context.Context, clients *cm.ClientManager, tlsCfg *tls.Config, held *kfpruntime.WorkerLock) error {
 	if !common.UsesKFPRuntime() {
 		return fmt.Errorf("-runtimeWorkerOnly needs the KFP runtime; set %s", common.RuntimeExecutor)
 	}
@@ -367,7 +405,7 @@ func runIndependentWorker(ctx context.Context, clients *cm.ClientManager, tlsCfg
 	if endpoint == "" {
 		return fmt.Errorf("an independent worker needs the API server's gRPC address; set %s, for example to 127.0.0.1:8887", runtimeAPIServerAddress)
 	}
-	worker, err := newKFPRuntimeWorker(clients, tlsCfg, endpoint)
+	worker, err := newKFPRuntimeWorker(clients, tlsCfg, endpoint, held)
 	if err != nil {
 		return err
 	}

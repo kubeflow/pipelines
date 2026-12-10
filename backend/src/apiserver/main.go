@@ -293,6 +293,12 @@ func main() {
 
 	ctrllog.SetLogger(zap.New(zap.UseFlagOptions(&zap.Options{Level: zapLevel})))
 
+	// Before the database is opened: see claimKFPRuntimeInstallation.
+	kfpRuntimeClaim, err := claimKFPRuntimeInstallation(*runtimeWorkerOnly)
+	if err != nil {
+		glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
+	}
+
 	clientManager, err := cm.NewClientManager(options)
 	if err != nil {
 		glog.Fatalf("Failed to initialize ClientManager: %v", err)
@@ -364,7 +370,7 @@ func main() {
 	}
 
 	if *runtimeWorkerOnly {
-		if err := runIndependentWorker(backgroundCtx, clientManager, tlsCfg); err != nil {
+		if err := runIndependentWorker(backgroundCtx, clientManager, tlsCfg, kfpRuntimeClaim); err != nil {
 			glog.Fatalf("The KFP runtime worker stopped: %v", err)
 		}
 		glog.Info("The KFP runtime worker stopped on a termination signal.")
@@ -418,7 +424,7 @@ func main() {
 			if err != nil {
 				glog.Fatalf("%v", err)
 			}
-			worker, err := newKFPRuntimeWorker(clientManager, tlsCfg, endpoint)
+			worker, err := newKFPRuntimeWorker(clientManager, tlsCfg, endpoint, kfpRuntimeClaim)
 			if err != nil {
 				glog.Fatalf("Failed to configure the KFP runtime worker: %v", err)
 			}

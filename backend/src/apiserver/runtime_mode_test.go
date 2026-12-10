@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -264,13 +265,66 @@ func TestRunIndependentWorker_RefusesAnUnsafeConfiguration(t *testing.T) {
 	ctx := context.Background()
 
 	useKFPRuntime(t, "")
-	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "needs the KFP runtime")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil, nil), "needs the KFP runtime")
 
 	// With the server's embedded worker still on, two workers would execute
 	// the same runs.
 	useKFPRuntime(t, "docker")
-	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "needs Runtime.Worker=external")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil, nil), "needs Runtime.Worker=external")
 
 	viper.Set(runtimeWorker, "external")
-	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil), "set Runtime.APIServerAddress")
+	require.ErrorContains(t, runIndependentWorker(ctx, nil, nil, nil), "set Runtime.APIServerAddress")
+}
+
+// A process that executes runs claims its installation before it opens the
+// database: whoever deletes the installation's data holds the same lock, and
+// must not find a server that already has the database open.
+func TestClaimKFPRuntimeInstallation_IsTakenByWhoeverExecutesRuns(t *testing.T) {
+	data := t.TempDir()
+	database := filepath.Join(data, "metadata.sqlite")
+	for name, value := range map[string]any{
+		"DBDriverName":               "sqlite",
+		"DBConfig.SQLiteConfig.Path": database,
+		objectStoreLocalRoot:         filepath.Join(data, "artifacts"),
+		runtimeStagingRoot:           nil,
+		runtimeWorker:                nil,
+	} {
+		viper.Set(name, value)
+		t.Cleanup(func() { viper.Set(name, nil) })
+	}
+
+	// Without the KFP runtime nothing is claimed.
+	useKFPRuntime(t, "")
+	held, err := claimKFPRuntimeInstallation(false)
+	require.NoError(t, err)
+	require.Nil(t, held)
+
+	// A server with an embedded worker claims the installation, and the
+	// database need not exist for that.
+	useKFPRuntime(t, "subprocess")
+	server, err := claimKFPRuntimeInstallation(false)
+	require.NoError(t, err)
+	require.NotNil(t, server)
+	assert.NoFileExists(t, database, "the installation was claimed after its database was opened")
+	assert.FileExists(t, kfpruntime.WorkerLockPath(database, ""))
+
+	// A second one over the same database is refused, before it opens it.
+	_, err = claimKFPRuntimeInstallation(false)
+	require.ErrorContains(t, err, "already executes the runs of this installation")
+	server.Release()
+
+	// With an independent worker the server claims nothing, and the worker
+	// does.
+	viper.Set(runtimeWorker, externalWorker)
+	held, err = claimKFPRuntimeInstallation(false)
+	require.NoError(t, err)
+	require.Nil(t, held)
+	worker, err := claimKFPRuntimeInstallation(true)
+	require.NoError(t, err)
+	require.NotNil(t, worker)
+	worker.Release()
+
+	// The worker itself refuses to be built without the claim.
+	_, err = newKFPRuntimeWorker(nil, nil, "127.0.0.1:8887", nil)
+	require.ErrorContains(t, err, "needs the claim to its installation")
 }
