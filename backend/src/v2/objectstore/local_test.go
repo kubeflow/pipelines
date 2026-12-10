@@ -111,6 +111,29 @@ func TestSetLocalRoot_RejectsUnusableDirectories(t *testing.T) {
 	require.ErrorContains(t, err, "is not supported by this deployment")
 }
 
+// CheckRoot tells apart a root that can never be written to from one that
+// may only be out of reach for now.
+func TestCheckRoot_ReportsWhatCanNeverBeWrittenTo(t *testing.T) {
+	root := enableLocalRoot(t)
+	inside := "file://" + filepath.ToSlash(root)
+	require.NoError(t, CheckRoot(inside))
+	require.NoError(t, CheckRoot(inside+"/v2/artifacts/pipeline/run"))
+	// Nothing is opened: a bucket that does not exist is not asked for.
+	require.NoError(t, CheckRoot("s3://no-such-bucket/prefix"))
+	require.NoError(t, CheckRoot("gs://no-such-bucket"))
+
+	require.ErrorContains(t, CheckRoot("file://"+filepath.ToSlash(t.TempDir())), "is outside the local artifact root")
+	require.ErrorContains(t, CheckRoot(inside+"/../elsewhere"), "parent-directory segment")
+	require.ErrorContains(t, CheckRoot(inside+"?versioning=on"), "query parameters")
+	require.Error(t, CheckRoot("relative/directory"))
+	require.Error(t, CheckRoot(""))
+
+	// Without a local root, no file root is served.
+	_, err := SetLocalRoot("")
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckRoot(inside), "is not supported by this deployment")
+}
+
 func TestOpenBucket_RejectsFileConfigOutsideLocalRoot(t *testing.T) {
 	enableLocalRoot(t)
 	outside := t.TempDir()

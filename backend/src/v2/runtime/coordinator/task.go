@@ -813,7 +813,7 @@ func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pi
 		// The worker's context, not the run's: a log is wanted also of a run
 		// that was stopped, but a copy that hangs must not keep a worker
 		// that is shutting down from doing so.
-		if err = c.copyLogs(r.ctx, reference, executorInput); err == nil {
+		if err = c.copyLogs(r.ctx, reference, executorInput); err == nil || givenUp(reference.Identity.AttemptID, err) {
 			return true
 		}
 		if attempt == logCopyAttempts || r.ctx.Err() != nil {
@@ -826,6 +826,25 @@ func (r *run) retainLogs(reference runtime.ExecutionReference, executorInput *pi
 	}
 	glog.Warningf("The log of attempt %s could not be retained and stays with the %s executor until it can: %v", reference.Identity.AttemptID, c.options.Executor.Type(), err)
 	return false
+}
+
+// noPlaceForLog is the error of a log whose declared location can never be
+// written to, such as a file root this server does not serve. Trying again
+// does not change it.
+type noPlaceForLog struct{ error }
+
+func (e noPlaceForLog) Unwrap() error { return e.error }
+
+// givenUp reports whether a log's copy failed for good, and says so: the
+// log is then not waited for, by a retry or by the cleanup of its workload,
+// neither of which it could ever let through.
+func givenUp(attemptID string, err error) bool {
+	var nowhere noPlaceForLog
+	if !errors.As(err, &nowhere) {
+		return false
+	}
+	glog.Errorf("The log of attempt %s is not retained, because the place declared for it cannot be written to; it is not waited for: %v", attemptID, err)
+	return true
 }
 
 // cleanUpEventually releases the backend resources of an attempt that is to
@@ -858,7 +877,7 @@ func (r *run) retainLogsEventually(reference runtime.ExecutionReference, executo
 			return false
 		}
 		err := c.copyLogs(r.ctx, reference, executorInput)
-		if err == nil {
+		if err == nil || givenUp(reference.Identity.AttemptID, err) {
 			return true
 		}
 		glog.Warningf("Run %s: the retry of a task waits for the log of attempt %s to be retained, which is tried again in %s: %v", r.id, reference.Identity.AttemptID, pause, err)
@@ -875,15 +894,19 @@ func (c *Coordinator) copyLogs(ctx context.Context, reference runtime.ExecutionR
 	if len(declared) != 1 {
 		return nil
 	}
-	source, err := c.options.Executor.Logs(ctx, reference)
-	if err != nil {
-		return err
-	}
+	// Before the log is asked for: where it cannot go, it need not be read.
 	prefix, key, err := objectstore.SplitObjectURI(declared[0].GetUri())
 	if err != nil {
-		return err
+		return noPlaceForLog{err}
+	}
+	if err := objectstore.CheckRoot(prefix); err != nil {
+		return noPlaceForLog{err}
 	}
 	bucketConfig, err := objectstore.ParseBucketPathToConfig(prefix)
+	if err != nil {
+		return noPlaceForLog{err}
+	}
+	source, err := c.options.Executor.Logs(ctx, reference)
 	if err != nil {
 		return err
 	}

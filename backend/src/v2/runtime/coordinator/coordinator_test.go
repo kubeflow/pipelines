@@ -930,6 +930,60 @@ func TestExecute_AWorkloadIsKeptUntilItsLogIsRetained(t *testing.T) {
 	assert.Empty(t, f.runs.attempts)
 }
 
+// A log whose declared place can never be written to, such as a file root
+// that this server does not serve, is not waited for. Trying again changes
+// nothing: a workload kept for such a log would be kept for good, its run
+// could not be deleted, and a retry that waits for it would never start.
+func TestSettle_DoesNotKeepAWorkloadForALogThatHasNowhereToGo(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.logFailures = -1
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	require.Len(t, f.runs.attempts, 2, "each attempt is kept for its log")
+
+	// The logs can be read again, and the artifact root is another one by
+	// now: where they were declared is outside it.
+	f.executor.mutex.Lock()
+	f.executor.logFailures = 0
+	f.executor.mutex.Unlock()
+	_, err := objectstore.SetLocalRoot(t.TempDir())
+	require.NoError(t, err)
+
+	released, err := f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err, "the workloads are kept for logs that can never be written")
+	assert.Equal(t, 2, released)
+	assert.Len(t, f.executor.cleaned, 2)
+	assert.Empty(t, f.runs.attempts)
+}
+
+func TestRetainLogs_DoesNotWaitForALogThatHasNowhereToGo(t *testing.T) {
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(_ *fakeExecutor, options *Options) {
+		// A second copy would be an hour away.
+		options.ReconcileInterval = time.Hour
+	})
+	execution := &run{coordinator: f.coordinator, ctx: context.Background(), active: context.Background(), id: "run-1"}
+	reference := runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: runtime.TaskAttemptIdentity{RunID: "run-1", TaskID: "task", AttemptID: "attempt"}}
+	declared := func(uri string) *pipelinespec.ExecutorInput {
+		return &pipelinespec.ExecutorInput{Outputs: &pipelinespec.ExecutorInput_Outputs{Artifacts: map[string]*pipelinespec.ArtifactList{
+			executorLogsKey: {Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}}},
+		}}}
+	}
+
+	for name, uri := range map[string]string{
+		"outside the artifact root": "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "run", "task", executorLogsKey)),
+		"not a root":                "nowhere/" + executorLogsKey,
+	} {
+		done := make(chan bool, 1)
+		go func() { done <- execution.retainLogs(reference, declared(uri)) }()
+		select {
+		case settled := <-done:
+			assert.True(t, settled, name)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("a log declared %s is copied again and again", name)
+		}
+	}
+	assert.Empty(t, f.retainedLogs(t))
+}
+
 // A run that is recorded as over holds nothing: its tasks' workloads are
 // released first, whether the tasks succeeded or failed. Otherwise whoever
 // sees the run finished finds its containers still there, and deleting it is
