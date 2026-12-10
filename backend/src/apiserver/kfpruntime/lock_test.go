@@ -86,6 +86,20 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 	require.ErrorContains(t, err, "already executes the runs of this installation")
 	first.Release()
 
+	// The database file itself can be a link, to a database kept somewhere
+	// else. Under the link's name and under its own it is one database.
+	elsewhere := filepath.Join(t.TempDir(), "kept.sqlite")
+	require.NoError(t, os.WriteFile(elsewhere, nil, 0o600))
+	linked := filepath.Join(t.TempDir(), "metadata.sqlite")
+	require.NoError(t, os.Symlink(elsewhere, linked))
+	assert.Equal(t, WorkerLockPath(elsewhere, ""), WorkerLockPath(linked, ""),
+		"two workers that reach one database through a link to its file hold different locks")
+	byItsName, err := HoldWorkerLock(WorkerLockPath(elsewhere, ""), "")
+	require.NoError(t, err)
+	_, err = HoldWorkerLock(WorkerLockPath(linked, ""), "")
+	require.ErrorContains(t, err, "already executes the runs of this installation")
+	byItsName.Release()
+
 	// With a database server there is no file to lock beside: one worker
 	// per staging directory is all this machine can enforce.
 	assert.Equal(t, "/data/runtime/staging.lock", WorkerLockPath("", "/data/runtime/staging/"))
