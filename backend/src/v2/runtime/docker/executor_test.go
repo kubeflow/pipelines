@@ -344,10 +344,15 @@ func TestExecutor_RejectsWorkItCannotRun(t *testing.T) {
 	require.ErrorContains(t, err, "is not a host directory")
 	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
 
+	// An attempt ID that is not a directory name is refused, and what it
+	// would name beside the staging root is left alone.
+	beside := filepath.Join(filepath.Dir(fixture.stagingRoot), "escape")
+	require.NoError(t, os.MkdirAll(beside, 0o700))
 	unsafeIdentity := fixture.request(t, identity, "true")
 	unsafeIdentity.Identity.AttemptID = "../escape"
 	_, err = fixture.executor.Submit(ctx, unsafeIdentity)
 	assert.Equal(t, runtime.FatalInfrastructureFailure, runtime.ConditionOf(err))
+	assert.DirExists(t, beside, "a refused attempt ID must not remove a directory outside the staging root")
 
 	require.NoError(t, fixture.executor.Shutdown(ctx))
 	_, err = fixture.executor.Submit(ctx, fixture.request(t, identity, "true"))

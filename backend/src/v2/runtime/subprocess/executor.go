@@ -319,7 +319,7 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 // discardStaging removes the directory of an attempt for which no process was
 // started.
 func (e *Executor) discardStaging(identity runtime.TaskAttemptIdentity) {
-	if err := os.RemoveAll(e.staging.AttemptDirectory(identity)); err != nil {
+	if err := e.staging.Discard(identity); err != nil {
 		glog.Warningf("The files staged for attempt %s, which was not launched, could not be removed: %v", identity.AttemptID, err)
 	}
 }

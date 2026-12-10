@@ -532,3 +532,30 @@ func TestPrepare_RefusesAnInputArtifactWhosePathClimbs(t *testing.T) {
 		assert.True(t, strings.HasPrefix(host, f.area.AttemptDirectory(identity)+string(filepath.Separator)), "%s leads to %s", requestPath, host)
 	}
 }
+
+func TestDiscard_RemovesOnlyAnAttemptsOwnDirectory(t *testing.T) {
+	parent := t.TempDir()
+	area, err := New(filepath.Join(parent, "staging"), false)
+	require.NoError(t, err)
+	require.NoError(t, area.Create())
+	beside := filepath.Join(parent, "escape")
+	require.NoError(t, os.MkdirAll(beside, 0o700))
+	attempt := runtime.TaskAttemptIdentity{AttemptID: "attempt-1"}
+	other := runtime.TaskAttemptIdentity{AttemptID: "attempt-2"}
+	for _, identity := range []runtime.TaskAttemptIdentity{attempt, other} {
+		require.NoError(t, os.MkdirAll(area.AttemptDirectory(identity), 0o700))
+	}
+
+	// IDs that Prepare refuses name the root, its parent or a neighbor.
+	for _, id := range []string{"../escape", ".", "..", "", "attempt-2/.."} {
+		require.NoError(t, area.Discard(runtime.TaskAttemptIdentity{AttemptID: id}))
+	}
+	assert.DirExists(t, beside)
+	assert.DirExists(t, area.Root())
+	assert.DirExists(t, area.AttemptDirectory(attempt))
+	assert.DirExists(t, area.AttemptDirectory(other))
+
+	require.NoError(t, area.Discard(attempt))
+	assert.NoDirExists(t, area.AttemptDirectory(attempt))
+	assert.DirExists(t, area.AttemptDirectory(other))
+}
