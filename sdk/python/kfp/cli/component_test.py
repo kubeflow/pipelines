@@ -675,6 +675,8 @@ class Test(unittest.TestCase):
             'example.invalid/path',
             'example.invalid?token=dummy-password',
             'example.invalid:0',
+            'example.invalid:',
+            'münchen.example',
             'example.invalid:65536',
             'example.invalid:000000',
             '[::1]:065536',
@@ -700,7 +702,6 @@ class Test(unittest.TestCase):
                         target_image='custom-image',
                         pip_index_urls=['https://pypi.org/simple'],
                         pip_trusted_hosts=['pypi.org', host],
-                        packages_to_install=['package1'],
                         output_component_file='train.yaml',
                     )
                 )
@@ -711,6 +712,7 @@ class Test(unittest.TestCase):
 
                 self.assertNotEqual(result.exit_code, 0)
                 self.assertIn('pip_trusted_hosts[1]', result.output)
+                self.assertIn('IP address', result.output)
                 self.assertNotIn('dummy-password', result.output)
                 self.assertFalse((context_dir / 'Dockerfile').exists())
                 self.assertFalse(
@@ -722,6 +724,23 @@ class Test(unittest.TestCase):
                 self.assertFalse((self._working_dir / 'train.yaml').exists())
                 self._docker_client.api.build.assert_not_called()
 
+    def test_rejects_scalar_trusted_hosts_as_a_list_error(self):
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                pip_index_urls=['https://pypi.org/simple'],
+                pip_trusted_hosts='pypi.org',
+            ),
+        )
+        result = self.runner.invoke(
+            self.cli, ['build', str(self._working_dir), '--no-build-image']
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('pip_trusted_hosts must be a list', result.output)
+        self.assertFalse((self._working_dir / 'Dockerfile').exists())
+
     def test_accepts_pip_trusted_hosts(self):
         hosts = [
             'mirror.example.',
@@ -729,6 +748,7 @@ class Test(unittest.TestCase):
             'mirror.example:000443',
             '[::1]:065535',
             'pypi_mirror:8080',
+            'xn--mnchen-3ya.example',
             '192.0.2.1',
             '192.0.2.1:8443',
             '::1',
