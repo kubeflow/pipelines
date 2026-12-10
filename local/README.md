@@ -113,6 +113,13 @@ a run that is under way. With `EXECUTOR=subprocess` a task that was running is
 ended and fails, unless its retry policy lets it run again: a process cannot
 be picked up by another server.
 
+Stop a launcher from an older build of this branch before you update, and
+stop by hand any servers that such a launcher left running when it was killed
+(`instance.json` in the data directory has their process IDs). How a server
+that was left running is recognized has changed between builds, by its start
+time as it is read in UTC among other things, so a newer launcher can take a
+server of an older one for a process that is not its own and leave it running.
+
 ### Look at what happened
 
 | What | Where |
