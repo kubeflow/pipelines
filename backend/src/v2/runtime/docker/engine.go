@@ -169,16 +169,27 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var envFile strings.Builder
+	var (
+		envFile strings.Builder
+		// byName are the variables the file cannot carry. The CLI is given
+		// their names and reads their values from its own environment.
+		byName []string
+	)
 	for _, name := range names {
 		value := spec.Env[name]
 		if name == "" || strings.ContainsAny(name, "=\r\n") {
 			return ContainerState{}, fmt.Errorf("%q is not the name of an environment variable", name)
 		}
 		if strings.ContainsAny(value, "\r\n") || strings.ContainsAny(name, " \t#") {
-			// The file has one variable to a line and no way to quote. What
-			// it cannot carry is passed as an argument.
-			args = append(args, "--env", name+"="+value)
+			// The file has one variable to a line and no way to quote. The
+			// one other way that keeps a value out of the arguments is the
+			// CLI's own environment, under the variable's own name, which
+			// is safe only for a name that means nothing to the CLI.
+			if readByTheCLI(name) {
+				return ContainerState{}, fmt.Errorf("the value of environment variable %q has more than one line, or its name has a space or '#', and the Docker CLI reads a variable of this name itself, so the value cannot be passed to the container without changing what the CLI does; use a value of one line or another name", name)
+			}
+			args = append(args, "--env", name)
+			byName = append(byName, name+"="+value)
 			continue
 		}
 		envFile.WriteString(name + "=" + value + "\n")
@@ -218,7 +229,7 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 	args = append(args, spec.Image)
 	args = append(args, spec.Command[1:]...)
 
-	if _, err := e.output(ctx, nil, args...); err != nil {
+	if _, err := e.output(ctx, byName, args...); err != nil {
 		// A concurrent or earlier create for the same attempt owns the name.
 		if existing, findErr := e.Find(ctx, spec.Identity); findErr == nil && existing != nil {
 			return *existing, nil
@@ -233,6 +244,38 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		return ContainerState{}, fmt.Errorf("container for attempt %q is missing right after creation; check whether another process removes KFP containers", spec.Identity.AttemptID)
 	}
 	return *created, nil
+}
+
+// cliVariables are variables that the Docker CLI, the libraries it is built
+// from, or the loader that starts it read, beside those that start with one
+// of cliVariablePrefixes.
+var cliVariables = map[string]bool{
+	"HOME": true, "USERPROFILE": true, "USER": true, "PATH": true, "TMPDIR": true, "TERM": true, "NO_COLOR": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
+	"SSH_AUTH_SOCK": true, "KUBECONFIG": true,
+	"GODEBUG": true, "GOTRACEBACK": true, "GOMAXPROCS": true, "GOGC": true, "GOMEMLIMIT": true,
+}
+
+var cliVariablePrefixes = []string{"DOCKER_", "BUILDKIT_", "COMPOSE_", "XDG_", "SSL_CERT_", "LD_", "DYLD_"}
+
+// readByTheCLI reports whether setting the variable in the Docker CLI's
+// environment could change what the CLI does: it is one the CLI is known to
+// read, or one this process has, which the CLI inherits for a reason this
+// code cannot know.
+func readByTheCLI(name string) bool {
+	if _, inherited := os.LookupEnv(name); inherited {
+		return true
+	}
+	upper := strings.ToUpper(name)
+	if cliVariables[upper] {
+		return true
+	}
+	for _, prefix := range cliVariablePrefixes {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Start starts a container that has never run. It refuses any other status:

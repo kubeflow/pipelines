@@ -251,6 +251,44 @@ done`},
 	require.ErrorContains(t, err, "is not the name of an environment variable")
 }
 
+func TestEngine_AValueOfSeveralLinesIsNotAnArgument(t *testing.T) {
+	t.Setenv("KFP_TEST_INHERITED", "the worker's own")
+	identity := runtime.TaskAttemptIdentity{RunID: "run", TaskID: "task", AttemptID: "attempt"}
+	const key = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----"
+	var createArgs, createEnv []string
+	engine := &Engine{run: func(_ context.Context, env []string, stdout, _ io.Writer, args ...string) error {
+		if args[0] == "create" {
+			createArgs, createEnv = args, env
+		}
+		return nil
+	}}
+
+	// No container is found afterwards, which is not what is examined here.
+	_, _ = engine.Create(context.Background(), ContainerSpec{
+		Identity: identity,
+		Image:    testImage,
+		Command:  []string{"true"},
+		Env:      map[string]string{"PRIVATE_KEY": key, "ONE_LINE": "plain"},
+	})
+	require.NotEmpty(t, createArgs, "the container must be created")
+	for _, argument := range createArgs {
+		assert.NotContains(t, argument, "c2VjcmV0", "a value must not be readable in the process list")
+	}
+	assert.Contains(t, createArgs, "PRIVATE_KEY", "the CLI is told the name, and reads the value from its environment")
+	assert.Equal(t, []string{"PRIVATE_KEY=" + key}, createEnv)
+
+	// A name that the CLI reads itself cannot travel that way.
+	for _, name := range []string{"DOCKER_HOST", "docker_config", "PATH", "LD_PRELOAD", "KFP_TEST_INHERITED"} {
+		createArgs = nil
+		_, err := engine.Create(context.Background(), ContainerSpec{
+			Identity: identity, Image: testImage, Command: []string{"true"},
+			Env: map[string]string{name: "one\ntwo"},
+		})
+		require.ErrorContains(t, err, "the Docker CLI reads a variable of this name itself", name)
+		assert.Empty(t, createArgs, "nothing is created for %s", name)
+	}
+}
+
 func TestMountOption(t *testing.T) {
 	option, err := mountOption("type=bind", "source=/plain/path", "target=/in", "readonly")
 	require.NoError(t, err)
