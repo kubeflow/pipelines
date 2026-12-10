@@ -1042,6 +1042,9 @@ def test_what_holds_the_installation_and_is_not_a_server_is_left_alone(
     import fcntl
 
     launcher.data_dir.mkdir(parents=True)
+    # An installation's directory, over which something else executes
+    # pipelines by now.
+    (launcher.data_dir / instance.MARKER_FILE).write_text(instance.MARKER_TEXT)
     lock = instance.worker_lock_path(launcher.data_dir)
     with open(lock, 'a+') as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)

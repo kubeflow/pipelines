@@ -1288,6 +1288,56 @@ def test_a_directory_that_kfp_local_did_not_set_up_is_not_deleted_from(
     assert (directory / instance.LOGS / 'other-app.log').read_text() == 'theirs'
 
 
+# Setting a directory up wrote the mark through a file of a fixed name beside
+# it, kfp-local.installation.tmp. A file of somebody else's by that name, in
+# a directory that was otherwise fine to set up, was truncated and then
+# renamed into the mark. Nothing that is there is written to or replaced:
+# not by the mark, and not by the record of a running installation.
+def test_setting_a_directory_up_replaces_nothing_that_is_there(
+    tmp_path: pathlib.Path,
+) -> None:
+    directory = instance.resolve_data_dir(str(tmp_path / 'project'))
+    directory.mkdir()
+    theirs = directory / (instance.MARKER_FILE + '.tmp')
+    theirs.write_text('theirs')
+
+    instance.claim(directory)
+
+    assert theirs.read_text() == 'theirs'
+    assert instance.is_installation(directory)
+    assert sorted(entry.name for entry in directory.iterdir()) == sorted(
+        [instance.MARKER_FILE, instance.MARKER_FILE + '.tmp']
+    ), 'what the mark was written through is left behind'
+
+    # Something of somebody else's under the name of the mark itself stays
+    # what it is, and the directory is not set up.
+    other = instance.resolve_data_dir(str(tmp_path / 'other'))
+    other.mkdir()
+    (other / instance.MARKER_FILE).write_text('theirs')
+    with pytest.raises(instance.InstanceError, match='is not the mark'):
+        instance.claim(other)
+    assert (other / instance.MARKER_FILE).read_text() == 'theirs'
+    assert [entry.name for entry in other.iterdir()] == [instance.MARKER_FILE]
+
+    # Nor is a directory set up that holds a file an installation would
+    # overwrite as it runs: the record of its launcher, and the locks its
+    # server writes its process into.
+    for name in (
+        instance.INSTANCE_FILE,
+        instance.DATABASE + '.worker.lock',
+        instance.DATABASE + '.use.lock',
+    ):
+        third = instance.resolve_data_dir(str(tmp_path / f'holds-{name}'))
+        third.mkdir()
+        (third / name).write_text('theirs')
+        with pytest.raises(
+            instance.InstanceError, match=f'already holds {name}'
+        ):
+            instance.claim(third)
+        assert (third / name).read_text() == 'theirs'
+        assert [entry.name for entry in third.iterdir()] == [name]
+
+
 def test_a_directory_is_set_up_once_and_only_while_it_holds_nothing_to_delete(
     tmp_path: pathlib.Path,
 ) -> None:

@@ -179,9 +179,9 @@ its process.
   without the UI.
 
 `was not set up by "kfp local" and already holds ...`
-: The data directory contains `logs`, `artifacts`, `runtime` or a
-  `metadata.sqlite` that `kfp local` did not create. Use an empty directory,
-  or another `--data-dir`.
+: The data directory contains `logs`, `artifacts`, `runtime`, a
+  `metadata.sqlite` or an `instance.json` that `kfp local` did not create.
+  Use an empty directory, or another `--data-dir`.
 
 `unfinished runs were started with another executor`
 : The installation was stopped while runs were in flight, and is now started
