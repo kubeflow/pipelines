@@ -491,7 +491,7 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			// workload is only stopped now. The log is copied before they
 			// go, and they stay if it cannot be.
 			if executorInput, err := decodeAttemptRequest(attempt.Request); err == nil {
-				if err := c.copyLogs(ctx, *reference, forAttempt(executorInput, attempt.Retry)); err != nil {
+				if err := c.copyLogs(ctx, *reference, forAttempt(executorInput, attempt.Retry)); err != nil && !givenUp(attempt.AttemptID, err) {
 					return fmt.Errorf("its log could not be retained, and is kept with its workload: %w", err)
 				}
 			}

@@ -177,6 +177,21 @@ func (b *Config) localDirectory() (string, error) {
 	return directory, nil
 }
 
+// CheckRoot reports why nothing can ever be written under a root: it is not
+// a root at all, or it is a file root that this process does not serve. An
+// object store that cannot be reached at the moment is no such reason, and
+// is not looked at.
+func CheckRoot(root string) error {
+	config, err := ParseBucketPathToConfig(root)
+	if err != nil {
+		return err
+	}
+	if config.Scheme == fileScheme {
+		_, err = config.localDirectory()
+	}
+	return err
+}
+
 func (b *Config) Hash() string {
 	h := sha256.New()
 	fmt.Fprintf(h,
