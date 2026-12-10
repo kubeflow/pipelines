@@ -284,6 +284,10 @@ const (
 // CancellationResult reports the outcome of a cancellation request.
 type CancellationResult struct {
 	State TerminationState
+	// NeverRan reports that the workload had been created and not started,
+	// and was removed so that it never runs. It has no log and no outputs,
+	// and nothing of it is left on the backend to ask for them.
+	NeverRan bool
 }
 
 // RecoveryState reports what recovery found for an attempt.
