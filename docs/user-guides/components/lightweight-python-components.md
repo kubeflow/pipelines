@@ -140,7 +140,7 @@ def quick_add(input_one: int, input_two: int):
 #### embedded_artifact_path
 
 `embedded_artifact_path` is an optional path that can be used to embed a local directory or file into the component. At runtime the embedded content is extracted into a temporary
-directory and made available via parameters annotated as `dsl.EmbeddedInput[T]`. 
+directory and made available via parameters annotated as `dsl.EmbeddedInput[T]`.
 
 For a directory, the injected artifact's `path` points to the extraction root (temp directory containing the directory's contents)
 
