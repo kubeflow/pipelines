@@ -765,13 +765,9 @@ func (r *run) executeIterations(body dag, count, limit int) outcome {
 	// then, whichever iteration reports first now. And an iteration that had
 	// started is continued whatever happened around it: its workload may be
 	// running, and has to be found again.
-	started := make([]bool, count)
-	for index := range started {
-		var failedBefore bool
-		started[index], failedBefore = r.before.iteration(body, index)
-		if failedBefore {
-			anyFailed.Store(true)
-		}
+	started, failedBefore := r.before.iterations(body, count)
+	if failedBefore {
+		anyFailed.Store(true)
 	}
 	for index := 0; index < count; index++ {
 		admission <- struct{}{}
