@@ -197,14 +197,14 @@ func (r *run) resumeTask(d dag, name string, task *pipelinespec.PipelineTaskSpec
 	if executor.GetImporter() != nil {
 		// An importer has no workload to find: its work is done by the
 		// worker that stopped, and how far it got is not recorded.
-		return r.fail("task %q was importing an artifact when the worker stopped; the import was not repeated. Create a new run", name)
+		return r.failRecorded(recorded, fmt.Sprintf("task %q was importing an artifact when the worker stopped; the import was not repeated. Create a new run", name))
 	}
 
 	attempt, found := r.before.takeAttempt(recorded.GetTaskId())
 	if !found {
 		// An attempt is recorded before anything is launched, so none means
 		// the task did not run. Its resolved inputs were not kept either.
-		return r.fail("task %q had been prepared but not started when the worker stopped; it cannot be started from where it was. Create a new run", name)
+		return r.failRecorded(recorded, fmt.Sprintf("task %q had been prepared but not started when the worker stopped; it cannot be started from where it was. Create a new run", name))
 	}
 	stored, err := decodeAttemptRequest(attempt.Request)
 	if err != nil {
@@ -222,6 +222,19 @@ func (r *run) resumeTask(d dag, name string, task *pipelinespec.PipelineTaskSpec
 		dag: d, name: name, task: task, component: component, container: executor.GetContainer(), scope: scope,
 		run: current, parent: parent, recorded: recorded, executorInput: stored,
 	}, attempt.Retry, &attempt)
+}
+
+// failRecorded fails the run over a recorded task that cannot be continued,
+// once that task is stored as failed: the run must not be over while one of
+// its tasks is stored as running. If the task's failure cannot be stored, the
+// run is left unfinished.
+func (r *run) failRecorded(recorded *apiv2.PipelineTask, message string) outcome {
+	if recorded.GetState() == apiv2.PipelineTask_RUNNING {
+		if err := r.storeFailure(recorded, message); err != nil {
+			return r.lost(err)
+		}
+	}
+	return r.fail("%s", message)
 }
 
 // attemptRequest is what is stored with an attempt for a later execution of
@@ -484,5 +497,10 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			return err
 		}
 	}
-	return c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID)
+	if err := c.options.Runs.FinishAttempt(attempt.TaskID, attempt.AttemptID); err != nil {
+		return err
+	}
+	// Its workload is stopped and gone: the capacity it kept is free again.
+	c.returnSlot(attempt.AttemptID)
+	return nil
 }

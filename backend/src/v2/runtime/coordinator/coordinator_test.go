@@ -252,6 +252,9 @@ type fakeRuns struct {
 	// from, and workspaceReference what that provisioner returned.
 	workspaceProvisioner string
 	workspaceReference   string
+	// referenceFailures is how many more recordings of an attempt's
+	// reference fail; negative means all of them.
+	referenceFailures int
 }
 
 func (r *fakeRuns) Workspace(string) (string, string, error) {
@@ -327,6 +330,12 @@ func (r *fakeRuns) SetAttemptReference(taskID, attemptID, reference string) erro
 	if r.attempts[taskID] != attemptID {
 		return errors.New("stale attempt")
 	}
+	if r.referenceFailures != 0 {
+		if r.referenceFailures > 0 {
+			r.referenceFailures--
+		}
+		return errors.New("the database is busy")
+	}
 	r.references[attemptID] = reference
 	return nil
 }
@@ -397,6 +406,9 @@ type fakeExecutor struct {
 	// nothing of it is left to read a log from.
 	createdOnly map[string]bool
 	removed     map[string]bool
+	// cancelUnconfirmed makes every cancellation end without confirmation
+	// that the workload stopped.
+	cancelUnconfirmed bool
 }
 
 // fullCapabilities are those of an executor that runs containers, enforces
@@ -557,6 +569,9 @@ func (e *fakeExecutor) Cancel(_ context.Context, reference runtime.ExecutionRefe
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	e.canceled = append(e.canceled, reference.Identity.AttemptID)
+	if e.cancelUnconfirmed {
+		return runtime.CancellationResult{State: runtime.TerminationUnknown}, nil
+	}
 	if e.createdOnly[reference.Identity.AttemptID] {
 		delete(e.requests, reference.Identity.AttemptID)
 		if e.removed == nil {
@@ -1090,6 +1105,197 @@ func TestExecute_AnUncertainSubmissionIsLookedForUntilTheBackendAnswers(t *testi
 	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "nothing is submitted a second time")
 	assert.Len(t, f.executor.recovered, 3, "two searches without an answer and one with")
 	assert.Empty(t, f.runs.attempts)
+}
+
+// A run is not recorded as over while one of its tasks is stored as running.
+// When a stopped run's workload cannot be confirmed stopped and the task's
+// outcome cannot be stored either, the run is left unfinished like any other
+// whose task could not be recorded, with the attempt kept.
+func TestExecute_AStoppedRunWhoseTaskCouldNotBeRecordedIsLeftUnfinished(t *testing.T) {
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, _ *Options) {
+		executor.hold = make(chan struct{})
+		executor.cancelUnconfirmed = true
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.active == 1
+	}, 10*time.Second, time.Millisecond)
+
+	// The API is away for the two writes that record the task's outcome,
+	// and back for everything after, such as the state of the DAG above it.
+	f.api.failingUpdates.Store(2)
+	f.runs.cancelRequested.Store(true)
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped run did not end")
+	}
+
+	require.ErrorContains(t, err, `record the outcome of task "produce"`)
+	assert.Equal(t, []string{"RUNNING"}, f.transitions(), "the run was recorded as over while its task is stored as running")
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState())
+	assert.Len(t, f.runs.attempts, 1, "the attempt is what the run is continued from")
+}
+
+// A stop can arrive between an uncertain submission and the search for its
+// workload. The search then only looks: an executor that completes an
+// interrupted launch when asked to recover would start the workload of a run
+// that is being stopped, and stopping it afterwards does not undo that.
+func TestSubmitAndObserve_AStoppedRunsUncertainSubmissionIsOnlyLookedFor(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	f.executor.answersLost = map[string]bool{"produce": true}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	execution := &run{coordinator: f.coordinator, ctx: context.Background(), active: stopped, id: "run-1"}
+	request := runtime.TaskExecutionRequest{
+		Identity:  runtime.TaskAttemptIdentity{RunID: "run-1", TaskID: "task", AttemptID: "attempt"},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{Image: "produce", Command: []string{"produce"}},
+	}
+
+	outcome := execution.submitAndObserve(request, &pipelinespec.ExecutorInput{})
+
+	assert.Equal(t, []string{"attempt"}, f.executor.located, "the workload is looked for")
+	assert.Empty(t, f.executor.recovered, "the launch of a stopped run's workload was completed")
+	assert.Equal(t, []string{"attempt"}, f.executor.canceled, "what was found is stopped")
+	assert.Equal(t, terminatedMessage, outcome.failure)
+}
+
+// A workload that was launched runs whether or not its reference could be
+// written down. The write is tried again, and if it keeps failing the
+// workload is waited for all the same: its attempt is recorded, and this
+// executor finds a workload by its attempt. The task is not failed over a
+// workload that succeeds.
+func TestExecute_AWorkloadWhoseReferenceCouldNotBeRecordedIsStillWaitedFor(t *testing.T) {
+	for name, failures := range map[string]int{"once": 1, "every time": -1} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, twoStepPipeline)
+			f.runs.referenceFailures = failures
+
+			require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+			assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.runs.transitions, "the task was failed although its workload ran")
+			assert.Equal(t, []string{"produce", "consume"}, f.executor.ran(), "nothing is submitted a second time")
+			assert.Empty(t, f.runs.attempts)
+		})
+	}
+}
+
+// Capacity kept for a workload that could not be confirmed stopped is free
+// again once settling the attempt has stopped it, not only when the worker
+// restarts: with a capacity of one, nothing else could run until then.
+func TestSettle_ReturnsTheCapacityAnUnconfirmedWorkloadKept(t *testing.T) {
+	one := 1
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, _ *Options) {
+		executor.capacity = &one
+		executor.hold = make(chan struct{})
+		executor.cancelUnconfirmed = true
+	})
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.active == 1
+	}, 10*time.Second, time.Millisecond)
+	f.runs.cancelRequested.Store(true)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped run did not end")
+	}
+	require.Len(t, f.runs.attempts, 1, "the attempt of a workload that may run is kept")
+	require.Len(t, f.coordinator.slots, 1, "and so is its capacity")
+
+	f.executor.mutex.Lock()
+	f.executor.cancelUnconfirmed = false
+	f.executor.mutex.Unlock()
+	released, err := f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, released)
+	assert.Empty(t, f.coordinator.slots, "the capacity of a workload that is stopped and gone was not returned")
+
+	// Settling again returns nothing a second time.
+	_, err = f.coordinator.Settle(context.Background(), "run-1")
+	require.NoError(t, err)
+	assert.Empty(t, f.coordinator.slots)
+}
+
+// A driver or an importer that fails stores its task's failure itself, unless
+// the API cannot be reached at that moment. The run is failed over the task
+// only once the task is stored as failed; otherwise it has no outcome.
+func TestFailTask_TheRunIsFailedOnlyOverATaskThatIsStoredAsOver(t *testing.T) {
+	f := newFixture(t, twoStepPipeline)
+	require.True(t, f.executeWithAStop(t, 1))
+	root := f.tasks(t)["ROOT"]
+	require.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState())
+	d := dag{taskID: root.GetTaskId(), iteration: -1}
+	execution := func() *run {
+		return &run{coordinator: f.coordinator, ctx: context.Background(), active: context.Background(), id: "run-1"}
+	}
+
+	// No task was created: the run is left unfinished, and whoever
+	// continues it starts the task.
+	notCreated := execution()
+	assert.Equal(t, failed, notCreated.failTask(d, "consume", `task "consume" failed: the API was away`))
+	require.ErrorContains(t, notCreated.unrecorded, "no task could be recorded for it")
+	assert.Empty(t, notCreated.failure)
+
+	// The task is stored as running and cannot be stored as failed.
+	f.api.unreachable.Store(true)
+	unreachable := execution()
+	assert.Equal(t, failed, unreachable.failTask(d, "produce", `task "produce" failed: boom`))
+	require.ErrorContains(t, unreachable.unrecorded, `record the failure of task "produce"`)
+	assert.Empty(t, unreachable.failure, "the run was failed over a task that is still stored as running")
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState())
+
+	// It can: the task is failed with the reason, and then the run.
+	f.api.unreachable.Store(false)
+	stored := execution()
+	assert.Equal(t, failed, stored.failTask(d, "produce", `task "produce" failed: boom`))
+	require.NoError(t, stored.unrecorded)
+	assert.Equal(t, `task "produce" failed: boom`, stored.failure)
+	produce := f.tasks(t)["produce"]
+	assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState())
+	assert.Equal(t, `task "produce" failed: boom`, produce.GetStatusMetadata().GetMessage())
+}
+
+// importingPipeline is the two-step pipeline with a first task that imports
+// an artifact, which the worker does itself, without a workload.
+var importingPipeline = strings.NewReplacer(
+	"container: {image: produce, command: [produce]}",
+	"importer: {artifactUri: {constant: \"file:///data/model\"}, typeSchema: {schemaTitle: system.Model, schemaVersion: 0.0.1}}",
+	"    outputDefinitions:\n      parameters:\n        rows: {parameterType: NUMBER_INTEGER}\n  comp-consume:",
+	"    outputDefinitions:\n      artifacts:\n        artifact: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}\n  comp-consume:",
+	"        dependentTasks: [produce]\n        inputs:\n          parameters:\n            rows:\n              taskOutputParameter: {outputParameterKey: rows, producerTask: produce}\n",
+	"        dependentTasks: [produce]\n        inputs:\n          parameters:\n            rows: {runtimeValue: {constant: 1}}\n",
+).Replace(twoStepPipeline)
+
+// An importer stores its own task as over when it is done. When that last
+// write fails, the task is still stored as running, and the run is not
+// recorded as failed over it: it is left unfinished. Continuing it does not
+// import again; it ends the task that was left, and then the run.
+func TestExecute_AnImportWhoseOutcomeCouldNotBeStoredLeavesTheRunUnfinished(t *testing.T) {
+	require.Contains(t, importingPipeline, "importer:", "the test pipeline was not derived")
+	f := newFixture(t, importingPipeline)
+	f.api.unreachable.Store(true)
+
+	require.Error(t, f.coordinator.Execute(context.Background(), "run-1"), "the run was given an outcome while its importer is stored as running")
+
+	assert.Equal(t, []string{"RUNNING"}, f.transitions())
+	assert.Equal(t, apiv2.PipelineTask_RUNNING, f.tasks(t)["produce"].GetState())
+
+	f.api.unreachable.Store(false)
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	assert.Contains(t, transitions[len(transitions)-1], "was importing an artifact when the worker stopped")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState(), "the run was failed over a task that is still stored as running")
+	assert.Empty(t, f.executor.ran(), "nothing downstream of the import runs")
 }
 
 // A task that waits for executor capacity when its run is stopped must not

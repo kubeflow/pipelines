@@ -36,7 +36,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// referenceWrites is how often the recording of a launched workload's
+// reference is tried.
+const referenceWrites = 3
 
 // Retry defaults of the pipeline spec.
 const (
@@ -98,9 +103,54 @@ func (r *run) executeImporter(d dag, name string, task *pipelinespec.PipelineTas
 		return r.fail("task %q failed: %v", name, err)
 	}
 	if err := launcher.Execute(r.ctx); err != nil {
-		return r.fail("task %q failed: %v", name, err)
+		return r.failTask(d, name, fmt.Sprintf("task %q failed: %v", name, err))
 	}
 	return succeeded
+}
+
+// failTask fails the run over a task whose driver or importer returned an
+// error, once the task itself is stored as over. A driver and an importer
+// store their task's failure themselves. When they could not, because the API
+// could not be reached at that moment, the task is still stored as running,
+// or is not stored at all, and a run recorded as failed over it would
+// contradict its own tasks for good.
+//
+// The task's failure is therefore stored here if it is not yet. If that
+// cannot be done either, or no task was created, the run has no outcome: it
+// is left unfinished, and whoever continues it ends the task, or starts one
+// that was never created.
+func (r *run) failTask(d dag, name, message string) outcome {
+	current, err := r.freshRun()
+	if err != nil {
+		return r.lost(fmt.Errorf("%s; whether that is recorded could not be read: %w", message, err))
+	}
+	var stored *apiv2.PipelineTask
+	for _, task := range current.GetTasks() {
+		if task.GetParentTaskId() == d.taskID && task.GetName() == name && iterationOf(task) == d.iteration {
+			stored = task
+			break
+		}
+	}
+	if stored == nil {
+		return r.lost(fmt.Errorf("%s, and no task could be recorded for it", message))
+	}
+	if stored.GetState() == apiv2.PipelineTask_RUNNING {
+		if err := r.storeFailure(stored, message); err != nil {
+			return r.lost(err)
+		}
+	}
+	return r.fail("%s", message)
+}
+
+// storeFailure stores a task that is recorded as running as failed.
+func (r *run) storeFailure(task *apiv2.PipelineTask, message string) error {
+	task.State = apiv2.PipelineTask_FAILED
+	task.StatusMetadata = &apiv2.PipelineTask_StatusMetadata{Message: message}
+	task.EndTime = timestamppb.Now()
+	if _, err := r.coordinator.options.API.UpdateTask(r.ctx, &apiv2.UpdateTaskRequest{TaskId: task.GetTaskId(), RunId: r.id, Task: task}); err != nil {
+		return fmt.Errorf("record the failure of task %q: %w", task.GetName(), err)
+	}
+	return nil
 }
 
 // executeContainer resolves a container task, runs it on the executor, with
@@ -117,11 +167,11 @@ func (r *run) executeContainer(d dag, name string, task *pipelinespec.PipelineTa
 	options.OutputPathPrefix = uuid.NewString()
 
 	// The driver resolves inputs, evaluates the condition, checks the cache
-	// and creates the task. On an error it has already recorded the task as
-	// failed.
+	// and creates the task. On an error it records the task as failed, if
+	// it can: see failTask.
 	execution, err := driver.Container(r.ctx, options, c.clients)
 	if err != nil {
-		return r.fail("task %q failed: %v", name, err)
+		return r.failTask(d, name, fmt.Sprintf("task %q failed: %v", name, err))
 	}
 	if !execution.WillTrigger() {
 		return skipped
@@ -307,13 +357,16 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	// Whether the task's final state is stored is a question of its own. The
 	// launcher returns a failed task's failure also when it stored it, so an
 	// error alone does not say.
-	if errors.Is(recordErr, component.ErrTaskNotRecorded) && result.resolved {
+	if errors.Is(recordErr, component.ErrTaskNotRecorded) {
 		// Nothing of the outcome is stored: the task is still recorded as
 		// running. The attempt is the only thing that leads back to what its
 		// workload did, so it is kept, with the workload's resources, and
 		// the run is left unfinished. Whoever continues the run finds the
 		// workload through the attempt and records its outcome then, whether
-		// the component succeeded or failed.
+		// the component succeeded or failed. That holds as well for an
+		// attempt whose workload could not be confirmed stopped: a run
+		// recorded as canceled or failed over a task stored as running
+		// would not be continued by anyone.
 		glog.Warningf("Run %s: the outcome of task %q could not be recorded; its attempt is kept for the run to be continued from: %v", r.id, e.name, recordErr)
 		return r.lost(fmt.Errorf("record the outcome of task %q: %w", e.name, recordErr))
 	}
@@ -537,7 +590,9 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 	// attempt's identity is recorded, so the executor can look for the
 	// workload by it. The task is not failed over a workload that runs,
 	// and no second one is submitted.
-	recovered, recoverErr := recoverer.Recover(r.ctx, request.Identity, nil)
+	// A run that is being stopped must not have its launch completed: the
+	// workload is only looked for then, to be stopped.
+	recovered, recoverErr := find(r.ctx, recoverer, request.Identity, nil, !r.stopping())
 	// A backend that lost an answer may not give the next one either. It is
 	// asked again until it says what became of the workload: until then the
 	// workload may run, and the task must not be failed over it. Only a
@@ -550,7 +605,7 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 		if pause *= 2; pause > maxReconcileInterval {
 			pause = maxReconcileInterval
 		}
-		recovered, recoverErr = recoverer.Recover(r.ctx, request.Identity, nil)
+		recovered, recoverErr = find(r.ctx, recoverer, request.Identity, nil, !r.stopping())
 	}
 	switch {
 	case recovered.State == runtime.RecoveryStopped:
@@ -570,13 +625,15 @@ func (r *run) submitAndObserve(request runtime.TaskExecutionRequest, executorInp
 // releaseSlotOf returns an attempt's unit of executor capacity, unless its
 // workload may still exist: capacity is only free again once the workload is
 // known to have ended. The unit of a workload whose fate stays unknown is
-// held until the worker restarts and counts what is running afresh.
+// held until its attempt is settled, see returnSlot, or the worker restarts
+// and counts what is running afresh.
 func (r *run) releaseSlotOf(identity runtime.TaskAttemptIdentity, result attemptOutcome) {
 	if result.resolved || r.ctx.Err() != nil {
 		r.releaseSlot()
 		return
 	}
 	glog.Warningf("Run %s: attempt %s keeps its executor capacity, because its workload may still be running", r.id, identity.AttemptID)
+	r.coordinator.holdSlot(identity.AttemptID)
 }
 
 // observe records the workload's reference, waits for its result and retains
@@ -585,12 +642,24 @@ func (r *run) observe(identity runtime.TaskAttemptIdentity, reference runtime.Ex
 	c := r.coordinator
 	result := attemptOutcome{reference: &reference}
 	encoded, err := json.Marshal(reference)
-	if err == nil {
-		err = c.options.Runs.SetAttemptReference(identity.TaskID, identity.AttemptID, string(encoded))
+	for try := 1; err == nil; try++ {
+		if err = c.options.Runs.SetAttemptReference(identity.TaskID, identity.AttemptID, string(encoded)); err == nil {
+			break
+		}
+		if try == referenceWrites || !r.sleep(c.options.ReconcileInterval) {
+			break
+		}
+		err = nil
 	}
 	if err != nil {
-		result.failure = fmt.Sprintf("the task was started but its execution reference could not be recorded: %v", err)
-		return result
+		if _, recovers := c.options.Executor.(runtime.LostTaskRecoverer); !recovers {
+			result.failure = fmt.Sprintf("the task was started but its execution reference could not be recorded: %v", err)
+			return result
+		}
+		// The workload runs, and may well succeed. Its attempt is recorded,
+		// and this executor finds a workload by its attempt, so it can be
+		// found and stopped without the reference too. It is waited for.
+		glog.Warningf("Run %s: the execution reference of attempt %s could not be recorded; its workload is waited for and can be found by the attempt: %v", r.id, identity.AttemptID, err)
 	}
 
 	var executed runtime.TaskExecutionResult
