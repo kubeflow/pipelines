@@ -1166,13 +1166,17 @@ func TestSubmitAndObserve_AStoppedRunsUncertainSubmissionIsOnlyLookedFor(t *test
 
 // A workload that was launched runs whether or not its reference could be
 // written down. The write is tried again, and if it keeps failing the
-// workload is waited for all the same: its attempt is recorded, and this
-// executor finds a workload by its attempt. The task is not failed over a
-// workload that succeeds.
+// workload is waited for all the same, by an executor that could find it
+// again by its attempt and by one that could not. The task is not failed
+// over a workload that succeeds.
 func TestExecute_AWorkloadWhoseReferenceCouldNotBeRecordedIsStillWaitedFor(t *testing.T) {
-	for name, failures := range map[string]int{"once": 1, "every time": -1} {
+	for name, failures := range map[string]int{"once": 1, "every time": -1, "every time, on an executor that cannot look for workloads": -1} {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, twoStepPipeline)
+			f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, options *Options) {
+				if strings.Contains(name, "cannot look") {
+					options.Executor = &processExecutor{backend: executor, known: map[string]bool{}}
+				}
+			})
 			f.runs.referenceFailures = failures
 
 			require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
@@ -1234,13 +1238,32 @@ func TestSettle_KeepsTheCapacityOfAWorkloadItCouldNotLookFor(t *testing.T) {
 	one := 1
 	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(executor *fakeExecutor, options *Options) {
 		executor.capacity = &one
+		executor.hold = make(chan struct{})
+		executor.cancelUnconfirmed = true
 		options.Executor = &processExecutor{backend: executor, known: map[string]bool{}}
 	})
+	// The workload runs, its reference could not be written down, and when
+	// the run is stopped it cannot be confirmed stopped.
 	f.runs.referenceFailures = -1
-
-	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.active == 1
+	}, 10*time.Second, time.Millisecond)
+	f.runs.cancelRequested.Store(true)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped run did not end")
+	}
 	require.Len(t, f.runs.attempts, 1, "the attempt of a workload that may run is kept")
 	require.Len(t, f.coordinator.slots, 1, "and so is its capacity")
+	f.executor.mutex.Lock()
+	f.executor.canceled = nil
+	f.executor.mutex.Unlock()
 
 	released, err := f.coordinator.Settle(context.Background(), "run-1")
 	require.NoError(t, err)
