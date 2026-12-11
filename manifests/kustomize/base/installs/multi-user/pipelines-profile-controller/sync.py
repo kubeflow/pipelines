@@ -803,6 +803,9 @@ def server_factory(
             s3_secret = attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
             )
+            # Once all supported upgrades start on SeaweedFS 4.55+, remove
+            # migrate_4_54_bucket_policy and move policy setup back into
+            # the new-credentials branch before issuing the access key.
             try:
                 self.reconcile_bucket_list_policy(S3_BUCKET_NAME)
             except BucketPolicyUnavailable as error:
