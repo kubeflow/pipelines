@@ -475,58 +475,135 @@ func within[T any](t *testing.T, delivered <-chan T) T {
 	return none
 }
 
-// assertRetryNotStarted checks the end of a run whose retry was not launched
-// because the time for retries was over.
-func (f *fixture) assertRetryNotStarted(t *testing.T) {
-	t.Helper()
-	assert.Equal(t, map[string]int{"produce": 1}, f.executor.launches(), "the retry was launched after its deadline")
-	produce := f.tasks(t)["produce"]
-	assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState())
-	assert.Contains(t, produce.GetStatusMetadata().GetMessage(), "its retry was not started: the time its retry policy allows for retries")
-	transitions := f.transitions()
-	assert.Contains(t, transitions[len(transitions)-1], "FAILED")
-	assert.Empty(t, f.attemptsInFlight())
-}
+// Whether an attempt is launched is decided by one rule, whatever happened
+// while the attempt waited to be launched: nothing is launched for a run that
+// is being stopped, and no retry once the time its policy allows for retries
+// is over. That time starts when the task's first attempt is submitted, as
+// Argo Workflows counts it from when the first attempt's node starts, after
+// any wait for parallelism. Each scenario is run under each condition, and
+// the rule decides which workloads are submitted and what is left recorded.
+func TestExecute_OneRuleDecidesWhetherAnAttemptIsLaunched(t *testing.T) {
+	const (
+		// Another workload holds the only slot while the attempt waits.
+		uninterrupted = "uninterrupted"
+		// The worker stops while the attempt waits for capacity, and the
+		// worker that takes over waits for capacity as well.
+		restarted = "worker restarted"
+		// The run is stopped while the attempt waits for capacity.
+		stopped = "run stopped"
+		// The cleanup of the failed attempt fails for a while, and its
+		// retry waits for it. Retried after pauses that double from a
+		// millisecond, eleven failures take 2047ms.
+		cleanupDelayed = "cleanup delayed"
+	)
+	for _, scenario := range []struct {
+		name string
+		// retry is set when the attempt that waits is the retry of a first
+		// attempt that failed; otherwise it is the first attempt.
+		retry bool
+		// late is set when the wait ends only after the time for retries:
+		// counted from the first submission for a retry, and from the
+		// task's creation for a first attempt.
+		late bool
+	}{
+		{name: "a retry that can start in time", retry: true},
+		{name: "a retry that can start only after its deadline", retry: true, late: true},
+		{name: "a first attempt that waited longer than the time for retries", late: true},
+	} {
+		for _, condition := range []string{uninterrupted, restarted, stopped, cleanupDelayed} {
+			if condition == cleanupDelayed && !scenario.retry {
+				// Only a retry follows an attempt that is cleaned up.
+				continue
+			}
+			t.Run(condition+"/"+scenario.name, func(t *testing.T) {
+				f := newLaunchFixture(t)
+				slots := f.coordinator.slots
+				waits := f.retryWaits
+				var decided <-chan time.Time
+				switch {
+				case condition == cleanupDelayed:
+					f.executor.cleanupFailures = 2
+					if scenario.late {
+						f.executor.cleanupFailures = 11
+					}
+				case scenario.retry:
+					decided = f.holdCapacityAtTheRetry(t)
+				default:
+					slots <- struct{}{}
+					waits = func() bool { return len(f.attemptsInFlight()) == 1 }
+				}
 
-// Whether a retry is launched is decided when it can be launched, once it
-// holds executor capacity. Another workload can keep that capacity for longer
-// than the retry has left: a retry decided in time that gets capacity only
-// after the time its policy allows for retries is not launched.
-func TestExecute_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *testing.T) {
-	f := newLaunchFixture(t)
-	decided := f.holdCapacityAtTheRetry(t)
-	done := make(chan error, 1)
-	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+				switch condition {
+				case uninterrupted:
+					done := make(chan error, 1)
+					go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+					switch {
+					case scenario.retry && scenario.late:
+						// The time for retries started before the decision.
+						time.Sleep(time.Until(within(t, decided).Add(launchBudget)) + 50*time.Millisecond)
+					case scenario.retry:
+						within(t, decided)
+					default:
+						require.Eventually(t, waits, 10*time.Second, time.Millisecond)
+						time.Sleep(launchBudget + 100*time.Millisecond)
+					}
+					<-slots
+					require.NoError(t, within(t, done))
+				case restarted:
+					f.executeUntil(t, waits)
+					restartedWorker := f.restart(t)
+					slots = restartedWorker.slots
+					switch {
+					case scenario.retry && scenario.late:
+						// Most of the time for retries passed while no
+						// worker ran, and the rest passes while the worker
+						// that takes over waits for capacity.
+						deadline := time.Now().Add(300 * time.Millisecond)
+						f.setFirstSubmission(t, f.tasks(t)["produce"].GetTaskId(), deadline.Add(-launchBudget))
+						slots <- struct{}{}
+						go func() {
+							time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+							<-slots
+						}()
+					case !scenario.retry:
+						f.moveCreation(t, "produce", time.Now().Add(-2*time.Minute))
+					}
+					require.NoError(t, restartedWorker.Execute(context.Background(), "run-1"))
+				case stopped:
+					done := make(chan error, 1)
+					go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+					require.Eventually(t, waits, 10*time.Second, time.Millisecond)
+					f.runs.cancelRequested.Store(true)
+					require.NoError(t, within(t, done))
+					<-slots
+				case cleanupDelayed:
+					require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+				}
 
-	// The time for retries is counted from before the decision.
-	time.Sleep(time.Until(within(t, decided).Add(launchBudget)) + 50*time.Millisecond)
-	<-f.coordinator.slots
-	require.NoError(t, within(t, done))
-
-	f.assertRetryNotStarted(t)
-	assert.Empty(t, f.coordinator.slots, "the capacity the retry acquired was not returned")
-}
-
-// The time a retry policy allows for retries is counted from when the task's
-// first attempt is submitted, as Argo Workflows counts it from when the first
-// attempt's node starts, after any wait for parallelism. The time the task
-// waited for capacity before is not the retries': a task that waited longer
-// than its policy allows and then failed at once is retried.
-func TestExecute_TheTimeForRetriesStartsWhenTheFirstAttemptIsSubmitted(t *testing.T) {
-	f := newLaunchFixture(t)
-	// Another workload holds the only slot for longer than the time for
-	// retries.
-	f.coordinator.slots <- struct{}{}
-	done := make(chan error, 1)
-	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
-	require.Eventually(t, func() bool { return len(f.attemptsInFlight()) == 1 }, 10*time.Second, time.Millisecond)
-	time.Sleep(launchBudget + 100*time.Millisecond)
-	<-f.coordinator.slots
-	require.NoError(t, within(t, done))
-
-	assert.Equal(t, map[string]int{"produce": 2, "consume": 1}, f.executor.launches(), "the task was not retried")
-	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState())
-	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+				launched := map[string]int{"produce": 2, "consume": 1}
+				state, message, end := apiv2.PipelineTask_SUCCEEDED, "", "SUCCEEDED"
+				switch {
+				case condition == stopped:
+					launched = map[string]int{}
+					if scenario.retry {
+						launched["produce"] = 1
+					}
+					state, message, end = apiv2.PipelineTask_FAILED, terminatedMessage, "CANCELED"
+				case scenario.retry && scenario.late:
+					launched = map[string]int{"produce": 1}
+					state, message, end = apiv2.PipelineTask_FAILED, "its retry was not started: the time its retry policy allows for retries", "FAILED"
+				}
+				assert.Equal(t, launched, f.executor.launches(), "the workloads that were submitted")
+				produce := f.tasks(t)["produce"]
+				assert.Equal(t, state, produce.GetState())
+				assert.Contains(t, produce.GetStatusMetadata().GetMessage(), message)
+				transitions := f.transitions()
+				assert.True(t, strings.HasPrefix(transitions[len(transitions)-1], end), "the run ended as %v", transitions)
+				assert.Empty(t, f.attemptsInFlight(), "attempts are left recorded")
+				assert.Empty(t, slots, "capacity was not given back")
+			})
+		}
+	}
 }
 
 func TestRetryAfter(t *testing.T) {

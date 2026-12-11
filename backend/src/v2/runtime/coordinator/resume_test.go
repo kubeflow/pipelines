@@ -286,23 +286,6 @@ func TestResume_DoesNotRetryATaskWhoseTimeForRetriesPassedWhileTheWorkerWasDown(
 	}
 }
 
-// A worker can stop while a task's first attempt waits for capacity. Nothing
-// was submitted, and the time for retries has not started: it starts when the
-// worker that takes over submits the attempt, however long ago the task was
-// created.
-func TestResume_TheTimeForRetriesStartsWhenAWorkerThatTookOverSubmitsTheFirstAttempt(t *testing.T) {
-	f := newLaunchFixture(t)
-	f.coordinator.slots <- struct{}{}
-	f.executeUntil(t, func() bool { return len(f.attemptsInFlight()) == 1 })
-	f.moveCreation(t, "produce", time.Now().Add(-2*time.Minute))
-
-	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
-
-	assert.Equal(t, map[string]int{"produce": 2, "consume": 1}, f.executor.launches(), "the task was not retried")
-	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState())
-	assert.Empty(t, f.attemptsInFlight())
-}
-
 // A retry that was waiting when the worker stopped is not launched by a
 // worker that starts after the time the policy allows for retries.
 func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
@@ -358,28 +341,6 @@ func (f *fixture) retryWaits() bool {
 		}
 	}
 	return false
-}
-
-// The same when the worker stops while the retry waits for capacity: the
-// worker that takes over waits for capacity as well, and gets it only after
-// the retry's deadline.
-func TestResume_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *testing.T) {
-	f := newLaunchFixture(t)
-	f.holdCapacityAtTheRetry(t)
-	f.executeUntil(t, f.retryWaits)
-	// While no worker runs, most of the time for retries passes.
-	deadline := time.Now().Add(300 * time.Millisecond)
-	f.setFirstSubmission(t, f.tasks(t)["produce"].GetTaskId(), deadline.Add(-launchBudget))
-
-	restarted := f.restart(t)
-	restarted.slots <- struct{}{}
-	go func() {
-		time.Sleep(time.Until(deadline) + 50*time.Millisecond)
-		<-restarted.slots
-	}()
-	require.NoError(t, restarted.Execute(context.Background(), "run-1"))
-
-	f.assertRetryNotStarted(t)
 }
 
 // A failed attempt is cleaned up before its retry replaces it, and what is
