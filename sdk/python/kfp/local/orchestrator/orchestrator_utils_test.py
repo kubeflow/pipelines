@@ -91,6 +91,8 @@ class StaticListTest(unittest.TestCase):
         self.store.put_parent_input('bad', 'not-json')
         self.store.put_parent_input('raw', '{"name": "first", "sizes": [3]}')
         self.store.put_parent_input('infinity', '{"size": -Infinity}')
+        self.store.put_parent_input('overflow', '1e400')
+        self.store.put_parent_input('overflow_field', '{"size": -1e400}')
         self.store.put_parent_input('nan', float('nan'))
         self.store.put_parent_input('inf', float('inf'))
         for parent, selector, error in [
@@ -98,6 +100,8 @@ class StaticListTest(unittest.TestCase):
             ('inf', 'parseJson(string_value)', ValueError),
             ('bad', 'parseJson(string_value)["name"]', ValueError),
             ('infinity', 'parseJson(string_value)["size"]', ValueError),
+            ('overflow', 'parseJson(string_value)', ValueError),
+            ('overflow_field', 'parseJson(string_value)["size"]', ValueError),
             ('raw', 'parseJson(string_value)["missing"]', KeyError),
             ('raw', 'parseJson(string_value)["sizes"][5]', IndexError),
             ('raw', 'parseJson(string_value)["name"][0]', TypeError),
