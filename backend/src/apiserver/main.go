@@ -98,6 +98,10 @@ var (
 // kfpRuntimeGarbageCollector is the embedded KFP runtime worker, or nil.
 var kfpRuntimeGarbageCollector garbageCollector
 
+// kfpRuntimeAllowedOrigins are the pages, besides the server's own, that may
+// call a server on the KFP runtime from a browser.
+var kfpRuntimeAllowedOrigins []string
+
 type RegisterHttpHandlerFromEndpoint func(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) error
 
 // HTTPRouterDeps holds the HTTP handler functions needed to build the
@@ -441,6 +445,10 @@ func main() {
 		if err != nil {
 			refuseToStart("%v", err)
 		}
+		kfpRuntimeAllowedOrigins, err = parseAllowedOrigins(common.GetStringConfigWithDefault(runtimeAllowedOrigins, ""))
+		if err != nil {
+			refuseToStart("%v", err)
+		}
 		workerStopped := make(chan struct{})
 		if layout == embeddedWorker {
 			endpoint, err := loopbackEndpoint(*rpcPortFlag)
@@ -681,7 +689,7 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, runLogServer *ser
 
 	var handler http.Handler = topMux
 	if common.UsesKFPRuntime() {
-		handler = loopbackRequestsOnly(handler)
+		handler = loopbackRequestsOnly(handler, kfpRuntimeAllowedOrigins)
 	}
 	httpServer := &http.Server{
 		Addr:    *httpPortFlag,

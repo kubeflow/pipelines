@@ -218,6 +218,19 @@ def test_the_ui_server_is_started_without_a_cluster(
     assert environment['DISABLE_KUBERNETES'] == 'true'
 
 
+# The API server runs what it is sent as the local user and has no
+# authentication. A browser may call it from the UI's pages, and from no other
+# page of this machine: not a notebook server's, nor one of another port that
+# somebody got a script into.
+def test_the_api_server_is_told_the_ui_as_the_only_page_to_accept() -> None:
+    assert (
+        runtime.allowed_origins(3000)
+        == 'http://127.0.0.1:3000,http://localhost:3000'
+    )
+    # Without a UI, none.
+    assert runtime.allowed_origins(None) == ''
+
+
 def test_ui_serves_until_interrupted(launcher: Launcher) -> None:
     api_port, rpc_port, ui_port = _free_port(), _free_port(), _free_port()
     launcher.start(
