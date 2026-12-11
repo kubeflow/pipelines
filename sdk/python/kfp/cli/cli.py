@@ -32,6 +32,7 @@ from kfp.cli import (
 )
 from kfp.cli.output import OutputFormat
 from kfp.cli.utils import aliased_plurals_group, parsing
+from kfp.client import local_installation
 
 COMMANDS = {
     'client': {
@@ -157,13 +158,18 @@ def cli(
     if ctx.invoked_subcommand not in client_commands:
         # Do not create a client for these subcommands
         return
-    ctx.obj['client'] = client.Client(
-        endpoint,
-        iap_client_id,
-        namespace,
-        other_client_id,
-        other_client_secret,
-        existing_token,
-    )
+    try:
+        ctx.obj['client'] = client.Client(
+            endpoint,
+            iap_client_id,
+            namespace,
+            other_client_id,
+            other_client_secret,
+            existing_token,
+        )
+    except local_installation.LocalInstallationError as error:
+        # "--endpoint local" with nothing to connect to: what to do about it
+        # is in the message, and a trace would bury it.
+        raise click.ClickException(str(error)) from None
     ctx.obj['namespace'] = namespace
     ctx.obj['output'] = output

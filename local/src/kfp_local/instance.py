@@ -630,7 +630,12 @@ def _unregister_unless_running(
 
 
 def running_instances() -> List[Instance]:
-    """Returns this user's running installations, wherever their data is."""
+    """Returns this user's running installations, wherever their data is.
+
+    The SDK calls this as well, for a client that is given ``host='local'``
+    (``kfp.client.local_installation``), and reads the ``api_endpoint``,
+    ``ui_endpoint``, ``data_dir`` and ``ready`` of what it returns.
+    """
     found = []
     listed = set()
     try:

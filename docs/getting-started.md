@@ -47,6 +47,8 @@ run = client.create_run_from_pipeline_package(
 )
 ```
 
+With `kfp local ui` running on your machine, `Client(host='local')` connects to it, and there is no endpoint to look up.
+
 The client will print a link to view the pipeline execution graph and logs in the UI. In this case, the pipeline has one task that prints and returns `'Hello, World!'`.
 
 ## Next steps
