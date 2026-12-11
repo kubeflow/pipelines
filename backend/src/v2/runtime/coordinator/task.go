@@ -276,14 +276,24 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		// The earlier worker stopped between deciding the retry and
 		// recording its attempt. What the attempt before it holds is
 		// released, if it was not yet, and the retry takes its place.
+		identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: started.AttemptID}
 		over := attemptOutcome{resolved: true, failure: terminatedMessage}
 		if started.Reference != "" {
 			over.reference = &runtime.ExecutionReference{}
 			if err := json.Unmarshal([]byte(started.Reference), over.reference); err != nil {
 				return r.fail("task %q cannot be continued: the execution reference of its attempt is unreadable: %v", e.name, err)
 			}
+		} else if recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer); recovers {
+			// No reference was recorded. The workload is looked for by its
+			// attempt, as settling an attempt does, so that what it left is
+			// released before the retry replaces the attempt's record.
+			recovered, err := find(r.ctx, recoverer, identity, nil, false)
+			if err != nil || recovered.State == runtime.RecoveryUnknown {
+				return r.lost(fmt.Errorf("the workload of the failed attempt of task %q cannot be looked for, and its retry waits until it can: %v", e.name, err))
+			}
+			over.reference = recovered.Reference
 		}
-		if !r.cleanUpEventually(runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: started.AttemptID}, over) {
+		if !r.cleanUpEventually(identity, over) {
 			// The run was stopped meanwhile, or the worker is stopping.
 			return r.record(e, started.AttemptID, logged, over)
 		}
