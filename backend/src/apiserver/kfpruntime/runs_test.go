@@ -92,6 +92,26 @@ func TestRuns_AttemptsNameTheOnesWhoseRetryIsDecided(t *testing.T) {
 	}, attempts[0])
 }
 
+// A worker that takes over is told when the task was first submitted, which
+// the time for its retries is counted from.
+func TestRuns_AttemptsTellWhenTheTaskWasFirstSubmitted(t *testing.T) {
+	runs, _, _, taskID := newStoredRun(t, "{}")
+	require.NoError(t, runs.StartAttempt("run-1", taskID, "attempt-1", 0, "{}", time.Time{}))
+	attempts, err := runs.Attempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.True(t, attempts[0].FirstSubmitted.IsZero(), "an attempt that was not submitted")
+
+	submitted := time.Unix(1_800_000_000, 0)
+	require.NoError(t, runs.SetFirstSubmission(taskID, "attempt-1", submitted))
+	require.NoError(t, runs.StartAttempt("run-1", taskID, "attempt-2", 1, "{}", time.Unix(1_800_000_010, 0)))
+	attempts, err = runs.Attempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, "attempt-2", attempts[0].AttemptID)
+	assert.True(t, submitted.Equal(attempts[0].FirstSubmitted), "the retry's attempt does not tell when the task was first submitted: %s", attempts[0].FirstSubmitted)
+}
+
 func TestRuns_SetRunStateRecordsTransitions(t *testing.T) {
 	runs, runStore, taskStore, taskID := newStoredRun(t, `{}`)
 	ctx := context.Background()

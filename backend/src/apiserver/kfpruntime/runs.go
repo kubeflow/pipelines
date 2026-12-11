@@ -81,6 +81,9 @@ func (r *Runs) Attempts(runID string) ([]coordinator.Attempt, error) {
 		if row.NextEligibleAtInSec != nil {
 			attempt.NotBefore = time.Unix(*row.NextEligibleAtInSec, 0)
 		}
+		if row.FirstSubmittedAtInSec != nil {
+			attempt.FirstSubmitted = time.Unix(*row.FirstSubmittedAtInSec, 0)
+		}
 		attempts = append(attempts, attempt)
 	}
 	return attempts, nil

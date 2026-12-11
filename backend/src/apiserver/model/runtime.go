@@ -88,6 +88,10 @@ type RuntimeTask struct {
 	RetryCount int32 `gorm:"column:RetryCount; not null; default:0;"`
 	// NextEligibleAtInSec is the earliest dispatch time of a scheduled retry.
 	NextEligibleAtInSec *int64 `gorm:"column:NextEligibleAtInSec; default:null; index:idx_runtime_tasks_dispatch,priority:2;"`
+	// FirstSubmittedAtInSec is when the task's first attempt was submitted,
+	// once executor capacity was free. The time a retry policy allows for
+	// retries is counted from it, so later attempts keep it.
+	FirstSubmittedAtInSec *int64 `gorm:"column:FirstSubmittedAtInSec; default:null;"`
 	// ExecutionRequest is the resolved, versioned JSON request, immutable
 	// within an attempt. It holds credential references, never secrets.
 	ExecutionRequest *LargeText `gorm:"column:ExecutionRequest; default:null;"`

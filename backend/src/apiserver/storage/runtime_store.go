@@ -169,6 +169,23 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 	return nil
 }
 
+// SetFirstSubmission records when the task's first attempt was submitted, to
+// the second, rounded down. A time that is recorded already is kept: the
+// same attempt can be submitted again by a worker that takes over, and the
+// time a retry policy allows for retries is counted from the first
+// submission. Nothing is recorded for an attempt that is no longer the
+// task's.
+func (s *RuntimeStore) SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error {
+	err := s.db.Model(&model.RuntimeTask{}).
+		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
+		Where(clause.Eq{Column: clause.Column{Name: "FirstSubmittedAtInSec"}, Value: nil}).
+		Updates(map[string]any{"FirstSubmittedAtInSec": submittedAt.Unix()}).Error
+	if err != nil {
+		return fmt.Errorf("record when task %s was first submitted: %w", taskID, err)
+	}
+	return nil
+}
+
 // eligibleAtInSec returns the second that is stored for when a retry may be
 // launched. It is rounded up: rounded down, a worker that takes over would
 // launch the retry up to a second early.

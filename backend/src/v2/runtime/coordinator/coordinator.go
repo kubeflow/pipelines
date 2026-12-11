@@ -84,6 +84,10 @@ type RunStore interface {
 	// the retry may be launched. The attempt stays the task's, with its
 	// reference, until StartAttempt replaces it.
 	DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error
+	// SetFirstSubmission records when the task's first attempt was
+	// submitted, unless a time is recorded already. The time a retry policy
+	// allows for retries is counted from it.
+	SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error
 	// Attempts returns the attempts of the run that are not finished.
 	Attempts(runID string) ([]Attempt, error)
 	// SetAttemptReference records the executor's handle of the workload.
@@ -115,6 +119,9 @@ type Attempt struct {
 	// RetryDecided is set for an attempt that is over and is to be retried,
 	// as DecideRetry recorded it: Retry and NotBefore are the retry's.
 	RetryDecided bool
+	// FirstSubmitted is when the task's first attempt was submitted, as
+	// SetFirstSubmission recorded it, or zero before that.
+	FirstSubmitted time.Time
 }
 
 // Options configures a Coordinator.

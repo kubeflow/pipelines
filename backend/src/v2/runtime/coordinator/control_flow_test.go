@@ -507,6 +507,28 @@ func TestExecute_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *test
 	assert.Empty(t, f.coordinator.slots, "the capacity the retry acquired was not returned")
 }
 
+// The time a retry policy allows for retries is counted from when the task's
+// first attempt is submitted, as Argo Workflows counts it from when the first
+// attempt's node starts, after any wait for parallelism. The time the task
+// waited for capacity before is not the retries': a task that waited longer
+// than its policy allows and then failed at once is retried.
+func TestExecute_TheTimeForRetriesStartsWhenTheFirstAttemptIsSubmitted(t *testing.T) {
+	f := newLaunchFixture(t)
+	// Another workload holds the only slot for longer than the time for
+	// retries.
+	f.coordinator.slots <- struct{}{}
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+	require.Eventually(t, func() bool { return len(f.attemptsInFlight()) == 1 }, 10*time.Second, time.Millisecond)
+	time.Sleep(launchBudget + 100*time.Millisecond)
+	<-f.coordinator.slots
+	require.NoError(t, within(t, done))
+
+	assert.Equal(t, map[string]int{"produce": 2, "consume": 1}, f.executor.launches(), "the task was not retried")
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState())
+	assert.Equal(t, []string{"RUNNING", "SUCCEEDED"}, f.transitions())
+}
+
 func TestRetryAfter(t *testing.T) {
 	failure := func(condition runtime.FailureCondition) attemptOutcome {
 		return attemptOutcome{failure: "failed", condition: condition, resolved: true}

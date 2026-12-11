@@ -255,6 +255,17 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		return r.lost(err)
 	}
 
+	// The time the policy allows for retries is counted from the submission
+	// of the task's first attempt, which is recorded with the task's
+	// attempts: a worker that takes over counts from the same moment.
+	budget := &retryBudget{limit: retryTimeLimit(e.task.GetRetryPolicy()), created: time.Now()}
+	if created := e.recorded.GetCreateTime(); created.GetSeconds() > 0 {
+		budget.created = created.AsTime()
+	}
+	if started != nil {
+		budget.start = started.FirstSubmitted
+	}
+
 	attemptID := uuid.NewString()
 	switch {
 	case started != nil && started.RetryDecided:
@@ -284,15 +295,6 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			// trace of the workload.
 			return r.lost(err)
 		}
-	}
-
-	// The time the policy allows for retries is counted from the task's
-	// first attempt. The task is created just before it, and that time is
-	// stored with the task: a worker that takes over counts from the same
-	// moment.
-	budget := &retryBudget{limit: retryTimeLimit(e.task.GetRetryPolicy()), start: time.Now()}
-	if created := e.recorded.GetCreateTime(); created.GetSeconds() > 0 {
-		budget.start = created.AsTime()
 	}
 
 	var result attemptOutcome
@@ -556,18 +558,30 @@ func retryTimeLimit(policy *pipelinespec.PipelineTaskSpec_RetryPolicy) time.Dura
 // retryBudget is the time a task's retry policy allows for retries.
 type retryBudget struct {
 	limit time.Duration
-	// start is when the task's first attempt started.
+	// start is when the task's first attempt was submitted, to the second,
+	// or zero before that.
 	start time.Time
+	// created is when the task was created. It stands in for start when no
+	// submission of the task is recorded.
+	created time.Time
+}
+
+// begun returns when the budget started.
+func (b *retryBudget) begun() time.Time {
+	if b.start.IsZero() {
+		return b.created
+	}
+	return b.start
 }
 
 // elapsed returns how much of the budget has passed.
 func (b *retryBudget) elapsed() time.Duration {
-	return time.Since(b.start)
+	return time.Since(b.begun())
 }
 
 // deadline returns when the budget is over: no retry is launched after it.
 func (b *retryBudget) deadline() time.Time {
-	return b.start.Add(b.limit)
+	return b.begun().Add(b.limit)
 }
 
 // Retries after an infrastructure failure wait at least this long, doubling
@@ -656,6 +670,15 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 	if retry > 0 && time.Now().After(budget.deadline()) {
 		r.releaseSlot()
 		return attemptOutcome{resolved: true, failure: fmt.Sprintf("the task failed and its retry was not started: the time its retry policy allows for retries, %s from the task's first attempt, was over before the retry could be launched", budget.limit)}
+	}
+	if retry == 0 && budget.start.IsZero() {
+		// The budget starts here, not when the task was created: the time
+		// the task waited for capacity is not the retries'. It is kept to the
+		// second, as it is stored.
+		budget.start = time.Now().Truncate(time.Second)
+		if err := r.coordinator.options.Runs.SetFirstSubmission(identity.TaskID, identity.AttemptID, budget.start); err != nil {
+			glog.Warningf("Run %s: when task %s was first submitted could not be recorded; a worker that takes over counts the time for its retries from when it was created: %v", r.id, identity.TaskID, err)
+		}
 	}
 	result := r.submitAndObserve(request, executorInput)
 	r.releaseSlotOf(identity, result)

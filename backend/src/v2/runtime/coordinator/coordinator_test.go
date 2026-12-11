@@ -318,8 +318,35 @@ func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request 
 	if r.started == nil {
 		r.started = map[string]Attempt{}
 	}
-	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore}
+	// The task's row is kept, and with it when it was first submitted.
+	r.started[taskID] = Attempt{
+		TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore,
+		FirstSubmitted: r.started[taskID].FirstSubmitted,
+	}
 	return nil
+}
+
+func (r *fakeRuns) SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	attempt, found := r.started[taskID]
+	if found && attempt.AttemptID == attemptID && attempt.FirstSubmitted.IsZero() {
+		attempt.FirstSubmitted = submittedAt
+		r.started[taskID] = attempt
+	}
+	return nil
+}
+
+// setFirstSubmission changes when the run's task was first submitted, as if
+// that had been at another time.
+func (f *fixture) setFirstSubmission(t *testing.T, taskID string, submittedAt time.Time) {
+	t.Helper()
+	f.runs.mutex.Lock()
+	defer f.runs.mutex.Unlock()
+	attempt, found := f.runs.started[taskID]
+	require.True(t, found, "the task has no attempt")
+	attempt.FirstSubmitted = submittedAt
+	f.runs.started[taskID] = attempt
 }
 
 func (r *fakeRuns) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {

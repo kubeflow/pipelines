@@ -248,6 +248,36 @@ func TestRuntimeStore_ARetryIsDecidedBeforeItsAttemptReplacesTheOneThatFailed(t 
 	assert.Equal(t, int32(1), attempts[0].RetryCount)
 }
 
+// The time a retry policy allows for retries is counted from the submission
+// of the task's first attempt. That time stays with the task's row while its
+// attempts replace one another, and a worker that submits the same attempt
+// again after a restart does not move it.
+func TestRuntimeStore_KeepsWhenATaskWasFirstSubmitted(t *testing.T) {
+	store := newRuntimeStore(t)
+	firstSubmitted := func() *int64 {
+		t.Helper()
+		attempts, err := store.ListAttempts("run-1")
+		require.NoError(t, err)
+		require.Len(t, attempts, 1)
+		return attempts[0].FirstSubmittedAtInSec
+	}
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
+	assert.Nil(t, firstSubmitted(), "an attempt that waits for capacity has not been submitted")
+
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-1", time.Unix(1_800_000_000, 900_000_000)))
+	require.NotNil(t, firstSubmitted())
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "a second that the submission had not reached")
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-1", time.Unix(1_800_000_100, 0)))
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "a submission after a restart moved the first one")
+
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
+	require.NoError(t, store.DecideRetry("task-1", "attempt-1", 1, time.Unix(1_800_000_010, 0)))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 1, "{}", time.Unix(1_800_000_010, 0)))
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-2", time.Unix(1_800_000_020, 0)))
+	require.NotNil(t, firstSubmitted())
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "the retry's attempt replaced when the task was first submitted")
+}
+
 func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 	store := newRuntimeStore(t)
 	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))

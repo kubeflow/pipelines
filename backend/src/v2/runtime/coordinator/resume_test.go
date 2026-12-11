@@ -238,29 +238,68 @@ func TestResume_AWorkloadLostWhileTheWorkerWasDownIsRetriedIfThePipelineAllowsIt
 	assert.Contains(t, f.executor.cleaned, inFlight[0], "what the lost attempt staged is released")
 }
 
+// moveCreation changes when the run's task was created, as if that had been
+// at another time.
+func (f *fixture) moveCreation(t *testing.T, name string, createdAt time.Time) {
+	t.Helper()
+	task := f.tasks(t)[name]
+	task.CreateTime = timestamppb.New(createdAt)
+	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: task.GetTaskId(), RunId: "run-1", Task: task})
+	require.NoError(t, err)
+}
+
 // The time a policy allows for retries does not start again with the worker:
-// it is counted from when the task was created, which is stored with it.
+// it is counted from when the task's first attempt was submitted, which is
+// recorded with the task's attempt. A task for which that was not recorded
+// counts from when it was created, which is stored with it.
 func TestResume_DoesNotRetryATaskWhoseTimeForRetriesPassedWhileTheWorkerWasDown(t *testing.T) {
 	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
 		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, backoffMaxDuration: 60s}", 1)
-	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
-	require.True(t, f.executeWithAStop(t, 1))
-	inFlight := f.attemptsInFlight()
-	require.Len(t, inFlight, 1)
-	// The container disappears while no worker runs, which is for two
-	// minutes.
-	f.executor.mutex.Lock()
-	delete(f.executor.requests, inFlight[0])
-	f.executor.mutex.Unlock()
-	produce := f.tasks(t)["produce"]
-	produce.CreateTime = timestamppb.New(time.Now().Add(-2 * time.Minute))
-	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
-	require.NoError(t, err)
+	for name, recorded := range map[string]bool{"from its first submission": true, "from its creation, without a recorded submission": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+			require.True(t, f.executeWithAStop(t, 1))
+			inFlight := f.attemptsInFlight()
+			require.Len(t, inFlight, 1)
+			produce := f.tasks(t)["produce"]
+			attempts, err := f.runs.Attempts("run-1")
+			require.NoError(t, err)
+			// The container disappears while no worker runs, which is for two
+			// minutes.
+			f.executor.mutex.Lock()
+			delete(f.executor.requests, inFlight[0])
+			f.executor.mutex.Unlock()
+			if recorded {
+				assert.False(t, attempts[0].FirstSubmitted.IsZero(), "when the first attempt was submitted is not recorded")
+				f.setFirstSubmission(t, produce.GetTaskId(), time.Now().Add(-2*time.Minute))
+			} else {
+				f.setFirstSubmission(t, produce.GetTaskId(), time.Time{})
+				f.moveCreation(t, "produce", time.Now().Add(-2*time.Minute))
+			}
+
+			require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+			assert.Equal(t, 1, f.executor.launches()["produce"], "the task was retried after the time its policy allows")
+			assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+			assert.Empty(t, f.attemptsInFlight())
+		})
+	}
+}
+
+// A worker can stop while a task's first attempt waits for capacity. Nothing
+// was submitted, and the time for retries has not started: it starts when the
+// worker that takes over submits the attempt, however long ago the task was
+// created.
+func TestResume_TheTimeForRetriesStartsWhenAWorkerThatTookOverSubmitsTheFirstAttempt(t *testing.T) {
+	f := newLaunchFixture(t)
+	f.coordinator.slots <- struct{}{}
+	f.executeUntil(t, func() bool { return len(f.attemptsInFlight()) == 1 })
+	f.moveCreation(t, "produce", time.Now().Add(-2*time.Minute))
 
 	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
 
-	assert.Equal(t, 1, f.executor.launches()["produce"], "the task was retried after the time its policy allows")
-	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Equal(t, map[string]int{"produce": 2, "consume": 1}, f.executor.launches(), "the task was not retried")
+	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, f.tasks(t)["produce"].GetState())
 	assert.Empty(t, f.attemptsInFlight())
 }
 
@@ -274,7 +313,7 @@ func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
 	inFlight := f.attemptsInFlight()
 	require.Len(t, inFlight, 1)
 	// As if the attempt were the retry, recorded and still waiting, of a
-	// task that was created two minutes ago.
+	// task that was first submitted two minutes ago.
 	produce := f.tasks(t)["produce"]
 	f.executor.mutex.Lock()
 	delete(f.executor.requests, inFlight[0])
@@ -285,9 +324,7 @@ func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
 	waiting.Retry, waiting.NotBefore = 1, time.Now().Add(-time.Minute)
 	f.runs.started[produce.GetTaskId()] = waiting
 	f.runs.mutex.Unlock()
-	produce.CreateTime = timestamppb.New(time.Now().Add(-2 * time.Minute))
-	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
-	require.NoError(t, err)
+	f.setFirstSubmission(t, produce.GetTaskId(), time.Now().Add(-2*time.Minute))
 
 	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
 
@@ -332,10 +369,7 @@ func TestResume_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *testi
 	f.executeUntil(t, f.retryWaits)
 	// While no worker runs, most of the time for retries passes.
 	deadline := time.Now().Add(300 * time.Millisecond)
-	produce := f.tasks(t)["produce"]
-	produce.CreateTime = timestamppb.New(deadline.Add(-launchBudget))
-	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
-	require.NoError(t, err)
+	f.setFirstSubmission(t, f.tasks(t)["produce"].GetTaskId(), deadline.Add(-launchBudget))
 
 	restarted := f.restart(t)
 	restarted.slots <- struct{}{}
