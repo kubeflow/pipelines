@@ -261,6 +261,8 @@ type fakeRuns struct {
 	// retryStartFailures is how many more recordings of a retry's attempt
 	// fail.
 	retryStartFailures int
+	// firstSubmissions lists the tasks whose first submission was written.
+	firstSubmissions []string
 	// onDecideRetry, when set, is called once a retry is recorded, without
 	// mutex held.
 	onDecideRetry func()
@@ -336,6 +338,7 @@ func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request 
 func (r *fakeRuns) SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	r.firstSubmissions = append(r.firstSubmissions, taskID)
 	attempt, found := r.started[taskID]
 	if found && attempt.AttemptID == attemptID && attempt.FirstSubmitted.IsZero() {
 		attempt.FirstSubmitted = submittedAt
@@ -1680,6 +1683,20 @@ func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.
 		require.Empty(t, f.executor.submitted, "a workload was started for a stopped run")
 		require.Empty(t, f.coordinator.slots, "the slot was not returned")
 	}
+}
+
+// When a task was first submitted is read only to count the time its retry
+// policy allows for retries. It is written for a task that may be retried,
+// and not for one whose policy allows none.
+func TestExecute_WritesTheFirstSubmissionOnlyOfATaskThatMayBeRetried(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Equal(t, []string{f.tasks(t)["produce"].GetTaskId()}, f.runs.firstSubmissions, "consume has no retry policy")
 }
 
 // A retry replaces the task's attempt, whose resources are released first.
