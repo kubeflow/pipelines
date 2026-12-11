@@ -935,7 +935,10 @@ describe('UIServer apis', () => {
         '/apis/v2//workflows',
         '/apis/v2/runs/%E0%A4%A',
       ])('rejects ambiguous api path %s without proxying', async (path) => {
-        await request.post(`${prefix}${path}`).expect(400, 'Invalid API path.');
+        await request
+          .post(`${prefix}${path}`)
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(400, 'Invalid API path.');
         expect(upstreamRequests).toEqual([]);
       });
 
