@@ -512,6 +512,56 @@ func TestResume_ADecidedRetryReleasesTheAttemptBeforeItWhoseReferenceWasNotRecor
 	assert.Empty(t, f.attemptsInFlight())
 }
 
+// The workload of such an attempt, once found, is the only thing that leads
+// to what was staged for it. Its cleanup can remove it and then fail on the
+// rest, as Docker's removes the container first. If the worker stops then,
+// the next one finds no workload by the attempt. The reference that was found
+// is therefore recorded before the cleanup, and the next worker releases
+// what is left by it before it makes the retry.
+func TestResume_ADecidedRetryRecordsTheReferenceItFoundBeforeItCleansUp(t *testing.T) {
+	f := newLaunchFixture(t)
+	f.runs.referenceFailures = -1
+	f.executor.cleanupErr = errors.New("the daemon is busy")
+	f.executeUntil(t, func() bool {
+		attempts, _ := f.runs.Attempts("run-1")
+		return len(attempts) == 1 && attempts[0].RetryDecided
+	})
+	failed := f.executor.submitted[0].Identity.AttemptID
+	require.Empty(t, f.runs.references, "the reference was recorded")
+	f.runs.mutex.Lock()
+	f.runs.referenceFailures = 0
+	f.runs.mutex.Unlock()
+	f.executor.mutex.Lock()
+	f.executor.cleanupRemovesWorkload = true
+	f.executor.mutex.Unlock()
+
+	// The next worker finds the workload, and stops after its cleanup
+	// removed it and failed on the rest.
+	f.coordinator = f.restart(t)
+	f.executeUntil(t, func() bool {
+		f.executor.mutex.Lock()
+		defer f.executor.mutex.Unlock()
+		return f.executor.removed[failed]
+	})
+	attempts, err := f.runs.Attempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, failed, attempts[0].AttemptID)
+	assert.True(t, attempts[0].RetryDecided)
+	assert.NotEmpty(t, attempts[0].Reference, "the reference of the workload that was found was not recorded")
+	f.executor.mutex.Lock()
+	f.executor.cleanupErr = nil
+	f.executor.cleanupRemovesWorkload = false
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	assert.Contains(t, f.executor.cleaned, failed, "what was staged for the failed attempt was not released")
+	assert.Equal(t, map[string]int{"produce": 2, "consume": 1}, f.executor.launches())
+	transitions := f.transitions()
+	assert.Equal(t, "SUCCEEDED", transitions[len(transitions)-1])
+	assert.Empty(t, f.attemptsInFlight())
+}
+
 // An executor may keep the result of a workload that ended while no worker
 // was watching. It is recorded as it is.
 func TestResume_AResultKeptByTheExecutorIsRecordedWithoutRunningAnything(t *testing.T) {

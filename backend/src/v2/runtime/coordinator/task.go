@@ -291,6 +291,18 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			if err != nil || recovered.State == runtime.RecoveryUnknown {
 				return r.lost(fmt.Errorf("the workload of the failed attempt of task %q cannot be looked for, and its retry waits until it can: %v", e.name, err))
 			}
+			if recovered.Reference != nil {
+				// Recorded before the cleanup, which can remove the workload
+				// and fail on the rest: the reference is then all that leads
+				// the next worker to what was staged for it.
+				encoded, err := json.Marshal(recovered.Reference)
+				if err == nil {
+					err = c.options.Runs.SetAttemptReference(taskID, started.AttemptID, string(encoded))
+				}
+				if err != nil {
+					return r.lost(fmt.Errorf("record the reference of the failed attempt of task %q: %w", e.name, err))
+				}
+			}
 			over.reference = recovered.Reference
 		}
 		if !r.cleanUpEventually(identity, over) {

@@ -248,6 +248,24 @@ func TestRuntimeStore_ARetryIsDecidedBeforeItsAttemptReplacesTheOneThatFailed(t 
 	assert.Equal(t, int32(1), attempts[0].RetryCount)
 }
 
+// The workload of an attempt whose reference could not be recorded is found
+// by its attempt, and its reference recorded, only once the retry after it
+// was decided. The decision stays recorded: the attempt is over, and its
+// reference only leads to what it holds.
+func TestRuntimeStore_AReferenceRecordedAfterARetryWasDecidedKeepsTheDecision(t *testing.T) {
+	store := newRuntimeStore(t)
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
+	require.NoError(t, store.DecideRetry("task-1", "attempt-1", 1, time.Unix(1_800_000_000, 0)))
+
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
+	attempts, err := store.ListAttempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, model.RuntimeTaskRetryDecided, attempts[0].State, "the retry that was decided is no longer recorded")
+	assert.Equal(t, `{"containerId":"abc"}`, string(*attempts[0].ExecutionReference))
+	assert.Equal(t, int32(1), attempts[0].RetryCount)
+}
+
 // The time a retry policy allows for retries is counted from the submission
 // of the task's first attempt. That time stays with the task's row while its
 // attempts replace one another, and a worker that submits the same attempt

@@ -441,6 +441,10 @@ type fakeExecutor struct {
 	beforeWait func(request runtime.TaskExecutionRequest)
 	// cleanupErr, when set, fails every cleanup.
 	cleanupErr error
+	// cleanupRemovesWorkload makes a cleanup that fails remove the workload
+	// first, as Docker's removes the container before what was staged for
+	// it.
+	cleanupRemovesWorkload bool
 	// finishedUnwatched holds, by attempt, the result of a workload that
 	// ended while no worker was watching, as an executor that keeps results
 	// reports it.
@@ -695,6 +699,13 @@ func (e *fakeExecutor) Cleanup(_ context.Context, reference runtime.ExecutionRef
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	if e.cleanupErr != nil {
+		if e.cleanupRemovesWorkload {
+			delete(e.requests, reference.Identity.AttemptID)
+			if e.removed == nil {
+				e.removed = map[string]bool{}
+			}
+			e.removed[reference.Identity.AttemptID] = true
+		}
 		return e.cleanupErr
 	}
 	if e.cleanupFailures > 0 {

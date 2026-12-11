@@ -225,12 +225,19 @@ func IsStaleAttempt(err error) bool {
 }
 
 // SetAttemptReference records the executor's reference to the launched
-// workload and marks the attempt running. A stale attempt is rejected.
+// workload and marks the attempt running. An attempt whose retry was decided
+// stays so: it is over, and the reference, found only after the decision,
+// leads to what it holds. A stale attempt is rejected.
 func (s *RuntimeStore) SetAttemptReference(taskID, attemptID, reference string) error {
 	stored := model.LargeText(reference)
+	state := clause.Column{Name: "State"}
 	result := s.db.Model(&model.RuntimeTask{}).
 		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
-		Updates(map[string]any{"ExecutionReference": &stored, "State": model.RuntimeTaskRunning})
+		Updates(map[string]any{
+			"ExecutionReference": &stored,
+			"State": gorm.Expr("CASE WHEN ? = ? THEN ? ELSE ? END",
+				state, string(model.RuntimeTaskRetryDecided), state, string(model.RuntimeTaskRunning)),
+		})
 	if result.Error != nil {
 		return fmt.Errorf("record the execution reference of attempt %s: %w", attemptID, result.Error)
 	}
