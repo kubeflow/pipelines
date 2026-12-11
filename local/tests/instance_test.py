@@ -1044,7 +1044,8 @@ def test_the_server_over_a_linked_database_is_found_by_its_lock(
         server.wait()
 
 
-# By the rules of WorkerLockPath in backend/src/apiserver/kfpruntime/lock.go.
+# By the rules of ResolveWorkerLockPath in
+# backend/src/apiserver/kfpruntime/lock.go.
 def test_the_worker_lock_is_named_as_the_server_names_it(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1056,7 +1057,7 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
     def lock_of(data_dir: pathlib.Path) -> str:
         worker = os.path.relpath(instance.worker_lock_path(data_dir), root)
         # The lock on the use of the database has the same name, by
-        # DatabaseUsePath, but for what it ends in.
+        # ResolveDatabaseUsePath, but for what it ends in.
         assert os.path.relpath(instance.use_lock_path(data_dir), root) == (
             worker.removesuffix('.worker.lock') + '.use.lock'
         )

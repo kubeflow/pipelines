@@ -838,7 +838,7 @@ def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
     share. The server follows the symbolic links in the database's name
     first, so that a database reached under two names has one lock: when
     metadata.sqlite is a link, the lock is beside what it leads to. This
-    names the file by the same rules, those of WorkerLockPath in
+    names the file by the same rules, those of ResolveWorkerLockPath in
     backend/src/apiserver/kfpruntime/lock.go; see _resolve_name. A link to a
     database that does not exist yet is followed too, so that the lock is
     in one place before the database is made and after.
@@ -861,7 +861,7 @@ def use_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
     which holds no worker lock.
 
     The file is beside the database and named as the worker lock is, by
-    DatabaseUsePath in backend/src/apiserver/kfpruntime; see
+    ResolveDatabaseUsePath in backend/src/apiserver/kfpruntime; see
     worker_lock_path.
 
     Args:

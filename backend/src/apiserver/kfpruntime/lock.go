@@ -38,7 +38,8 @@ type WorkerLock struct {
 	file *os.File
 }
 
-// WorkerLockPath returns the file a worker holds its claim on.
+// ResolveWorkerLockPath returns the file a worker holds its claim on, or an
+// error for a path that has no one name, see resolveName.
 //
 // What two workers must not share is the database: both would pick up every
 // pending run in it. With SQLite the database is a file, and the lock is
@@ -47,16 +48,6 @@ type WorkerLock struct {
 // beside the staging directory, which still keeps apart two workers of one
 // installation, and nothing more: workers on other machines, or with other
 // directories, need the leases of a later phase of KEP-15214.
-func WorkerLockPath(sqlitePath, stagingRoot string) string {
-	if sqlitePath != "" {
-		return oneName(sqlitePath) + ".worker.lock"
-	}
-	return oneName(stagingRoot) + ".lock"
-}
-
-// ResolveWorkerLockPath is WorkerLockPath for taking the lock: it reports a
-// path that has no one name, see CheckName, where WorkerLockPath falls back
-// to the path as it is written.
 func ResolveWorkerLockPath(sqlitePath, stagingRoot string) (string, error) {
 	name, suffix := stagingRoot, ".lock"
 	if sqlitePath != "" {
@@ -69,8 +60,10 @@ func ResolveWorkerLockPath(sqlitePath, stagingRoot string) (string, error) {
 	return resolved + suffix, nil
 }
 
-// ResolveDatabaseUsePath is DatabaseUsePath for taking the lock, as
-// ResolveWorkerLockPath is WorkerLockPath's.
+// ResolveDatabaseUsePath returns the file that every process with the
+// installation's SQLite database open holds a shared lock on. It is beside
+// the worker lock, under the one name the database has however it is
+// reached, and is an error for a path that has no one name, see resolveName.
 func ResolveDatabaseUsePath(sqlitePath string) (string, error) {
 	resolved, err := resolveName(sqlitePath)
 	if err != nil {
@@ -79,8 +72,8 @@ func ResolveDatabaseUsePath(sqlitePath string) (string, error) {
 	return resolved + ".use.lock", nil
 }
 
-// oneName returns the path with the symbolic links in it followed, so that a
-// database or directory that is reached under two names has one lock.
+// resolveName returns the path with the symbolic links in it followed, so
+// that a database or directory that is reached under two names has one lock.
 //
 // The file need not exist yet, and neither need what a link leads to: a link
 // to a database that is still to be created is followed to where the database
@@ -91,27 +84,9 @@ func ResolveDatabaseUsePath(sqlitePath string) (string, error) {
 // not exist is kept as it is named.
 //
 // Links that do not come to an end, because they lead back to themselves,
-// give no name at all: resolveName reports them, and oneName, for a name that
-// was checked with CheckName, is never asked about them.
-func oneName(name string) string {
-	resolved, err := resolveName(name)
-	if err != nil {
-		return filepath.Clean(name)
-	}
-	return resolved
-}
-
-// CheckName reports a name that cannot be followed to an end. No lock may be
-// named after such a name: it would be the name as it was written, and the
-// same database reached by another name would have another lock.
-func CheckName(name string) error {
-	if name == "" {
-		return nil
-	}
-	_, err := resolveName(name)
-	return err
-}
-
+// give no name at all, and are reported. No lock may be named after such a
+// name: it would be the name as it was written, and the same database reached
+// by another name would have another lock.
 func resolveName(name string) (string, error) {
 	// Made absolute without tidying it: a ".." written in the name is for
 	// the walk to take, like one that a link's target brings.
@@ -231,17 +206,6 @@ func HoldWorkerLock(path, launchID string) (*WorkerLock, error) {
 // database open. It is held until Release or until the process ends.
 type DatabaseUse struct {
 	file *os.File
-}
-
-// DatabaseUsePath returns the file that every process with the installation's
-// SQLite database open holds a shared lock on, or "" when the database is
-// not a file on this machine. It is beside the worker lock, under the one
-// name the database has however it is reached.
-func DatabaseUsePath(sqlitePath string) string {
-	if sqlitePath == "" {
-		return ""
-	}
-	return oneName(sqlitePath) + ".use.lock"
 }
 
 // UseDatabase marks this process as having the database open, by a shared
