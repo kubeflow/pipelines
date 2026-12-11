@@ -15,6 +15,7 @@
 
 import fnmatch
 from pathlib import Path
+import re
 import shlex
 import unittest
 
@@ -26,6 +27,22 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class PythonPackagingTest(unittest.TestCase):
+
+    def test_backend_python_images_match_compiled_requirements(self):
+        backend = ROOT / 'backend'
+        for dockerfile, requirements in (
+            ('Dockerfile', 'requirements.txt'),
+            ('Dockerfile.tensorboard', 'src/tensorboard/requirements.txt'),
+            ('Dockerfile.visualization',
+             'src/apiserver/visualization/requirements.txt'),
+            ('metadata_writer/Dockerfile', 'metadata_writer/requirements.txt'),
+        ):
+            with self.subTest(dockerfile=dockerfile):
+                lock = (backend / requirements).read_text()
+                version = re.search(r'--python-version (\d+\.\d+)', lock)
+                self.assertIsNotNone(version)
+                self.assertIn(f'FROM python:{version.group(1)}-',
+                              (backend / dockerfile).read_text())
 
     def test_runtime_asn1_and_tornado_security_floors(self):
         for relative in ('backend', 'backend/src/apiserver/visualization',
