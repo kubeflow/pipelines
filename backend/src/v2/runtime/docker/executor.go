@@ -40,8 +40,6 @@ const referenceVersion = 1
 
 // Options configures an Executor.
 type Options struct {
-	// Binary is the Docker CLI to invoke. It defaults to "docker".
-	Binary string
 	// StagingRoot is an absolute host directory for per-attempt files. The
 	// Docker daemon must be able to bind-mount it, so the daemon must run on
 	// this host.
@@ -122,16 +120,12 @@ func NewExecutor(options Options) (*Executor, error) {
 	if err := capacity.Validate(); err != nil {
 		return nil, err
 	}
-	binary := options.Binary
-	if binary == "" {
-		binary = "docker"
-	}
 	stopGrace := options.StopGracePeriod
 	if stopGrace <= 0 {
 		stopGrace = 10 * time.Second
 	}
 	return &Executor{
-		engine:    NewEngine(binary),
+		engine:    NewEngine("docker"),
 		staging:   area,
 		capacity:  capacity,
 		stopGrace: stopGrace,

@@ -1052,9 +1052,6 @@ func (c *Coordinator) copyLogs(ctx context.Context, reference runtime.ExecutionR
 	if err != nil {
 		return noPlaceForLog{err}
 	}
-	if err := objectstore.CheckRoot(prefix); err != nil {
-		return noPlaceForLog{err}
-	}
 	bucketConfig, err := objectstore.ParseBucketPathToConfig(prefix)
 	if err != nil {
 		return noPlaceForLog{err}

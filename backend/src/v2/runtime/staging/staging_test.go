@@ -640,7 +640,7 @@ func TestCollect_DoesNotFollowLinksOutOfTheAttempt(t *testing.T) {
 func TestPrepare_RefusesAnInputArtifactWhosePathClimbs(t *testing.T) {
 	f := newFixture(t, false)
 	dataset := f.request.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0]
-	outside := filepath.Join(filepath.Dir(f.area.Root()), "written-by-the-worker")
+	outside := filepath.Join(filepath.Dir(f.area.root), "written-by-the-worker")
 	// From the mirror of the request's paths, enough ".." reach it.
 	dataset.Uri = "s3://bucket/" + strings.Repeat("../", 12) + strings.TrimPrefix(filepath.ToSlash(outside), "/")
 
@@ -678,7 +678,7 @@ func TestDiscard_RemovesOnlyAnAttemptsOwnDirectory(t *testing.T) {
 		require.NoError(t, area.Discard(runtime.TaskAttemptIdentity{AttemptID: id}))
 	}
 	assert.DirExists(t, beside)
-	assert.DirExists(t, area.Root())
+	assert.DirExists(t, area.root)
 	assert.DirExists(t, area.AttemptDirectory(attempt))
 	assert.DirExists(t, area.AttemptDirectory(other))
 

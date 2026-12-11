@@ -102,9 +102,6 @@ func New(root string, inPlace bool) (*Area, error) {
 	return &Area{root: filepath.Clean(root), inPlace: inPlace}, nil
 }
 
-// Root returns the directory that holds every attempt's directory.
-func (a *Area) Root() string { return a.root }
-
 // Create makes the area's root directory.
 func (a *Area) Create() error {
 	if err := os.MkdirAll(a.root, 0o700); err != nil {

@@ -53,7 +53,6 @@ const (
 type Mount struct {
 	HostPath      string
 	ContainerPath string
-	ReadOnly      bool
 }
 
 // ContainerSpec is the container to run for one attempt.
@@ -210,11 +209,7 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		args = append(args, "--env-file", file.Name())
 	}
 	for _, mount := range spec.Mounts {
-		fields := []string{"type=bind", "source=" + mount.HostPath, "target=" + mount.ContainerPath}
-		if mount.ReadOnly {
-			fields = append(fields, "readonly")
-		}
-		option, err := mountOption(fields...)
+		option, err := mountOption("type=bind", "source="+mount.HostPath, "target="+mount.ContainerPath)
 		if err != nil {
 			return ContainerState{}, err
 		}

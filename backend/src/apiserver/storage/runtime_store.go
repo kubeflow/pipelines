@@ -218,12 +218,6 @@ func (s *RuntimeStore) DecideRetry(taskID, attemptID string, retry int, notBefor
 // errStaleAttempt reports a write for an attempt that is no longer current.
 var errStaleAttempt = errors.New("the attempt is no longer the task's current attempt")
 
-// IsStaleAttempt reports whether err rejected a write from a superseded
-// attempt.
-func IsStaleAttempt(err error) bool {
-	return errors.Is(err, errStaleAttempt)
-}
-
 // SetAttemptReference records the executor's reference to the launched
 // workload and marks the attempt running. An attempt whose retry was decided
 // stays so: it is over, and the reference, found only after the decision,

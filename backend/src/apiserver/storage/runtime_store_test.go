@@ -241,7 +241,7 @@ func TestRuntimeStore_ARetryIsDecidedBeforeItsAttemptReplacesTheOneThatFailed(t 
 	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 1, "{}", time.Unix(1_800_000_000, 0)))
 	err = store.DecideRetry("task-1", "attempt-1", 2, time.Unix(1_800_000_000, 0))
 	require.Error(t, err)
-	assert.True(t, IsStaleAttempt(err))
+	assert.ErrorIs(t, err, errStaleAttempt)
 	attempts, err = store.ListAttempts("run-1")
 	require.NoError(t, err)
 	assert.Equal(t, model.RuntimeTaskBackoff, attempts[0].State)
@@ -312,7 +312,7 @@ func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 
 	err = store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"late"}`)
 	require.Error(t, err)
-	assert.True(t, IsStaleAttempt(err))
+	assert.ErrorIs(t, err, errStaleAttempt)
 
 	// A late finish of the old attempt must not delete the new one.
 	require.NoError(t, store.FinishAttempt("task-1", "attempt-1"))

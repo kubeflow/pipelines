@@ -182,13 +182,7 @@ func (b *Config) localDirectory() (string, error) {
 // object store that cannot be reached at the moment is no such reason, and
 // is not looked at.
 func CheckRoot(root string) error {
-	config, err := ParseBucketPathToConfig(root)
-	if err != nil {
-		return err
-	}
-	if config.Scheme == fileScheme {
-		_, err = config.localDirectory()
-	}
+	_, err := ParseBucketPathToConfig(root)
 	return err
 }
 
