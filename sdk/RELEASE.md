@@ -53,8 +53,10 @@
   compiling as constants with placeholder strings, with a warning: channels
   inside f-strings or dictionaries, list-valued or `dsl.Collected` channels,
   channels whose type doesn't match `T` or can't be checked, such as items of
-  an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
-  contain `None`.
+  an untyped `dsl.ParallelFor` list or fields of a loop item without a declared
+  type, and lists that contain `None`. Loop item fields with a declared type,
+  and scalar loop item fields passed to an untyped `list`, do compile as static
+  lists.
 
 ## Breaking changes
 
