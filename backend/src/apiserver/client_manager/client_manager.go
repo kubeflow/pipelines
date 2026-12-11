@@ -711,12 +711,10 @@ func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName strin
 	}
 	bootstrapped := false
 	if driverName == sqliteDriverName {
-		// SQLite is new with the KFP runtime (KEP-15214). No SQLite database
-		// has an earlier schema to convert, and the steps below that
-		// initialize or convert one are written for MySQL and PostgreSQL:
-		// they take a server's advisory lock and read its
-		// information_schema. The current schema is created and kept up to
-		// date directly.
+		// No SQLite database has a legacy schema to convert, and the
+		// steps below that initialize or convert one need a server's
+		// advisory lock and information_schema. The current schema is
+		// created and kept up to date directly.
 		if err := migrateSQLiteSchema(db); err != nil {
 			return err
 		}
@@ -1086,9 +1084,6 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 	return nil
 }
 
-// autoMigrate runs the standard reconciliation for non-legacy schemas:
-// it is used for first-time installs on >=2.15 and for upgrades between
-// >=2.15 versions. Legacy upgrades call this after cleanup/shrinks.
 // migrateSQLiteSchema creates the schema in a SQLite database, or brings it
 // up to date, as one transaction. A transaction on SQLite takes the file's
 // write lock when it begins (see sqliteDataSourceName), so a second process
@@ -1099,6 +1094,9 @@ func migrateSQLiteSchema(db *gorm.DB) error {
 	return db.Transaction(autoMigrate)
 }
 
+// autoMigrate runs the standard reconciliation for non-legacy schemas:
+// it is used for first-time installs on >=2.15 and for upgrades between
+// >=2.15 versions. Legacy upgrades call this after cleanup/shrinks.
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 

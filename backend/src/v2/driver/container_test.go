@@ -816,7 +816,7 @@ func TestWorkspaceResidencyFollowsImportedArtifacts(t *testing.T) {
 		executorInput := f.executorInput(t, dag, "root.dag.consume", -1)
 		assert.Equal(t, []bool{true}, workspaceFlags(executorInput.GetInputs().GetArtifacts()["model"]))
 		assert.Equal(t, []bool{true, true}, workspaceFlags(executorInput.GetInputs().GetArtifacts()["models"]))
-		assert.True(t, needsWorkspaceMount(executorInput))
+		assert.True(t, NeedsWorkspaceMount(executorInput))
 	})
 	for name, loopScope := range map[string]string{
 		"iterated list":                         "root.for-loop",
@@ -832,7 +832,7 @@ func TestWorkspaceResidencyFollowsImportedArtifacts(t *testing.T) {
 			for iteration, want := range []bool{false, true} {
 				executorInput := f.executorInput(t, loop, loopScope+".consume", iteration)
 				assert.Equal(t, []bool{want}, workspaceFlags(executorInput.GetInputs().GetArtifacts()["model"]), "iteration %d", iteration)
-				assert.Equal(t, want, needsWorkspaceMount(executorInput), "iteration %d", iteration)
+				assert.Equal(t, want, NeedsWorkspaceMount(executorInput), "iteration %d", iteration)
 			}
 		})
 	}

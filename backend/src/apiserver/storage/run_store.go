@@ -1009,6 +1009,44 @@ func (s *RunStore) registerRuntimeRun(tx *sql.Tx, r *model.Run, workspaceProvisi
 	return err
 }
 
+// rowQueryer is the reading side that a database and a transaction share.
+type rowQueryer interface {
+	Query(query string, args ...interface{}) (*sql.Rows, error)
+}
+
+// queryIDs returns the values of the one string column a query selects.
+func queryIDs(from rowQueryer, builder sq.SelectBuilder) ([]string, error) {
+	query, args, err := builder.ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := from.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// inChunksOfRunIDs calls each with the IDs, runIDsPerQuery at a time, for a
+// query that names them as its parameters.
+func inChunksOfRunIDs(ids []string, each func(chunk []string) error) error {
+	for start := 0; start < len(ids); start += runIDsPerQuery {
+		if err := each(ids[start:min(start+runIDsPerQuery, len(ids))]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // UnfinishedRuntimeRunsOfExperiment returns the runs of the experiment that
 // the KFP runtime has still to execute, is executing or is stopping, oldest
 // first, as tx sees them. Only those runs are read, and only their IDs.
@@ -1018,27 +1056,7 @@ func (s *RunStore) registerRuntimeRun(tx *sql.Tx, r *model.Run, workspaceProvisi
 func (s *RunStore) UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID string) ([]string, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
-	collect := func(builder sq.SelectBuilder) ([]string, error) {
-		query, args, err := builder.ToSql()
-		if err != nil {
-			return nil, err
-		}
-		rows, err := tx.Query(query, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var ids []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
-		return ids, rows.Err()
-	}
-	unfinished, err := collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+	unfinished, err := queryIDs(tx, qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
 		sq.Eq{q("ExperimentUUID"): experimentID},
 		sq.Eq{q("State"): []string{
 			model.RuntimeStatePending.ToString(),
@@ -1050,16 +1068,15 @@ func (s *RunStore) UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID st
 		return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
 	}
 	owned := map[string]bool{}
-	const chunk = 500
-	for start := 0; start < len(unfinished); start += chunk {
-		registered, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).
-			Where(sq.Eq{q("RunUUID"): unfinished[start:min(start+chunk, len(unfinished))]}))
-		if err != nil {
-			return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
-		}
+	err = inChunksOfRunIDs(unfinished, func(chunk []string) error {
+		registered, err := queryIDs(tx, qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): chunk}))
 		for _, id := range registered {
 			owned[id] = true
 		}
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
 	}
 	var runtimes []string
 	for _, id := range unfinished {
@@ -1919,24 +1936,12 @@ func (s *RunStore) releaseRuntimeRuns(tx *sql.Tx, uuids []string) ([]string, err
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	collect := func(builder sq.SelectBuilder) (map[string]bool, error) {
-		query, args, err := builder.ToSql()
-		if err != nil {
-			return nil, err
+		ids, err := queryIDs(tx, builder)
+		found := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			found[id] = true
 		}
-		rows, err := tx.Query(query, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		found := map[string]bool{}
-		for rows.Next() {
-			var uuid string
-			if err := rows.Scan(&uuid); err != nil {
-				return nil, err
-			}
-			found[uuid] = true
-		}
-		return found, rows.Err()
+		return found, err
 	}
 	owned, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): uuids}))
 	if err != nil {
@@ -1989,23 +1994,11 @@ func (s *RunStore) archivedRunsHeldByRuntime() ([]string, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	collect := func(builder sq.SelectBuilder, into map[string]bool) error {
-		query, args, err := builder.ToSql()
-		if err != nil {
-			return err
+		ids, err := queryIDs(s.db, builder)
+		for _, id := range ids {
+			into[id] = true
 		}
-		rows, err := s.db.Query(query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var uuid string
-			if err := rows.Scan(&uuid); err != nil {
-				return err
-			}
-			into[uuid] = true
-		}
-		return rows.Err()
+		return err
 	}
 	holding := map[string]bool{}
 	if err := collect(qb.Select(q("RunUUID")).Distinct().From(q("runtime_tasks")), holding); err != nil {
@@ -2028,16 +2021,15 @@ func (s *RunStore) archivedRunsHeldByRuntime() ([]string, error) {
 		uuids = append(uuids, uuid)
 	}
 	sort.Strings(uuids)
-	const chunk = 500
 	archived := map[string]bool{}
-	for start := 0; start < len(uuids); start += chunk {
-		end := min(start+chunk, len(uuids))
-		if err := collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
-			sq.Eq{q("UUID"): uuids[start:end]},
+	err := inChunksOfRunIDs(uuids, func(chunk []string) error {
+		return collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+			sq.Eq{q("UUID"): chunk},
 			sq.Eq{q("StorageState"): archivedStorageStateStrings},
-		}), archived); err != nil {
-			return nil, err
-		}
+		}), archived)
+	})
+	if err != nil {
+		return nil, err
 	}
 	held := make([]string, 0, len(archived))
 	for _, uuid := range uuids {
@@ -2067,18 +2059,15 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	qb := s.dbDialect.QueryBuilder()
 
 	// Runs the KFP runtime (KEP-15214) still holds a workload or a workspace
-	// for are kept, see releaseRuntimeRuns. They are left out here already,
-	// before the batch is cut: a kept run that took a place in the batch
-	// would take it again on every pass, and once a batch's worth of them
-	// were the oldest, nothing behind them would ever be deleted.
+	// for are kept, see releaseRuntimeRuns. They are left out before the
+	// batch is cut: a kept run would take its place in every batch, and a
+	// batch's worth of them would stop everything behind them.
 	//
-	// They are read first and left out by their IDs. A subquery that
-	// compared a column of the runtime's tables with one of run_details
-	// would be refused by MySQL wherever the two were created with
-	// different collations, which is any database older than the runtime's
-	// tables whose default has changed since. Where the runtime holds
-	// nothing, which is every cluster that runs pipelines on Argo Workflows,
-	// the candidate queries are what they were without it.
+	// They are read first and left out by ID. MySQL refuses a subquery that
+	// compares a column of the runtime's tables with one of run_details
+	// where the tables have different collations. Where the runtime holds
+	// nothing, as on a cluster that runs on Argo Workflows, the candidate
+	// queries carry no such condition.
 	held, err := s.archivedRunsHeldByRuntime()
 	if err != nil {
 		return 0, util.NewInternalServerError(err, "Failed to read the runs the KFP runtime still holds")

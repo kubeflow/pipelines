@@ -252,15 +252,16 @@ func (s *RuntimeStore) ListRunIDsInState(states ...model.RuntimeState) ([]string
 		return nil, fmt.Errorf("list runs in states %v: %w", states, err)
 	}
 	owned := map[string]bool{}
-	for start := 0; start < len(inState); start += runIDsPerQuery {
+	err = inChunksOfRunIDs(inState, func(chunk []string) error {
 		var registered []string
-		chunk := inState[start:min(start+runIDsPerQuery, len(inState))]
-		if err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": chunk}).Pluck("RunUUID", &registered).Error; err != nil {
-			return nil, fmt.Errorf("list runs in states %v: %w", states, err)
-		}
+		err := s.db.Model(&model.RuntimeRun{}).Where(map[string]any{"RunUUID": chunk}).Pluck("RunUUID", &registered).Error
 		for _, runID := range registered {
 			owned[runID] = true
 		}
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list runs in states %v: %w", states, err)
 	}
 	var runIDs []string
 	for _, runID := range inState {

@@ -457,7 +457,7 @@ func initPodSpecPatch(
 	}
 	addModelcarsToPodSpec(executorInput.GetInputs().GetArtifacts(), modelcarEnvVar, podSpec)
 
-	if needsWorkspaceMount(executorInput) {
+	if NeedsWorkspaceMount(executorInput) {
 		// Validate that no user volume mounts conflict with the workspace
 		if err := validateVolumeMounts(podSpec); err != nil {
 			return nil, fmt.Errorf("failed to validate volume mounts: %w", err)
@@ -508,17 +508,9 @@ func ResolveContainer(
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve the container image: %w", err)
 	}
-	withDefaults, err := component.AddDefaultParams(executorInput, componentSpec)
+	command, args, err := resolveCommandAndArgs(container, componentSpec, executorInput)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply component parameter defaults: %w", err)
-	}
-	command, err := resolveContainerArgs(container.GetCommand(), withDefaults)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container command: %w", err)
-	}
-	args, err := resolveContainerArgs(container.GetArgs(), withDefaults)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container args: %w", err)
+		return nil, err
 	}
 	resolved := proto.Clone(container).(*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec)
 	resolved.Image, resolved.Command, resolved.Args = image, command, args
@@ -530,34 +522,38 @@ func resolveContainerCommandAndArgs(
 	componentSpec *pipelinespec.ComponentSpec,
 	executorInput *pipelinespec.ExecutorInput,
 ) ([]string, error) {
+	command, args, err := resolveCommandAndArgs(container, componentSpec, executorInput)
+	if err != nil {
+		return nil, err
+	}
+	return append(command, args...), nil
+}
+
+// resolveCommandAndArgs resolves a container's command and arguments against
+// the executor input with the component's parameter defaults applied.
+func resolveCommandAndArgs(
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	componentSpec *pipelinespec.ComponentSpec,
+	executorInput *pipelinespec.ExecutorInput,
+) (command, args []string, err error) {
 	executorInputWithDefaults, err := component.AddDefaultParams(executorInput, componentSpec)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply component parameter defaults: %w", err)
+		return nil, nil, fmt.Errorf("failed to apply component parameter defaults: %w", err)
 	}
-
-	userCmdArgs := make([]string, 0, len(container.Command)+len(container.Args))
-	resolvedCommand, err := resolveContainerArgs(container.Command, executorInputWithDefaults)
+	command, err = resolveContainerArgs(container.GetCommand(), executorInputWithDefaults)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container command: %w", err)
+		return nil, nil, fmt.Errorf("failed to resolve container command: %w", err)
 	}
-	userCmdArgs = append(userCmdArgs, resolvedCommand...)
-
-	resolvedArgs, err := resolveContainerArgs(container.Args, executorInputWithDefaults)
+	args, err = resolveContainerArgs(container.GetArgs(), executorInputWithDefaults)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container args: %w", err)
+		return nil, nil, fmt.Errorf("failed to resolve container args: %w", err)
 	}
-	return append(userCmdArgs, resolvedArgs...), nil
+	return command, args, nil
 }
 
-// NeedsWorkspaceMount reports whether a task with the given executor input
-// uses the pipeline run workspace, which every runtime must then make
-// available to it.
+// NeedsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
+// A runtime that executes the task itself must then make the workspace available to it.
 func NeedsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
-	return needsWorkspaceMount(executorInput)
-}
-
-// needsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
-func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	// Check if any input parameter, or element of a list parameter, refers to the workspace
 	for _, param := range executorInput.GetInputs().GetParameterValues() {
 		if strings.Contains(param.GetStringValue(), component.WorkspacePathPlaceholder) || refersToWorkspace(param) {
