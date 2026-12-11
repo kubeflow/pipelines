@@ -6827,6 +6827,51 @@ class TestPlatformConfig(unittest.TestCase):
             list_default(paths=required)
             string_default(path=path)
 
+    def test_compile_fails_for_workspace_mount_path_in_file_uri_and_compact_flag(
+        self,
+    ):
+        """Tests that a scalar or list member that reaches the workspace mount
+        path through a file URI or a compact flag needs workspace config."""
+
+        @dsl.component
+        def uses_path(path: str):
+            print(path)
+
+        @dsl.component
+        def uses_paths(paths: List[str]):
+            print(paths)
+
+        def scalar_file_uri():
+            uses_path(path='file:///kfp-workspace/data/model')
+
+        def scalar_compact_flag():
+            uses_path(path='-o/kfp-workspace/data/model')
+
+        def list_file_uri():
+            uses_paths(paths=['file:///kfp-workspace/data/model'])
+
+        def list_compact_flag():
+            uses_paths(paths=['-o' + '/kfp-workspace/data/model'])
+
+        def list_placeholder_compact_flag():
+            uses_paths(
+                paths=['-o' + dsl.WORKSPACE_PATH_PLACEHOLDER + '/model']
+            )
+
+        for pipeline_func in [
+            scalar_file_uri,
+            scalar_compact_flag,
+            list_file_uri,
+            list_compact_flag,
+            list_placeholder_compact_flag,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'Workspace features are used \(e\.g\., dsl\.WORKSPACE_PATH_PLACEHOLDER\) but PipelineConfig\.workspace\.size is not set\.',
+                ):
+                    dsl.pipeline(pipeline_func)
+
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,
     ):

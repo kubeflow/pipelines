@@ -512,7 +512,19 @@ func resolveContainerCommandAndArgs(
 func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	// Check if any input parameter, or element of a list parameter, refers to the workspace
 	for _, param := range executorInput.GetInputs().GetParameterValues() {
-		if strings.Contains(param.GetStringValue(), component.WorkspacePathPlaceholder) || refersToWorkspace(param) {
+		// A plain string parameter mounts the workspace when it contains the
+		// mount path anywhere, as before static lists, so forms such as
+		// file:///kfp-workspace/x and -o/kfp-workspace/x count. The SDK
+		// workspace check in graph_component.py matches this, so such a
+		// pipeline cannot compile without a workspace and then wait for a
+		// missing volume.
+		if strVal, ok := param.GetKind().(*structpb.Value_StringValue); ok {
+			if strings.Contains(strVal.StringValue, component.WorkspacePathPlaceholder) || strings.Contains(strVal.StringValue, component.WorkspaceMountPath) {
+				return true
+			}
+			continue
+		}
+		if refersToWorkspace(param) {
 			return true
 		}
 	}
@@ -531,16 +543,21 @@ func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	return false
 }
 
-// refersToWorkspace reports whether a string value, or a string in a list or
-// struct value at any depth, contains a path under the workspace mount path
-// (see mentionsWorkspacePath). The resolver has already replaced the workspace
-// path placeholder in constants and component defaults. A placeholder left in a
-// list or struct, such as one from a pipeline input, is passed on as plain text,
-// so it needs no mount, and the run may have no workspace.
+// refersToWorkspace reports whether a string in a list or struct value at any
+// depth contains a path under the workspace mount path (see
+// mentionsWorkspacePath), or reaches it through a file URI or a compact flag
+// such as -o/kfp-workspace/x, which mentionsWorkspacePath's path boundary
+// check rejects. The resolver has already replaced the workspace path
+// placeholder in constants and component defaults, so an expanded list member
+// in one of those forms mounts here. A placeholder left in a list or struct,
+// such as one from a pipeline input, is passed on as plain text, so it needs
+// no mount, and the run may have no workspace.
 func refersToWorkspace(value *structpb.Value) bool {
 	switch kind := value.GetKind().(type) {
 	case *structpb.Value_StringValue:
-		return mentionsWorkspacePath(kind.StringValue)
+		return mentionsWorkspacePath(kind.StringValue) ||
+			strings.Contains(kind.StringValue, "file://"+component.WorkspaceMountPath) ||
+			strings.Contains(kind.StringValue, "-o"+component.WorkspaceMountPath)
 	case *structpb.Value_ListValue:
 		for _, element := range kind.ListValue.GetValues() {
 			if refersToWorkspace(element) {

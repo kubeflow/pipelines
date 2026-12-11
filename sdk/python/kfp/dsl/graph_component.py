@@ -31,27 +31,45 @@ from kfp.dsl import (
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 
-def _refers_to_workspace(value: Any) -> bool:
+def _refers_to_workspace(value: Any, _is_top_level: bool = True) -> bool:
     """Reports whether a task input value refers to the workspace.
 
     Args:
         value: A task input value. Lists and dicts, such as static
             collections, refer to the workspace when any of their values do.
+        _is_top_level: Whether value itself is the task input, rather than a
+            member of a list or dict parameter. The backend driver mounts the
+            workspace for a plain string input that contains the workspace
+            mount path anywhere, such as a file URI or a compact flag
+            argument, so the top-level check matches that. Members of a list
+            or dict keep the stricter path-of-its-own check, plus the file
+            URI and compact flag forms that the driver mounts for.
 
     Returns:
         True if a string in value contains the workspace path placeholder
         or a path under the workspace mount path, False otherwise.
     """
     if isinstance(value, str):
+        if dsl.WORKSPACE_PATH_PLACEHOLDER in value:
+            return True
+        mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
+        if _is_top_level:
+            return mount_path in value
         return (
-            dsl.WORKSPACE_PATH_PLACEHOLDER in value
-            or dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
+            dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
             is not None
+            or 'file://' + mount_path in value
+            or '-o' + mount_path in value
         )
     if isinstance(value, (list, tuple)):
-        return any(_refers_to_workspace(item) for item in value)
+        return any(
+            _refers_to_workspace(item, _is_top_level=False) for item in value
+        )
     if isinstance(value, dict):
-        return any(_refers_to_workspace(item) for item in value.values())
+        return any(
+            _refers_to_workspace(item, _is_top_level=False)
+            for item in value.values()
+        )
     return False
 
 
