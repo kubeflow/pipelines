@@ -40,6 +40,9 @@ jobs:
           - name: kfp-launcher
             dockerfile: backend/Dockerfile.launcher
             context: .
+          - name: kfp-profile-controller
+            dockerfile: manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/Dockerfile
+            context: manifests/kustomize/base/installs/multi-user/pipelines-profile-controller
           - name: kfp-driver
             dockerfile: backend/Dockerfile.driver
             context: .
@@ -83,6 +86,7 @@ jobs:
           - image: kfp-viewer-crd-controller
           - image: kfp-tensorboard
           - image: kfp-launcher
+          - image: kfp-profile-controller
           - image: kfp-driver
     uses: ./.github/workflows/create-manifest.yml
     with:

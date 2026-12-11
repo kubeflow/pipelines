@@ -113,10 +113,21 @@ function matchingRuns(runs, context, group, path) {
   return matching.sort((a, b) => attemptTime(b) - attemptTime(a) || b.id - a.id);
 }
 
+function publishedByGate(status) {
+  return status?.creator?.__typename === 'Bot' && status.creator.login === 'github-actions';
+}
+
+function isActive(run) {
+  return run?.conclusion === null && ['queued', 'requested', 'waiting', 'pending', 'in_progress'].includes(run.status);
+}
+
 async function triggeringRun(github, context, group) {
   const eventGroup = candidate(context);
   if (!eventGroup || eventGroup.head !== group.head || eventGroup.branch !== group.branch) return null;
-  const event = context.payload.workflow_run;
+  return currentRun(github, context, group, context.payload.workflow_run);
+}
+
+async function currentRun(github, context, group, event) {
   if (!Number.isSafeInteger(event?.id) || event.id <= 0 ||
       !Number.isSafeInteger(event.run_attempt) || event.run_attempt <= 0) {
     throw new Error('Invalid triggering queue workflow identity');
@@ -139,6 +150,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
   const reasons = [];
   const attempts = [];
   let failed = false;
+  let active;
   for (const path of expected) {
     const run = matchingRuns(runs, context, group, path)[0];
     // A workflow_run event can arrive before its newer attempt appears in the
@@ -158,9 +170,10 @@ async function evidence(github, context, group, expected, allowDispatch = false)
     else if (run.status !== 'completed' || run.conclusion !== 'success') {
       reasons.push(`${path}: latest run is ${run.status}/${run.conclusion}`);
       if (run.status === 'completed') failed = true;
+      else if (isActive(run) && (!active || run.id === trigger?.id)) active = run;
     }
   }
-  return {passed: reasons.length === 0, failed, reasons, attempts};
+  return {passed: reasons.length === 0, failed, reasons, attempts, active, trigger};
 }
 
 async function reconcile({github, context, core, root = process.env.GITHUB_WORKSPACE,
@@ -177,9 +190,11 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
   try {
     const allowDispatch = await queueEnabled({github, context, branch: group.baseRef, root});
     if ((requestedGroup || context.payload.workflow_run?.event === 'workflow_dispatch') && !allowDispatch) return;
+    const event = context.payload.workflow_run;
     const prior = (await readRecoveryStatuses({github, ...context.repo, heads: [group.head]})).get(group.head);
-    let receipt = prior?.state === 'success' && prior.creator?.__typename === 'Bot' &&
-      prior.creator.login === 'github-actions' && publishedAttempts(prior, `${context.repo.owner}/${context.repo.repo}`);
+    const trustedPending = prior?.state === 'pending' && publishedByGate(prior);
+    let receipt = prior?.state === 'success' && publishedByGate(prior) &&
+      publishedAttempts(prior, `${context.repo.owner}/${context.repo.repo}`);
     const markPending = () => publish('pending', 'Merge-group CI evidence is being revalidated.');
     // Revoke an active attempt before fetching and parsing the full inventory.
     // Queued events can arrive late, so confirm the run still needs validation.
@@ -197,6 +212,22 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       pullRequest: {base: {sha: base, ref: group.baseRef, repo: {full_name:
         `${context.repo.owner}/${context.repo.repo}`}}}});
     const expected = expectedWorkflows(inventory.inventory, inventory.workflowFiles, group.baseRef);
+    let result = await evidence(github, context, group, expected, allowDispatch);
+    const startingOrSuccessful = run => isActive(run) || (run?.status === 'completed' && run.conclusion === 'success');
+    if (!requestedGroup && trustedPending && startingOrSuccessful(event) && startingOrSuccessful(result.trigger) &&
+        result.active && !result.failed) {
+      // A delayed event can replace the last completion in the concurrency group.
+      // The live event can belong to a superseded or optional lane. Defer only
+      // on a current required attempt selected across native and dispatched runs.
+      const active = result.active;
+      const live = active.id === result.trigger.id ? result.trigger : await currentRun(github, context, group, active);
+      if (live.run_attempt === active.run_attempt && live.status === active.status && live.conclusion === null) {
+        const latest = (await readRecoveryStatuses({github, ...context.repo, heads: [group.head]})).get(group.head);
+        if (latest?.state === 'pending' && publishedByGate(latest)) return;
+      }
+      // The list or aggregate changed during the probe. Refresh the evidence.
+      result = await evidence(github, context, group, expected, allowDispatch);
+    }
     const policy = await inspectQueue({github, context, group, root});
     if (allowDispatch && policy === null) {
       throw new Error('Queue policy disabled before candidate validation.');
@@ -204,7 +235,6 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     const current = async () => (await readRef(github, context, group.branch)) === group.head &&
       (await readRef(github, context, group.baseRef)) === base &&
       (await inspectQueue({github, context, group, root})) === policy;
-    let result = await evidence(github, context, group, expected, allowDispatch);
     core.info(JSON.stringify({head: group.head, base, expected, passed: result.passed,
       failed: result.failed, reasons: result.reasons}));
     if (!result.passed) {

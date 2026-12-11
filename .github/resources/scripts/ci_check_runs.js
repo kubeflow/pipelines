@@ -136,6 +136,16 @@ async function currentWorkflowRuns({github, owner, repo, sha, event}) {
   return [...latestRuns.values()].filter(run => run.path !== OWN_WORKFLOW_PATH);
 }
 
+// Check runs may still describe an older attempt while its rerun is queued.
+async function allWorkflowRunsCompleted({github, owner, repo, sha}) {
+  const runs = await readPages(options => github.rest.actions.listWorkflowRunsForRepo(options),
+    'workflow_runs', {owner, repo, head_sha: sha});
+  return runs.length > 0 && runs.every(run => {
+    validateRun(run, sha);
+    return run.repository?.full_name === `${owner}/${repo}` && run.status === 'completed';
+  });
+}
+
 // These probes can establish only non-success. Both use the same validated
 // attempt ordering as full check verification; malformed data must fall back.
 async function hasActiveWorkflowRuns(options) {
@@ -257,4 +267,4 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
   return {state: failures.length ? 'failure' : pending.length ? 'pending' : 'success', reasons};
 }
 
-module.exports = {currentWorkflowRuns, hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns};
+module.exports = {allWorkflowRunsCompleted, currentWorkflowRuns, hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns};

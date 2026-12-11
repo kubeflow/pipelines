@@ -155,6 +155,9 @@ from test_data.sdk_compiled_pipelines.valid.critical.producer_consumer_param imp
 from test_data.sdk_compiled_pipelines.valid.critical.pythonic_artifacts_test_pipeline import (
     pythonic_artifacts_test_pipeline,
 )
+from test_data.sdk_compiled_pipelines.valid.critical.static_fan_in import (
+    static_fan_in as static_fan_in_pipeline,
+)
 from test_data.sdk_compiled_pipelines.valid.critical.two_step_pipeline_containerized import (
     my_pipeline as two_step_containerized_pipeline,
 )
@@ -440,6 +443,13 @@ class TestPipelineCompilation:
                 pipeline_func_args=None,
                 compiled_file_name='collected_parameters.yaml',
                 expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/critical/collected_parameters.yaml',
+            ),
+            TestData(
+                pipeline_name='static-fan-in',
+                pipeline_func=static_fan_in_pipeline,
+                pipeline_func_args=None,
+                compiled_file_name='static_fan_in.yaml',
+                expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/critical/static_fan_in.yaml',
             ),
             TestData(
                 pipeline_name='component-optional-input',

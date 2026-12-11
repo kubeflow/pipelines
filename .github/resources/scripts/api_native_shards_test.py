@@ -45,7 +45,7 @@ class ApiNativeShardsTest(unittest.TestCase):
             product(
                 ['v1.36.1', 'v1.33.12'],
                 ['true', 'false'],
-                ['v4.0.13', 'v4.1.6'],
+                ['v4.0.13', 'v4.1.7'],
             )
         )
         for event, shards in [
