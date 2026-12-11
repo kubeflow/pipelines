@@ -1376,6 +1376,41 @@ class TestClientOfTheLocalInstallation(parameterized.TestCase):
             local = client.Client(host='local')
         self.assertEqual(local._get_url_prefix(), self.UI)
 
+    def test_does_not_authenticate_as_for_the_deployment_the_shell_pointed_at(
+        self, _
+    ):
+        # Left in the environment from a deployment behind Identity-Aware
+        # Proxy. The local installation has no authentication, and a user
+        # without Google credentials could not even construct the client.
+        os.environ['KF_PIPELINES_IAP_OAUTH2_CLIENT_ID'] = 'remote-client'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_ID'] = 'remote-app'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET'] = 'remote-secret'
+        with (
+            self._running(),
+            patch.object(auth, 'get_auth_token') as get_auth_token,
+        ):
+            local = client.Client(host='local')
+        get_auth_token.assert_not_called()
+        self.assertEqual(local._existing_config.host, self.API)
+        self.assertNotIn('authorization', local._existing_config.api_key)
+
+    def test_a_host_the_caller_names_still_authenticates_from_the_environment(
+        self, _
+    ):
+        os.environ['KF_PIPELINES_IAP_OAUTH2_CLIENT_ID'] = 'remote-client'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_ID'] = 'remote-app'
+        os.environ['KF_PIPELINES_APP_OAUTH2_CLIENT_SECRET'] = 'remote-secret'
+        with (
+            self._running(),
+            patch.object(
+                auth, 'get_auth_token', return_value=('token', False)
+            ) as get_auth_token,
+        ):
+            client.Client(host='https://kfp.example.com')
+        get_auth_token.assert_called_once_with(
+            'remote-client', 'remote-app', 'remote-secret'
+        )
+
     def test_links_to_the_ui_host_the_caller_names(self, _):
         with self._running():
             local = client.Client(host='local', ui_host='http://ui.test')

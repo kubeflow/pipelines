@@ -638,7 +638,9 @@ api.create_run_from_pipeline_package("pipeline.yaml")
 The client reads the endpoints the launcher recorded when it started; it asks nothing of the
 network and no cluster. `KF_PIPELINES_ENDPOINT=local` and `kfp --endpoint local` name the same
 instance. Run links go to the instance's UI, or to its API when it was started without one, and not
-to a `KF_PIPELINES_UI_ENDPOINT` left in the environment. Missing or ambiguous instances produce an
+to a `KF_PIPELINES_UI_ENDPOINT` left in the environment. The Identity-Aware Proxy and OAuth client
+settings of the environment belong to another deployment as well and are not used: the local
+instance has no authentication to ask a token for. Missing or ambiguous instances produce an
 explicit error that says how to start one or lists the addresses to choose from. A client that is
 given no host, or any other host, behaves as before.
 
