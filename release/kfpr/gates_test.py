@@ -133,6 +133,154 @@ class ReleaseGatesTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'CI is not green'):
                     steps.validate_release_pr(self.context)
 
+    def test_merged_queue_admission_receipt_is_bookkeeping(self):
+        green = {
+            '__typename': 'StatusContext',
+            'context': 'ci-passed',
+            'state': 'SUCCESS',
+        }
+        receipt = {
+            '__typename': 'StatusContext',
+            'context': 'queue-admission-attempt',
+            'state': 'PENDING',
+            'targetUrl': (
+                'https://github.com/kubeflow/pipelines/actions/runs/46892472986'
+                '#queue-admission-time='
+                + 'a' * 64
+                + ':2026-12-02T13%3A32%3A14Z'
+            ),
+        }
+        self.pr(statusCheckRollup=[green, receipt])
+        self.assertEqual(steps.validate_release_pr(self.context), SHA)
+        # gh exports a status without a target URL as either null or ''.
+        for absent in (None, ''):
+            with self.subTest(target=absent):
+                self.pr(
+                    statusCheckRollup=[green, {**receipt, 'targetUrl': absent}]
+                )
+                self.assertEqual(steps.validate_release_pr(self.context), SHA)
+        for problem in (
+            {**receipt, 'state': 'FAILURE'},
+            {**receipt, 'state': 'ERROR'},
+            {**receipt, 'targetUrl': 'https://example.com/runs/1'},
+            {
+                **receipt,
+                'targetUrl': 'https://github.com/other/pipelines/actions/runs/1'
+                '#queue-admission-time=' + 'a' * 64 + ':x',
+            },
+            {**receipt, 'context': 'queue-admission-retry-attempt'},
+        ):
+            with self.subTest(problem=problem), self.assertRaises(RuntimeError):
+                self.pr(statusCheckRollup=[green, problem])
+                steps.validate_release_pr(self.context)
+        self.pr(state='OPEN', statusCheckRollup=[green, receipt])
+        with self.assertRaises(RuntimeError):
+            steps.validate_release_pr(self.context)
+
+    def test_landed_attestation_supersedes_closed_duplicate_statuses(self):
+        duplicate_url = 'https://github.com/kubeflow/pipelines/pull/2'
+        failed = {
+            '__typename': 'StatusContext',
+            'context': 'ci-passed',
+            'state': 'FAILURE',
+        }
+        admission = {
+            '__typename': 'StatusContext',
+            'context': 'merge-queue-admission',
+            'state': 'PENDING',
+            'targetUrl': duplicate_url,
+        }
+        unit = {
+            '__typename': 'CheckRun',
+            'name': 'unit',
+            'status': 'COMPLETED',
+            'conclusion': 'SUCCESS',
+        }
+        duplicate = {
+            'number': 2,
+            'state': 'closed',
+            'merged': False,
+            'head': {'sha': HEAD},
+            'base': {
+                'ref': 'release-2.17',
+                'repo': {'full_name': 'kubeflow/pipelines'},
+            },
+        }
+
+        def validate(checks, pull=duplicate, landed=True):
+            self.context.state.answers.pop('landed_ci_run', None)
+            if landed:
+                self.context.state.answers['landed_ci_run'] = 123
+            self.pr(statusCheckRollup=checks)
+            with (
+                mock.patch('kfpr.steps.verify_landed_attestation'),
+                mock.patch(
+                    'kfpr.landed_attestation._api', return_value=pull
+                ) as api,
+            ):
+                result = steps.validate_release_pr(self.context)
+            return result, api
+
+        result, api = validate([failed, admission, unit])
+        self.assertEqual(result, SHA)
+        api.assert_called_with(self.context, 'pulls/2')
+        for name, checks, pull, landed in (
+            ('no attestation', [failed, admission, unit], duplicate, False),
+            ('open', [failed, admission], {**duplicate, 'state': 'open'}, True),
+            (
+                'merged',
+                [failed, admission],
+                {**duplicate, 'merged': True},
+                True,
+            ),
+            (
+                'other head',
+                [failed, admission],
+                {**duplicate, 'head': {'sha': 'c' * 40}},
+                True,
+            ),
+            (
+                'other branch',
+                [failed, admission],
+                {
+                    **duplicate,
+                    'base': {**duplicate['base'], 'ref': 'release-2.16'},
+                },
+                True,
+            ),
+            (
+                'other number',
+                [failed, admission],
+                {**duplicate, 'number': 3},
+                True,
+            ),
+            (
+                'failed test',
+                [failed, admission, {**unit, 'conclusion': 'FAILURE'}],
+                duplicate,
+                True,
+            ),
+            (
+                'failed admission',
+                [failed, {**admission, 'state': 'FAILURE'}],
+                duplicate,
+                True,
+            ),
+            ('no duplicate', [failed], duplicate, True),
+            (
+                'ambiguous',
+                [
+                    failed,
+                    admission,
+                    {**admission, 'targetUrl': duplicate_url + '3'},
+                ],
+                duplicate,
+                True,
+            ),
+        ):
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                validate(checks, pull, landed)
+
     def test_resume_merged_version_pr_uses_verified_landed_evidence(self):
         self.context.state.answers['landed_ci_run'] = 123
         self.pr()
@@ -557,7 +705,17 @@ class ReleaseGatesTest(unittest.TestCase):
     def test_existing_version_pr_is_reused_without_duplicate_or_tag_push(self):
         url = self.context.state.answers.pop('version_pr_url')
         self.runner.run.return_value = subprocess.CompletedProcess([], 1)
-        self.runner.capture.return_value = json.dumps([{'url': url}])
+        self.runner.capture.return_value = json.dumps(
+            [
+                # GitHub logins are case-insensitive; the remote URL may be
+                # spelled differently from the canonical login.
+                {'url': url, 'headRepositoryOwner': {'login': 'User'}},
+                {
+                    'url': 'https://github.com/kubeflow/pipelines/pull/9',
+                    'headRepositoryOwner': {'login': 'someone-else'},
+                },
+            ]
+        )
         with (
             mock.patch.object(steps, 'watch_pr_ci'),
             mock.patch.object(steps, 'wait_for_pr_merge'),
@@ -565,6 +723,16 @@ class ReleaseGatesTest(unittest.TestCase):
         ):
             steps.step_merge_version_pr(self.context)
         self.assertEqual(self.context.state.answers['version_pr_url'], url)
+        lookup = next(
+            call.args[0]
+            for call in self.runner.capture.call_args_list
+            if call.args[0][:3] == ['gh', 'pr', 'list']
+        )
+        # gh pr list matches --head by branch name only; an owner prefix
+        # matches nothing and would let a duplicate PR be created.
+        self.assertEqual(
+            lookup[lookup.index('--head') + 1], '2.17.3-update-version-tags'
+        )
         self.assertFalse(
             any(
                 call.args[0][:3] == ['gh', 'pr', 'create']
@@ -581,7 +749,10 @@ class ReleaseGatesTest(unittest.TestCase):
     def test_ambiguous_version_pr_reuse_fails_closed(self):
         self.context.state.answers.pop('version_pr_url')
         self.runner.capture.return_value = json.dumps(
-            [{'url': 'one'}, {'url': 'two'}]
+            [
+                {'url': 'one', 'headRepositoryOwner': {'login': 'user'}},
+                {'url': 'two', 'headRepositoryOwner': {'login': 'user'}},
+            ]
         )
         with self.assertRaisesRegex(RuntimeError, 'Multiple version PRs'):
             steps.step_merge_version_pr(self.context)

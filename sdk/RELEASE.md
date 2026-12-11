@@ -32,7 +32,46 @@
   or a larger value for slow clusters. The health check no longer sleeps after
   its final failed attempt.
 
+* Static fan-in ([#11930](https://github.com/kubeflow/pipelines/issues/11930)):
+  a Python list of task outputs and pipeline inputs can be passed to a list
+  input, and the component receives the values in list order, repeats
+  included. A list of scalar artifacts, such as
+  `evaluate(models=[a.outputs['model'], b.outputs['model']])`, is passed to an
+  `Input[List[T]]` input. A list of scalar parameters, which can also contain
+  ordinary values other than `None`, is passed to a `List[T]` input as typed
+  values. Such a static list compiles to new pipeline spec fields, so running
+  the pipeline remotely requires KFP backend 3.0.0 or later. Older backends
+  reject the run when it is created. Other lists that contain channels keep
+  compiling as constants with placeholder strings, with a warning: channels
+  inside f-strings or dictionaries, list-valued or `dsl.Collected` channels,
+  channels whose type doesn't match `T` or can't be checked, such as items of
+  an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
+  contain `None`.
+
 ## Breaking changes
+
+* Python components that use a pip index now validate `pip_trusted_hosts`
+  before writing a Dockerfile or component spec. Pass a list of hostname or IP
+  address strings. Replace trusted-host URLs with just the host and optional
+  port, and remove any embedded credentials. For an internationalized hostname,
+  use its ASCII (Punycode) form. Omit an unspecified port or supply a port from
+  1 through 65535. Enclose IPv6 addresses in brackets when specifying a port.
+  With no configured index URL, KFP continues to ignore trusted hosts.
+
+* Recompiling a pipeline that passes a list of task outputs or pipeline
+  inputs, optionally mixed with ordinary values, to a `List[T]` input now
+  produces a static list (see Features). The component receives typed values
+  instead of strings: `ci(xs=[a.output, 5, b.output])` with float outputs
+  passes numbers instead of strings such as `'7.0'`. Components that parse
+  those strings may need changes, the cache keys of these tasks change once,
+  and the recompiled pipeline requires KFP backend 3.0.0 or later. Pipelines
+  compiled with an earlier SDK run unchanged.
+* A list that contains a `dsl.OneOf` channel raises a `TypeError` when the
+  task is created. It used to compile as a constant with a placeholder.
+* `.ignore_upstream_failure()` raises a `ValueError` for a required list
+  input that contains an output of an upstream task, as it does for a
+  required input bound directly to one. Give the input a default. A loop
+  item in the list isn't an upstream output and is allowed.
 
 * `PipelineTask.set_debug_pause` is now implemented by the KFP v2 launcher
   instead of the Argo executor. It emits `KFP_DEBUG_PAUSE_*` environment
@@ -81,6 +120,10 @@
 
 ## Bug fixes and other changes
 
+* Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
+  `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
+  generating an invalid CEL condition.
+
 * `kubernetes.set_timeout` rejects boolean values for `seconds` instead of
   interpreting them as 0 or 1.
 
@@ -116,13 +159,34 @@
   instead of passing it through to Kubernetes. `Gt` and `Lt` are accepted as
   operators, and `None` or an empty string still means the field is omitted.
 
+* `PipelineTask.after()` raises a `ValueError` when a task is passed as a
+  dependency of itself (`task.after(task)`), instead of failing later during
+  compilation with `ValueError: list.remove(x): x not in list`.
+
 * `dsl.OneOf` raises a `ValueError` when it is called with no channels or with
   outputs of tasks that are not inside the branches of a `dsl.If` / `dsl.Elif` /
   `dsl.Else` group, instead of failing with an `IndexError` or an
   `AttributeError`.
+
 * `kfp.kubernetes.add_pod_label` and `add_pod_annotation` now raise
   `ValueError` at compile time when the key is an empty string, instead of
   writing it into the platform spec. Empty values are still allowed.
+* On KFP backend 3.0.0 or later, an artifact that an importer downloaded
+  into the workspace is read from the workspace when it reaches a task through
+  a nested pipeline input or a static list, and the cache keys of such tasks
+  change once. A list, dict or struct parameter that contains a path under
+  `/kfp-workspace` mounts the workspace. `dsl.WORKSPACE_PATH_PLACEHOLDER` is
+  substituted in constants and component input defaults, but not in lists or
+  dicts passed as pipeline arguments.
+
+* Compiling a component whose `NamedTuple` return annotation contains a custom
+  artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
+  `AttributeError: 'Constant' object has no attribute 's'`.
+
+* Comparing a pipeline channel to `None` in `dsl.If`, `dsl.Elif` or
+  `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
+  the comparison is written, instead of failing with `AssertionError: None`
+  during compilation. Comparisons with the string `"None"` are unchanged.
 
 # 2.15.2
 

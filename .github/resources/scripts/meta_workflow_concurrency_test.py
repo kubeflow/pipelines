@@ -199,7 +199,9 @@ class MetaWorkflowConcurrencyTest(unittest.TestCase):
             _mapping_block(publisher, 'jobs', 0), 'publish', 2
         )
         discovery = _mapping_block(jobs, 'recovery_candidates', 2)
-        self.assertIn("cron: '7,22,37,52 * * * *'", workflow)
+        self.assertIn("cron: '7 * * * *'", workflow)
+        self.assertIn("cron: '22,37,52 * * * *'", workflow)
+        self.assertIn('checks: read', discovery)
         self.assertIn("github.event_name == 'schedule'", discovery)
         self.assertNotIn('concurrency:', discovery)
         self.assertIn(

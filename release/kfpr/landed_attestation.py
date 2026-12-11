@@ -119,3 +119,13 @@ def superseded_ci_bookkeeping(context, check, checks, head):
     return github_api.cancelled_queue_notification(
         api, check, head
     ) or github_api.superseded_ci_bookkeeping(api, check, checks, head)
+
+
+def closed_duplicate_pr_statuses(context, checks, merged_pr_url, head, branch):
+    return github_api.closed_duplicate_pr_statuses(
+        lambda endpoint: _api(context, endpoint),
+        checks,
+        merged_pr_url,
+        head,
+        branch,
+    )

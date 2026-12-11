@@ -845,6 +845,7 @@ def test_allowed_gcs_universe_domains_default_and_override():
             **ENV_IMAGES,
             'HTTP_BASE_URL': 'https://artifacts.example.com:9443/pipelines/',
             'ALLOWED_ARTIFACT_ENDPOINTS': 'https://objects.example.com:9443',
+            'ALLOWED_ARTIFACT_REDIRECT_ORIGINS': 'https://cdn.example.com',
             'ALLOWED_GCS_UNIVERSE_DOMAINS': 'googleapis.com,gdc.example',
             'USERID_HEADER': 'x-company-user',
         }
@@ -864,6 +865,10 @@ def test_artifact_proxy_receives_allowed_endpoints(sync_server):
     assert {
         'name': 'ALLOWED_ARTIFACT_ENDPOINTS',
         'value': 'https://objects.example.com:9443',
+    } in environment
+    assert {
+        'name': 'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+        'value': 'https://cdn.example.com',
     } in environment
     assert {
         'name': 'ALLOWED_GCS_UNIVERSE_DOMAINS',

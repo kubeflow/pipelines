@@ -61,6 +61,19 @@ review conversations, or a recognized GitHub enqueue rejection. Once admitted,
 it reports `Queued; awaiting merge-group checks.` A surviving sweep also updates
 already queued PRs, so replaced controller jobs do not leave stale blocker text.
 
+For a PR outside the queue, a current-head `CHANGES_REQUESTED` review decision
+defers admission until the decision changes. If GitHub refuses to enqueue a
+workflow edit because the Actions token lacks workflow permission, the controller
+records the rejection for that PR head and base commit. With green CI it skips
+repeat attempts for one hour. A new head, a changed base commit, or expiry
+allows another attempt. A maintainer with workflow permission can enqueue the PR
+during that interval.
+
+Recovery reads healthy queue members' admission statuses together with their
+queue policy data. An exact match on commit, state, description, and PR URL
+saves a separate status read. Missing or different statuses still get an
+individual check before publication.
+
 Conversation counts are read across all review-thread pages when the branch's
 effective rulesets or classic branch protection require resolution. The controller
 reads classic protection through `Ref.refUpdateRule`, which is visible to non-admins.

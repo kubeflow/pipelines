@@ -21,12 +21,14 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import yaml
+from third_party_upgrade_scan import build_profile_image, image_reference
 
 ROOT = Path(__file__).resolve().parents[3]
 SEAWEED = ROOT / 'manifests/kustomize/third-party/seaweedfs/base'
@@ -228,17 +230,20 @@ def seed_old_store(storage, baseline_image, evidence):
     """Seed retained objects and lifecycle configuration on the baseline
     image."""
     credentials = [
-        obj
-        for obj in storage
-        if obj.get('kind') == 'Secret'
-        and obj.get('metadata', {}).get('name') == 'mlpipeline-minio-artifact'
+        resource
+        for resource in storage
+        if resource.get('kind') == 'Secret'
+        and resource.get('metadata', {}).get('name')
+        == 'mlpipeline-minio-artifact'
     ]
     if len(credentials) != 1:
         raise ValueError(
             'Expected exactly one rendered mlpipeline-minio-artifact Secret'
         )
-    admin_credentials = secret_credentials(credentials[0])
-    deployment = next(obj for obj in storage if obj['kind'] == 'Deployment')
+    administrator_credentials = secret_credentials(credentials[0])
+    deployment = next(
+        resource for resource in storage if resource['kind'] == 'Deployment'
+    )
     deployment['spec']['template']['spec']['containers'][0]['image'] = (
         baseline_image
     )
@@ -269,7 +274,7 @@ def seed_old_store(storage, baseline_image, evidence):
         'metadata'
     ]['uid']
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        s3 = client(endpoint, *admin_credentials)
+        s3 = client(endpoint, *administrator_credentials)
         s3.put_object(Bucket=BUCKET, Key='shared/before-upgrade', Body=PAYLOAD)
         s3.put_bucket_lifecycle_configuration(
             Bucket=BUCKET,
@@ -285,7 +290,7 @@ def seed_old_store(storage, baseline_image, evidence):
             },
         )
         verify_state(s3)
-    return admin_credentials, pvc_uid
+    return administrator_credentials, pvc_uid
 
 
 def upgrade_store(target):
@@ -294,25 +299,115 @@ def upgrade_store(target):
     wait_ready('seaweedfs')
 
 
-def reconcile_profile(
-    profile_directory, evidence, secret=None, namespace='compat-user'
-):
-    # Invoke the webhook directly as Metacontroller would on namespace update.
-    apply(
-        [
-            resource
-            for resource in rendered(profile_directory)
-            if resource['kind'] != 'DecoratorController'
-        ]
+PROFILE_DEPLOYMENT = 'kubeflow-pipelines-profile-controller'
+PROFILE_ROLLBACK_IMAGE = 'docker.io/alpine/k8s:1.37.3'
+
+
+def profile_running_image(expected: str) -> dict:
+    """Require a ready running pod for the requested runtime, not an old
+    replica."""
+    pods = json.loads(
+        kubectl('get', 'pods', '-l', f'app={PROFILE_DEPLOYMENT}', '-o', 'json')
+    )['items']
+    active = [
+        pod for pod in pods if not pod['metadata'].get('deletionTimestamp')
+    ]
+    if len(active) != 1:
+        raise AssertionError('Expected one active profile controller pod')
+    pod = active[0]
+    container = next(
+        item
+        for item in pod['spec']['containers']
+        if item['name'] == 'profile-controller'
     )
-    wait_ready('kubeflow-pipelines-profile-controller')
-    with forward(
-        'kubeflow-pipelines-profile-controller',
-        PROFILE_LOCAL_PORT,
-        PROFILE_PORT,
-        evidence,
-    ) as webhook:
-        return sync_profile(webhook, namespace, secret)
+    status = next(
+        item
+        for item in pod['status']['containerStatuses']
+        if item['name'] == 'profile-controller'
+    )
+    if (
+        container['image'] != expected
+        or not status.get('ready')
+        or 'running' not in status.get('state', {})
+        or not status.get('imageID')
+    ):
+        raise AssertionError(
+            'Profile controller is not running the requested image'
+        )
+    return {
+        'image': expected,
+        'image_id': status['imageID'],
+        'pod_uid': pod['metadata']['uid'],
+    }
+
+
+def exercise_profile_rollback(
+    candidate: str,
+    secret: dict,
+    administrator_credentials: tuple[str, str],
+    evidence: Path,
+) -> None:
+    """Change only the runtime image and prove data/credential continuity both
+    ways."""
+    run(
+        'bash',
+        str(ROOT / '.github/resources/scripts/docker-pull-with-retry.sh'),
+        PROFILE_ROLLBACK_IMAGE,
+    )
+    # The AMD64 runner pulls one platform of the multi-arch rollback image.
+    # Kind's default import follows the index and can request absent digests.
+    with tempfile.TemporaryDirectory() as directory:
+        archive = str(Path(directory) / 'profile-rollback.tar')
+        run(
+            'docker',
+            'save',
+            '--platform=linux/amd64',
+            '-o',
+            archive,
+            PROFILE_ROLLBACK_IMAGE,
+        )
+        run('kind', 'load', 'image-archive', '--name', CLUSTER, archive)
+    receipts = []
+    keys = ['private-artifacts/compat-user/after-upgrade']
+    for phase, image in [
+        ('rollback', PROFILE_ROLLBACK_IMAGE),
+        ('restore', candidate),
+    ]:
+        kubectl(
+            'set',
+            'image',
+            f'deployment/{PROFILE_DEPLOYMENT}',
+            f'profile-controller={image}',
+        )
+        wait_ready(PROFILE_DEPLOYMENT)
+        receipt = profile_running_image(image)
+        with forward(
+            PROFILE_DEPLOYMENT, PROFILE_LOCAL_PORT, PROFILE_PORT, evidence
+        ) as webhook:
+            for _ in range(2):
+                if (
+                    sync_profile(webhook, 'compat-user', secret)['data']
+                    != secret['data']
+                ):
+                    raise AssertionError(
+                        f'Profile {phase} replaced existing credentials'
+                    )
+        with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+            with closing(
+                client(endpoint, *administrator_credentials)
+            ) as administrator:
+                verify_state(administrator)
+            with closing(client(endpoint, *secret_credentials(secret))) as user:
+                for key in keys:
+                    verify_payload(user, key)
+                key = f'private-artifacts/compat-user/after-{phase}'
+                user.put_object(Bucket=BUCKET, Key=key, Body=PAYLOAD)
+                verify_payload(user, key)
+                keys.append(key)
+        receipts.append({'phase': phase, **receipt})
+    (evidence / 'profile-rollback.json').write_text(
+        json.dumps(receipts, indent=2) + '\n'
+    )
 
 
 def verify_root_browse(user):
@@ -330,21 +425,102 @@ def verify_root_browse(user):
             )
 
 
-def exercise_profile(admin_credentials, evidence, old_secret):
-    """Reconcile a retained profile and verify its original credentials."""
-    secret = reconcile_profile(PROFILE, evidence, old_secret)
-    if secret['data'] != old_secret['data']:
-        raise AssertionError(
-            'Profile reconciliation replaced existing credentials'
+def deploy_profile(profile_directory, build):
+    # Run both revisions of the mounted controller code on the same runtime.
+    profile = [
+        resource
+        for resource in rendered(profile_directory)
+        if resource['kind'] != 'DecoratorController'
+    ]
+    if build:
+        deployment = next(
+            resource
+            for resource in profile
+            if resource['kind'] == 'Deployment'
+            and resource['metadata']['name']
+            == 'kubeflow-pipelines-profile-controller'
         )
+        container = next(
+            item
+            for item in deployment['spec']['template']['spec']['containers']
+            if item['name'] == 'profile-controller'
+        )
+        container['image'] = build['image']
+        container['imagePullPolicy'] = 'Never'
+    apply(profile)
+    wait_ready('kubeflow-pipelines-profile-controller')
+
+
+def exercise_profile(administrator_credentials, evidence, baseline, target):
+    """Check both rollout orders before testing runtime rollback."""
+    reference = image_reference(ROOT, 'profile-controller')
+    source_commit = run('git', '-C', str(ROOT), 'rev-parse', 'HEAD').strip()
+    build = build_profile_image(ROOT, reference, source_commit)
+    if build:
+        run('kind', 'load', 'docker-image', '--name', CLUSTER, build['image'])
+        image = json.loads(run('docker', 'image', 'inspect', build['image']))[0]
+        build['image_id'] = image['Id']
+        (evidence / 'profile-runtime.json').write_text(
+            json.dumps(build, indent=2) + '\n'
+        )
+    deploy_profile(baseline / PROFILE.relative_to(ROOT), build)
+    with forward(
+        PROFILE_DEPLOYMENT, PROFILE_LOCAL_PORT, PROFILE_PORT, evidence
+    ) as webhook:
+        secret = sync_profile(webhook, 'compat-user')
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        s3 = client(endpoint, *admin_credentials)
+        baseline_policy = client(
+            endpoint, *administrator_credentials
+        ).get_bucket_policy(Bucket=BUCKET)['Policy']
+
+    deploy_profile(PROFILE, build)
+    with forward(
+        PROFILE_DEPLOYMENT, PROFILE_LOCAL_PORT, PROFILE_PORT, evidence
+    ) as webhook:
+        if (
+            sync_profile(webhook, 'compat-user', secret)['data']
+            != secret['data']
+        ):
+            raise AssertionError(
+                'Controller upgrade replaced existing credentials'
+            )
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        verify_root_browse(client(endpoint, *secret_credentials(secret)))
+    upgrade_store(target)
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        s3 = client(endpoint, *administrator_credentials)
         verify_state(s3)
-        user = client(
-            endpoint,
-            *secret_credentials(secret),
-        )
-        verify_root_browse(user)
+        verify_root_browse(client(endpoint, *secret_credentials(secret)))
+        # Replay storage first with the original policy on the upgraded volume.
+        s3.put_bucket_policy(Bucket=BUCKET, Policy=baseline_policy)
+        with forward(
+            'kubeflow-pipelines-profile-controller',
+            PROFILE_LOCAL_PORT,
+            PROFILE_PORT,
+            evidence,
+        ) as webhook:
+            if (
+                sync_profile(webhook, 'compat-user', secret)['data']
+                != secret['data']
+            ):
+                raise AssertionError(
+                    'Storage upgrade replaced existing credentials'
+                )
+            user = client(endpoint, *secret_credentials(secret))
+            verify_root_browse(user)
+            namespace = 'compat-new-user'
+            new_secret = sync_profile(webhook, namespace)
+            new_user = client(endpoint, *secret_credentials(new_secret))
+            key = f'private-artifacts/{namespace}/after-upgrade'
+            new_user.put_object(Bucket=BUCKET, Key=key, Body=PAYLOAD)
+            verify_payload(new_user, key)
+            if (
+                sync_profile(webhook, namespace, new_secret)['data']
+                != new_secret['data']
+            ):
+                raise AssertionError(
+                    'Second sync replaced newly issued credentials'
+                )
         user.put_object(
             Bucket=BUCKET,
             Key='private-artifacts/compat-user/after-upgrade',
@@ -352,31 +528,39 @@ def exercise_profile(admin_credentials, evidence, old_secret):
         )
         verify_payload(user, 'private-artifacts/compat-user/after-upgrade')
         verify_state(s3)
+    kubectl(
+        'rollout', 'restart', 'deployment/kubeflow-pipelines-profile-controller'
+    )
+    wait_ready('kubeflow-pipelines-profile-controller')
+    with forward(
+        'kubeflow-pipelines-profile-controller',
+        PROFILE_LOCAL_PORT,
+        PROFILE_PORT,
+        evidence,
+    ) as webhook:
+        if (
+            sync_profile(webhook, 'compat-user', secret)['data']
+            != secret['data']
+        ):
+            raise AssertionError(
+                'Profile restart replaced existing credentials'
+            )
+    exercise_profile_rollback(
+        build['image'] if build else reference,
+        secret,
+        administrator_credentials,
+        evidence,
+    )
     return secret
 
 
-def exercise_new_profile(evidence):
-    namespace = 'compat-new-user'
-    secret = reconcile_profile(PROFILE, evidence, namespace=namespace)
-    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        user = client(endpoint, *secret_credentials(secret))
-        key = f'private-artifacts/{namespace}/after-upgrade'
-        user.put_object(Bucket=BUCKET, Key=key, Body=PAYLOAD)
-        verify_payload(user, key)
-    if (
-        reconcile_profile(PROFILE, evidence, secret, namespace)['data']
-        != secret['data']
-    ):
-        raise AssertionError('Second sync replaced newly issued credentials')
-
-
-def verify_after_restart(admin_credentials, secret, pvc_uid, evidence):
+def verify_after_restart(administrator_credentials, secret, pvc_uid, evidence):
     """Require both credentials and data to survive a restart on the same
     PVC."""
     kubectl('rollout', 'restart', 'deployment/seaweedfs')
     wait_ready('seaweedfs')
     with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        verify_state(client(endpoint, *admin_credentials))
+        verify_state(client(endpoint, *administrator_credentials))
         user = client(
             endpoint,
             *secret_credentials(secret),
@@ -406,6 +590,13 @@ def write_result(evidence, baseline_image, target, pvc_uid):
                     'profile-health',
                     'profile-iam-credentials',
                     'profile-idempotence',
+                    'profile-restart-credentials',
+                    'profile-rollback-running-image',
+                    'profile-rollback-health-reconcile-idempotence',
+                    'profile-rollback-credentials-and-object-continuity',
+                    'profile-restore-running-image',
+                    'profile-restore-health-reconcile-idempotence',
+                    'profile-restore-credentials-and-object-continuity',
                     'new-image-write',
                     'restart-read',
                     'restart-credentials',
@@ -422,10 +613,10 @@ def storage_image(storage):
     """Select exactly one SeaweedFS container from rendered manifests."""
     images = [
         container['image']
-        for obj in storage
-        if obj.get('kind') == 'Deployment'
-        and obj.get('metadata', {}).get('name') == 'seaweedfs'
-        for container in obj['spec']['template']['spec']['containers']
+        for resource in storage
+        if resource.get('kind') == 'Deployment'
+        and resource.get('metadata', {}).get('name') == 'seaweedfs'
+        for container in resource['spec']['template']['spec']['containers']
         if container.get('name') == 'seaweedfs'
     ]
     if len(images) != 1:
@@ -443,25 +634,7 @@ def exercise(evidence, baseline):
         rendered(baseline / SEAWEED.relative_to(ROOT))
     )
     credentials, pvc_uid = seed_old_store(storage, baseline_image, evidence)
-    old_secret = reconcile_profile(
-        baseline / PROFILE.relative_to(ROOT), evidence
-    )
-    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        baseline_policy = client(endpoint, *credentials).get_bucket_policy(
-            Bucket=BUCKET
-        )['Policy']
-
-    # Controller first: the migrated policy must work on both storage versions.
-    exercise_profile(credentials, evidence, old_secret)
-    upgrade_store(target)
-    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
-        verify_root_browse(client(endpoint, *secret_credentials(old_secret)))
-        # Replay storage first from the policy actually installed by the baseline.
-        client(endpoint, *credentials).put_bucket_policy(
-            Bucket=BUCKET, Policy=baseline_policy
-        )
-    secret = exercise_profile(credentials, evidence, old_secret)
-    exercise_new_profile(evidence)
+    secret = exercise_profile(credentials, evidence, baseline, target)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     write_result(evidence, baseline_image, target, pvc_uid)
 
