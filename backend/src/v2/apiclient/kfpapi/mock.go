@@ -38,6 +38,59 @@ type MockAPI struct {
 	artifacts        map[string]*apiv2.Artifact
 	artifactTasks    map[string]*apiv2.ArtifactTask
 	pipelineVersions map[string]*apiv2.PipelineVersion
+	// artifactWrites holds the artifacts created by requests that carried an
+	// operation ID, as the server's artifact_write_identities does.
+	artifactWrites map[artifactWriteIdentity]artifactWrite
+}
+
+// artifactWriteIdentity is what the server tells artifact writes apart by.
+type artifactWriteIdentity struct{ namespace, runID, taskID, operationID string }
+
+type artifactWrite struct {
+	request    *apiv2.CreateArtifactRequest
+	artifactID string
+}
+
+func artifactWriteIdentityOf(req *apiv2.CreateArtifactRequest) artifactWriteIdentity {
+	return artifactWriteIdentity{req.GetArtifact().GetNamespace(), req.GetRunId(), req.GetTaskId(), req.GetOperationId()}
+}
+
+// replayedArtifact returns the artifact an earlier request with the same
+// operation ID created, as the server does for a write that is repeated, and
+// nil for a request that is new or carries none. The server refuses an
+// operation ID repeated with another payload: everything of the request but
+// the identifiers and time it generates.
+func (m *MockAPI) replayedArtifact(req *apiv2.CreateArtifactRequest) (*apiv2.Artifact, error) {
+	if req.GetOperationId() == "" {
+		return nil, nil
+	}
+	earlier, found := m.artifactWrites[artifactWriteIdentityOf(req)]
+	if !found {
+		return nil, nil
+	}
+	payload := func(req *apiv2.CreateArtifactRequest) *apiv2.CreateArtifactRequest {
+		stripped := proto.Clone(req).(*apiv2.CreateArtifactRequest)
+		if stripped.Artifact != nil {
+			stripped.Artifact.ArtifactId, stripped.Artifact.CreatedAt = "", nil
+		}
+		return stripped
+	}
+	if !proto.Equal(payload(earlier.request), payload(req)) {
+		return nil, fmt.Errorf("artifact write %q already exists with a different payload", req.GetOperationId())
+	}
+	return m.artifacts[earlier.artifactID], nil
+}
+
+// rememberArtifactWrite records the artifact a request with an operation ID
+// created.
+func (m *MockAPI) rememberArtifactWrite(req *apiv2.CreateArtifactRequest, artifactID string) {
+	if req.GetOperationId() == "" {
+		return
+	}
+	if m.artifactWrites == nil {
+		m.artifactWrites = map[artifactWriteIdentity]artifactWrite{}
+	}
+	m.artifactWrites[artifactWriteIdentityOf(req)] = artifactWrite{request: proto.Clone(req).(*apiv2.CreateArtifactRequest), artifactID: artifactID}
 }
 
 // NewMockAPI creates a new mock API
@@ -502,11 +555,15 @@ func (m *MockAPI) CreateArtifact(_ context.Context, req *apiv2.CreateArtifactReq
 		}
 	}
 
+	if replayed, err := m.replayedArtifact(req); replayed != nil || err != nil {
+		return replayed, err
+	}
 	if artifact.ArtifactId == "" {
 		id, _ := uuid.NewRandom()
 		artifact.ArtifactId = id.String()
 	}
 	m.artifacts[artifact.ArtifactId] = artifact
+	m.rememberArtifactWrite(req, artifact.ArtifactId)
 
 	taskName := ""
 	if task, exists := m.tasks[req.TaskId]; exists && task != nil {
@@ -587,12 +644,21 @@ func (m *MockAPI) CreateArtifactsBulk(_ context.Context, req *apiv2.CreateArtifa
 	}
 
 	for _, artifactReq := range req.Artifacts {
+		replayed, err := m.replayedArtifact(artifactReq)
+		if err != nil {
+			return nil, err
+		}
+		if replayed != nil {
+			response.Artifacts = append(response.Artifacts, replayed)
+			continue
+		}
 		artifact := artifactReq.Artifact
 		if artifact.ArtifactId == "" {
 			uuid, _ := uuid.NewRandom()
 			artifact.ArtifactId = uuid.String()
 		}
 		m.artifacts[artifact.ArtifactId] = artifact
+		m.rememberArtifactWrite(artifactReq, artifact.ArtifactId)
 
 		taskName := ""
 		if task, exists := m.tasks[artifactReq.TaskId]; exists && task != nil {

@@ -17,6 +17,8 @@ package component
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +81,13 @@ type LauncherV2Options struct {
 	// ErrTaskNotRecorded, also when only the statuses above the task were not
 	// written. The zero value stores the task as failed, as in a pod.
 	LeaveTaskWhenContextEnds bool
+	// ArtifactOperationIDPrefix, when set, gives each artifact the launcher
+	// creates an operation ID made from it and from what tells the artifact
+	// apart among the task's, so that recording the same outputs again gets
+	// back the artifacts the first record created instead of new ones. The
+	// KFP runtime's coordinator, which can record a task more than once, sets
+	// it to the attempt's ID. Empty, as in a pod, sends no operation ID.
+	ArtifactOperationIDPrefix string
 	// Set to true if apiserver is serving over TLS
 	MLPipelineTLSEnabled bool
 	MLPipelineServerAddress,
@@ -1078,6 +1087,8 @@ func (l *LauncherV2) uploadOutputArtifacts(
 	// After successful execution and uploads, record outputs in KFP API
 	// Create artifactsMap for each output port
 	artifactsMap := map[string][]*apiV2.Artifact{}
+	// Each artifact's operation ID, if it is given one.
+	operationIDs := map[*apiV2.Artifact]string{}
 	for artifactKey, artifactList := range l.executorInput.GetOutputs().GetArtifacts() {
 		artifactsMap[artifactKey] = []*apiV2.Artifact{}
 		for index, outputArtifact := range artifactList.Artifacts {
@@ -1117,6 +1128,8 @@ func (l *LauncherV2) uploadOutputArtifacts(
 						Namespace: l.options.Namespace,
 					}
 					artifact.Metadata = preserveArtifactSchema(artifact.Metadata, schemaTitleForMetadata, outputArtifact.GetType().GetSchemaVersion())
+					// By the metric's name: the metadata comes in no order.
+					operationIDs[artifact] = l.artifactOperationID("output", artifactKey, strconv.Itoa(index), key)
 					artifactsMap[artifactKey] = append(artifactsMap[artifactKey], artifact)
 				}
 			} else {
@@ -1163,6 +1176,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 					artifact.Uri = util.StringPointer(outputArtifact.Uri)
 				}
 
+				operationIDs[artifact] = l.artifactOperationID("output", artifactKey, strconv.Itoa(index))
 				artifactsMap[artifactKey] = append(artifactsMap[artifactKey], artifact)
 			}
 		}
@@ -1176,6 +1190,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 				TaskId:      l.options.Task.GetTaskId(),
 				ProducerKey: artifactKey,
 				Artifact:    artifact,
+				OperationId: operationIDs[artifact],
 			}
 			if l.options.IterationIndex != nil {
 				request.IterationIndex = l.options.IterationIndex
@@ -1184,6 +1199,25 @@ func (l *LauncherV2) uploadOutputArtifacts(
 		}
 	}
 	return nil
+}
+
+// artifactOperationID returns the operation ID of an artifact the launcher
+// creates, or "" without ArtifactOperationIDPrefix. parts tell the artifact
+// apart among the task's. The server tells writes apart by their namespace,
+// run, task and operation ID, so a repeated record of the same attempt gets
+// back the artifacts it created. The ID is a SHA-256 digest in hex: 64 bytes,
+// within the server's limit of 191 whatever an output's key or a metric's
+// name.
+func (l *LauncherV2) artifactOperationID(parts ...string) string {
+	if l.options.ArtifactOperationIDPrefix == "" {
+		return ""
+	}
+	digest := sha256.New()
+	for _, part := range append([]string{l.options.ArtifactOperationIDPrefix}, parts...) {
+		// Each part with its length, so that no two lists read alike.
+		fmt.Fprintf(digest, "%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(
@@ -1296,6 +1330,9 @@ func (l *LauncherV2) uploadExecutorLogsArtifact(ctx context.Context) error {
 		TaskId:      l.options.Task.GetTaskId(),
 		ProducerKey: "executor-logs",
 		Artifact:    artifact,
+		// Not the ID of the log a success records, whose payload differs: an
+		// attempt whose failure was not stored can be recorded as a success.
+		OperationId: l.artifactOperationID("failure", "executor-logs"),
 	}
 	if l.options.IterationIndex != nil {
 		request.IterationIndex = l.options.IterationIndex

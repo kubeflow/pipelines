@@ -413,8 +413,10 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	}, attemptID)
 	launcherOptions.Task = e.recorded
 	// A record that is cut short is made again from the attempt, which is
-	// kept for it: the task is not stored as failed over it.
+	// kept for it: the task is not stored as failed over it, and the record
+	// made again gets back the artifacts the first one created.
 	launcherOptions.LeaveTaskWhenContextEnds = true
+	launcherOptions.ArtifactOperationIDPrefix = attemptID
 	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, e.container.GetCommand()...), e.container.GetArgs()...), launcherOptions, c.clients)
 	if err != nil {
 		return r.lost(err)

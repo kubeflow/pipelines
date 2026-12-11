@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1194,6 +1195,92 @@ func TestExecute_NoOutcomeIsRecordedOverATaskThatIsStillStoredAsRunning(t *testi
 	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, tasks["produce"].GetState())
 	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, tasks["ROOT"].GetState())
 	assert.Empty(t, f.runs.attempts)
+}
+
+// artifactPassingPipeline passes a model from one container task to another;
+// the first also reports metrics.
+const artifactPassingPipeline = `
+components:
+  comp-produce:
+    executorLabel: exec-produce
+    outputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+        metrics: {artifactType: {schemaTitle: system.Metrics, schemaVersion: 0.0.1}}
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+deploymentSpec:
+  executors:
+    exec-produce:
+      container: {image: produce, command: [produce, "{{$.outputs.artifacts['model'].path}}"]}
+    exec-consume:
+      container: {image: consume, command: [consume, "{{$.inputs.artifacts['model'].path}}"]}
+pipelineInfo: {name: two-step-artifact}
+root:
+  dag:
+    tasks:
+      consume:
+        componentRef: {name: comp-consume}
+        dependentTasks: [produce]
+        inputs:
+          artifacts:
+            model:
+              taskOutputArtifact: {outputArtifactKey: model, producerTask: produce}
+        taskInfo: {name: consume}
+      produce:
+        componentRef: {name: comp-produce}
+        taskInfo: {name: produce}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6
+`
+
+// outputArtifactIDs returns the IDs of a task's output artifacts by output.
+func outputArtifactIDs(task *apiv2.PipelineTask) map[string][]string {
+	ids := map[string][]string{}
+	for _, output := range task.GetOutputs().GetArtifacts() {
+		for _, artifact := range output.GetArtifacts() {
+			ids[output.GetArtifactKey()] = append(ids[output.GetArtifactKey()], artifact.GetArtifactId())
+		}
+		sort.Strings(ids[output.GetArtifactKey()])
+	}
+	return ids
+}
+
+// A task whose result is recorded again, because the first record could not
+// store its final state, keeps the artifacts of the first record: each of its
+// outputs is published once, and the next task is given each artifact once.
+func TestExecute_ARecordMadeAgainPublishesEachArtifactOnce(t *testing.T) {
+	f := newFixture(t, artifactPassingPipeline)
+	var outage sync.Once
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// The task's final state and the launcher's last attempt to store it
+		// as failed are not written; its artifacts are.
+		outage.Do(func() { f.api.failingUpdates.Store(2) })
+		result := defaultOutputs(request)
+		result.OutputArtifacts["metrics"] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
+			Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+				"accuracy": structpb.NewNumberValue(0.9), "loss": structpb.NewNumberValue(0.1),
+			}},
+		}}}
+		return result, nil
+	}
+
+	require.ErrorContains(t, f.coordinator.Execute(context.Background(), "run-1"), `record the outcome of task "produce"`)
+	first := outputArtifactIDs(f.tasks(t)["produce"])
+	require.Len(t, first["model"], 1)
+	require.Len(t, first["metrics"], 2, "one artifact for each metric")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Equal(t, first, outputArtifactIDs(f.tasks(t)["produce"]), "the record made again published the task's outputs again")
+	f.executor.mutex.Lock()
+	defer f.executor.mutex.Unlock()
+	consume := f.executor.submitted[1]
+	assert.Len(t, consume.ExecutorInput.GetInputs().GetArtifacts()["model"].GetArtifacts(), 1)
 }
 
 // parameterizedPipeline is the two-step pipeline with a first task whose
