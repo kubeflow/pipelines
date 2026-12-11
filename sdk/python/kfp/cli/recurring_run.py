@@ -12,13 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, Dict, List, Optional
+import copy
+import socket
+import time
+from typing import List, Optional, Tuple
 
 import click
+import urllib3
 
 from kfp import client
 from kfp.cli import output
 from kfp.cli.utils import parsing
+from kfp.server_api import (
+    RecurringRunServiceApi,
+    V2RecurringRun,
+    V2RecurringRunStatus,
+    rest,
+)
+from kfp.server_api.exceptions import ApiException
 
 
 @click.group()
@@ -283,41 +294,331 @@ def delete(ctx: click.Context, recurring_run_id: str):
     output.print_deleted_text('recurring_run', recurring_run_id, output_format)
 
 
+def _is_transient_poll_error(exc: Exception) -> bool:
+    """Returns True for transient API or transport errors during polling."""
+    if isinstance(exc, ApiException):
+        return exc.status in (408, 429) or (
+            isinstance(exc.status, int) and exc.status >= 500
+        )
+    return isinstance(
+        exc,
+        (
+            urllib3.exceptions.HTTPError,
+            ConnectionError,
+            TimeoutError,
+            socket.timeout,
+        ),
+    )
+
+
+def _is_timeout_error(exc: Optional[BaseException]) -> bool:
+    """Returns True when exc or a wrapped cause is a timeout error."""
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(
+            current,
+            (TimeoutError, socket.timeout, urllib3.exceptions.TimeoutError),
+        ):
+            return True
+        if isinstance(current, ApiException) and current.status == 408:
+            return True
+        current = (
+            getattr(current, 'reason', None)
+            or getattr(current, '__cause__', None)
+            or getattr(current, '__context__', None)
+        )
+    return False
+
+
+def _parse_retry_after_seconds(exc: Exception) -> Optional[float]:
+    """Extracts a non-negative Retry-After delay in seconds if present."""
+    headers = getattr(exc, 'headers', None)
+    if not headers or not hasattr(headers, 'get'):
+        return None
+    raw_value = headers.get('Retry-After')
+    if raw_value is None:
+        raw_value = headers.get('retry-after')
+    if raw_value is None:
+        return None
+    try:
+        return max(
+            0.0,
+            float(urllib3.util.retry.Retry().parse_retry_after(str(raw_value))),
+        )
+    except Exception:
+        return None
+
+
+def _build_no_retry_recurring_run_api(
+    client_obj: client.Client,
+) -> Tuple[RecurringRunServiceApi, rest.RESTClientObject]:
+    """Builds a polling-scoped API client with automatic retries disabled."""
+    orig_api_client = client_obj._recurring_run_api.api_client
+    poll_config = copy.copy(orig_api_client.configuration)
+    poll_config.retries = False
+    poll_api_client = copy.copy(orig_api_client)
+    poll_api_client.configuration = poll_config
+    poll_api_client.rest_client = rest.RESTClientObject(poll_config)
+    return RecurringRunServiceApi(poll_api_client), poll_api_client.rest_client
+
+
+def _wait_for_recurring_run_status(
+    client_obj: client.Client,
+    recurring_run_id: str,
+    target_status: str,
+    timeout: int = 60,
+    sleep_interval: float = 1.0,
+    max_attempt_timeout: float = 2.0,
+) -> V2RecurringRun:
+    """Waits for recurring run status to transition to target_status."""
+    deadline = time.monotonic() + timeout
+    last_status: Optional[str] = None
+    last_error: Optional[Exception] = None
+    attempt = 0
+    attempt_timeout_cap = max_attempt_timeout
+
+    def _timeout_error(
+        cause: Optional[Exception] = None,
+        detail: Optional[str] = None,
+    ) -> TimeoutError:
+        msg = (
+            f'Timed out after {timeout} seconds waiting for recurring run '
+            f"{recurring_run_id} to reach status '{target_status}' "
+            '(the toggle request was already submitted).'
+        )
+        if detail is not None:
+            msg += f' {detail}'
+        if last_status is not None:
+            msg += f" Current status: '{last_status}'."
+        if cause is not None:
+            msg += f' Last error: {cause}'
+        return TimeoutError(msg)
+
+    poll_api, poll_rest_client = _build_no_retry_recurring_run_api(client_obj)
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if attempt > 0 and remaining <= 0:
+                err = _timeout_error(last_error)
+                if last_error is not None:
+                    raise err from last_error
+                raise err
+
+            attempt_timeout = (
+                max(0.001, min(attempt_timeout_cap, remaining))
+                if timeout > 0
+                else max(0.001, min(max_attempt_timeout, 1.0))
+            )
+            attempt += 1
+            attempt_start = time.monotonic()
+
+            try:
+                recurring_run = (
+                    poll_api.recurring_run_service_get_recurring_run(
+                        recurring_run_id=recurring_run_id,
+                        _request_timeout=(attempt_timeout, attempt_timeout),
+                    )
+                )
+            except Exception as e:
+                if not _is_transient_poll_error(e):
+                    if isinstance(e, ApiException):
+                        click.echo(
+                            f'Note: the toggle request for recurring run '
+                            f'{recurring_run_id} was already accepted before '
+                            'polling failed.',
+                            err=True,
+                        )
+                    raise
+                attempt_elapsed = time.monotonic() - attempt_start
+                is_timeout_exc = _is_timeout_error(e)
+                if is_timeout_exc and timeout > 0:
+                    attempt_timeout_cap *= 2.0
+                last_error = e
+                remaining = deadline - time.monotonic()
+                retry_after = _parse_retry_after_seconds(e)
+                if retry_after is not None and retry_after > remaining:
+                    raise _timeout_error(
+                        e,
+                        detail=(
+                            f'Retry-After delay ({retry_after:.1f}s) exceeds '
+                            f'remaining polling budget ({max(0.0, remaining):.1f}s).'
+                        ),
+                    ) from e
+                if remaining <= 0 or (remaining <= 0.05 and is_timeout_exc):
+                    raise _timeout_error(e) from e
+                if (
+                    is_timeout_exc
+                    and retry_after is None
+                    and attempt_elapsed >= sleep_interval
+                ):
+                    continue
+                delay = (
+                    max(sleep_interval, retry_after)
+                    if retry_after is not None
+                    else sleep_interval
+                )
+                time.sleep(min(delay, remaining))
+                continue
+
+            last_error = None
+
+            # Check deadline before accepting response when timeout > 0 so a late
+            # response arriving after the deadline is not accepted as successful.
+            if timeout > 0 and time.monotonic() >= deadline:
+                raise _timeout_error(
+                    detail='A response arrived after the polling deadline.'
+                )
+
+            last_status = recurring_run.status
+
+            error = getattr(recurring_run, 'error', None)
+            if error:
+                raise RuntimeError(
+                    f'Recurring run {recurring_run_id} entered an error state: {error}'
+                )
+
+            if (
+                recurring_run.status
+                and str(recurring_run.status).upper() == target_status.upper()
+            ):
+                return recurring_run
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _timeout_error()
+
+            time.sleep(min(sleep_interval, remaining))
+    finally:
+        poll_rest_client.pool_manager.clear()
+
+
+def _set_recurring_run_enabled(
+    ctx: click.Context,
+    recurring_run_id: str,
+    mutate_method: str,
+    target_status: str,
+    wait: bool,
+    timeout: int,
+) -> None:
+    """Validates wait options, toggles a recurring run, and prints output."""
+    if timeout < 0:
+        raise click.BadParameter(
+            '--timeout cannot be negative.', param_hint='--timeout'
+        )
+    if (
+        not wait
+        and ctx.get_parameter_source('timeout')
+        == click.core.ParameterSource.COMMANDLINE
+    ):
+        raise click.UsageError('--timeout requires --wait.', ctx=ctx)
+
+    client_obj: client.Client = ctx.obj['client']
+    output_format = ctx.obj['output']
+
+    getattr(client_obj, mutate_method)(recurring_run_id=recurring_run_id)
+    if wait:
+        recurring_run = _wait_for_recurring_run_status(
+            client_obj=client_obj,
+            recurring_run_id=recurring_run_id,
+            target_status=target_status,
+            timeout=timeout,
+        )
+    else:
+        recurring_run = client_obj.get_recurring_run(
+            recurring_run_id=recurring_run_id
+        )
+    output.print_output(
+        recurring_run,
+        output.ModelType.RECURRING_RUN,
+        output_format,
+    )
+
+
 @recurring_run.command()
 @click.argument('recurring-run-id')
+@click.option(
+    '-w',
+    '--wait',
+    is_flag=True,
+    default=False,
+    help=(
+        'Poll recurring_run.status until it reaches ENABLED within the '
+        '--timeout polling budget (confirms the API server recorded the '
+        'requested mode, not controller reconciliation; an in-flight request '
+        'may finish after the budget expires).'
+    ),
+)
+@click.option(
+    '-t',
+    '--timeout',
+    type=int,
+    default=60,
+    show_default=True,
+    help=(
+        'Polling budget in seconds when --wait is specified (first poll uses '
+        'a 2s attempt cap for fast stall recovery before escalating; 0 checks '
+        'current status once with a 1s cap).'
+    ),
+)
 @click.pass_context
-def enable(ctx: click.Context, recurring_run_id: str):
+def enable(
+    ctx: click.Context,
+    recurring_run_id: str,
+    wait: bool = False,
+    timeout: int = 60,
+) -> None:
     """Enable a recurring run."""
-    client_obj: client.Client = ctx.obj['client']
-    output_format = ctx.obj['output']
-
-    client_obj.enable_recurring_run(recurring_run_id=recurring_run_id)
-    # TODO: add wait option, since enable takes time to complete
-    recurring_run = client_obj.get_recurring_run(
-        recurring_run_id=recurring_run_id
-    )
-    output.print_output(
-        recurring_run,
-        output.ModelType.RECURRING_RUN,
-        output_format,
+    _set_recurring_run_enabled(
+        ctx=ctx,
+        recurring_run_id=recurring_run_id,
+        mutate_method='enable_recurring_run',
+        target_status=V2RecurringRunStatus.ENABLED,
+        wait=wait,
+        timeout=timeout,
     )
 
 
 @recurring_run.command()
 @click.argument('recurring-run-id')
+@click.option(
+    '-w',
+    '--wait',
+    is_flag=True,
+    default=False,
+    help=(
+        'Poll recurring_run.status until it reaches DISABLED within the '
+        '--timeout polling budget (confirms the API server recorded the '
+        'requested mode, not controller reconciliation; an in-flight request '
+        'may finish after the budget expires).'
+    ),
+)
+@click.option(
+    '-t',
+    '--timeout',
+    type=int,
+    default=60,
+    show_default=True,
+    help=(
+        'Polling budget in seconds when --wait is specified (first poll uses '
+        'a 2s attempt cap for fast stall recovery before escalating; 0 checks '
+        'current status once with a 1s cap).'
+    ),
+)
 @click.pass_context
-def disable(ctx: click.Context, recurring_run_id: str):
+def disable(
+    ctx: click.Context,
+    recurring_run_id: str,
+    wait: bool = False,
+    timeout: int = 60,
+) -> None:
     """Disable a recurring run."""
-    client_obj: client.Client = ctx.obj['client']
-    output_format = ctx.obj['output']
-
-    client_obj.disable_recurring_run(recurring_run_id=recurring_run_id)
-    # TODO: add wait option, since disable takes time to complete
-    recurring_run = client_obj.get_recurring_run(
-        recurring_run_id=recurring_run_id
-    )
-    output.print_output(
-        recurring_run,
-        output.ModelType.RECURRING_RUN,
-        output_format,
+    _set_recurring_run_enabled(
+        ctx=ctx,
+        recurring_run_id=recurring_run_id,
+        mutate_method='disable_recurring_run',
+        target_status=V2RecurringRunStatus.DISABLED,
+        wait=wait,
+        timeout=timeout,
     )
