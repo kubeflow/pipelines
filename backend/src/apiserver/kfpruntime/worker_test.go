@@ -23,7 +23,6 @@ import (
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
-	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -199,15 +198,10 @@ func (e *fakeRunExecutor) startedRuns() []string {
 	return append([]string{}, e.started...)
 }
 
-// fakePlugin is a workload executor whose attempts are recovered as
-// programmed.
+// fakePlugin is an executor that records whether it was shut down.
 type fakePlugin struct {
-	startErr  error
-	limit     *int
-	recovered map[string]runtime.RecoveryState
-	canceled  []string
-	cleaned   []string
-	shutDown  bool
+	startErr error
+	shutDown bool
 	// kind is the executor's type, "fake" when empty.
 	kind string
 }
@@ -218,42 +212,10 @@ func (p *fakePlugin) Type() string {
 	}
 	return "fake"
 }
-func (p *fakePlugin) Capabilities() runtime.ExecutorCapabilities {
-	return runtime.ExecutorCapabilities{RecoverLostTasks: true}
-}
-func (p *fakePlugin) Capacity() runtime.ExecutorCapacity {
-	return runtime.ExecutorCapacity{MaxActiveTasks: p.limit}
-}
-func (p *fakePlugin) CheckRequirements(context.Context) error { return nil }
-func (p *fakePlugin) Start(context.Context) error             { return p.startErr }
+func (p *fakePlugin) Start(context.Context) error { return p.startErr }
 func (p *fakePlugin) Shutdown(context.Context) error {
 	p.shutDown = true
 	return nil
-}
-func (p *fakePlugin) Submit(context.Context, runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
-	return runtime.ExecutionReference{}, errors.New("unused")
-}
-func (p *fakePlugin) Wait(context.Context, runtime.ExecutionReference) (runtime.TaskExecutionResult, error) {
-	return runtime.TaskExecutionResult{}, errors.New("unused")
-}
-func (p *fakePlugin) Logs(context.Context, runtime.ExecutionReference) (runtime.ExecutionLogSource, error) {
-	return nil, errors.New("unused")
-}
-func (p *fakePlugin) Cancel(_ context.Context, reference runtime.ExecutionReference) (runtime.CancellationResult, error) {
-	p.canceled = append(p.canceled, reference.Identity.AttemptID)
-	return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
-}
-func (p *fakePlugin) Cleanup(_ context.Context, reference runtime.ExecutionReference) error {
-	p.cleaned = append(p.cleaned, reference.Identity.AttemptID)
-	return nil
-}
-func (p *fakePlugin) Recover(_ context.Context, identity runtime.TaskAttemptIdentity, _ *runtime.ExecutionReference) (runtime.RecoveryResult, error) {
-	state := p.recovered[identity.AttemptID]
-	result := runtime.RecoveryResult{State: state}
-	if state == runtime.RecoveryRunning {
-		result.Reference = &runtime.ExecutionReference{Executor: "fake", Version: 1, Identity: identity}
-	}
-	return result, nil
 }
 
 // startWorker runs a worker until the test ends.
