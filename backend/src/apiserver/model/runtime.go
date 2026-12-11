@@ -29,7 +29,8 @@ package model
 type RuntimeRun struct {
 	RunUUID string `gorm:"column:RunUUID; not null; primaryKey; type:varchar(191);"`
 	// ExecutorType is fixed while the run has unfinished work: a worker
-	// configured with a different executor must fail the run, not adopt it.
+	// configured with a different executor leaves the run as it is and does
+	// not start, so that one with the run's executor can continue it.
 	ExecutorType string `gorm:"column:ExecutorType; not null; type:varchar(64);"`
 	// WorkspaceProvisioner is set only when the pipeline requests a workspace.
 	WorkspaceProvisioner *string `gorm:"column:WorkspaceProvisioner; type:varchar(64); default:null;"`

@@ -1192,9 +1192,9 @@ func TestNeedsWorkspaceMount(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := needsWorkspaceMount(tt.executorInput)
+			result := NeedsWorkspaceMount(tt.executorInput)
 			if result != tt.expected {
-				t.Errorf("needsWorkspaceMount() = %v, want %v", result, tt.expected)
+				t.Errorf("NeedsWorkspaceMount() = %v, want %v", result, tt.expected)
 			}
 		})
 	}
@@ -1221,9 +1221,9 @@ func TestMentionsWorkspacePath(t *testing.T) {
 	} {
 		assert.Equal(t, expected, mentionsWorkspacePath(text), text)
 	}
-	assert.False(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace-backup/x"})))
-	assert.True(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"a", `cat "/kfp-workspace"`})))
-	assert.True(t, needsWorkspaceMount(listParameterInput(t, []interface{}{"x", "--out=/kfp-workspace/data"})))
+	assert.False(t, NeedsWorkspaceMount(listParameterInput(t, []interface{}{"s3://bucket/kfp-workspace-backup/x"})))
+	assert.True(t, NeedsWorkspaceMount(listParameterInput(t, []interface{}{"a", `cat "/kfp-workspace"`})))
+	assert.True(t, NeedsWorkspaceMount(listParameterInput(t, []interface{}{"x", "--out=/kfp-workspace/data"})))
 }
 
 // listParameterInput returns an ExecutorInput with one list parameter.
