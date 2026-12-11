@@ -13,9 +13,10 @@ contains that change; this guide does not identify a released patch containing i
 This is a **scheduling prerequisite**, not confirmation that the complete 2.18 to
 3.0 upgrade is ready. MLMD migration and removal of V1 execution support are
 separate concerns. Adoption preserves scheduling state for supported V2 pipelines;
-it does not make a V1-only pipeline executable on 3.0. The master upgrade workflow
-remains paused pending the migration work tracked in
-[#14029](https://github.com/kubeflow/pipelines/issues/14029).
+it does not make a V1-only pipeline executable on 3.0. The
+[upgrade workflow](https://github.com/kubeflow/pipelines/blob/main/.github/workflows/upgrade-test.yml) rehearses both
+CLI-first and startup-only MLMD migration. Passing those checks does not establish
+that your installation has completed schedule adoption.
 
 ## Automatic startup check
 

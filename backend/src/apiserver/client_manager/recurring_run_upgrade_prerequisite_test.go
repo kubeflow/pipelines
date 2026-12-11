@@ -144,6 +144,30 @@ func TestRecurringRunUpgradePrerequisiteGlobalInventory(t *testing.T) {
 	}
 }
 
+func TestRecurringRunUpgradePrerequisiteConcurrentDelete(t *testing.T) {
+	db := getTestSQLite(t)
+	prerequisiteSchema(t, db)
+	prerequisiteFixture(t, db, "deleted", false)
+	prerequisiteFixture(t, db, "live", true)
+
+	// Commit the same job/state deletion as DeleteJob just after the page read.
+	deleted := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("delete-schedule", func(tx *gorm.DB) {
+		if deleted || tx.Statement.Table != "jobs" {
+			return
+		}
+		deleted = true
+		require.NoError(t, db.Transaction(func(writer *gorm.DB) error {
+			if err := writer.Delete(&prerequisiteJob{UUID: "deleted"}).Error; err != nil {
+				return err
+			}
+			return writer.Delete(&model.RecurringRunState{JobUUID: "deleted"}).Error
+		}))
+	}))
+	require.NoError(t, requireCompletedRecurringRunAdoption(db))
+	require.True(t, deleted)
+}
+
 func TestRecurringRunUpgradePrerequisiteChecksLaterPages(t *testing.T) {
 	db := getTestSQLite(t)
 	prerequisiteSchema(t, db)

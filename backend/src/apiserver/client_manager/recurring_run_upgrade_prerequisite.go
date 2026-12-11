@@ -93,7 +93,21 @@ func checkCompletedRecurringRunAdoption(db *gorm.DB) error {
 		}
 		for _, id := range ids {
 			if !states[id] {
-				return fmt.Errorf("recurring run %q is missing scheduling state", id)
+				// A serving replica can delete the job and its state atomically
+				// between the page and state reads. Confirm both in one statement.
+				state := db.Model(&model.RecurringRunState{}).Select("1").Where(map[string]any{"JobUUID": id})
+				var hasState bool
+				current := db.Model(&model.Job{}).Where(map[string]any{"UUID": id}).
+					Select("EXISTS (?)", state).Scan(&hasState)
+				if current.Error != nil {
+					return current.Error
+				}
+				if current.RowsAffected == 0 {
+					continue
+				}
+				if !hasState {
+					return fmt.Errorf("recurring run %q is missing scheduling state", id)
+				}
 			}
 			receipt, found := receipts[recurringRunAdoptionSourceID+":"+id]
 			if found {
