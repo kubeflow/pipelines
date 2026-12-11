@@ -231,6 +231,12 @@ def test_the_api_server_is_told_the_ui_as_the_only_page_to_accept() -> None:
     assert runtime.allowed_origins(None) == ''
 
 
+# A browser leaves the port out of the origin it sends for a page of port 80.
+# With the port in it, the API server refused the UI's own pages.
+def test_the_ui_of_port_80_is_named_as_a_browser_names_it() -> None:
+    assert runtime.allowed_origins(80) == 'http://127.0.0.1,http://localhost'
+
+
 def test_ui_serves_until_interrupted(launcher: Launcher) -> None:
     api_port, rpc_port, ui_port = _free_port(), _free_port(), _free_port()
     launcher.start(

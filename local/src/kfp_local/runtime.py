@@ -138,16 +138,15 @@ def check_docker(docker: Optional[str]) -> None:
 def allowed_origins(ui_port: Optional[int]) -> str:
     """Returns the pages that may call the API server from a browser.
 
-    They are the UI's, under the two names a user opens it by. Any other
-    page of this machine, such as a notebook server's, is refused: the
-    API runs what it is sent as the local user. Without a UI there are
-    none.
+    They are the UI's, under the two names a user opens it by, each as a
+    browser sends it: without the port when that is 80. Any other page
+    of this machine, such as a notebook server's, is refused: the API
+    runs what it is sent as the local user. Without a UI there are none.
     """
     if ui_port is None:
         return ''
-    return ','.join(
-        f'http://{host}:{ui_port}' for host in (LOOPBACK, 'localhost')
-    )
+    port = '' if ui_port == 80 else f':{ui_port}'
+    return ','.join(f'http://{host}{port}' for host in (LOOPBACK, 'localhost'))
 
 
 def api_server_process(
