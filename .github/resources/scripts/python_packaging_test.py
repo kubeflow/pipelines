@@ -46,16 +46,27 @@ class PythonPackagingTest(unittest.TestCase):
 
     def test_visualization_mistune_dos_security_floor(self):
         directory = ROOT / 'backend/src/apiserver/visualization'
+        specifiers = {}
         for filename in ('requirements.in', 'requirements.txt'):
-            with self.subTest(filename=filename):
-                requirements = [
-                    Requirement(line)
-                    for line in (directory / filename).read_text().splitlines()
-                    if line.startswith('mistune')
-                ]
-                self.assertEqual(len(requirements), 1)
-                self.assertNotIn(Version('3.3.3'), requirements[0].specifier)
-                self.assertIn(Version('3.3.4'), requirements[0].specifier)
+            requirements = [
+                Requirement(line)
+                for line in (directory / filename).read_text().splitlines()
+                if line.startswith('mistune')
+            ]
+            self.assertEqual(len(requirements), 1, filename)
+            specifiers[filename] = requirements[0].specifier
+
+        declared = specifiers['requirements.in']
+        floor = Version('3.3.4')
+        self.assertTrue(
+            any(bound.operator in ('>=', '>', '==', '~=') and
+                Version(bound.version) >= floor for bound in declared),
+            f'Mistune must require {floor} or newer: {declared}')
+        pin, = specifiers['requirements.txt']
+        self.assertEqual(pin.operator, '==')
+        locked = Version(pin.version)
+        self.assertGreaterEqual(locked, floor)
+        self.assertIn(locked, declared)
 
     def test_artifact_preview_torch_platform_wheels(self) -> None:
         lines = (ROOT / 'samples/core/artifact_previews/requirements.txt'
