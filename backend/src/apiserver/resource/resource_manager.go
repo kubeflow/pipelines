@@ -120,6 +120,9 @@ var (
 )
 
 type ClientManagerInterface interface {
+	// RuntimeStore is the coordination state of the KFP runtime, or nil
+	// where the database has none.
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -159,7 +162,7 @@ type ResourceManager struct {
 	pipelineStore   storage.PipelineStoreInterface
 	jobStore        storage.JobStoreInterface
 	runStore        storage.RunStoreInterface
-	// runtimeStore is nil unless the client manager serves the KFP runtime.
+	// runtimeStore is the coordination state of the KFP runtime.
 	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
@@ -334,11 +337,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
-	if provider, ok := clientManager.(interface {
-		RuntimeStore() *storage.RuntimeStore
-	}); ok {
-		rm.runtimeStore = provider.RuntimeStore()
-	}
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -385,15 +384,11 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if r.runtimeStore != nil {
 		// Whatever this server runs pipelines on: a database can be served
 		// by a server on the KFP runtime as well, and a run that one
-		// accepted needs its experiment whoever is asked to delete it.
-		// Where the runtime has no unfinished run in the experiment, which
-		// is every deployment on Argo Workflows alone, this is one query by
-		// experiment and state, and the deletion is what it was.
+		// accepted needs its experiment. On Argo Workflows alone this
+		// costs one query by experiment and state.
 		//
-		// Decided in the transaction that deletes, on the experiment's
-		// row, which a run that is being submitted holds as well: a run
-		// can neither be missed because it was submitted a moment ago nor
-		// be accepted a moment later.
+		// Decided in the deleting transaction, on the experiment's row,
+		// which a run that is being submitted locks as well.
 		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
 			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
 		})

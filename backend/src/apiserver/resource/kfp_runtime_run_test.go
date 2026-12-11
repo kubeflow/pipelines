@@ -119,6 +119,8 @@ func TestCreateRun_KFPRuntimeRejectsUnsupportedPipelinesAtSubmission(t *testing.
 	require.Error(t, err)
 	assert.True(t, util.IsUserErrorCodeMatch(err, codes.InvalidArgument), err)
 	assert.Contains(t, err.Error(), "uses an accelerator")
+	// With the task and what it needs: the executor that cannot give it.
+	assert.Contains(t, err.Error(), "with the docker executor")
 
 	_, total, _, err := store.RunStore().ListRuns(&model.FilterContext{}, list.EmptyOptions(), false)
 	require.NoError(t, err)

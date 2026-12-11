@@ -52,9 +52,10 @@ import (
 // an explanation instead of dereferencing a missing client.
 
 const (
-	recurringRunsUnsupported = "The scheduled-workflow controller is not enabled."
-	argoOnly                 = "This operation applies to Argo Workflows deployments only."
-	notPortedYet             = "The KFP runtime does not implement this operation yet."
+	recurringRunsUnsupported = "Recurring runs need the scheduled-workflow controller of a Kubernetes deployment, which the KFP runtime does not have. Create one-off runs here, or schedule them on a deployment on Kubernetes."
+	runRetryUnsupported      = "The KFP runtime cannot retry a run yet. Create a new run instead."
+	argoOnly                 = "This operation reports the state of Argo Workflows objects, which the KFP runtime does not create. Nothing needs to call it on this server."
+	notPortedYet             = "The KFP runtime does not implement this operation yet. Use a deployment on Kubernetes for it."
 )
 
 // refuseToStart ends the process with a reason that the operator can act on:
@@ -124,7 +125,7 @@ var kfpRuntimeUnsupportedMethods = map[string]string{
 	"RecurringRunService/EnableRecurringRun":  recurringRunsUnsupported,
 	"ReportService/ReportScheduledWorkflow":   argoOnly,
 	"ReportService/ReportWorkflow":            argoOnly,
-	"RunService/RetryRun":                     notPortedYet,
+	"RunService/RetryRun":                     runRetryUnsupported,
 }
 
 // serviceMethod reduces "/package.Service/Method" to "Service/Method", so the
@@ -186,7 +187,7 @@ func deploymentCapabilities() map[string]capability {
 	recurringRuns, runRetry := capability{Supported: true}, capability{Supported: true}
 	if common.UsesKFPRuntime() {
 		recurringRuns = capability{Reason: recurringRunsUnsupported}
-		runRetry = capability{Reason: "The KFP runtime cannot retry a run yet; create a new run instead."}
+		runRetry = capability{Reason: runRetryUnsupported}
 	}
 	return map[string]capability{"recurring_runs": recurringRuns, "run_retry": runRetry}
 }

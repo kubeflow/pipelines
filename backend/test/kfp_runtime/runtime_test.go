@@ -155,11 +155,11 @@ func TestRunsPipelinesWithoutKubernetes(t *testing.T) {
 	t.Run("operations that need Kubernetes are rejected with a reason", func(t *testing.T) {
 		status, message := s.call(http.MethodPost, "/recurringruns", map[string]any{"display_name": "nightly"}, nil)
 		assert.Equal(t, http.StatusNotImplemented, status)
-		assert.Contains(t, message, "The scheduled-workflow controller is not enabled.")
+		assert.Contains(t, message, "Recurring runs need the scheduled-workflow controller")
 
 		status, message = s.call(http.MethodPost, "/runs/"+succeeded.RunID+":retry", nil, nil)
 		assert.Equal(t, http.StatusNotImplemented, status)
-		assert.Contains(t, message, "does not implement this operation yet")
+		assert.Contains(t, message, "cannot retry a run yet. Create a new run instead")
 
 		var health struct {
 			Capabilities map[string]struct {
