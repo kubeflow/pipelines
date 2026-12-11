@@ -2146,16 +2146,19 @@ func LocalPathForURI(uri string) (string, error) {
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
 }
 
+// What the SDK and whoever publishes an output artifact agree on about its
+// preview: the metadata that announces one, the name it has beside the
+// artifact, and the largest one that is published.
 const (
-	artifactPreviewMetadataKey   = "_kfp_preview"
-	artifactPreviewSiblingSuffix = ".kfp-preview.json"
-	artifactPreviewMaxBytes      = 64 * 1024
+	ArtifactPreviewMetadataKey   = "_kfp_preview"
+	ArtifactPreviewSiblingSuffix = ".kfp-preview.json"
+	ArtifactPreviewMaxBytes      = 64 * 1024
 )
 
-// isSiblingArtifactPreview reports whether metadata advertises an SDK preview
+// IsSiblingArtifactPreview reports whether metadata advertises an SDK preview
 // stored beside, rather than inside, the artifact directory.
-func isSiblingArtifactPreview(metadata map[string]*structpb.Value) bool {
-	fields := metadata[artifactPreviewMetadataKey].GetStructValue().GetFields()
+func IsSiblingArtifactPreview(metadata map[string]*structpb.Value) bool {
+	fields := metadata[ArtifactPreviewMetadataKey].GetStructValue().GetFields()
 	return fields["version"].GetNumberValue() == 2 && fields["storage"].GetStringValue() == "sibling"
 }
 
@@ -2171,12 +2174,12 @@ func (l *LauncherV2) uploadArtifactPreviewSibling(
 	artifactKey, localPath, uri string,
 	metadata map[string]*structpb.Value,
 ) {
-	if !isSiblingArtifactPreview(metadata) {
+	if !IsSiblingArtifactPreview(metadata) {
 		return
 	}
 	localPath = strings.TrimRight(localPath, "/")
 	uri = strings.TrimRight(uri, "/")
-	previewPath := localPath + artifactPreviewSiblingSuffix
+	previewPath := localPath + ArtifactPreviewSiblingSuffix
 	stat := os.Stat
 	if l.fileSystem != nil {
 		stat = l.fileSystem.Stat
@@ -2188,17 +2191,17 @@ func (l *LauncherV2) uploadArtifactPreviewSibling(
 		err = statErr
 	case !info.Mode().IsRegular():
 		err = fmt.Errorf("%q is not a regular file", previewPath)
-	case info.Size() > artifactPreviewMaxBytes:
+	case info.Size() > ArtifactPreviewMaxBytes:
 		err = fmt.Errorf("%q exceeds 64 KiB", previewPath)
 	default:
-		if uploadErr := l.objectStore.UploadArtifact(ctx, previewPath, uri+artifactPreviewSiblingSuffix, artifactKey); uploadErr != nil {
+		if uploadErr := l.objectStore.UploadArtifact(ctx, previewPath, uri+ArtifactPreviewSiblingSuffix, artifactKey); uploadErr != nil {
 			// Object store errors can carry credential details, so log only that the upload failed.
 			err = errors.New("the object store upload failed")
 		}
 	}
 	if err != nil {
 		glog.Warningf("Skipping the optional preview for output artifact %q; the artifact is unchanged: %v", artifactKey, err)
-		delete(metadata, artifactPreviewMetadataKey)
+		delete(metadata, ArtifactPreviewMetadataKey)
 	}
 }
 

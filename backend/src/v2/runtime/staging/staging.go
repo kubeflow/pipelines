@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
@@ -879,12 +880,48 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 					// its side effects, so this is never retried automatically.
 					return failure(runtime.FatalInfrastructureFailure, "failed to publish output artifact %q to %q after %d attempts: %v", name, artifact.GetUri(), publishAttempts, err)
 				}
+				if component.IsSiblingArtifactPreview(artifact.GetMetadata().GetFields()) {
+					if err := outputs.publishPreview(ctx, writtenTo, customPath != "", artifact.GetUri()); err != nil {
+						glog.Warningf("The optional preview of output artifact %q of attempt %s is not published; the artifact is unchanged: %v", name, identity.AttemptID, err)
+						delete(artifact.GetMetadata().GetFields(), component.ArtifactPreviewMetadataKey)
+					}
+				}
 			}
 			published.Artifacts = append(published.Artifacts, artifact)
 		}
 		result.OutputArtifacts[name] = published
 	}
 	return result, nil
+}
+
+// publishPreview publishes the preview the SDK wrote beside an output
+// artifact, as the launcher does on a cluster: from the artifact's path with
+// the preview's suffix to its URI with that suffix, so that the preview is
+// not part of the artifact. artifactPath is the path the artifact has for
+// the workload, which its component chose when custom is set.
+func (c *collection) publishPreview(ctx context.Context, artifactPath string, custom bool, uri string) error {
+	previewPath := strings.TrimRight(artifactPath, "/") + component.ArtifactPreviewSiblingSuffix
+	staged := c.area.HostPath(c.identity, previewPath)
+	if custom {
+		var err error
+		if staged, err = c.customContent(ctx, previewPath); err != nil {
+			return err
+		}
+	}
+	// Not followed out of the attempt's directory, like the artifact.
+	if err := c.area.contained(c.identity, staged); err != nil {
+		return err
+	}
+	info, err := os.Stat(staged)
+	switch {
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%q %w", filepath.Base(staged), errNotRegular)
+	case info.Size() > component.ArtifactPreviewMaxBytes:
+		return fmt.Errorf("%q is larger than %d bytes", filepath.Base(staged), component.ArtifactPreviewMaxBytes)
+	}
+	return publish(ctx, staged, strings.TrimRight(uri, "/")+component.ArtifactPreviewSiblingSuffix)
 }
 
 // publish uploads a staged artifact with a bounded number of attempts.
