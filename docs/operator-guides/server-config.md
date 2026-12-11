@@ -369,7 +369,7 @@ serving while a replacement starts. Allow capacity for one additional UI Pod.
 Existing installations must first complete the upgrade through **2.18**, which
 adopts the shared key using `Recreate`; do not upgrade directly from an older
 release to these manifests. See [upgrade prerequisites](installation.md#upgrading-existing-installations)
-and [rolling UI updates](#enabling-rolling-ui-updates).
+and [rolling UI updates](#rolling-ui-updates-and-rollback-options).
 
 A separate initialization Job generates the key only if the field is absent.
 It preserves existing keys, including operator-provided keys, and concurrent
@@ -433,7 +433,8 @@ still generates a process-local key. This supports local development, but URLs
 expire on process restart and replicas cannot share URLs. Configure a shared key
 before enabling multiple replicas or rolling updates in custom deployments.
 
-#### Enabling rolling UI updates
+(enabling-rolling-ui-updates)=
+#### Rolling UI updates and rollback options
 
 Rolling updates are the default on `main` after the required 2.18 upgrade.
 During first adoption, old and new UI Pods can use different keys and reject
@@ -443,40 +444,54 @@ proxy runs in the same Deployment. The separate Kubeflow central dashboard is
 not restarted by that change.
 
 Complete the 2.18 rollout before applying the `main` manifests. For the default
-namespace and Deployment:
+installation, check the Secret, the Deployment template and each UI Pod without
+printing the key material.
 
 ```bash
 kubectl -n kubeflow rollout status deployment/ml-pipeline-ui
+kubectl -n kubeflow get secret ml-pipeline-ui-tensorboard-proxy \
+  -o go-template='{{if index .data "signing-secret"}}present{{else}}missing{{end}}{{"\n"}}'
+ref='.containers[?(@.name=="ml-pipeline-ui")].env[?(@.name=="TENSORBOARD_PROXY_SIGNING_SECRET")].valueFrom.secretKeyRef'
+kubectl -n kubeflow get deployment ml-pipeline-ui \
+  -o jsonpath="{.spec.template.spec${ref}}{'\n'}"
+kubectl -n kubeflow get pods -l app=ml-pipeline-ui \
+  -o jsonpath="{range .items[*]}{.metadata.name}{' '}{.spec${ref}}{'\n'}{end}"
 ```
 
-Verify that every UI Pod uses the shared signing Secret and preserve that Secret
-through the upgrade. Fresh installations initialize the same key for all UI Pods
-and do not need an intermediate 2.18 installation.
+Expect `present` and a reference to key `signing-secret` in Secret
+`ml-pipeline-ui-tensorboard-proxy` for the Deployment and every UI Pod. If a
+reference is missing or differs, resolve it before upgrading. Preserve the
+Secret through the upgrade. Fresh installations initialize the same key for all
+UI Pods and do not need an intermediate 2.18 installation.
 
 Remove any custom `Recreate` override when adopting the `main` default. The
 manifest sets `maxUnavailable: 0` and `maxSurge: 1`, so provide capacity for one
-additional UI Pod. Keep the key unchanged during rolling updates; replacing it
+additional UI Pod. Keep the key unchanged during rolling updates. Replacing it
 requires a coordinated restart and invalidates existing TensorBoard URLs.
+
+To keep `Recreate` and accept UI downtime instead of running mixed versions,
+add this entry to `patches` in your Kustomize overlay. Replace the entire
+strategy because Kubernetes rejects `Recreate` with a `rollingUpdate` block.
+
+```yaml
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: ml-pipeline-ui
+    patch: |-
+      - op: replace
+        path: /spec/strategy
+        value:
+          type: Recreate
+```
 
 While old and new Pods overlap, a browser can load the page HTML from one
 version and request its JavaScript or CSS from the other. Each image serves
 its own build. If the asset names changed, the page can fail to load even
 when both Pods are ready. Wait for the rollout to finish, then reload the page.
 The shared signing key preserves TensorBoard signatures across replicas.
-
-To check a specific pair of images before upgrading, forward a separate local
-port to one UI Pod of each version. With the old UI on port 3000 and the new
-UI on port 3001, run this from the repository root:
-
-```bash
-python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
-```
-
-The check compares the entry scripts and styles served by both UI Pods. In a
-multi-user deployment, it skips the root script `/dashboard_lib.bundle.js`,
-which the central dashboard supplies. A missing or different Pod-served asset
-causes the check to exit nonzero. Lazy-loaded chunks and API compatibility
-require separate validation.
 
 Operators remaining on 2.18 can optionally enable rolling updates after adoption
 using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).

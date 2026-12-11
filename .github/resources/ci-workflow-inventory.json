@@ -946,7 +946,7 @@
     {
       "path": ".github/workflows/kubeflow-pipelines-manifests.yml",
       "name": "KFP Manifests",
-      "header_sha256": "047d5e0c97129435a25757878087a437dccdb30857b61ab20102875c1fa0b498",
+      "header_sha256": "3e7f476c62ca8e598fc07e9541d03d0547fa2a24200e23c2a4c6a7b15e9e87c7",
       "pull_request": {
         "paths": [
           ".github/workflows/kubeflow-pipelines-manifests.yml",
@@ -957,8 +957,7 @@
           "go.mod",
           ".github/actions/setup-go/**",
           "!**/*.md",
-          "!**/OWNERS",
-          "docs/operator-guides/server-config.md"
+          "!**/OWNERS"
         ]
       },
       "merge_group": {

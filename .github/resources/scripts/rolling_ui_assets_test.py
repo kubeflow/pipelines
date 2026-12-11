@@ -29,6 +29,37 @@ CHECKER = (
 
 
 class RollingUIAssetsTest(unittest.TestCase):
+    def test_invalid_entry_pages_report_one_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / 'index.html'
+            for body, expected in [
+                (None, 'urlopen error'),
+                ('<html></html>', 'contains no entry assets'),
+                (
+                    '<script src="https://other.invalid/app.js"></script>',
+                    'Expected a locally served entry asset',
+                ),
+            ]:
+                with self.subTest(body=body):
+                    if body is not None:
+                        page.write_text(body)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            str(CHECKER),
+                            page.as_uri(),
+                            page.as_uri(),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(expected, result.stderr)
+                    self.assertEqual(
+                        len(result.stderr.splitlines()), 1, result.stderr
+                    )
+
     def test_multi_user_pods_compare_local_entry_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
