@@ -278,9 +278,10 @@ func find(ctx context.Context, recoverer runtime.LostTaskRecoverer, identity run
 }
 
 // adopt continues an attempt that an earlier execution of the run started.
-// The attempt keeps its identity: its workload is located, not replaced.
-// retryDeadline is the end of the time the task's policy allows for retries.
-func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, started Attempt, retryDeadline time.Time) attemptOutcome {
+// The attempt keeps its identity: its workload is located, not replaced. One
+// that was never launched is launched as any other attempt is, within the
+// task's retry budget.
+func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, started Attempt, budget *retryBudget) attemptOutcome {
 	c := r.coordinator
 	var reference *runtime.ExecutionReference
 	if started.Reference != "" {
@@ -343,13 +344,9 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 		if wait := time.Until(started.NotBefore); wait > 0 && !r.sleep(wait) {
 			return attemptOutcome{resolved: true, failure: terminatedMessage}
 		}
-		if started.Retry > 0 && time.Now().After(retryDeadline) {
-			// The worker was away for longer than the retry was to wait.
-			return attemptOutcome{resolved: true, failure: "the task failed and its retry was not started: the time its retry policy allows for retries, counted from the task's first attempt, passed while the worker was not running"}
-		}
 		// Submitting is idempotent per attempt, and an executor that cannot
 		// tell whether it ran refuses.
-		return r.attempt(request, executorInput)
+		return r.attempt(request, executorInput, started.Retry, budget)
 	}
 
 	// A workload that already runs occupies capacity like any other. When

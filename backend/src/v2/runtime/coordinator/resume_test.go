@@ -299,6 +299,55 @@ func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
 	assert.Empty(t, f.attemptsInFlight())
 }
 
+// executeUntil executes the run and stops the worker once condition holds.
+func (f *fixture) executeUntil(t *testing.T, condition func() bool) {
+	t.Helper()
+	ctx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(ctx, "run-1") }()
+	require.Eventually(t, condition, 10*time.Second, time.Millisecond)
+	stopWorker()
+	require.ErrorIs(t, within(t, done), context.Canceled)
+}
+
+// retryWaits reports whether a retry's attempt is recorded and has not been
+// launched yet.
+func (f *fixture) retryWaits() bool {
+	attempts, _ := f.runs.Attempts("run-1")
+	for _, attempt := range attempts {
+		if attempt.Retry > 0 && !attempt.RetryDecided && attempt.Reference == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// The same when the worker stops while the retry waits for capacity: the
+// worker that takes over waits for capacity as well, and gets it only after
+// the retry's deadline.
+func TestResume_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *testing.T) {
+	f := newLaunchFixture(t)
+	f.holdCapacityAtTheRetry(t)
+	f.executeUntil(t, f.retryWaits)
+	// While no worker runs, most of the time for retries passes.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	produce := f.tasks(t)["produce"]
+	produce.CreateTime = timestamppb.New(deadline.Add(-launchBudget))
+	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
+	require.NoError(t, err)
+
+	restarted := f.restart(t)
+	restarted.slots <- struct{}{}
+	go func() {
+		time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+		<-restarted.slots
+	}()
+	require.NoError(t, restarted.Execute(context.Background(), "run-1"))
+
+	f.assertRetryNotStarted(t)
+}
+
 // A failed attempt is cleaned up before its retry replaces it, and what is
 // left of a workload is the only record of how it ended. A worker that stops
 // between the two must not leave the next one to take the cleaned-up

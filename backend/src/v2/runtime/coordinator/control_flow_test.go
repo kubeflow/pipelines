@@ -419,6 +419,94 @@ func TestExecute_DoesNotRetryPastTheLongestTimeForRetries(t *testing.T) {
 	assert.Equal(t, "FAILED", f.taskStates(t)["produce"])
 }
 
+// launchBudget is the time launchPipeline's retry policy allows for retries.
+// Elapsed time is real in the tests that use it.
+const launchBudget = 2 * time.Second
+
+// launchPipeline is the two-step pipeline with a first task that is retried
+// once, within launchBudget, when its component fails.
+var launchPipeline = strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+	"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, policy: POLICY_ON_FAILURE, backoffMaxDuration: 2s}", 1)
+
+// newLaunchFixture returns a fixture for launchPipeline on an executor with
+// capacity for one workload. The first task fails once and then succeeds.
+func newLaunchFixture(t *testing.T) *fixture {
+	t.Helper()
+	one := 1
+	f := newFixtureForJob(t, jobFromYAML(t, launchPipeline), func(executor *fakeExecutor, _ *Options) {
+		executor.capacity = &one
+	})
+	var calls atomic.Int32
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if calls.Add(1) == 1 {
+			return fails("the component exited with code 1")(request)
+		}
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	return f
+}
+
+// holdCapacityAtTheRetry takes the executor's only slot as the retry is
+// decided, as another workload would, and reports when that was.
+func (f *fixture) holdCapacityAtTheRetry(t *testing.T) <-chan time.Time {
+	decided := make(chan time.Time, 1)
+	f.runs.onDecideRetry = func() {
+		select {
+		case f.coordinator.slots <- struct{}{}:
+		default:
+			t.Error("the executor's capacity was taken when the retry was decided")
+		}
+		decided <- time.Now()
+	}
+	return decided
+}
+
+// within returns what the channel delivers, or fails the test.
+func within[T any](t *testing.T, delivered <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-delivered:
+		return value
+	case <-time.After(10 * time.Second):
+		t.Fatal("waited in vain")
+	}
+	var none T
+	return none
+}
+
+// assertRetryNotStarted checks the end of a run whose retry was not launched
+// because the time for retries was over.
+func (f *fixture) assertRetryNotStarted(t *testing.T) {
+	t.Helper()
+	assert.Equal(t, map[string]int{"produce": 1}, f.executor.launches(), "the retry was launched after its deadline")
+	produce := f.tasks(t)["produce"]
+	assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState())
+	assert.Contains(t, produce.GetStatusMetadata().GetMessage(), "its retry was not started: the time its retry policy allows for retries")
+	transitions := f.transitions()
+	assert.Contains(t, transitions[len(transitions)-1], "FAILED")
+	assert.Empty(t, f.attemptsInFlight())
+}
+
+// Whether a retry is launched is decided when it can be launched, once it
+// holds executor capacity. Another workload can keep that capacity for longer
+// than the retry has left: a retry decided in time that gets capacity only
+// after the time its policy allows for retries is not launched.
+func TestExecute_ARetryThatGetsCapacityOnlyAfterItsDeadlineIsNotLaunched(t *testing.T) {
+	f := newLaunchFixture(t)
+	decided := f.holdCapacityAtTheRetry(t)
+	done := make(chan error, 1)
+	go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+
+	// The time for retries is counted from before the decision.
+	time.Sleep(time.Until(within(t, decided).Add(launchBudget)) + 50*time.Millisecond)
+	<-f.coordinator.slots
+	require.NoError(t, within(t, done))
+
+	f.assertRetryNotStarted(t)
+	assert.Empty(t, f.coordinator.slots, "the capacity the retry acquired was not returned")
+}
+
 func TestRetryAfter(t *testing.T) {
 	failure := func(condition runtime.FailureCondition) attemptOutcome {
 		return attemptOutcome{failure: "failed", condition: condition, resolved: true}

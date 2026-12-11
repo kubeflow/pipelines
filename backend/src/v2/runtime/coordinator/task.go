@@ -290,9 +290,9 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	// first attempt. The task is created just before it, and that time is
 	// stored with the task: a worker that takes over counts from the same
 	// moment.
-	firstAttempt := time.Now()
+	budget := &retryBudget{limit: retryTimeLimit(e.task.GetRetryPolicy()), start: time.Now()}
 	if created := e.recorded.GetCreateTime(); created.GetSeconds() > 0 {
-		firstAttempt = created.AsTime()
+		budget.start = created.AsTime()
 	}
 
 	var result attemptOutcome
@@ -303,12 +303,12 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
 		if started != nil {
-			result = r.adopt(request, executorInput, *started, firstAttempt.Add(retryTimeLimit(e.task.GetRetryPolicy())))
+			result = r.adopt(request, executorInput, *started, budget)
 			started = nil
 		} else {
-			result = r.attempt(request, executorInput)
+			result = r.attempt(request, executorInput, retry, budget)
 		}
-		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, time.Since(firstAttempt), rand.Float64())
+		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, budget.elapsed(), rand.Float64())
 		if !again || r.stopping() {
 			break
 		}
@@ -553,6 +553,23 @@ func retryTimeLimit(policy *pipelinespec.PipelineTaskSpec_RetryPolicy) time.Dura
 	return defaultBackoffMaxDuration
 }
 
+// retryBudget is the time a task's retry policy allows for retries.
+type retryBudget struct {
+	limit time.Duration
+	// start is when the task's first attempt started.
+	start time.Time
+}
+
+// elapsed returns how much of the budget has passed.
+func (b *retryBudget) elapsed() time.Duration {
+	return time.Since(b.start)
+}
+
+// deadline returns when the budget is over: no retry is launched after it.
+func (b *retryBudget) deadline() time.Time {
+	return b.start.Add(b.limit)
+}
+
 // Retries after an infrastructure failure wait at least this long, doubling
 // with each retry, whatever the pipeline's own backoff says.
 const (
@@ -613,8 +630,17 @@ func (r *run) releaseSlot() {
 
 // attempt submits the task to the executor, waits for its result and retains
 // its log. It holds executor capacity from submission until the workload is
-// known to have stopped.
-func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+// known to have stopped. retry is the number of the attempt: 0 for the first.
+//
+// Whether a new attempt is launched is decided here, and only here, for every
+// path that submits one: a first attempt or a retry, in an uninterrupted
+// execution or taken over with an attempt that was recorded and not
+// launched. It is decided once capacity is held, immediately before the
+// submission, since an attempt can wait long before that: for its backoff,
+// the log and the cleanup of the attempt before it, a worker that was not
+// running, and capacity. Nothing is launched for a run that is being
+// stopped, and no retry after the budget's deadline.
+func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, retry int, budget *retryBudget) attemptOutcome {
 	identity := request.Identity
 	if !r.acquire() {
 		return attemptOutcome{failure: terminatedMessage, resolved: true}
@@ -626,6 +652,10 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 		// after the fact does not undo its having started.
 		r.releaseSlot()
 		return attemptOutcome{failure: terminatedMessage, resolved: true}
+	}
+	if retry > 0 && time.Now().After(budget.deadline()) {
+		r.releaseSlot()
+		return attemptOutcome{resolved: true, failure: fmt.Sprintf("the task failed and its retry was not started: the time its retry policy allows for retries, %s from the task's first attempt, was over before the retry could be launched", budget.limit)}
 	}
 	result := r.submitAndObserve(request, executorInput)
 	r.releaseSlotOf(identity, result)

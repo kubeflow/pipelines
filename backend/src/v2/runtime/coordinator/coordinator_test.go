@@ -258,6 +258,9 @@ type fakeRuns struct {
 	// retryStartFailures is how many more recordings of a retry's attempt
 	// fail.
 	retryStartFailures int
+	// onDecideRetry, when set, is called once a retry is recorded, without
+	// mutex held.
+	onDecideRetry func()
 }
 
 func (r *fakeRuns) Workspace(string) (string, string, error) {
@@ -321,13 +324,18 @@ func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request 
 
 func (r *fakeRuns) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
 	if r.attempts[taskID] != attemptID {
+		r.mutex.Unlock()
 		return errors.New("stale attempt")
 	}
 	attempt := r.started[taskID]
 	attempt.Retry, attempt.NotBefore, attempt.RetryDecided = retry, notBefore, true
 	r.started[taskID] = attempt
+	decided := r.onDecideRetry
+	r.mutex.Unlock()
+	if decided != nil {
+		decided()
+	}
 	return nil
 }
 
@@ -1622,7 +1630,7 @@ func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.
 	// Both the slot and the stop are ready each time; which one the wait
 	// ends with is not determined.
 	for range 200 {
-		outcome := execution.attempt(request, &pipelinespec.ExecutorInput{})
+		outcome := execution.attempt(request, &pipelinespec.ExecutorInput{}, 0, &retryBudget{})
 		require.Equal(t, terminatedMessage, outcome.failure)
 		require.Empty(t, f.executor.submitted, "a workload was started for a stopped run")
 		require.Empty(t, f.coordinator.slots, "the slot was not returned")
