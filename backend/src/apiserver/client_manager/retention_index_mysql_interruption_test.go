@@ -55,8 +55,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 		_, err = db.Exec("INSERT INTO run_details SELECT LPAD(CAST(CAST(UUID AS UNSIGNED)+? AS CHAR),36,'0'),StorageState,FinishedAtInSec,ArchivedAtInSec,payload FROM run_details", n)
 		require.NoError(t, err)
 	}
-	var before, after uint64
-	require.NoError(t, db.QueryRow("SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(),'/run_details')").Scan(&before))
+	before := retentionTableID(t, context.Background(), db)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	buildCtx, interrupt := context.WithCancel(ctx)
@@ -183,7 +182,7 @@ monitor:
 	changed, err := prepareGarbageCollectorIndexes(ctx, db, sqldrv.NewDBDialect("mysql"), time.Minute)
 	require.NoError(t, err)
 	require.False(t, changed, "recovery must leave both indexes ready without manual SQL")
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(),'/run_details')").Scan(&after))
+	after := retentionTableID(t, ctx, db)
 	require.Equal(t, before, after)
 	var count int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM run_details").Scan(&count))
