@@ -152,7 +152,7 @@
     "rollup-plugin-visualizer": "^7.3.0",
     "semver": "^7.8.6",
     "storybook": "^11.0.0",
-    "tailwindcss": "^3.0.11",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vite": "^8.4.1",
