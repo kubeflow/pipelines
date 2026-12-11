@@ -5543,6 +5543,39 @@ class TestFanInTaskOutputs(unittest.TestCase):
             consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
         )
 
+        # A declared string item type is incompatible with a List[int] input
+        # in both spellings, so both keep placeholder lowering with a warning
+        # instead of compiling to a static list.
+        @dsl.component
+        def produce_strings_typing() -> List[str]:
+            return ['a']
+
+        def builtin_string_items_to_ints():
+            with dsl.ParallelFor(produce_strings().output) as item:
+                consume(values=[item])
+
+        def typing_string_items_to_ints():
+            with dsl.ParallelFor(produce_strings_typing().output) as item:
+                consume(values=[item])
+
+        for body in [
+            builtin_string_items_to_ints,
+            typing_string_items_to_ints,
+        ]:
+            with (
+                self.subTest(body=body.__name__),
+                self.assertWarnsRegex(
+                    UserWarning, 'compiled as a constant with pipeline channel'
+                ),
+            ):
+                pipeline = dsl.pipeline(
+                    name=body.__name__.replace('_', '-')
+                )(body)
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'),
+                    'runtime_value',
+                )
+
     def test_constant_list_compilation_is_unchanged(self):
 
         @dsl.component
