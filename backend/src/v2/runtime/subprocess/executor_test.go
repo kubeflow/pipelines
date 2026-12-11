@@ -419,6 +419,33 @@ func TestExecutor_CancelEndsTheProcessAndWhatItStarted(t *testing.T) {
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
 }
 
+// Regression: a component can start a process and return without waiting for
+// it, as one that starts a server does. In a container that process ends
+// when the component does. Here it outlived the task, its cancellation and
+// its cleanup.
+func TestExecutor_WhatAComponentLeavesRunningEndsWithIt(t *testing.T) {
+	ctx := context.Background()
+	fixture := newExecutorFixture(t)
+	childFile := filepath.Join(t.TempDir(), "child")
+	script := `(sleep 300) & echo $! > "` + childFile + `"; echo 3 > "$1"; echo weights > "$2"; exit 0`
+
+	reference, err := fixture.executor.Submit(ctx, fixture.request(script))
+	require.NoError(t, err)
+	result, err := fixture.executor.Wait(ctx, reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v\n%s", result.Failure, fixture.log(t, fixture.executor, reference))
+	assert.Equal(t, float64(3), result.OutputParameters["rows"].GetNumberValue())
+	published, err := os.ReadFile(fixture.modelPath())
+	require.NoError(t, err)
+	assert.Equal(t, "weights\n", string(published))
+
+	child, err := strconv.Atoi(waitForFile(t, childFile))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	assert.False(t, processExists(child), "what the task left running outlived it")
+	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+}
+
 // heldInput is an input artifact that staging cannot finish copying until the
 // test releases it: a named pipe, which is read until its writer closes it.
 type heldInput struct {

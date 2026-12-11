@@ -405,7 +405,16 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 	started.process = process
 	go func() {
 		defer close(started.done)
+		// The log is a file, not a pipe: Wait does not wait for what the
+		// process started and left running with the log open.
 		ended := outcomeOf(command.Wait())
+		// What is left of the group is ended with its first process, as the
+		// other processes of a container are when its main process exits.
+		// Its ID is not reused while the group has members. The outcome is
+		// written after, so that it says that nothing of the attempt runs.
+		if err := endGroup(context.Background(), process, 0, nil); err != nil {
+			glog.Warningf("What the process of attempt %s left running could not be ended: %v", identity.AttemptID, err)
+		}
 		if err := writeFileAtomically(e.attemptFile(identity, outcomeFileName), ended); err != nil {
 			// Wait reports an attempt without an outcome as unknown, which
 			// is what it now is.
@@ -569,14 +578,18 @@ func (e *Executor) Cancel(ctx context.Context, reference runtime.ExecutionRefere
 		process = started.process
 		select {
 		case <-started.done:
-			// It ended by itself. Its process ID is free for the operating
-			// system to reuse, so nothing is signaled.
+			// It ended by itself, and what it left running was ended with
+			// it before done was closed, see launch. A group without
+			// members frees its ID for the operating system to reuse, so
+			// nothing is signaled.
 			return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
 		default:
 		}
 	}
 	if started == nil {
 		if e.readOutcome(reference.Identity) != nil {
+			// The outcome is written after the rest of the group was
+			// ended, as above.
 			return runtime.CancellationResult{State: runtime.TerminationConfirmed}, nil
 		}
 		// Started by a worker that is gone. Its process group is only
