@@ -14,7 +14,11 @@ preserves additional operator statements.
 
 If SeaweedFS is unavailable, existing profiles keep their credentials and
 continue reconciling other resources. The next sync retries the migration.
-New profiles wait for policy setup before receiving credentials.
+New profiles wait for policy setup before receiving credentials. For an
+existing policy, the controller requires the original KFP `DenyOtherDeepList`
+rule and checks for additional grants of `s3:ListBucket`, including wildcards.
+If it cannot verify isolation, it logs the problem and withholds new keys.
+Review any custom listing grants before provisioning more profiles.
 
 If you customized the KFP-managed statements, the controller leaves the policy
 in place. Review your root browsing rule: SeaweedFS 4.55 evaluates the root as

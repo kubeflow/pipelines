@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import os
+from fnmatch import fnmatchcase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,21 +70,39 @@ policy_client = session.create_client(
 )
 
 
-def migrate_4_54_bucket_policy(stored_policy, desired_policy):
-    """Return an updated policy only for the managed 4.54 statements."""
-    # Remove once all supported KFP upgrade paths start on SeaweedFS 4.55+.
+def storage_error_code(error):
+    response = getattr(error, 'response', None) or {}
+    return response.get('Error', {}).get('Code') or type(error).__name__
+
+
+def has_listing_isolation(statements, managed_rules):
+    """Require the KFP deny and reject unrecognized bucket listing grants."""
+    if managed_rules['DenyOtherDeepList'] not in statements:
+        return False
+    for rule in statements:
+        if rule.get('Effect') == 'Deny' or rule in managed_rules.values():
+            continue
+        # A broad allow can grant flat listings even with the private-prefix deny.
+        actions = rule.get('Action')
+        if isinstance(actions, str):
+            actions = [actions]
+        if not actions or any(
+            fnmatchcase('s3:listbucket', action.lower()) for action in actions
+        ):
+            return False
+    return True
+
+
+def reconcile_stored_policy(stored_policy, desired_policy, *, provisioning):
+    """Verify new-key isolation and migrate recognized 4.54 policies."""
     statements = stored_policy.get('Statement', [])
     if not isinstance(statements, list):
-        return None
-    legacy_root_id = 'AllowTopLevelDelimitedBrowse'
+        statements = []
+    managed_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
     current_root_id = 'AllowEmptyPrefixDelimitedBrowse'
-    statement_ids = {rule.get('Sid') for rule in statements}
-    if legacy_root_id not in statement_ids or current_root_id in statement_ids:
-        return None
-
-    expected_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
-    current_root_rule = expected_rules.pop(current_root_id)
-    expected_rules[legacy_root_id] = {
+    current_root_rule = managed_rules[current_root_id]
+    legacy_root_id = 'AllowTopLevelDelimitedBrowse'
+    managed_rules[legacy_root_id] = {
         **current_root_rule,
         'Sid': legacy_root_id,
         'Condition': {
@@ -91,13 +110,23 @@ def migrate_4_54_bucket_policy(stored_policy, desired_policy):
             'StringEquals': {'s3:delimiter': '/'},
         },
     }
-    managed_rules = [
-        rule for rule in statements if rule.get('Sid') in expected_rules
+    if provisioning and not has_listing_isolation(statements, managed_rules):
+        raise BucketPolicyUnavailable(
+            'Cannot verify listing isolation; review the mlpipeline bucket policy'
+        )
+
+    # Remove the legacy rule and migration once supported upgrades start on 4.55+.
+    statement_ids = {rule.get('Sid') for rule in statements}
+    if legacy_root_id not in statement_ids or current_root_id in statement_ids:
+        return None
+    del managed_rules[current_root_id]
+    stored_rules = [
+        rule for rule in statements if rule.get('Sid') in managed_rules
     ]
     if (
         stored_policy.get('Version') != desired_policy['Version']
-        or len(managed_rules) != len(expected_rules)
-        or not all(rule in managed_rules for rule in expected_rules.values())
+        or len(stored_rules) != len(managed_rules)
+        or not all(rule in stored_rules for rule in managed_rules.values())
     ):
         print(
             'Customized 4.54 mlpipeline bucket policy; review the root browse rule'
@@ -499,7 +528,7 @@ def server_factory(
                 },
             }
 
-        def reconcile_bucket_list_policy(self, bucket_name):
+        def reconcile_bucket_list_policy(self, bucket_name, *, provisioning):
             """Bucket-wide ListBucket isolation, keyed on ${aws:username}.
 
             Top-level folder browsing is allowed for everyone; listing
@@ -581,13 +610,15 @@ def server_factory(
                     'Policy'
                 ]
             except Exception as error:
-                if (
-                    getattr(error, 'response', {}).get('Error', {}).get('Code')
-                    != 'NoSuchBucketPolicy'
-                ):
-                    raise BucketPolicyUnavailable('read') from error
+                code = storage_error_code(error)
+                if code != 'NoSuchBucketPolicy':
+                    raise BucketPolicyUnavailable(
+                        f'Failed to read bucket policy: {code}'
+                    ) from error
             else:
-                policy = migrate_4_54_bucket_policy(json.loads(stored), policy)
+                policy = reconcile_stored_policy(
+                    json.loads(stored), policy, provisioning=provisioning
+                )
                 if policy is None:
                     return
 
@@ -596,7 +627,9 @@ def server_factory(
                     Bucket=bucket_name, Policy=json.dumps(policy)
                 )
             except Exception as error:
-                raise BucketPolicyUnavailable('write') from error
+                raise BucketPolicyUnavailable(
+                    f'Failed to write bucket policy: {storage_error_code(error)}'
+                ) from error
 
         def sync(self, parent, attachments):
             # parent is a namespace
@@ -804,20 +837,14 @@ def server_factory(
                 f'{namespace}/mlpipeline-minio-artifact'
             )
             # Once all supported upgrades start on SeaweedFS 4.55+, remove
-            # migrate_4_54_bucket_policy and move policy setup back into
+            # the migration in reconcile_stored_policy and move setup into
             # the new-credentials branch before issuing the access key.
             try:
-                self.reconcile_bucket_list_policy(S3_BUCKET_NAME)
+                self.reconcile_bucket_list_policy(
+                    S3_BUCKET_NAME, provisioning=not s3_secret
+                )
             except BucketPolicyUnavailable as error:
-                cause = error.__cause__
-                code = (
-                    getattr(cause, 'response', {}).get('Error', {}).get('Code')
-                )
-                self.log_error(
-                    'Failed to %s bucket policy: %s',
-                    error,
-                    code or type(cause).__name__,
-                )
+                self.log_error('%s', error)
                 # Existing profiles can retry migration on their next sync.
                 if not s3_secret:
                     raise

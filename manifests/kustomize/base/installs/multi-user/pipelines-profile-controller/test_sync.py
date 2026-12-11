@@ -12,7 +12,7 @@ import pytest
 import requests
 import sync
 import yaml
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 from sync import get_settings_from_env, server_factory
 
 KFP_VERSION = 'x.y.z'
@@ -241,6 +241,7 @@ def test_existing_profile_upgrades_bucket_policy_once(
         'Policy': json.dumps(updated)
     }
     synchronize_profile_with_credentials(sync_server, existing_secret=True)
+    synchronize_profile_with_credentials(sync_server, existing_secret=False)
     bucket_client.put_bucket_policy.assert_called_once()
 
 
@@ -275,11 +276,39 @@ def test_preserve_operator_changes_to_managed_rules(
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-def test_new_profile_preserves_existing_policy(sync_server, bucket_client):
-    synchronize_profile_with_credentials(sync_server, existing_secret=False)
-    bucket_client.get_bucket_policy.assert_called_once_with(
-        Bucket=sync.S3_BUCKET_NAME
-    )
+@pytest.mark.parametrize('change', ['missing', 'modified', 'wide', 'wildcard'])
+def test_new_profile_requires_listing_isolation(
+    sync_server, bucket_client, legacy_policy, change
+):
+    rules = legacy_policy['Statement']
+    deny = next(rule for rule in rules if rule['Sid'] == 'DenyOtherDeepList')
+    if change == 'missing':
+        rules.remove(deny)
+    elif change == 'modified':
+        deny['Principal'] = {'AWS': 'operator'}
+    else:
+        rules.append(
+            {
+                'Effect': 'Allow',
+                'Action': 's3:ListBucket'
+                if change == 'wide'
+                else ['s3:GetBucketLocation', 's3:List*'],
+                'Principal': '*',
+                'Resource': deny['Resource'],
+            }
+        )
+    bucket_client.get_bucket_policy.return_value = {
+        'Policy': json.dumps(legacy_policy)
+    }
+    attachments = observed_attachments()
+    attachments['Secret.v1'].clear()
+    with mock.patch.object(sync, 'iam') as iam:
+        iam.create_access_key.return_value = {
+            'AccessKey': {'AccessKeyId': 'key', 'SecretAccessKey': 'secret'}
+        }
+        with pytest.raises(requests.HTTPError, match='503'):
+            post_sync(sync_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
     bucket_client.put_bucket_policy.assert_not_called()
 
 
@@ -307,7 +336,11 @@ def test_new_bucket_gets_delimited_root_policy(sync_server, bucket_client):
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
 @pytest.mark.parametrize('operation', ['read', 'write'])
 @pytest.mark.parametrize('existing_secret', [False, True])
+@pytest.mark.parametrize(
+    'error_name', ['ServiceUnavailable', 'ReadTimeoutError']
+)
 def test_profile_retries_when_bucket_policy_unavailable(
+    error_name,
     sync_server,
     bucket_client,
     operation,
@@ -321,6 +354,8 @@ def test_profile_retries_when_bucket_policy_unavailable(
     unavailable = ClientError(
         {'Error': {'Code': 'ServiceUnavailable'}}, 'BucketPolicy'
     )
+    if error_name == 'ReadTimeoutError':
+        unavailable = ReadTimeoutError(endpoint_url='http://storage')
     stored = (
         {'Policy': json.dumps(legacy_policy)} if existing_secret else missing
     )
@@ -340,9 +375,9 @@ def test_profile_retries_when_bucket_policy_unavailable(
             attachments['Secret.v1'].clear()
             with pytest.raises(requests.HTTPError, match='503') as failure:
                 post_sync(sync_server, PARENT, attachments)
-            assert 'ServiceUnavailable' not in failure.value.response.text
+            assert error_name not in failure.value.response.text
         assert (
-            f'{operation} bucket policy: ServiceUnavailable'
+            f'{operation} bucket policy: {error_name}'
             in capsys.readouterr().err
         )
         iam.create_access_key.assert_not_called()
