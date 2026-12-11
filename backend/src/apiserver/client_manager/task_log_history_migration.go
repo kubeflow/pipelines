@@ -42,15 +42,20 @@ func createTaskLogHistory(db *gorm.DB) (result error) {
 			return tx.Migrator().CreateTable(&model.TaskLogHistory{})
 		})
 	}
-	pool, err := db.DB()
-	if err != nil {
-		return err
+	// Native bootstrap already owns a connection and holds session locks.
+	// Only acquire and close a connection for a pool-backed migration.
+	conn, pinned := db.Statement.ConnPool.(*sql.Conn)
+	if !pinned {
+		pool, err := db.DB()
+		if err != nil {
+			return err
+		}
+		conn, err = pool.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
 	}
-	conn, err := pool.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
 	session := db.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
 	session.Statement.ConnPool = conn
 
@@ -126,6 +131,7 @@ func createTaskLogHistory(db *gorm.DB) (result error) {
 		return nil
 	}
 	create := func(tx *gorm.DB) error { return tx.Migrator().CreateTable(&model.TaskLogHistory{}) }
+	var err error
 	if db.Name() == "postgres" {
 		err = session.Transaction(create)
 	} else {

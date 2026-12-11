@@ -47,6 +47,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -1259,9 +1261,12 @@ func migratedReadServers(t *testing.T, db *sql.DB) (*server.RunServer, *server.A
 
 func ensureMigratedRunReadSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	// The surrounding KFP schema is reconciled by startup in PR 3.
-	// This nullable column is required to read runs with the current API.
-	_, err := db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
+	// These fixtures call the MLMD migration without running API startup.
+	// Reproduce the additive schema required by current run and task reads.
+	startup, err := gorm.Open(mysql.New(mysql.Config{Conn: db}), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, startup.Migrator().CreateTable(&model.TaskLogHistory{}))
+	_, err = db.Exec("ALTER TABLE run_details ADD COLUMN EnableCaching boolean NULL, ALGORITHM=INSTANT")
 	require.NoError(t, err)
 }
 
