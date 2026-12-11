@@ -49,6 +49,14 @@
   channels whose type doesn't match `T` or can't be checked, such as items of
   an untyped `dsl.ParallelFor` list or fields of a loop item, and lists that
   contain `None`.
+* `kfp recurring-run enable` and `kfp recurring-run disable` accept `-w`/`--wait`
+  and `-t`/`--timeout` (default `60` seconds) to poll
+  `recurring_run.reconciliation` until `state` is `RECONCILED` and
+  `observed_status` reaches `ENABLED` or `DISABLED` (confirming controller
+  reconciliation) before printing the result. On older backends that do not
+  return `reconciliation`, `--wait` fails fast with an error rather than
+  falling back to `recurring_run.status`. Commands without `--wait` are
+  unchanged.
 
 ## Breaking changes
 
