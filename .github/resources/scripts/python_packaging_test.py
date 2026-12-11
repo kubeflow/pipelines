@@ -59,8 +59,10 @@ class PythonPackagingTest(unittest.TestCase):
         declared = specifiers['requirements.in']
         floor = Version('3.3.4')
         self.assertTrue(
-            any(bound.operator in ('>=', '>', '==', '~=') and
-                Version(bound.version) >= floor for bound in declared),
+            any(
+                bound.operator in ('>=', '>', '==',
+                                   '~=') and Version(bound.version) >= floor
+                for bound in declared),
             f'Mistune must require {floor} or newer: {declared}')
         pin, = specifiers['requirements.txt']
         self.assertEqual(pin.operator, '==')
