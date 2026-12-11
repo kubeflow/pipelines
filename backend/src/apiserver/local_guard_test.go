@@ -96,6 +96,12 @@ func TestParseAllowedOrigins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, origins)
 
+	// A browser leaves the default port of the scheme out of the origin it
+	// sends, so an origin that is listed with it is compared without.
+	origins, err = parseAllowedOrigins("http://127.0.0.1:80,http://[::1]:80,https://localhost:443,http://localhost:8080,https://localhost:80")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://127.0.0.1", "http://[::1]", "https://localhost", "http://localhost:8080", "https://localhost:80"}, origins)
+
 	for name, invalid := range map[string]string{
 		"a page on another machine": "https://kfp.example.com",
 		"no scheme":                 "127.0.0.1:3000",

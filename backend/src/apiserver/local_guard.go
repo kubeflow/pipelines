@@ -64,7 +64,7 @@ func hostname(authority string) string {
 // runtimeAllowedOrigins lists, separated by commas, the origins of the pages
 // that may call this server from a browser besides its own, such as
 // http://127.0.0.1:3000 for a UI served there. Each is a scheme, a loopback
-// host and a port, exactly as a browser sends it.
+// host and a port, as a browser sends it.
 const runtimeAllowedOrigins = "Runtime.AllowedOrigins"
 
 // parseAllowedOrigins returns the origins a Runtime.AllowedOrigins value
@@ -84,7 +84,15 @@ func parseAllowedOrigins(value string) ([]string, error) {
 		if !isLoopbackHost(parsed.Hostname()) {
 			return nil, fmt.Errorf("%s lists %q, a page that is not served on this host, which could then run code here as the local user; list only origins on localhost", runtimeAllowedOrigins, listed)
 		}
-		origins = append(origins, strings.ToLower(listed))
+		origin := strings.ToLower(listed)
+		// A browser leaves the default port of the scheme out of the origin
+		// it sends.
+		if parsed.Scheme == "http" {
+			origin = strings.TrimSuffix(origin, ":80")
+		} else {
+			origin = strings.TrimSuffix(origin, ":443")
+		}
+		origins = append(origins, origin)
 	}
 	return origins, nil
 }
