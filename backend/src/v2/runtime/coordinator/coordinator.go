@@ -313,14 +313,14 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	// The platform spec was checked at submission; the stored job has none.
 	planned, err := newPlan(job, nil, c.options.Executor.Capabilities())
 	if err != nil {
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
+		return c.failUnexecutable(ctx, runID, err)
 	}
 	if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_RUNNING, ""); err != nil {
 		return err
 	}
 	workspace, err := c.provisionWorkspace(ctx, runID)
 	if err != nil {
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
+		return c.failUnexecutable(ctx, runID, err)
 	}
 
 	active, stop := context.WithCancel(ctx)
@@ -386,6 +386,18 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 		err = c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_SUCCEEDED, "")
 	}
 	return err
+}
+
+// failUnexecutable records as failed a run that cannot be executed. An
+// earlier execution may have left it with workloads that still run, and a
+// run that is over must not keep them: what it holds is released first, as
+// at the end of every run. What cannot be released is kept for a later
+// settlement.
+func (c *Coordinator) failUnexecutable(ctx context.Context, runID string, cause error) error {
+	if released, err := c.Settle(ctx, runID); err != nil {
+		glog.Warningf("Run %s cannot be executed and is recorded as failed. %d of its attempts were released; what it still holds is kept and its release retried later: %v", runID, released, err)
+	}
+	return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, cause.Error())
 }
 
 // executionEnvironment names what the executor runs a task's workload in, for

@@ -576,6 +576,60 @@ func TestResume_ATaskWithoutAnAttemptFailsTheRun(t *testing.T) {
 	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["ROOT"].GetState(), "the root DAG of a failed run was recorded as succeeded")
 }
 
+// The worker that takes over a run may not be able to continue it: the run's
+// pipeline is no longer one its executor supports, or the run's workspace
+// cannot be provided. The run is failed, and what an earlier execution left
+// is released first, as at the end of any run. A workload left running would
+// go on computing for a run that is over, uncounted against capacity, and
+// keep the run from being deleted.
+func TestResume_ARunThatCannotBeContinuedReleasesWhatItHoldsBeforeItFails(t *testing.T) {
+	for name, test := range map[string]struct {
+		change           func(f *fixture, options *Options)
+		workspaceStopped bool
+	}{
+		"its pipeline is rejected": {
+			change:           func(f *fixture, _ *Options) { f.executor.capabilities = &runtime.ExecutorCapabilities{} },
+			workspaceStopped: true,
+		},
+		"its workspace cannot be provided": {
+			change: func(_ *fixture, options *Options) { options.WorkspaceProvisioners = nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, provisioner := newWorkspaceFixture(t, true)
+			require.True(t, f.executeWithAStop(t, 1))
+			inFlight := f.attemptsInFlight()
+			require.Len(t, inFlight, 1)
+			held := -1
+			f.runs.onState = func(state apiv2.RuntimeState) {
+				if state == apiv2.RuntimeState_FAILED {
+					held = len(f.runs.attempts)
+				}
+			}
+
+			options := f.coordinator.options
+			test.change(f, &options)
+			restarted, err := New(options)
+			require.NoError(t, err)
+			require.NoError(t, restarted.Execute(context.Background(), "run-1"))
+
+			transitions := f.transitions()
+			assert.True(t, strings.HasPrefix(transitions[len(transitions)-1], "FAILED"), transitions)
+			assert.Zero(t, held, "the run was recorded as failed while it still held its workload")
+			assert.Equal(t, inFlight, f.executor.canceled, "the workload was left running")
+			assert.Equal(t, inFlight, f.executor.cleaned)
+			assert.Empty(t, f.attemptsInFlight())
+			assert.Equal(t, []string{"produce"}, f.executor.ran(), "something was launched for a run that cannot be continued")
+			if test.workspaceStopped {
+				assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
+				assert.Empty(t, f.runs.workspaceReference)
+			} else {
+				assert.NotEmpty(t, f.runs.workspaceReference, "a workspace that could not be cleaned up is kept for a later settlement")
+			}
+		})
+	}
+}
+
 // Settle releases what a run that is over still holds, and can be repeated
 // until nothing is left.
 // A workload can be gone while what was staged for it is still on disk: its
