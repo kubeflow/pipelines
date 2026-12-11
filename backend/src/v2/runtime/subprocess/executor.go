@@ -104,17 +104,28 @@ type Executor struct {
 	shutDown  atomic.Bool
 
 	mutex sync.Mutex
-	// attempts holds the attempts this process started, by attempt ID.
+	// attempts holds the attempts this process submitted, by attempt ID: from
+	// when their inputs are staged, which happens without the lock.
 	attempts map[string]*attempt
 	// interpreter is what the Python interpreter said it is when it was
 	// last checked, or "" when it did not say.
 	interpreter string
 }
 
-// attempt is a process started by this Executor.
+// attempt is an attempt submitted to this Executor.
 type attempt struct {
+	// process is set before launched is closed, and stays the zero value
+	// when no process was started.
 	process processIdentity
-	// done is closed once the process ended and its outcome is on disk.
+	// launched is closed once Submit is done with the attempt: its process
+	// started, or none will.
+	launched chan struct{}
+	// launching is set once the attempt is staged and its process is being
+	// started. canceled is set by a Cancel that came before: the process is
+	// then not started. Both are guarded by the Executor's mutex.
+	launching, canceled bool
+	// done is closed once no process of the attempt runs: its process ended
+	// and its outcome is on disk, or none was started.
 	done chan struct{}
 }
 
@@ -260,8 +271,8 @@ func (e *Executor) started(identity runtime.TaskAttemptIdentity) *attempt {
 }
 
 // Submit stages the attempt's inputs and starts its process. Submitting an
-// attempt that this Executor already started returns that process's
-// reference.
+// attempt that this Executor already started, or is starting, returns that
+// process's reference.
 func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequest) (runtime.ExecutionReference, error) {
 	if e.shutDown.Load() {
 		return runtime.ExecutionReference{}, failed(runtime.RetryableInfrastructureFailure, errors.New("the subprocess executor is shut down and accepts no submissions"))
@@ -276,52 +287,105 @@ func (e *Executor) Submit(ctx context.Context, request runtime.TaskExecutionRequ
 		return runtime.ExecutionReference{}, failed(runtime.FatalInfrastructureFailure, fmt.Errorf("the subprocess executor runs lightweight Python components only, and this component needs its image %q; use the Docker executor", request.Container.GetImage()))
 	}
 
-	// Held across the launch so that two submissions of one attempt cannot
-	// both start a process.
-	e.mutex.Lock()
-	defer e.mutex.Unlock()
-	if existing := e.attempts[request.Identity.AttemptID]; existing != nil {
-		return e.reference(request.Identity, existing.process)
+	// The lock is held to reserve the attempt and not while it is staged,
+	// which takes as long as its inputs take to download: other attempts do
+	// not wait for that.
+	reserved, existing, err := e.reserve(ctx, request.Identity)
+	if err != nil {
+		return runtime.ExecutionReference{}, err
 	}
-	if _, err := os.Stat(e.staging.AttemptDirectory(request.Identity)); err == nil {
-		// Another worker process started this attempt. Whether its process
-		// still runs cannot be told from here, and starting another could
-		// run the component twice.
-		return runtime.ExecutionReference{}, failed(runtime.UncertainSubmission, fmt.Errorf("attempt %q was started by a worker that is gone; the subprocess executor cannot resume it", request.Identity.AttemptID))
+	if existing != nil {
+		return e.reference(request.Identity, existing.process)
 	}
 
 	prepared, err := e.staging.Prepare(ctx, request)
-	if err != nil {
-		e.discardStaging(request.Identity)
-		return runtime.ExecutionReference{}, err
+	e.mutex.Lock()
+	if err == nil && reserved.canceled {
+		err = failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("attempt %q was canceled while its inputs were staged, and was not started", request.Identity.AttemptID))
+	} else if err == nil && ctx.Err() != nil {
+		err = failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("the submission was given up while the attempt's inputs were staged, and nothing was started: %w", ctx.Err()))
 	}
-	started, err := e.launch(request, prepared)
+	reserved.launching = err == nil
+	e.mutex.Unlock()
+	if err == nil {
+		err = e.launch(request, prepared, reserved)
+	}
 	if err != nil {
 		// No process was started. Left in place, the attempt's directory
 		// would make a later submission of the same attempt look like one
-		// another worker had started, and nothing would ever remove it.
+		// another worker had started, and nothing would ever remove it. It
+		// is removed while the attempt is still reserved, so that no other
+		// submission stages into it meanwhile.
 		e.discardStaging(request.Identity)
+		e.mutex.Lock()
+		// A canceled attempt stays, so that a later submission does not
+		// start it either.
+		if !reserved.canceled {
+			delete(e.attempts, request.Identity.AttemptID)
+		}
+		e.mutex.Unlock()
+		close(reserved.launched)
+		close(reserved.done)
 		return runtime.ExecutionReference{}, err
 	}
-	e.attempts[request.Identity.AttemptID] = started
-	return e.reference(request.Identity, started.process)
+	close(reserved.launched)
+	return e.reference(request.Identity, reserved.process)
 }
 
-// launch starts the attempt's process. Its errors carry a terminal failure
-// condition: no process is left behind.
-func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging.Prepared) (*attempt, error) {
+// reserve records the attempt as being submitted by the caller and returns
+// it, or returns the attempt as this Executor started it. A submission of the
+// same attempt that is in progress is waited for, so that the attempt has one
+// process.
+func (e *Executor) reserve(ctx context.Context, identity runtime.TaskAttemptIdentity) (reserved, started *attempt, err error) {
+	for {
+		e.mutex.Lock()
+		existing := e.attempts[identity.AttemptID]
+		if existing == nil {
+			defer e.mutex.Unlock()
+			if _, err := os.Stat(e.staging.AttemptDirectory(identity)); err == nil {
+				// Another worker process started this attempt. Whether its
+				// process still runs cannot be told from here, and starting
+				// another could run the component twice.
+				return nil, nil, failed(runtime.UncertainSubmission, fmt.Errorf("attempt %q was started by a worker that is gone; the subprocess executor cannot resume it", identity.AttemptID))
+			}
+			reserved = &attempt{launched: make(chan struct{}), done: make(chan struct{})}
+			e.attempts[identity.AttemptID] = reserved
+			return reserved, nil, nil
+		}
+		e.mutex.Unlock()
+		select {
+		case <-existing.launched:
+		case <-ctx.Done():
+			return nil, nil, failed(runtime.UncertainSubmission, fmt.Errorf("the submission was given up while another submission of attempt %q was starting it: %w", identity.AttemptID, ctx.Err()))
+		}
+		if existing.process.PID != 0 {
+			return nil, existing, nil
+		}
+		e.mutex.Lock()
+		canceled := existing.canceled
+		e.mutex.Unlock()
+		if canceled {
+			return nil, nil, failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("attempt %q was canceled before its process was started", identity.AttemptID))
+		}
+		// That submission failed and left nothing: this one tries.
+	}
+}
+
+// launch starts the attempt's process and records it in started. Its errors
+// carry a terminal failure condition: no process is left behind.
+func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging.Prepared, started *attempt) error {
 	identity := request.Identity
 	environment := e.attemptFile(identity, environmentDirectory)
 	work := e.attemptFile(identity, workDirectory)
 	if err := os.MkdirAll(work, 0o700); err != nil {
-		return nil, failed(runtime.RetryableInfrastructureFailure, err)
+		return failed(runtime.RetryableInfrastructureFailure, err)
 	}
 	if err := os.MkdirAll(e.attemptFile(identity, temporaryDirectory), 0o700); err != nil {
-		return nil, failed(runtime.RetryableInfrastructureFailure, err)
+		return failed(runtime.RetryableInfrastructureFailure, err)
 	}
 	log, err := os.OpenFile(e.attemptFile(identity, logFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, failed(runtime.RetryableInfrastructureFailure, err)
+		return failed(runtime.RetryableInfrastructureFailure, err)
 	}
 	defer log.Close()
 	if image := request.Container.GetImage(); image != "" {
@@ -335,10 +399,10 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 	command.Env = processEnvironment(os.Environ(), environment, request)
 	process, err := startInOwnGroup(command)
 	if err != nil {
-		return nil, failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("failed to start the task's process: %w", err))
+		return failed(runtime.RetryableInfrastructureFailure, fmt.Errorf("failed to start the task's process: %w", err))
 	}
 
-	started := &attempt{process: process, done: make(chan struct{})}
+	started.process = process
 	go func() {
 		defer close(started.done)
 		ended := outcomeOf(command.Wait())
@@ -348,7 +412,7 @@ func (e *Executor) launch(request runtime.TaskExecutionRequest, prepared staging
 			fmt.Fprintf(os.Stderr, "failed to record the outcome of attempt %s: %v\n", identity.AttemptID, err)
 		}
 	}()
-	return started, nil
+	return nil
 }
 
 // discardStaging removes the directory of an attempt for which no process was
@@ -448,6 +512,9 @@ func (e *Executor) Wait(ctx context.Context, reference runtime.ExecutionReferenc
 		case <-ctx.Done():
 			return runtime.TaskExecutionResult{}, failed(runtime.ObservationError, ctx.Err())
 		}
+		if started.process.PID == 0 {
+			return runtime.TaskExecutionResult{}, failed(runtime.ObservationError, fmt.Errorf("no process was started for attempt %q, so it has no outcome", identity.AttemptID))
+		}
 	}
 	ended := e.readOutcome(identity)
 	if ended == nil {
@@ -479,8 +546,27 @@ func (e *Executor) Cancel(ctx context.Context, reference runtime.ExecutionRefere
 	if err != nil {
 		return runtime.CancellationResult{State: runtime.TerminationUnknown}, err
 	}
-	started := e.started(reference.Identity)
+	e.mutex.Lock()
+	started := e.attempts[reference.Identity.AttemptID]
+	if started != nil && !started.launching {
+		// Its inputs are still being staged, or it was given up. Submit
+		// does not start it now.
+		started.canceled = true
+		e.mutex.Unlock()
+		return runtime.CancellationResult{State: runtime.TerminationConfirmed, NeverRan: true}, nil
+	}
+	e.mutex.Unlock()
 	if started != nil {
+		// Its process is being started, which does not take long.
+		select {
+		case <-started.launched:
+		case <-ctx.Done():
+			return runtime.CancellationResult{State: runtime.TerminationUnknown}, failed(runtime.ObservationError, ctx.Err())
+		}
+		if started.process.PID == 0 {
+			return runtime.CancellationResult{State: runtime.TerminationConfirmed, NeverRan: true}, nil
+		}
+		process = started.process
 		select {
 		case <-started.done:
 			// It ended by itself. Its process ID is free for the operating
@@ -575,11 +661,14 @@ func (e *Executor) Cleanup(_ context.Context, reference runtime.ExecutionReferen
 	if _, err := e.processOf(reference); err != nil {
 		return err
 	}
-	if started := e.started(reference.Identity); started != nil {
+	started := e.started(reference.Identity)
+	if started != nil {
 		select {
 		case <-started.done:
 		default:
-			return failed(runtime.ExecutionCleanupError, fmt.Errorf("attempt %q is still running; cancel it before cleaning up", reference.Identity.AttemptID))
+			// Also while it is staged: Submit removes what it staged if it
+			// does not start the attempt.
+			return failed(runtime.ExecutionCleanupError, fmt.Errorf("attempt %q is still running or being started; cancel it before cleaning up", reference.Identity.AttemptID))
 		}
 	}
 	directory := e.staging.AttemptDirectory(reference.Identity)
@@ -587,7 +676,10 @@ func (e *Executor) Cleanup(_ context.Context, reference runtime.ExecutionReferen
 		return failed(runtime.ExecutionCleanupError, fmt.Errorf("failed to remove the files of attempt %q in %q; delete the directory manually: %w", reference.Identity.AttemptID, directory, err))
 	}
 	e.mutex.Lock()
-	delete(e.attempts, reference.Identity.AttemptID)
+	// Not a submission of the attempt that began meanwhile.
+	if e.attempts[reference.Identity.AttemptID] == started {
+		delete(e.attempts, reference.Identity.AttemptID)
+	}
 	e.mutex.Unlock()
 	return nil
 }

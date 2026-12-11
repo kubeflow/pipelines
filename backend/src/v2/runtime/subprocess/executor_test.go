@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -416,6 +417,231 @@ func TestExecutor_CancelEndsTheProcessAndWhatItStarted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
 	require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+}
+
+// heldInput is an input artifact that staging cannot finish copying until the
+// test releases it: a named pipe, which is read until its writer closes it.
+type heldInput struct {
+	path   string
+	writer *os.File
+}
+
+// holdInput gives the request an input artifact whose staging is held.
+func (f *executorFixture) holdInput(t *testing.T, request *runtime.TaskExecutionRequest) *heldInput {
+	t.Helper()
+	held := &heldInput{path: filepath.Join(f.artifactRoot, "run", "upstream", request.Identity.AttemptID)}
+	require.NoError(t, os.MkdirAll(filepath.Dir(held.path), 0o755))
+	require.NoError(t, syscall.Mkfifo(held.path, 0o644))
+	request.ExecutorInput.Inputs.Artifacts = map[string]*pipelinespec.ArtifactList{"data": {Artifacts: []*pipelinespec.RuntimeArtifact{{
+		Name: "data",
+		Uri:  "file://" + filepath.ToSlash(held.path),
+		Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Dataset"}},
+	}}}}
+	t.Cleanup(held.release)
+	return held
+}
+
+// waitUntilRead returns once staging reads the input, which it then goes on
+// doing until release.
+func (h *heldInput) waitUntilRead(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		// Opening a named pipe to write without waiting fails while nobody
+		// reads it.
+		writer, err := os.OpenFile(h.path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			h.writer = writer
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "staging never read the input: %v", err)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// release lets staging finish, with an empty input.
+func (h *heldInput) release() {
+	if h.writer != nil {
+		h.writer.Close()
+		h.writer = nil
+	}
+}
+
+type submission struct {
+	reference runtime.ExecutionReference
+	err       error
+}
+
+func (f *executorFixture) submitInBackground(ctx context.Context, request runtime.TaskExecutionRequest) <-chan submission {
+	submitted := make(chan submission, 1)
+	go func() {
+		reference, err := f.executor.Submit(ctx, request)
+		submitted <- submission{reference, err}
+	}()
+	return submitted
+}
+
+func received[T any](t *testing.T, from <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-from:
+		return value
+	case <-time.After(60 * time.Second):
+		t.Fatal("the call did not return")
+		var zero T
+		return zero
+	}
+}
+
+// Regression: the executor kept its lock while it staged an attempt's
+// inputs, which can take as long as downloading them does. Every other call
+// waited for it: other runs' submissions, reading a finished task's log,
+// cleaning up, and stopping a run, which hung for as long as an object store
+// that did not answer.
+func TestExecutor_StagingAnAttemptHoldsUpNoOtherAttempt(t *testing.T) {
+	ctx := context.Background()
+	fixture := newExecutorFixture(t)
+	executor := fixture.executor
+
+	started := filepath.Join(t.TempDir(), "started")
+	running, err := executor.Submit(ctx, fixture.request(`echo yes > "`+started+`"; sleep 300`))
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = executor.Cancel(ctx, running) })
+	waitForFile(t, started)
+
+	counter := filepath.Join(t.TempDir(), "runs")
+	staged := fixture.request(`echo ran >> "` + counter + `"; echo 1 > "$1"; echo model > "$2"`)
+	staged.Identity.AttemptID = "attempt-2"
+	input := fixture.holdInput(t, &staged)
+	first := fixture.submitInBackground(ctx, staged)
+	input.waitUntilRead(t)
+	// Submitting the attempt again while it is staged starts nothing more.
+	second := fixture.submitInBackground(ctx, staged)
+
+	other := fixture.request(`echo 1 > "$1"; echo model > "$2"`)
+	other.Identity.AttemptID = "attempt-3"
+	var otherReference runtime.ExecutionReference
+	calls := map[string]func(){
+		"ExecutionEnvironment": func() { assert.NotEmpty(t, executor.ExecutionEnvironment()) },
+		"Cancel, Logs and Cleanup of the running attempt": func() {
+			cancellation, err := executor.Cancel(ctx, running)
+			assert.NoError(t, err)
+			assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
+			_, err = executor.Logs(ctx, running)
+			assert.NoError(t, err)
+			assert.NoError(t, executor.Cleanup(ctx, running))
+		},
+		"Submit of another attempt": func() {
+			var err error
+			otherReference, err = executor.Submit(ctx, other)
+			assert.NoError(t, err)
+		},
+	}
+	returned := make(chan string, len(calls))
+	pending := map[string]bool{}
+	for name, call := range calls {
+		pending[name] = true
+		go func() {
+			call()
+			returned <- name
+		}()
+	}
+	deadline := time.After(15 * time.Second)
+waiting:
+	for len(pending) > 0 {
+		select {
+		case name := <-returned:
+			delete(pending, name)
+		case <-deadline:
+			for name := range pending {
+				t.Errorf("%s waited for another attempt's inputs to be staged", name)
+			}
+			break waiting
+		}
+	}
+
+	input.release()
+	for range pending {
+		received(t, returned)
+	}
+	submitted := received(t, first)
+	require.NoError(t, submitted.err)
+	again := received(t, second)
+	require.NoError(t, again.err)
+	assert.Equal(t, submitted.reference, again.reference)
+	result, err := executor.Wait(ctx, submitted.reference)
+	require.NoError(t, err)
+	require.Nil(t, result.Failure, "%+v\n%s", result.Failure, fixture.log(t, executor, submitted.reference))
+	runs, err := os.ReadFile(counter)
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(runs), "the attempt ran once")
+	_, err = executor.Wait(ctx, otherReference)
+	require.NoError(t, err)
+}
+
+// An attempt can be canceled before its process starts, while its inputs are
+// staged: by giving up its submission, which is how the runtime stops a run
+// that is starting a task, or by Cancel. Once staging ends, nothing is
+// started, and nothing of the attempt is left.
+func TestExecutor_AnAttemptCanceledWhileItIsStagedIsNotStarted(t *testing.T) {
+	setUp := func(t *testing.T) (*executorFixture, runtime.TaskExecutionRequest, *heldInput) {
+		fixture := newExecutorFixture(t)
+		request := fixture.request(`echo 1 > "$1"; echo model > "$2"`)
+		return fixture, request, fixture.holdInput(t, &request)
+	}
+
+	t.Run("by giving up its submission", func(t *testing.T) {
+		fixture, request, input := setUp(t)
+		ctx, giveUp := context.WithCancel(context.Background())
+		submitted := fixture.submitInBackground(ctx, request)
+		input.waitUntilRead(t)
+		giveUp()
+		input.release()
+
+		result := received(t, submitted)
+		require.Error(t, result.err, "the attempt was started after its submission was given up")
+		assert.True(t, runtime.ConditionOf(result.err).Terminal(), "nothing was started, which is known: %v", result.err)
+		assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(request.Identity))
+	})
+
+	t.Run("by Cancel", func(t *testing.T) {
+		fixture, request, input := setUp(t)
+		ctx := context.Background()
+		submitted := fixture.submitInBackground(ctx, request)
+		input.waitUntilRead(t)
+
+		// The reference names a process that no longer exists: none of the
+		// attempt's own was started yet.
+		ended := exec.Command("true")
+		require.NoError(t, ended.Run())
+		reference, err := fixture.executor.reference(request.Identity, processIdentity{PID: ended.ProcessState.Pid()})
+		require.NoError(t, err)
+		canceled := make(chan runtime.CancellationResult, 1)
+		go func() {
+			cancellation, err := fixture.executor.Cancel(ctx, reference)
+			assert.NoError(t, err)
+			canceled <- cancellation
+		}()
+		select {
+		case cancellation := <-canceled:
+			assert.Equal(t, runtime.CancellationResult{State: runtime.TerminationConfirmed, NeverRan: true}, cancellation)
+		case <-time.After(15 * time.Second):
+			t.Error("Cancel waited for the attempt's inputs to be staged")
+			input.release()
+			received(t, canceled)
+		}
+		input.release()
+
+		result := received(t, submitted)
+		require.Error(t, result.err, "the attempt was started after it was canceled")
+		assert.True(t, runtime.ConditionOf(result.err).Terminal(), "nothing was started, which is known: %v", result.err)
+		assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(request.Identity))
+		// Nor is it started by a later submission.
+		_, err = fixture.executor.Submit(ctx, request)
+		require.ErrorContains(t, err, "canceled")
+		assert.NoDirExists(t, fixture.executor.staging.AttemptDirectory(request.Identity))
+		require.NoError(t, fixture.executor.Cleanup(ctx, reference))
+	})
 }
 
 func TestExecutor_CleanupRefusesARunningAttempt(t *testing.T) {
