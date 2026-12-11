@@ -38,9 +38,10 @@ type retentionDBStep struct {
 	cancel context.CancelFunc
 }
 type retentionDBScript struct {
-	t      *testing.T
-	steps  []retentionDBStep
-	closed bool
+	serverVersion string
+	t             *testing.T
+	steps         []retentionDBStep
+	closed        bool
 }
 
 func (s *retentionDBScript) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -59,13 +60,18 @@ func (s *retentionDBScript) next(ctx context.Context, query string) retentionDBS
 	require.NotEmpty(s.t, s.steps, "unexpected query: %s", query)
 	step := s.steps[0]
 	s.steps = s.steps[1:]
-	require.Contains(s.t, query, step.query)
+	if !strings.Contains(query, step.query) {
+		s.t.Errorf("expected query containing %q, got %q", step.query, query)
+	}
 	if step.cancel != nil {
 		step.cancel()
 	}
 	return step
 }
 func (s *retentionDBScript) QueryContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+	if q == "SELECT VERSION()" {
+		return &retentionDBRows{values: []driver.Value{s.serverVersion}}, nil
+	}
 	step := s.next(ctx, q)
 	if step.err != nil {
 		return nil, step.err
@@ -106,7 +112,7 @@ func (r *retentionDBRows) Next(dest []driver.Value) error {
 }
 func retentionScriptDB(t *testing.T, steps ...retentionDBStep) (*sql.DB, *retentionDBScript) {
 	t.Helper()
-	s := &retentionDBScript{t: t, steps: steps}
+	s := &retentionDBScript{t: t, steps: steps, serverVersion: "8.0.46"}
 	db := sql.OpenDB(s)
 	t.Cleanup(func() { require.Empty(t, s.steps); db.Close() })
 	return db, s
@@ -230,17 +236,24 @@ func TestRetentionIndexPreparationPreservesCompletedBuildOnLaterFailure(t *testi
 }
 
 func TestRetentionIndexPreparationRejectsInvisibleIndex(t *testing.T) {
-	spec := garbageCollectorRequiredIndexes[0]
-	invisible := retentionReadyStep(spec)
-	invisible.query = "IS_VISIBLE = 'YES'"
-	invisible.values[7] = false
-	steps := append(retentionMySQLLockSteps(), invisible,
-		retentionDBStep{query: "SELECT EXISTS", values: []driver.Value{true}})
-	steps = append(steps, retentionMySQLCleanupSteps()...)
-	db, _ := retentionScriptDB(t, steps...)
-	built, err := prepareGarbageCollectorIndexes(context.Background(), db, sqldrv.NewDBDialect("mysql"), time.Hour)
-	require.False(t, built)
-	require.ErrorContains(t, err, "was not dropped or replaced")
+	for _, tc := range []struct{ version, predicate string }{
+		{"8.0.46", "IS_VISIBLE = 'YES'"},
+		{"10.11.9-MariaDB", "IGNORED = 'NO'"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			invisible := retentionReadyStep(garbageCollectorRequiredIndexes[0])
+			invisible.query = tc.predicate
+			invisible.values[7] = false
+			steps := append(retentionMySQLLockSteps(), invisible,
+				retentionDBStep{query: "SELECT EXISTS", values: []driver.Value{true}})
+			steps = append(steps, retentionMySQLCleanupSteps()...)
+			db, script := retentionScriptDB(t, steps...)
+			script.serverVersion = tc.version
+			built, err := prepareGarbageCollectorIndexes(context.Background(), db, sqldrv.NewDBDialect("mysql"), time.Hour)
+			require.False(t, built)
+			require.ErrorContains(t, err, "was not dropped or replaced")
+		})
+	}
 }
 
 func retentionPostgresLockSteps() []retentionDBStep {

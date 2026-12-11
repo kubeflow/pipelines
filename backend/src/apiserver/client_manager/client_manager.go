@@ -479,11 +479,19 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 			GROUP BY table_namespace.nspname, table_class.relname, index_class.relname,
 			         index_metadata.indisvalid, index_metadata.indisready`, garbageCollectorTableName, spec.name).Row()
 	case "mysql":
+		var version string
+		if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil {
+			return false, fmt.Errorf("read retention database version: %w", err)
+		}
+		visibility := "IS_VISIBLE = 'YES'"
+		if strings.Contains(strings.ToLower(version), "mariadb") {
+			visibility = "IGNORED = 'NO'"
+		}
 		row = db.Raw(`
 			SELECT DATABASE(), TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
 			       GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ','),
 			       TRUE, TRUE,
-			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE' AND IS_VISIBLE = 'YES') = COUNT(*)
+			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE' AND `+visibility+`) = COUNT(*)
 			FROM information_schema.STATISTICS
 			WHERE TABLE_SCHEMA = DATABASE()
 			  AND TABLE_NAME = ?

@@ -292,13 +292,19 @@ func TestRetentionIndexesMySQLInvisible(t *testing.T) {
 	dialect := sqldrv.NewDBDialect("mysql")
 	_, err := prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
 	require.NoError(t, err)
-	_, err = db.Exec("ALTER TABLE run_details ALTER INDEX idx_run_gc_lifecycle INVISIBLE")
+	var version string
+	require.NoError(t, db.QueryRow("SELECT VERSION()").Scan(&version))
+	alter, column, want := "INVISIBLE", "IS_VISIBLE", "NO"
+	if strings.Contains(strings.ToLower(version), "mariadb") {
+		alter, column, want = "IGNORED", "IGNORED", "YES"
+	}
+	_, err = db.Exec("ALTER TABLE run_details ALTER INDEX idx_run_gc_lifecycle " + alter)
 	require.NoError(t, err)
 	_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
 	require.ErrorContains(t, err, "unexpected definition")
 	var visible string
-	require.NoError(t, db.QueryRow("SELECT IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='run_details' AND INDEX_NAME='idx_run_gc_lifecycle' LIMIT 1").Scan(&visible))
-	require.Equal(t, "NO", visible, "automation must preserve the conflicting index for inspection")
+	require.NoError(t, db.QueryRow("SELECT "+column+" FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='run_details' AND INDEX_NAME='idx_run_gc_lifecycle' LIMIT 1").Scan(&visible))
+	require.Equal(t, want, visible, "automation must preserve the conflicting index for inspection")
 }
 
 func TestRetentionIndexesMySQLMetadataWait(t *testing.T) {

@@ -59,6 +59,16 @@ to review that backlog before allowing catch-up.
 | `RUNS_GC_INTERVAL` | `6h` | Collection interval; a new leader, completed build or recovery waits a full interval before catch-up. |
 | `RUNS_GC_BATCH_SIZE` | `100` | Maximum rows per existing collection batch; catch-up may drain many batches. |
 
+On PostgreSQL, the five-second lock timeout also applies while a concurrent
+index build waits for older snapshots, including a long-running transaction
+on an unrelated table. Repeated timeouts can leave an invalid index that the
+next attempt must rebuild. Check for long-lived snapshots before retrying.
+
+A leadership change or a failed index check restarts the full collection
+interval once both indexes are ready. Frequent leadership changes or repeated
+readiness failures can postpone collection indefinitely, even with existing
+indexes. Check leader stability and database connectivity if the backlog grows.
+
 Use prepare-only consistently across all API replicas and installations sharing
 the database. It cannot pause an old leader before its configuration is updated.
 For first adoption, leave retention disabled, prepare the indexes, then enable
