@@ -135,6 +135,21 @@ def check_docker(docker: Optional[str]) -> None:
         )
 
 
+def allowed_origins(ui_port: Optional[int]) -> str:
+    """Returns the pages that may call the API server from a browser.
+
+    They are the UI's, under the two names a user opens it by. Any other
+    page of this machine, such as a notebook server's, is refused: the
+    API runs what it is sent as the local user. Without a UI there are
+    none.
+    """
+    if ui_port is None:
+        return ''
+    return ','.join(
+        f'http://{host}:{ui_port}' for host in (LOOPBACK, 'localhost')
+    )
+
+
 def api_server_process(
     payload: payload_lib.Payload,
     data_dir: pathlib.Path,
@@ -142,6 +157,7 @@ def api_server_process(
     rpc_port: int,
     executor: str = DEFAULT_EXECUTOR,
     launch_id: str = '',
+    ui_port: Optional[int] = None,
 ) -> supervisor.Process:
     environment = supervisor.base_environment()
     environment.update(
@@ -163,6 +179,9 @@ def api_server_process(
             # starts, and every run pending.
             'RUNTIME_WORKER': 'embedded',
             'RUNTIME_EXECUTOR': executor,
+            # Set also when it is empty, so that a list of the user's shell
+            # does not let other pages in.
+            'RUNTIME_ALLOWEDORIGINS': allowed_origins(ui_port),
             'POD_NAMESPACE': NAMESPACE,
             'MULTIUSER': 'false',
         }
@@ -453,6 +472,7 @@ def _serve(
                     rpc_port,
                     options.executor,
                     record.launch_id,
+                    ui_ports[0] if node is not None else None,
                 ),
                 instance.API_SERVER,
             ),

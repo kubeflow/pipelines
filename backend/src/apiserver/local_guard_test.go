@@ -35,7 +35,11 @@ func TestRequireLoopbackListener(t *testing.T) {
 
 func TestLoopbackRequestsOnly(t *testing.T) {
 	served := 0
-	guarded := loopbackRequestsOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served++ }))
+	// The UI is served on port 3000 and proxies the API of port 8888.
+	guarded := loopbackRequestsOnly(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served++ }),
+		[]string{"http://127.0.0.1:3000", "http://localhost:3000"},
+	)
 	send := func(host, origin string) int {
 		request := httptest.NewRequest(http.MethodPost, "/apis/v2/runs", nil)
 		request.Host = host
@@ -47,7 +51,8 @@ func TestLoopbackRequestsOnly(t *testing.T) {
 		return recorder.Code
 	}
 
-	// The SDK sends no Origin; the UI's pages are served on localhost.
+	// The SDK sends no Origin. A page sends its own: the UI's is listed, and
+	// one that this server served itself is the server's.
 	for _, allowed := range [][2]string{
 		{"127.0.0.1:8888", ""},
 		{"localhost:8888", ""},
@@ -56,10 +61,13 @@ func TestLoopbackRequestsOnly(t *testing.T) {
 		{"localhost", ""},
 		{"localhost:8888", "http://localhost:3000"},
 		{"127.0.0.1:8888", "http://127.0.0.1:3000"},
+		{"127.0.0.1:8888", "HTTP://LocalHost:3000"},
+		{"localhost:8888", "http://localhost:8888"},
+		{"[::1]:8888", "http://[::1]:8888"},
 	} {
 		assert.Equal(t, http.StatusOK, send(allowed[0], allowed[1]), "%v", allowed)
 	}
-	assert.Equal(t, 7, served)
+	assert.Equal(t, 10, served)
 
 	for name, rejected := range map[string][2]string{
 		"DNS rebinding":                {"attacker.example:8888", ""},
@@ -68,8 +76,33 @@ func TestLoopbackRequestsOnly(t *testing.T) {
 		"page on another site":         {"localhost:8888", "https://attacker.example"},
 		"lookalike origin":             {"localhost:8888", "http://localhost.attacker.example"},
 		"opaque origin":                {"localhost:8888", "null"},
+		// Another application of this machine, or a page of one that an
+		// attacker got a script into, is not the UI.
+		"another local application":             {"localhost:8888", "http://localhost:8889"},
+		"the UI's port under a name not listed": {"localhost:8888", "http://[::1]:3000"},
+		"the UI's name over another scheme":     {"localhost:8888", "https://localhost:3000"},
 	} {
 		assert.Equal(t, http.StatusForbidden, send(rejected[0], rejected[1]), name)
 	}
-	assert.Equal(t, 7, served, "a rejected request never reaches the API")
+	assert.Equal(t, 10, served, "a rejected request never reaches the API")
+}
+
+func TestParseAllowedOrigins(t *testing.T) {
+	origins, err := parseAllowedOrigins(" http://127.0.0.1:3000, HTTP://LocalHost:3000 ,")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://127.0.0.1:3000", "http://localhost:3000"}, origins)
+
+	origins, err = parseAllowedOrigins("")
+	require.NoError(t, err)
+	assert.Empty(t, origins)
+
+	for name, invalid := range map[string]string{
+		"a page on another machine": "https://kfp.example.com",
+		"no scheme":                 "127.0.0.1:3000",
+		"a path":                    "http://127.0.0.1:3000/pipeline",
+		"another scheme":            "file://localhost",
+	} {
+		_, err := parseAllowedOrigins(invalid)
+		require.ErrorContains(t, err, runtimeAllowedOrigins, name)
+	}
 }
