@@ -62,6 +62,12 @@ func SetLocalRoot(directory string) (string, error) {
 	return cleaned, nil
 }
 
+// LocalRootEnabled reports whether this process accepts file:// roots, as
+// SetLocalRoot made it.
+func LocalRootEnabled() bool {
+	return localRoot.Load() != nil
+}
+
 // DefaultEndpointInMultiUserMode uses Kubernetes service DNS name with namespace:
 // https://kubernetes.io/docs/concepts/services-networking/service/#dns
 const DefaultEndpointInMultiUserMode = "seaweedfs.kubeflow:9000"

@@ -23,6 +23,7 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	"github.com/kubeflow/pipelines/backend/src/v2/client_manager"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -43,6 +44,14 @@ type recordingFixture struct {
 
 func newRecordingFixture(t *testing.T) *recordingFixture {
 	t.Helper()
+	// The caller that records for a component that ran elsewhere is the KFP
+	// runtime's coordinator, in a process with a local artifact root.
+	_, err := objectstore.SetLocalRoot("/data/artifacts")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
 	api := kfpapi.NewMockAPI()
 	run := &apiv2.Run{
 		RunId:          "run",
@@ -50,7 +59,7 @@ func newRecordingFixture(t *testing.T) *recordingFixture {
 	}
 	api.AddRun(run)
 	task := &apiv2.PipelineTask{TaskId: "task", RunId: "run", Name: "train", State: apiv2.PipelineTask_RUNNING, Type: apiv2.PipelineTask_RUNTIME}
-	_, err := api.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: task, RunId: "run"})
+	_, err = api.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: task, RunId: "run"})
 	require.NoError(t, err)
 
 	executorInput, err := protojson.Marshal(&pipelinespec.ExecutorInput{
@@ -259,7 +268,37 @@ func TestRecordExecution_TheFailedStateIsNotStoredAfterTheTimeOfACallerThatRecor
 	}
 }
 
+// On a cluster an artifact can be imported with a file URI, for data on a
+// volume that the tasks mount, and the component reads it by itself. Nothing
+// is downloaded for it in a pod, which has no local artifact root, and the
+// task is not failed for it.
+func TestDownloadArtifacts_AFileInputIsLeftToTheComponentInAPod(t *testing.T) {
+	launcher := &LauncherV2{
+		executorInput: &pipelinespec.ExecutorInput{
+			Inputs: &pipelinespec.ExecutorInput_Inputs{
+				Artifacts: map[string]*pipelinespec.ArtifactList{
+					"data": {Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: "file:///mnt/pvc/train.csv"}}},
+				},
+			},
+		},
+		fileSystem:  NewMockFileSystem(),
+		cmdExecutor: NewMockCommandExecutor(),
+	}
+	launcher.objectStore = NewObjectStoreClient(launcher)
+
+	require.NoError(t, launcher.downloadArtifacts(context.Background()))
+	_, err := LocalPathForURI("file:///mnt/pvc/train.csv")
+	require.ErrorContains(t, err, "unsupported storage scheme")
+}
+
 func TestLocalPathForURI_FileScheme(t *testing.T) {
+	// A deployment with a local artifact root, as the KFP runtime's.
+	_, err := objectstore.SetLocalRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
 	localPath, err := LocalPathForURI("file:///data/artifacts/run/model")
 	require.NoError(t, err)
 	assert.Equal(t, "/data/artifacts/run/model", localPath)

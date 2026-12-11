@@ -40,6 +40,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	_ "github.com/kubeflow/pipelines/backend/src/v2/common/plugins/all"
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"gocloud.dev/blob"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -2198,7 +2199,10 @@ func LocalPathForURI(uri string) (string, error) {
 		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
 	}
 	// A local artifact root is stored and mounted at the path its URI names.
-	if localPath, isFile := strings.CutPrefix(uri, "file://"); isFile && strings.HasPrefix(localPath, "/") {
+	// Only a process that has one maps a file URI: in a pod such a URI names
+	// a path the component reads by itself, as data on a mounted volume, and
+	// nothing is downloaded for it.
+	if localPath, isFile := strings.CutPrefix(uri, "file://"); isFile && strings.HasPrefix(localPath, "/") && objectstore.LocalRootEnabled() {
 		return rootPath + localPath, nil
 	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
