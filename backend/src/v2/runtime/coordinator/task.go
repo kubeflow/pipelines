@@ -265,6 +265,10 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	if started != nil {
 		budget.start = started.FirstSubmitted
 	}
+	// The task's log is the one of the last attempt that was launched. A
+	// retry that is given up before it is launched has none: the attempt
+	// before it ran, and its log is the task's.
+	logged := forAttempt(e.executorInput, max(retry-1, 0))
 
 	attemptID := uuid.NewString()
 	switch {
@@ -281,7 +285,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		}
 		if !r.cleanUpEventually(runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: started.AttemptID}, over) {
 			// The run was stopped meanwhile, or the worker is stopping.
-			return r.record(e, started.AttemptID, forAttempt(e.executorInput, retry), over)
+			return r.record(e, started.AttemptID, logged, over)
 		}
 		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, started.NotBefore); err != nil {
 			return r.lost(err)
@@ -298,9 +302,8 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	}
 
 	var result attemptOutcome
-	var executorInput *pipelinespec.ExecutorInput
 	for ; ; retry++ {
-		executorInput = forAttempt(e.executorInput, retry)
+		executorInput := forAttempt(e.executorInput, retry)
 		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: attemptID}
 		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
@@ -309,6 +312,9 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			started = nil
 		} else {
 			result = r.attempt(request, executorInput, retry, budget)
+		}
+		if !result.unlaunched {
+			logged = executorInput
 		}
 		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, budget.elapsed(), rand.Float64())
 		if !again || r.stopping() {
@@ -351,11 +357,11 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, e.name, result.failure, retry+1, e.task.GetRetryPolicy().GetMaxRetryCount(), wait)
 		if !r.sleep(time.Until(notBefore)) {
 			// Stopped during the wait: the new attempt launched nothing.
-			result = attemptOutcome{resolved: true, failure: terminatedMessage}
+			result = attemptOutcome{resolved: true, failure: terminatedMessage, unlaunched: true}
 			break
 		}
 	}
-	return r.record(e, request.Identity.AttemptID, executorInput, result)
+	return r.record(e, request.Identity.AttemptID, logged, result)
 }
 
 // record writes a container task's result to the API and releases its last
@@ -619,6 +625,9 @@ type attemptOutcome struct {
 	// its artifact. The executor's copy is then the only one, and the
 	// attempt keeps the workload's resources until the copy succeeds.
 	logUnretained bool
+	// unlaunched is set when the attempt was given up before it was
+	// submitted: nothing of it exists, not even a log.
+	unlaunched bool
 }
 
 // acquire takes one unit of executor capacity. It reports false if the run
@@ -657,7 +666,7 @@ func (r *run) releaseSlot() {
 func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, retry int, budget *retryBudget) attemptOutcome {
 	identity := request.Identity
 	if !r.acquire() {
-		return attemptOutcome{failure: terminatedMessage, resolved: true}
+		return attemptOutcome{failure: terminatedMessage, resolved: true, unlaunched: true}
 	}
 	if r.stopping() {
 		// The run was stopped while the task waited for capacity, and the
@@ -665,11 +674,11 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 		// Nothing is started for a stopped run, and stopping a workload
 		// after the fact does not undo its having started.
 		r.releaseSlot()
-		return attemptOutcome{failure: terminatedMessage, resolved: true}
+		return attemptOutcome{failure: terminatedMessage, resolved: true, unlaunched: true}
 	}
 	if retry > 0 && time.Now().After(budget.deadline()) {
 		r.releaseSlot()
-		return attemptOutcome{resolved: true, failure: fmt.Sprintf("the task failed and its retry was not started: the time its retry policy allows for retries, %s from the task's first attempt, was over before the retry could be launched", budget.limit)}
+		return attemptOutcome{resolved: true, unlaunched: true, failure: fmt.Sprintf("the task failed and its retry was not started: the time its retry policy allows for retries, %s from the task's first attempt, was over before the retry could be launched", budget.limit)}
 	}
 	if retry == 0 && budget.start.IsZero() {
 		// The budget starts here, not when the task was created: the time

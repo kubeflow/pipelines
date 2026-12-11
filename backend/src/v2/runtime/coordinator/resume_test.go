@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -341,6 +342,87 @@ func (f *fixture) retryWaits() bool {
 		}
 	}
 	return false
+}
+
+// recordedLog returns where the log artifact recorded for the task points.
+func (f *fixture) recordedLog(t *testing.T, name string) string {
+	t.Helper()
+	for _, output := range f.tasks(t)[name].GetOutputs().GetArtifacts() {
+		if output.GetArtifactKey() == executorLogsKey {
+			require.Len(t, output.GetArtifacts(), 1)
+			return output.GetArtifacts()[0].GetUri()
+		}
+	}
+	t.Fatalf("task %q has no log recorded", name)
+	return ""
+}
+
+// A retry can be given up before it is launched: the run is stopped while it
+// waits, or its deadline passes. The task's log is then that of the attempt
+// that ran, wherever the retry was when it was given up. A retry that was
+// never launched has no log, and one recorded for it shows nothing.
+func TestResume_ATaskWhoseRetryWasNotLaunchedKeepsTheLogOfTheAttemptThatRan(t *testing.T) {
+	withBackoff := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, policy: POLICY_ON_FAILURE, backoffDuration: 3600s, backoffMaxDuration: 7200s}", 1)
+	decided := func(f *fixture) func() bool {
+		return func() bool {
+			attempts, _ := f.runs.Attempts("run-1")
+			return len(attempts) == 1 && attempts[0].RetryDecided
+		}
+	}
+	for name, giveUp := range map[string]func(t *testing.T, f *fixture){
+		"the run is stopped during the retry's backoff": func(t *testing.T, f *fixture) {
+			done := make(chan error, 1)
+			go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+			require.Eventually(t, f.retryWaits, 10*time.Second, time.Millisecond)
+			f.runs.cancelRequested.Store(true)
+			require.NoError(t, within(t, done))
+		},
+		"the run is stopped while the retry waits for capacity": func(t *testing.T, f *fixture) {
+			f.holdCapacityAtTheRetry(t)
+			done := make(chan error, 1)
+			go func() { done <- f.coordinator.Execute(context.Background(), "run-1") }()
+			require.Eventually(t, f.retryWaits, 10*time.Second, time.Millisecond)
+			f.runs.cancelRequested.Store(true)
+			require.NoError(t, within(t, done))
+		},
+		"the retry's deadline passed while the worker was down": func(t *testing.T, f *fixture) {
+			f.holdCapacityAtTheRetry(t)
+			f.executeUntil(t, f.retryWaits)
+			f.setFirstSubmission(t, f.tasks(t)["produce"].GetTaskId(), time.Now().Add(-2*time.Minute))
+			require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+		},
+		"the run is stopped while the failed attempt is cleaned up after a restart": func(t *testing.T, f *fixture) {
+			f.executor.mutex.Lock()
+			f.executor.cleanupErr = errors.New("the daemon is busy")
+			f.executor.mutex.Unlock()
+			f.executeUntil(t, decided(f))
+			f.runs.cancelRequested.Store(true)
+			require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var f *fixture
+			if strings.Contains(name, "backoff") {
+				f = newFixtureForJob(t, jobFromYAML(t, withBackoff), nil)
+				f.failOnce()
+			} else {
+				f = newLaunchFixture(t)
+			}
+
+			giveUp(t, f)
+
+			require.Equal(t, 1, f.executor.launches()["produce"], "the retry was launched")
+			first := f.executor.submitted[0].Identity.AttemptID
+			produce := f.tasks(t)["produce"]
+			assert.Equal(t, apiv2.PipelineTask_FAILED, produce.GetState())
+			logged := f.recordedLog(t, "produce")
+			assert.True(t, strings.HasSuffix(logged, "/"+executorLogsKey), "the task's log is not the one of the attempt that ran: %s", logged)
+			content, err := os.ReadFile(strings.TrimPrefix(logged, "file://"))
+			require.NoError(t, err, "the task's log was never written")
+			assert.Equal(t, "log of attempt "+first+"\n", string(content))
+		})
+	}
 }
 
 // A failed attempt is cleaned up before its retry replaces it, and what is

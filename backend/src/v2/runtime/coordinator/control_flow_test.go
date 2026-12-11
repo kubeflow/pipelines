@@ -436,6 +436,13 @@ func newLaunchFixture(t *testing.T) *fixture {
 	f := newFixtureForJob(t, jobFromYAML(t, launchPipeline), func(executor *fakeExecutor, _ *Options) {
 		executor.capacity = &one
 	})
+	f.failOnce()
+	return f
+}
+
+// failOnce makes the first task of the two-step pipeline fail once and then
+// succeed.
+func (f *fixture) failOnce() {
 	var calls atomic.Int32
 	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
 		if calls.Add(1) == 1 {
@@ -444,7 +451,6 @@ func newLaunchFixture(t *testing.T) *fixture {
 		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
 	}
 	f.executor.behaviors["consume"] = succeedWith(nil)
-	return f
 }
 
 // holdCapacityAtTheRetry takes the executor's only slot as the retry is

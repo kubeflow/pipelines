@@ -342,7 +342,7 @@ func (r *run) adopt(request runtime.TaskExecutionRequest, executorInput *pipelin
 		// Nothing was launched. A retry that was waiting waits out what is
 		// left.
 		if wait := time.Until(started.NotBefore); wait > 0 && !r.sleep(wait) {
-			return attemptOutcome{resolved: true, failure: terminatedMessage}
+			return attemptOutcome{resolved: true, failure: terminatedMessage, unlaunched: true}
 		}
 		// Submitting is idempotent per attempt, and an executor that cannot
 		// tell whether it ran refuses.
