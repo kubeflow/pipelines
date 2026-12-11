@@ -73,24 +73,10 @@ kubectl -n "$foreign_namespace" wait --for=create secret/mlpipeline-minio-artifa
 # The CI deployment's workload ingress policy lists only its original test profile.
 # Give the second fixture's workload the same network access inside this disposable cluster.
 allow_profile_workloads "$foreign_namespace"
-spec=$(
-  python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)' \
-    < test_data/sdk_compiled_pipelines/valid/critical/two_step_pipeline_containerized.yaml |
-    jq --rawfile producer test/frontend-integration-test/profile-upgrade-output.py '
-      .root.inputDefinitions.parameters.score = {parameterType: "NUMBER_INTEGER"}
-      | .root.dag.tasks.component1.inputs.parameters.score = {componentInputParameter: "score"}
-      | .components["comp-component1"].inputDefinitions.parameters.score = {parameterType: "NUMBER_INTEGER"}
-      | .components["comp-component1"].outputDefinitions.artifacts.metrics = {
-          artifactType: {schemaTitle: "system.Metrics", schemaVersion: "0.0.1"}
-        }
-      | .deploymentSpec.executors["exec-component1"].container |= (
-          .image = "python:3.11"
-          | .command = ["python3", "-c", $producer]
-          | .args = [.args[0], "{{$.inputs.parameters[\u0027score\u0027]}}", .args[1], "{{$}}"]
-        )
-    '
-)
-printf '%s\n' "$spec" > "$PROFILE_PIPELINE_FILE"
+# Bind the container entry point to the fixture that the browser uploads.
+jq --rawfile producer test/frontend-integration-test/profile-upgrade-output.py \
+  '.deploymentSpec.executors["exec-component1"].container.command += [$producer]' \
+  test/frontend-integration-test/profile-run-pipeline.json > "$PROFILE_PIPELINE_FILE"
 
 {
   echo "owner_namespace=$namespace"

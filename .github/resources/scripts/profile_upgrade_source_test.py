@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -53,20 +52,7 @@ class ProfileUpgradeSourceTest(unittest.TestCase):
 
 class ProfilePipelineFixtureTest(unittest.TestCase):
 
-    def test_action_provisions_yaml_for_fixture_interpreter(self):
-        action = SELECTOR.resolve(
-        ).parents[2] / 'actions/profile-upgrade/action.yml'
-        steps = yaml.safe_load(action.read_text())['runs']['steps']
-        setup = next(
-            i for i, step in enumerate(steps)
-            if step.get('uses', '').startswith('actions/setup-python@'))
-        render = next(i for i, step in enumerate(steps)
-                      if 'prepare-profile-run.sh' in step.get('run', ''))
-        self.assertTrue(
-            any('python3 -m pip install' in step.get('run', '') and
-                'PyYAML==' in step['run'] for step in steps[setup + 1:render]))
-
-    def test_prepare_renders_pipeline_without_runner_yq(self):
+    def test_prepare_renders_pipeline_with_only_bash_and_jq(self):
         root = SELECTOR.resolve().parents[3]
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
@@ -74,7 +60,6 @@ class ProfilePipelineFixtureTest(unittest.TestCase):
             for tool in ('bash', 'jq'):
                 (temp / tool).symlink_to(shutil.which(tool))
             commands = {
-                'python3': 'exec "$TEST_PYTHON" "$@"',
                 'kubectl': 'case "$1 $2" in\n'
                            '  "get profile") echo owner@example.com ;;\n'
                            '  "create -f") echo profile-run-reader-1 ;;\n'
@@ -94,19 +79,41 @@ class ProfilePipelineFixtureTest(unittest.TestCase):
                                     env=dict(
                                         os.environ,
                                         PATH=directory,
-                                        TEST_PYTHON=sys.executable,
                                         PROFILE_PIPELINE_FILE=str(pipeline),
                                         GITHUB_OUTPUT=str(temp / 'output')),
                                     text=True,
                                     capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             spec = json.loads(pipeline.read_text())
-            self.assertEqual(spec['pipelineInfo']['name'],
-                             'containerized-two-step-pipeline')
-            container = spec['deploymentSpec']['executors']['exec-component1'][
-                'container']
-            self.assertIn("{{$.inputs.parameters['score']}}", container['args'])
-            producer = root / 'test/frontend-integration-test/profile-upgrade-output.py'
-            self.assertEqual(
-                container['command'],
-                ['python3', '-c', producer.read_text()])
+            self.assertEqual(spec, self.expected_pipeline(root))
+
+    def expected_pipeline(self, root):
+        # Keep the dedicated upload fixture equivalent to the compiled SDK
+        # example plus the score input and metrics-producing container.
+        template = (
+            root / 'test_data/sdk_compiled_pipelines/valid/critical' /
+            'two_step_pipeline_containerized.yaml')
+        spec = yaml.safe_load(template.read_text())
+        score = {'parameterType': 'NUMBER_INTEGER'}
+        spec['root']['inputDefinitions']['parameters']['score'] = score
+        task = spec['root']['dag']['tasks']['component1']
+        task['inputs']['parameters']['score'] = {
+            'componentInputParameter': 'score'
+        }
+        component = spec['components']['comp-component1']
+        component['inputDefinitions']['parameters']['score'] = score
+        component['outputDefinitions']['artifacts']['metrics'] = {
+            'artifactType': {
+                'schemaTitle': 'system.Metrics',
+                'schemaVersion': '0.0.1'
+            }
+        }
+        producer = root / 'test/frontend-integration-test/profile-upgrade-output.py'
+        container = spec['deploymentSpec']['executors']['exec-component1'][
+            'container']
+        text, dataset = container['args']
+        container.update(
+            image='python:3.11',
+            command=['python3', '-c', producer.read_text()],
+            args=[text, "{{$.inputs.parameters['score']}}", dataset, '{{$}}'])
+        return spec
