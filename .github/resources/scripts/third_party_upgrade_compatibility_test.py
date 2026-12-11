@@ -25,6 +25,16 @@ import third_party_upgrade_compatibility as compatibility
 
 
 class CompatibilityTest(unittest.TestCase):
+    def test_root_browse_propagates_late_page_failure(self):
+        def pages(**parameters):
+            yield {'CommonPrefixes': [{'Prefix': 'shared/'}]}
+            raise RuntimeError('Failed to fetch next page')
+
+        user = Mock()
+        user.get_paginator.return_value.paginate.side_effect = pages
+        with self.assertRaisesRegex(RuntimeError, 'Failed to fetch next page'):
+            compatibility.verify_root_browse(user)
+
     def test_secret_credentials_string_and_encoded_data(self):
         self.assertEqual(
             compatibility.secret_credentials(

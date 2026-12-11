@@ -416,11 +416,14 @@ def verify_root_browse(user):
         pages = user.get_paginator('list_objects_v2').paginate(
             Bucket=BUCKET, Delimiter='/', **parameters
         )
-        if not any(
-            prefix['Prefix'] == 'shared/'
-            for page in pages
-            for prefix in page.get('CommonPrefixes', [])
-        ):
+        found_shared = False
+        for page in pages:
+            if any(
+                prefix['Prefix'] == 'shared/'
+                for prefix in page.get('CommonPrefixes', [])
+            ):
+                found_shared = True
+        if not found_shared:
             raise AssertionError(
                 'Retained profile could not browse shared/ after upgrade'
             )
