@@ -632,6 +632,9 @@ full-inventory security qualification or the approved-exceptions policy.
 
 Each run retains rendered inventories, source commits, immutable Docker image
 IDs and registry digests, complete OSV JSON and raw SARIF, and scanner diagnostics for seven days (the repository artifact-retention cap).
+If inventory collection fails, the inventory job remains failed and uploads any
+partial evidence; the aggregate job skips instead of waiting for `inventory.json`.
+With a complete inventory, scan failures still reach the aggregate job.
 The aggregate job preserves verified counts alongside explicit unknown coverage
 when a scanner cannot identify packages, then fails the coverage gate. Unknown
 is never zero; all production SARIF uploads remain blocked until coverage is
@@ -919,12 +922,12 @@ revoke its candidate and downstream candidates that contain its changes, then
 dequeue that PR. Entries sharing a candidate SHA must all pass policy checks.
 Unknown queue membership or a failed global policy snapshot still fails closed.
 
-The release-2.18 `kfp-profile-controller` image is first-party and is covered by
-the release source image matrix on AMD64 and ARM64. Its classification in
-`osv_manifest_images.py` prevents third-party inventory from rejecting that
-repository. Main’s current `alpine/k8s` profile-controller runtime remains a
-third-party scan target; classification follows the image repository, not the
-component name. Unknown KFP repositories still fail closed.
+On main and release-2.18, `ghcr.io/kubeflow/kfp-profile-controller` is a
+first-party image. Main's `osv-scanner.yml` scans the published Linux AMD64
+image. The release-2.18 source image scan matrix covers both AMD64 and ARM64.
+`osv_manifest_images.py` classifies manifest images by repository. An older
+manifest that references `docker.io/alpine/k8s` still contributes that image
+to the third-party inventory. Unknown KFP repositories still fail closed.
 
 Publication keeps its trusted `.publication-tooling` checkout at its original
 workspace path until post-job cleanup finishes; GitHub resolves local composite
@@ -940,3 +943,10 @@ Publication dry-runs use the Docker archive exporter with BuildKit attestations
 disabled because that exporter cannot encode attestation manifest lists. Registry
 publication retains `--provenance=mode=min` and its artifact attestation; both
 paths still verify and preserve the separate binary-provenance evidence.
+
+GHCR publication retries precise not-found errors for just-pushed SHA-256
+references: the platform pull before binary verification, and both the staged
+index inspection and its source resolution during promotion. Each lookup gets
+at most three retries (after 1, 2, and 4 seconds). Missing digests still fail
+after exhaustion; other errors, tag lookups, and validation failures are not
+retried.
