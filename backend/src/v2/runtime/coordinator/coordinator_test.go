@@ -895,7 +895,7 @@ func TestExecute_ALogCopyThatFailsIsTriedAgain(t *testing.T) {
 // would have succeeded on its retry into a failed one.
 func TestExecute_ARetryWaitsForTheLogOfTheAttemptBeforeIt(t *testing.T) {
 	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
-		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, policy: POLICY_ON_FAILURE}", 1)
 	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
 	var calls atomic.Int32
 	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
@@ -1616,7 +1616,7 @@ func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.
 // allows another attempt.
 func TestExecute_ARetryWaitsForTheCleanupOfTheAttemptBeforeIt(t *testing.T) {
 	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
-		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, policy: POLICY_ON_FAILURE}", 1)
 	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
 	var calls atomic.Int32
 	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {

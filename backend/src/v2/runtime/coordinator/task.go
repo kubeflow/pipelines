@@ -471,14 +471,16 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 		if !userFailure {
 			return 0, false
 		}
-	case pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_TRANSIENT_ERROR:
-		if !infrastructureFailure {
+	case pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS:
+		if !userFailure && !infrastructureFailure {
 			return 0, false
 		}
 	default:
-		// Unspecified and ALWAYS. set_retry() in the SDK leaves the policy
-		// unspecified and means "retry when my component fails".
-		if !userFailure && !infrastructureFailure {
+		// ON_ERROR, ON_TRANSIENT_ERROR, and a policy that names no kind,
+		// as set_retry() in the SDK leaves it without its policy argument.
+		// That one is the deployment's to decide, and KFP's bundled Argo
+		// Workflows configuration decides OnError.
+		if !infrastructureFailure {
 			return 0, false
 		}
 	}
