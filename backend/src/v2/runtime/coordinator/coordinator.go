@@ -320,7 +320,12 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	}
 	workspace, err := c.provisionWorkspace(ctx, runID)
 	if err != nil {
-		return c.failUnexecutable(ctx, runID, err)
+		if errors.As(err, new(workspaceUnavailable)) {
+			return c.failUnexecutable(ctx, runID, err)
+		}
+		// The database could not be read or written. The run stays as it is
+		// and is tried again.
+		return err
 	}
 
 	active, stop := context.WithCancel(ctx)
@@ -441,6 +446,13 @@ func (c *Coordinator) workspaceProvisioner(provisionerType string) (runtime.Work
 	return nil, fmt.Errorf("this worker has no %q workspace provisioner configured", provisionerType)
 }
 
+// workspaceUnavailable is an error that says the run's workspace cannot be
+// provided, so that the run cannot be executed. Any other error of
+// provisionWorkspace is the database's.
+type workspaceUnavailable struct{ error }
+
+func (e workspaceUnavailable) Unwrap() error { return e.error }
+
 // provisionWorkspace returns the workspace of a run whose pipeline requests
 // one, creating it on the run's first execution, or nil. The reference is
 // recorded before any task can use the workspace, so that it is cleaned up
@@ -455,15 +467,15 @@ func (c *Coordinator) provisionWorkspace(ctx context.Context, runID string) (*pr
 	}
 	provisioner, err := c.workspaceProvisioner(provisionerType)
 	if err != nil {
-		return nil, fmt.Errorf("the pipeline requests a workspace, but %w", err)
+		return nil, workspaceUnavailable{fmt.Errorf("the pipeline requests a workspace, but %w", err)}
 	}
 	reference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: runID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to provision the run's workspace: %w", err)
+		return nil, workspaceUnavailable{fmt.Errorf("failed to provision the run's workspace: %w", err)}
 	}
 	encoded, err := json.Marshal(reference)
 	if err != nil {
-		return nil, err
+		return nil, workspaceUnavailable{err}
 	}
 	if err := c.options.Runs.SetWorkspaceReference(runID, string(encoded)); err != nil {
 		return nil, err

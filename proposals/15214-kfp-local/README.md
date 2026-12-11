@@ -284,7 +284,9 @@ launched, however that happens, leaves the log of the attempt before it.
 
 A worker that takes over a run it cannot execute, because the executor no longer supports its
 pipeline or its workspace cannot be provided, settles what the run holds before it records the run
-as failed, as at the end of every run. What cannot be released is kept for a later settlement.
+as failed, as at the end of every run. What cannot be released is kept for a later settlement. An
+error of the database while the workspace is prepared is not one of these: the run is left as it
+is, with its workloads running, and is tried again.
 
 #### Frontend and Logs
 

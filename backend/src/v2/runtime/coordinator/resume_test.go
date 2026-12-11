@@ -762,6 +762,36 @@ func TestResume_ARunThatCannotBeContinuedReleasesWhatItHoldsBeforeItFails(t *tes
 	}
 }
 
+// The database can fail for a moment while the worker that takes over a run
+// prepares its workspace. That says nothing about whether the run can be
+// executed: the run is left as it is, its workloads running, and is tried
+// again, as after any other error of the database.
+func TestResume_AStoreErrorWhileTheWorkspaceIsPreparedLeavesTheRunToBeTriedAgain(t *testing.T) {
+	f, provisioner := newWorkspaceFixture(t, true)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	f.runs.mutex.Lock()
+	f.runs.workspaceFailures = 1
+	f.runs.mutex.Unlock()
+
+	restarted := f.restart(t)
+	assert.Error(t, restarted.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "RUNNING"}, f.transitions(), "the run was given a final state over an error of the database")
+	assert.Empty(t, f.executor.canceled, "a workload of the run was stopped")
+	assert.Empty(t, f.executor.cleaned)
+	assert.Equal(t, inFlight, f.attemptsInFlight())
+	assert.Empty(t, provisioner.cleaned, "the workspace of the run was removed")
+	assert.NotEmpty(t, f.runs.workspaceReference)
+
+	require.NoError(t, restarted.Execute(context.Background(), "run-1"))
+	transitions := f.transitions()
+	assert.Equal(t, "SUCCEEDED", transitions[len(transitions)-1])
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Empty(t, f.attemptsInFlight())
+	assert.Equal(t, []string{`"run-1"`}, provisioner.cleaned)
+}
+
 // Settle releases what a run that is over still holds, and can be repeated
 // until nothing is left.
 // A workload can be gone while what was staged for it is still on disk: its

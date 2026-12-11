@@ -252,6 +252,9 @@ type fakeRuns struct {
 	// from, and workspaceReference what that provisioner returned.
 	workspaceProvisioner string
 	workspaceReference   string
+	// workspaceFailures is how many more recordings of the workspace's
+	// reference fail.
+	workspaceFailures int
 	// referenceFailures is how many more recordings of an attempt's
 	// reference fail; negative means all of them.
 	referenceFailures int
@@ -272,6 +275,10 @@ func (r *fakeRuns) Workspace(string) (string, string, error) {
 func (r *fakeRuns) SetWorkspaceReference(_, reference string) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	if r.workspaceFailures > 0 {
+		r.workspaceFailures--
+		return errors.New("the database is busy")
+	}
 	r.workspaceReference = reference
 	return nil
 }
