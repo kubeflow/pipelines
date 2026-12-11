@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -33,6 +34,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -601,6 +603,10 @@ func (c *collection) customContent(ctx context.Context, customPath string) (stri
 
 // readContained reads a file a workload wrote, refusing a link that leads out
 // of the attempt's directory.
+//
+// A workload can also leave a named pipe there and end successfully. Opening
+// one to read waits for a writer, so the file is opened without waiting, and
+// only a regular file is read.
 func (a *Area) readContained(identity runtime.TaskAttemptIdentity, name string) ([]byte, error) {
 	if _, err := os.Lstat(name); err != nil {
 		return nil, err
@@ -608,7 +614,58 @@ func (a *Area) readContained(identity runtime.TaskAttemptIdentity, name string) 
 	if err := a.contained(identity, name); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(name)
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q %w", filepath.Base(name), errNotRegular)
+	}
+	return io.ReadAll(file)
+}
+
+// errNotRegular reports an output that is neither a regular file nor a
+// directory: a named pipe, a socket or a device.
+var errNotRegular = errors.New("is not a regular file")
+
+// regularFilesOnly reports an error unless name is a regular file or a
+// directory that holds nothing else, following links as whoever publishes it
+// will. Nothing else can be published, and a named pipe would keep whoever
+// opens it waiting for a writer.
+func regularFilesOnly(name string, checked map[string]bool) error {
+	root, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return err
+	}
+	if checked[root] {
+		// Links can form a cycle; each directory is checked once.
+		return nil
+	}
+	checked[root] = true
+	return filepath.WalkDir(root, func(entry string, info fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target, err := os.Stat(entry)
+		switch {
+		case err != nil:
+			return err
+		case target.Mode().IsRegular():
+			return nil
+		case !target.IsDir():
+			return fmt.Errorf("%q %w", filepath.Base(entry), errNotRegular)
+		case info.Type()&fs.ModeSymlink != 0:
+			// Walking does not enter the directory a link points to.
+			return regularFilesOnly(entry, checked)
+		default:
+			return nil
+		}
+	})
 }
 
 // contained reports an error unless name, and everything in it when it is a
@@ -704,6 +761,8 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// Optional: components that report nothing do not write it.
+		case errors.Is(err, errNotRegular):
+			return failure(runtime.InvalidDeclaredOutput, "the executor output file cannot be read: %v", err)
 		case outputs.unreadable(err):
 			// The computation succeeded; see the artifacts below.
 			return failure(runtime.FatalInfrastructureFailure, "the executor output file could not be read: %v", err)
@@ -792,6 +851,9 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 				if outputs.unreadable(err) {
 					// As below: the computation succeeded.
 					return failure(runtime.FatalInfrastructureFailure, "output artifact %q could not be read for publication: %v", name, err)
+				}
+				if err == nil {
+					err = regularFilesOnly(staged, map[string]bool{})
 				}
 				if err != nil {
 					return failure(runtime.InvalidDeclaredOutput, "output artifact %q cannot be published: %v", name, err)

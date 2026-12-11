@@ -404,6 +404,15 @@ func TestCollect_TakesAnArtifactFromTheCustomPathItsComponentChose(t *testing.T)
 	})
 }
 
+// mode names a subtest after how its workload runs. Each name is used once:
+// a repeated one gets a "#" appended, which no artifact root may contain.
+func mode(inPlace bool) string {
+	if inPlace {
+		return "in place, "
+	}
+	return "mounted, "
+}
+
 // A container shares directories with the host, and a link it leaves there is
 // followed on the host. Nothing a component writes may make the worker read,
 // and publish, a file of the host.
