@@ -3,28 +3,26 @@
 Manual **Retry run** keeps the run and logical task identities. Before resetting
 an unsuccessful task, the API server saves its troubleshooting metadata and log
 artifact references in `task_log_history`. Successful, cached, and skipped tasks
-are retained without a reset. The current task continues to describe only its
-current execution; historical output is available through its log history.
+are retained without a reset. The task, run, and cache APIs read only the current
+execution. History is internal and unavailable through the SDK or UI.
 
-The `driver_logs_uri` field and a `driver-logs` entry in `log_artifacts`
-can point to the same driver log.
-
-Each record identifies the manual retry generation that caused the snapshot.
-Automatic retry attempts remain distinguishable by their executor pods and log
-artifacts within that generation. A generation is an identity, not a guarantee
-that the workflow operation completed: a retry claim may fail after the snapshot.
-Repeated delivery must preserve the original snapshot rather than replace it
-with a partially reset task.
+The server uses the retry claim generation to deduplicate each reset. A claim
+can fail before the workflow resumes, so it cannot identify an accepted run
+attempt. Even a reset with no logs needs a marker to protect the next task's
+state against redelivery. Public attempt identity and reporting of unrecorded
+or expired logs are tracked in [#15516](https://github.com/kubeflow/pipelines/issues/15516)
+and [#14981](https://github.com/kubeflow/pipelines/issues/14981).
 
 ## Upgrade and rollback
 
 The schema addition is a standalone table with a composite task/generation key
 and run lookup index. It has no foreign keys and does not alter existing tables
-or backfill historical runs. Startup creates it under database advisory ownership
-on one physical connection. Ownership acquisition fails immediately when another
-replica holds it; metadata lock waits are limited to one second and the migration
-has a ten-second context deadline. Failure aborts startup with an actionable error;
-resolve contention and retry startup. Session settings and locks are restored,
+or backfill historical runs. Startup skips the advisory lock when the
+table exists. For an absent table, startup acquires a MySQL database or
+PostgreSQL database/schema lock and checks again on that same connection.
+A competing creator fails fast and can retry startup once the table exists.
+Metadata lock waits are limited to one second and the creation step has a
+ten-second context deadline. Session settings and locks are restored,
 and connections whose cleanup fails are discarded.
 
 PostgreSQL creates the table and index in a transaction. MySQL creates the table
@@ -43,23 +41,26 @@ preservation alone cannot guarantee immutable log contents during a mixed-runtim
 rollout.
 
 Rolling back the API server leaves the additive table intact but stops recording
-and exposing new history. Old-server run deletion does not clean this new table;
-operators who delete runs while rolled back should account for orphan history
+new history. Old-server run deletion does not clean this new table.
+Operators who delete runs while rolled back should account for orphan history
 rows before eventual data-retention cleanup. After all old servers are retired,
 identify rows whose `RunUUID` has no matching `run_details.UUID` and remove them
 in bounded batches under the deployment's normal database maintenance process.
-Review counts first; this metadata cleanup must not delete object-store blobs. Do not drop the table as part of
-routine rollback. Forward rollout can resume recording without reconstructing
+Review counts first. This metadata cleanup must not delete object-store blobs.
+Do not drop the table as part of routine rollback. Forward rollout can resume recording without reconstructing
 already-cleared references.
 
 ## Retention and access
 
-History preserves references, not a second copy of log bytes. Kubernetes pod
+Each reset stores one row per reset task and retry generation for the lifetime
+of the run. Plan database capacity according to manual retry volume and run
+retention. Each row holds pod identities, timing, outcome and log references.
+It omits log bytes, arbitrary artifact metadata, and non-log outputs. Kubernetes pod
 collection, object-store lifecycle policies, missing objects, and disabled log
 publication still affect availability. Run deletion on the new server removes
 its history in the same database transaction as task deletion. Artifact/object
-retention is otherwise unchanged. History is exposed through the existing
-run/task authorization boundary; it does not create a public log endpoint.
+retention is otherwise unchanged. Treat stored references as private run data and
+restrict database and backup access accordingly.
 
 Existing references or blobs already removed or overwritten before this upgrade
 cannot be recovered by this migration. The guarantee applies going forward once

@@ -235,8 +235,16 @@ func TestRetryLogHistoryMigrationProductionDatabases(t *testing.T) {
 					require.Equal(t, 1, got)
 				} else {
 					var got bool
-					require.NoError(t, owner.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock(hashtext($1))", taskLogHistoryMigrationLock).Scan(&got))
+					require.NoError(t, owner.QueryRowContext(context.Background(), "SELECT pg_try_advisory_lock("+postgresTaskLogHistoryKey+")", taskLogHistoryMigrationLock).Scan(&got))
 					require.True(t, got)
+				}
+				// Normal restarts must not compete for a create-only lock.
+				require.NoError(t, createTaskLogHistory(db))
+				require.NoError(t, db.Migrator().DropTable(&model.TaskLogHistory{}))
+				if engine == "postgres" {
+					// One schema's bootstrap must not prevent another's first startup.
+					other := retryHistoryDatabase(t, engine)
+					require.NoError(t, createTaskLogHistory(other))
 				}
 				started := time.Now()
 				require.ErrorContains(t, createTaskLogHistory(db), "owned by another")
@@ -244,7 +252,7 @@ func TestRetryLogHistoryMigrationProductionDatabases(t *testing.T) {
 				if engine == "mysql" {
 					_, err = owner.ExecContext(context.Background(), "SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ?), 256))", taskLogHistoryMigrationLock)
 				} else {
-					_, err = owner.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtext($1))", taskLogHistoryMigrationLock)
+					_, err = owner.ExecContext(context.Background(), "SELECT pg_advisory_unlock("+postgresTaskLogHistoryKey+")", taskLogHistoryMigrationLock)
 				}
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(context.Background())

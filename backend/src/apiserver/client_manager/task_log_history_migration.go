@@ -27,6 +27,7 @@ import (
 )
 
 const taskLogHistoryMigrationLock = "kfp_task_log_history_v1"
+const postgresTaskLogHistoryKey = "hashtext(current_database()), hashtext($1::text || ':' || current_schema())"
 
 // createTaskLogHistory creates only the new standalone table and its index. It
 // never reconciles an existing table, adds foreign keys, or backfills old rows.
@@ -58,6 +59,11 @@ func createTaskLogHistory(db *gorm.DB) (result error) {
 	}
 	session := db.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
 	session.Statement.ConnPool = conn
+	// Normal restarts do not need migration ownership. Recheck after obtaining
+	// the lock in case another replica created the table between the two checks.
+	if session.Migrator().HasTable(&model.TaskLogHistory{}) {
+		return nil
+	}
 
 	// Cleanup uses a fresh bounded context even if startup was canceled. If
 	// session settings/ownership cannot be restored, discard this connection.
@@ -102,10 +108,10 @@ func createTaskLogHistory(db *gorm.DB) (result error) {
 	case "postgres":
 		cleanup = func(ctx context.Context) error {
 			var released bool
-			return conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock(hashtext($1))", taskLogHistoryMigrationLock).Scan(&released)
+			return conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock("+postgresTaskLogHistoryKey+")", taskLogHistoryMigrationLock).Scan(&released)
 		}
 		var acquired bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtext($1))", taskLogHistoryMigrationLock).Scan(&acquired); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock("+postgresTaskLogHistoryKey+")", taskLogHistoryMigrationLock).Scan(&acquired); err != nil {
 			return err
 		}
 		if !acquired {
@@ -118,7 +124,7 @@ func createTaskLogHistory(db *gorm.DB) (result error) {
 		cleanup = func(ctx context.Context) error {
 			_, restore := conn.ExecContext(ctx, "SELECT set_config('lock_timeout', $1, false)", previous)
 			var released bool
-			release := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock(hashtext($1))", taskLogHistoryMigrationLock).Scan(&released)
+			release := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock("+postgresTaskLogHistoryKey+")", taskLogHistoryMigrationLock).Scan(&released)
 			return errors.Join(restore, release)
 		}
 		if _, err := conn.ExecContext(ctx, "SET lock_timeout = '1s'"); err != nil {
