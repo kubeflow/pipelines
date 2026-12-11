@@ -330,3 +330,17 @@ func TestRetentionPostgresRecoveryCancellationStopsBeforeRebuild(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, built)
 }
+
+func TestRetentionIndexLockScanFailureDiscardsConnection(t *testing.T) {
+	for _, tc := range []struct{ dialect, query string }{
+		{"mysql", "GET_LOCK"},
+		{"pgx", "pg_try_advisory_lock"},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			db, script := retentionScriptDB(t, retentionDBStep{query: tc.query, values: []driver.Value{"unreadable"}})
+			_, err := prepareGarbageCollectorIndexes(context.Background(), db, sqldrv.NewDBDialect(tc.dialect), time.Minute)
+			require.ErrorContains(t, err, "Scan error")
+			require.True(t, script.closed, "a session that might own a lock must not return to the pool")
+		})
+	}
+}

@@ -207,6 +207,7 @@ func lockGarbageCollectorIndexes(ctx context.Context, conn *sql.Conn, dialect st
 	if dialect == "mysql" {
 		var acquired sql.NullInt64
 		if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('kfp:retention-index:', LEFT(SHA2(DATABASE(), 256), 40)), 0)`).Scan(&acquired); err != nil {
+			discardRetentionSession(conn)
 			return nil, err
 		}
 		if !acquired.Valid || acquired.Int64 != 1 {
@@ -216,6 +217,7 @@ func lockGarbageCollectorIndexes(ctx context.Context, conn *sql.Conn, dialect st
 	} else {
 		var acquired bool
 		if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext(current_database()), hashtext(current_schema() || ':kfp:retention-index'))`).Scan(&acquired); err != nil {
+			discardRetentionSession(conn)
 			return nil, err
 		}
 		if !acquired {
@@ -237,7 +239,7 @@ func lockGarbageCollectorIndexes(ctx context.Context, conn *sql.Conn, dialect st
 		}
 		if cleanupErr != nil {
 			glog.Warningf("Discarding retention-index database connection after session cleanup failed: %v", cleanupErr)
-			_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
+			discardRetentionSession(conn)
 		}
 	}
 	if dialect == "mysql" {
@@ -267,4 +269,10 @@ func lockGarbageCollectorIndexes(ctx context.Context, conn *sql.Conn, dialect st
 		}
 	}
 	return cleanup, nil
+}
+
+// A failed Scan can hide a successful lock acquisition. Closing the physical
+// session releases any advisory lock even when its ownership is uncertain.
+func discardRetentionSession(conn *sql.Conn) {
+	_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
 }
