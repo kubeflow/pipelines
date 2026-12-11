@@ -1987,8 +1987,8 @@ func TestCreateArtifactWithTask_ReplayAfterRetryCleanupFailsPrecondition(t *test
 
 	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
-	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+	require.NoError(t, insertTaskForTest(db, "task-1", "retry"))
+	require.NoError(t, NewTaskStore(db, util.NewFakeTimeForEpoch(), nil, store.dbDialect).ResetTasksForRetry("run-1", 1, []string{"task-1"}))
 
 	var identityBefore string
 	require.NoError(t, db.QueryRow("SELECT ArtifactID FROM artifact_write_identities").Scan(&identityBefore))
@@ -2043,8 +2043,8 @@ func TestCreateArtifactWithTask_ChangedPayloadAfterRetryCleanupStillConflicts(t 
 	require.NoError(t, err)
 	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
-	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+	require.NoError(t, insertTaskForTest(db, "task-1", "retry"))
+	require.NoError(t, NewTaskStore(db, util.NewFakeTimeForEpoch(), nil, store.dbDialect).ResetTasksForRetry("run-1", 1, []string{"task-1"}))
 
 	_, _, err = store.CreateArtifactWithTask(replayTestArtifact("different-model"), replayTestLink("output"), "operation-1")
 	requireUserErrorCode(t, err, codes.InvalidArgument)
@@ -2060,8 +2060,8 @@ func TestCreateArtifactsWithTasks_StaleReplayAfterRetryCleanupFailsWholeBatch(t 
 	require.NoError(t, err)
 	_, _, _, _, err = NewRunStore(db, util.NewFakeTimeForEpoch(), store.dbDialect).ClaimRunForRetry("run-1", false)
 	require.NoError(t, err)
-	links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(artifactUUID3, nil), store.dbDialect)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{"task-1"}))
+	require.NoError(t, insertTaskForTest(db, "task-1", "retry"))
+	require.NoError(t, NewTaskStore(db, util.NewFakeTimeForEpoch(), nil, store.dbDialect).ResetTasksForRetry("run-1", 1, []string{"task-1"}))
 
 	store.uuid = util.NewFakeUUIDGeneratorOrFatal(artifactUUID2, nil)
 	_, _, err = store.CreateArtifactsWithTasks(

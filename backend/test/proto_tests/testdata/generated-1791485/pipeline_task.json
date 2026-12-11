@@ -71,6 +71,5 @@
     ],
     "artifacts": []
   },
-  "scope_path": "root.trainer-task",
-  "log_history": []
+  "scope_path": "root.trainer-task"
 }

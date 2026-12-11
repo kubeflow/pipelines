@@ -37,7 +37,6 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -362,21 +361,12 @@ func scanTaskRowWithSortFields(row taskRowScanner, includeProvenance bool) (*tas
 	}}, nil
 }
 
-// hydrateArtifactsForTasks fills InputArtifactsHydrated and OutputArtifactsHydrated for provided tasks by
-// querying artifact_tasks joined with artifacts. It uses TaskID IN (...) to limit scope.
-// The helper clears previously hydrated transient slices first so repeated hydration is idempotent.
 type taskQueryer interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
+// hydrateArtifactsForTasks replaces transient artifact slices in one batch.
 func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
-	if err := hydrateCurrentArtifacts(db, tasks, d); err != nil {
-		return err
-	}
-	return hydrateTaskLogHistory(db, tasks, d)
-}
-
-func hydrateCurrentArtifacts(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
 	q := d.QuoteIdentifier
 	qb := d.QueryBuilder()
 	if len(tasks) == 0 {
@@ -1026,7 +1016,7 @@ func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opt
 }
 
 // A retry moves current log references to history atomically. Keep every
-// task projection and its artifact/history hydration on the same snapshot.
+// task projection and its current artifact hydration on the same snapshot.
 func beginTaskReadSnapshot(db *sql.DB) (*sql.Tx, error) {
 	return db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }
@@ -1703,12 +1693,12 @@ func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, ta
 	if len(tasks) != len(taskIDs) {
 		return fmt.Errorf("retry task does not belong to run %s", runUUID)
 	}
-	if err := hydrateCurrentArtifacts(tx, tasks, s.dbDialect); err != nil {
+	if err := hydrateArtifactsForTasks(tx, tasks, s.dbDialect); err != nil {
 		return err
 	}
-	// Read idempotency markers separately: history without log references is
-	// intentionally omitted from API hydration, but must still fence redelivery.
-	markerSQL, markerArgs, err := qb.Select(q("TaskID")).From(q("task_log_history")).Where(sq.Eq{q("RunUUID"): runUUID, q("BeforeRetryGeneration"): retryGeneration}).ToSql()
+	// An empty snapshot still fences duplicate delivery of the same reset.
+	markerSQL, markerArgs, err := qb.Select(q("TaskID")).From(q("task_log_history")).
+		Where(sq.Eq{q("TaskID"): taskIDs, q("BeforeRetryGeneration"): retryGeneration, q("RunUUID"): runUUID}).ToSql()
 	if err != nil {
 		return err
 	}
@@ -1737,7 +1727,6 @@ func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, ta
 	retryStartedAt := s.time.Now().Unix()
 	emptyJSONArray := "[]"
 	for _, task := range tasks {
-
 		// A committed snapshot is the idempotency marker for this retry boundary.
 		if resetTasks[task.UUID] {
 			continue
@@ -1746,11 +1735,7 @@ func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, ta
 		case model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), model.TaskStatus(apiv2.PipelineTask_CACHED), model.TaskStatus(apiv2.PipelineTask_SKIPPED):
 			continue
 		}
-		snapshot, err := retryLogSnapshot(task, retryGeneration, retryStartedAt)
-		if err != nil {
-			return err
-		}
-		encoded, err := protojson.Marshal(snapshot)
+		encoded, err := json.Marshal(retryLogSnapshot(task, retryStartedAt))
 		if err != nil {
 			return err
 		}
@@ -2147,92 +2132,42 @@ func (s *TaskStore) DeleteTasksForRun(tx *sql.Tx, runUUID string) error {
 	return nil
 }
 
-// hydrateTaskLogHistory is shared by task and run reads, avoiding one history
-// query per task. Snapshot paths are immutable references, never live outputs.
-func hydrateTaskLogHistory(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
-	byID := map[string]*model.Task{}
-	ids := []string{}
-	for _, task := range tasks {
-		if task != nil && task.UUID != "" {
-			task.LogHistory = nil
-			if _, ok := byID[task.UUID]; !ok {
-				ids = append(ids, task.UUID)
-			}
-			byID[task.UUID] = task
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	q := d.QuoteIdentifier
-	query, args, err := d.QueryBuilder().Select(q("TaskID"), q("Snapshot")).From(q("task_log_history")).Where(sq.Eq{q("TaskID"): ids}).OrderBy(q("BeforeRetryGeneration") + " ASC").ToSql()
-	if err != nil {
-		return err
-	}
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, data string
-		if err := rows.Scan(&id, &data); err != nil {
-			return err
-		}
-		history := &apiv2.PipelineTask_LogHistory{}
-		if err := protojson.Unmarshal([]byte(data), history); err != nil {
-			return fmt.Errorf("decode log history for task %s: %w", id, err)
-		}
-		// A reset followed by a failed resume can leave an empty boundary.
-		// Keep its database marker, but expose only actual troubleshooting references.
-		if len(history.Pods) > 0 || len(history.LogArtifacts) > 0 || history.DriverLogsUri != "" {
-			byID[id].LogHistory = append(byID[id].LogHistory, history)
-		}
-	}
-	return rows.Err()
+// These private snapshots are never decoded by current task, run or cache reads.
+// The retry claim is a deduplication key on the row, not an accepted attempt ID.
+type taskLogSnapshot struct {
+	ArchivedAt    int64              `json:"archivedAt"`
+	StartedAt     int64              `json:"startedAt,omitempty"`
+	FinishedAt    int64              `json:"finishedAt,omitempty"`
+	State         model.TaskStatus   `json:"state"`
+	Pods          model.JSONSlice    `json:"pods,omitempty"`
+	DriverLogsURI string             `json:"driverLogsUri,omitempty"`
+	LogArtifacts  []taskLogReference `json:"logArtifacts,omitempty"`
 }
 
-func retryLogSnapshot(task *model.Task, generation, archivedAt int64) (*apiv2.PipelineTask_LogHistory, error) {
-	snapshot := &apiv2.PipelineTask_LogHistory{BeforeRetryGeneration: generation, ArchivedAt: &timestamppb.Timestamp{Seconds: archivedAt}, State: apiv2.PipelineTask_TaskState(task.State)}
-	if task.StartedInSec != 0 {
-		snapshot.StartTime = &timestamppb.Timestamp{Seconds: task.StartedInSec}
+type taskLogReference struct {
+	Key        string  `json:"key"`
+	ArtifactID string  `json:"artifactId"`
+	URI        *string `json:"uri,omitempty"`
+}
+
+func retryLogSnapshot(task *model.Task, archivedAt int64) *taskLogSnapshot {
+	snapshot := &taskLogSnapshot{
+		ArchivedAt: archivedAt, StartedAt: task.StartedInSec, FinishedAt: task.FinishedInSec,
+		State: task.State, Pods: task.Pods,
 	}
-	if task.FinishedInSec != 0 {
-		snapshot.EndTime = &timestamppb.Timestamp{Seconds: task.FinishedInSec}
-	}
-	pods, err := model.JSONSliceToProtoSlice(task.Pods, func() *apiv2.PipelineTask_TaskPod { return &apiv2.PipelineTask_TaskPod{} })
-	if err != nil {
-		return nil, err
-	}
-	snapshot.Pods = pods
-	metadata, err := model.JSONDataToProtoMessage(task.StatusMetadata, func() *apiv2.PipelineTask_StatusMetadata { return &apiv2.PipelineTask_StatusMetadata{} })
-	if err != nil {
-		return nil, err
-	}
-	if metadata != nil {
-		snapshot.DriverLogsUri = metadata.GetCustomProperties()["driver_logs_uri"].GetStringValue()
+	// Extract only the log URI. Newer servers may have added unrelated status fields.
+	for _, key := range []string{"customProperties", "custom_properties"} {
+		properties, _ := task.StatusMetadata[key].(map[string]any)
+		if uri, ok := properties["driver_logs_uri"].(string); ok {
+			snapshot.DriverLogsURI = uri
+			break
+		}
 	}
 	for _, h := range task.OutputArtifactsHydrated {
-		if h.Key != "executor-logs" && h.Key != "driver-logs" {
+		if h.Value == nil || (h.Key != "executor-logs" && h.Key != "driver-logs") {
 			continue
 		}
-		if h.Value == nil {
-			continue
-		}
-		a := h.Value
-		artifact := &apiv2.Artifact{ArtifactId: a.UUID, Namespace: a.Namespace, Type: apiv2.Artifact_ArtifactType(a.Type), Uri: a.URI, Name: a.Name, Description: a.Description, NumberValue: a.NumberValue, CreatedAt: &timestamppb.Timestamp{Seconds: a.CreatedAtInSec}}
-		if a.Metadata != nil {
-			metadata, err := structpb.NewStruct(a.Metadata)
-			if err != nil {
-				return nil, err
-			}
-			artifact.Metadata = metadata.Fields
-		}
-		link := &apiv2.PipelineTask_InputOutputs_IOArtifact{Artifacts: []*apiv2.Artifact{artifact}, Type: h.Type, ArtifactKey: h.Key}
-		if h.Producer != nil {
-			link.Producer = &apiv2.IOProducer{TaskName: h.Producer.TaskName, Iteration: h.Producer.Iteration}
-		}
-		snapshot.LogArtifacts = append(snapshot.LogArtifacts, link)
+		snapshot.LogArtifacts = append(snapshot.LogArtifacts, taskLogReference{Key: h.Key, ArtifactID: h.Value.UUID, URI: h.Value.URI})
 	}
-	return snapshot, nil
+	return snapshot
 }

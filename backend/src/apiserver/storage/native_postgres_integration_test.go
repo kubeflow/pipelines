@@ -169,7 +169,7 @@ func TestNativeStoresPostgreSQL(t *testing.T) {
 	loaded, err = tasks.GetTask(task.UUID)
 	require.NoError(t, err)
 	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), loaded.State)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{task.UUID}))
+	require.Empty(t, loaded.OutputArtifactsHydrated)
 	require.NoError(t, tasks.DeleteTasksForRun(nil, "pg-run"))
 	count, err := tasks.GetTaskCountForRun("pg-run")
 	require.NoError(t, err)

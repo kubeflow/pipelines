@@ -28,7 +28,7 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-func TestRetryLogHistoryUsesRunAuthorization(t *testing.T) {
+func TestRetryLogHistoryRemainsPrivate(t *testing.T) {
 	viper.Set(common.MultiUserMode, "true")
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, "false") })
 	clients, manager, run := initWithOneTimeRunV2(t)
@@ -46,11 +46,10 @@ func TestRetryLogHistoryUsesRunAuthorization(t *testing.T) {
 	server := createRunServer(manager)
 	got, err := server.GetTask(ctx, &apiv2.GetTaskRequest{RunId: run.UUID, TaskId: task.UUID})
 	require.NoError(t, err)
-	require.Len(t, got.GetLogHistory(), 1)
-	require.Equal(t, "gs://private/run/driver-logs", got.GetLogHistory()[0].GetDriverLogsUri())
 	require.Empty(t, got.GetStatusMetadata())
 
-	// Knowing a task ID must not allow fetching its history through another run.
+	require.Nil(t, got.ProtoReflect().Descriptor().Fields().ByName("log_history"))
+	// The ordinary task endpoint still enforces the run boundary.
 	got, err = server.GetTask(ctx, &apiv2.GetTaskRequest{RunId: "another-run", TaskId: task.UUID})
 	require.Error(t, err)
 	require.Nil(t, got)

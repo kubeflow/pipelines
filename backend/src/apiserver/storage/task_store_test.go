@@ -17,6 +17,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -2486,10 +2487,30 @@ func TestUpdateTaskIfAttempt_RequiresAnExecutorPod(t *testing.T) {
 	assert.False(t, applied)
 }
 
+func storedRetrySnapshots(t *testing.T, store *TaskStore, taskID string) []taskLogSnapshot {
+	t.Helper()
+	q := store.dbDialect.QuoteIdentifier
+	query, args, err := store.dbDialect.QueryBuilder().Select(q("Snapshot")).From(q("task_log_history")).Where(sq.Eq{q("TaskID"): taskID}).OrderBy(q("BeforeRetryGeneration")).ToSql()
+	require.NoError(t, err)
+	rows, err := store.db.Query(query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var snapshots []taskLogSnapshot
+	for rows.Next() {
+		var encoded []byte
+		require.NoError(t, rows.Scan(&encoded))
+		var snapshot taskLogSnapshot
+		require.NoError(t, json.Unmarshal(encoded, &snapshot))
+		snapshots = append(snapshots, snapshot)
+	}
+	require.NoError(t, rows.Err())
+	return snapshots
+}
+
 func TestRetryLogHistoryLifecycle(t *testing.T) {
 	db, store, _ := initializeTaskStore()
 	defer db.Close()
-	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), StatusMetadata: model.JSONData{"customProperties": map[string]interface{}{"driver_logs_uri": "s3://logs/driver"}}, Pods: createTaskPodsAsJSONSlice(createTaskPod("pod-1", "uid-1", apiv2.PipelineTask_EXECUTOR))})
+	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), StatusMetadata: model.JSONData{"futureField": true, "customProperties": map[string]any{"driver_logs_uri": "s3://logs/driver"}}, Pods: createTaskPodsAsJSONSlice(createTaskPod("pod-1", "uid-1", apiv2.PipelineTask_EXECUTOR))})
 	require.NoError(t, err)
 	// Include both log artifacts and ordinary output artifacts: only logs survive
 	// in history, and neither remains a current-attempt output.
@@ -2504,38 +2525,37 @@ func TestRetryLogHistoryLifecycle(t *testing.T) {
 	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
 	got, err := store.GetTask(task.UUID)
 	require.NoError(t, err)
-	require.Len(t, got.LogHistory, 1)
-	history := got.LogHistory[0]
-	require.Equal(t, apiv2.PipelineTask_FAILED, history.State)
-	require.Equal(t, "uid-1", history.Pods[0].Uid)
-	require.Equal(t, "s3://logs/driver", history.DriverLogsUri)
+	snapshots := storedRetrySnapshots(t, store, task.UUID)
+	require.Len(t, snapshots, 1)
+	history := snapshots[0]
+	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), history.State)
+	require.Equal(t, "uid-1", history.Pods[0].(map[string]any)["uid"])
+	require.Equal(t, "s3://logs/driver", history.DriverLogsURI)
 	require.Len(t, history.LogArtifacts, 1)
-	require.Equal(t, uri, history.LogArtifacts[0].Artifacts[0].GetUri())
+	require.Equal(t, &uri, history.LogArtifacts[0].URI)
+	require.Equal(t, artifact.UUID, history.LogArtifacts[0].ArtifactID)
 	require.Empty(t, got.OutputArtifactsHydrated)
 	// Repeated delivery cannot snapshot or erase data already written by the new attempt.
 	_, err = db.Exec("UPDATE tasks SET pods = ? WHERE UUID = ?", `[{"name":"pod-2","uid":"uid-2"}]`, task.UUID)
 	require.NoError(t, err)
 	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 1)
 	got, err = store.GetTask(task.UUID)
 	require.NoError(t, err)
-	require.Len(t, got.LogHistory, 1)
 	require.NotEmpty(t, got.Pods)
 	// A later generation appends history. An older claimant may not reset it.
 	_, err = db.Exec("UPDATE run_details SET RetryGeneration = 1 WHERE UUID = ?", "run-1")
 	require.NoError(t, err)
 	require.Error(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
 	require.NoError(t, store.ResetTasksForRetry("run-1", 1, []string{task.UUID}))
-	got, err = store.GetTask(task.UUID)
-	require.NoError(t, err)
-	require.Len(t, got.LogHistory, 2)
-	require.Equal(t, "uid-2", got.LogHistory[1].Pods[0].Uid)
+	snapshots = storedRetrySnapshots(t, store, task.UUID)
+	require.Len(t, snapshots, 2)
+	require.Equal(t, "uid-2", snapshots[1].Pods[0].(map[string]any)["uid"])
 	// A new claim after reset but before workflow resume has no new references.
 	_, err = db.Exec("UPDATE run_details SET RetryGeneration = 2 WHERE UUID = ?", "run-1")
 	require.NoError(t, err)
 	require.NoError(t, store.ResetTasksForRetry("run-1", 2, []string{task.UUID}))
-	got, err = store.GetTask(task.UUID)
-	require.NoError(t, err)
-	require.Len(t, got.LogHistory, 2)
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 3)
 	require.NoError(t, store.ResetTasksForRetry("run-1", 2, []string{task.UUID}))
 	// Completing the retried task retains old logs separately from fresh output.
 	output, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_InputOutputs_IOParameter{{ParameterKey: "result", Type: apiv2.IOType_OUTPUT, Value: structpb.NewStringValue("fresh")}})
@@ -2547,7 +2567,7 @@ func TestRetryLogHistoryLifecycle(t *testing.T) {
 	got, err = store.GetTask(task.UUID)
 	require.NoError(t, err)
 	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), got.State)
-	require.Len(t, got.LogHistory, 2)
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 3)
 	require.Len(t, got.OutputArtifactsHydrated, 1)
 	require.Equal(t, "new-model", got.OutputArtifactsHydrated[0].Key)
 	require.NotEmpty(t, got.OutputParameters)
@@ -2574,13 +2594,11 @@ func TestRetryLogHistoryResetRollsBackAtomically(t *testing.T) {
 	got, err := store.GetTask(task.UUID)
 	require.NoError(t, err)
 	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), got.State)
-	require.Empty(t, got.LogHistory)
+	require.Empty(t, storedRetrySnapshots(t, store, task.UUID))
 	_, err = db.Exec("DROP TRIGGER fail_reset")
 	require.NoError(t, err)
 	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
-	got, err = store.GetTask(task.UUID)
-	require.NoError(t, err)
-	require.Len(t, got.LogHistory, 1)
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 1)
 }
 
 // Uses the same disposable database configuration as the recurring-run tests so
@@ -2648,7 +2666,7 @@ func TestRetryLogHistoryProductionDatabases(t *testing.T) {
 			require.Error(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
 			got, err := store.GetTask(task.UUID)
 			require.NoError(t, err)
-			require.Empty(t, got.LogHistory)
+			require.Empty(t, storedRetrySnapshots(t, store, task.UUID))
 			require.Len(t, got.OutputArtifactsHydrated, 1)
 			require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), got.State)
 			if driver == "mysql" {
@@ -2671,12 +2689,12 @@ func TestRetryLogHistoryProductionDatabases(t *testing.T) {
 			require.NoError(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
 			require.NoError(t, hydrateArtifactsForTasks(read, []*model.Task{prior}, d))
 			require.Len(t, prior.OutputArtifactsHydrated, 1)
-			require.Empty(t, prior.LogHistory)
 			require.NoError(t, read.Commit())
 			got, err = store.GetTask(task.UUID)
 			require.NoError(t, err)
-			require.Len(t, got.LogHistory, 1)
-			require.Len(t, got.LogHistory[0].LogArtifacts, 1)
+			snapshots := storedRetrySnapshots(t, store, task.UUID)
+			require.Len(t, snapshots, 1)
+			require.Len(t, snapshots[0].LogArtifacts, 1)
 			require.Empty(t, got.OutputArtifactsHydrated)
 			// Two concurrently delivered resets commit exactly one history row.
 			statement, args, err = qb.Update(q("run_details")).Set(q("RetryGeneration"), 1).Where(sq.Eq{q("UUID"): "retry-run"}).ToSql()
@@ -2695,13 +2713,33 @@ func TestRetryLogHistoryProductionDatabases(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Error(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
-			got, err = store.GetTask(task.UUID)
-			require.NoError(t, err)
-			require.Len(t, got.LogHistory, 2)
+			require.Len(t, storedRetrySnapshots(t, store, task.UUID), 2)
 			require.NoError(t, store.DeleteTasksForRun(nil, "retry-run"))
 			var count int
 			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM task_log_history").Scan(&count))
 			require.Zero(t, count)
 		})
 	}
+}
+
+func TestRetryLogHistoryIsolatedFromCurrentReads(t *testing.T) {
+	db, store, runs := initializeTaskStore()
+	defer db.Close()
+	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", Fingerprint: "retry-key", State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)})
+	require.NoError(t, err)
+	for _, snapshot := range []string{`{"beforeRetryGeneration":"1","futureField":true}`, `{invalid`} {
+		_, err = db.Exec("INSERT OR REPLACE INTO task_log_history (TaskID, BeforeRetryGeneration, RunUUID, Snapshot) VALUES (?, ?, ?, ?)", task.UUID, 1, task.RunUUID, snapshot)
+		require.NoError(t, err)
+		_, err = store.GetTask(task.UUID)
+		assert.NoError(t, err)
+		_, err = runs.GetRun(task.RunUUID, true)
+		assert.NoError(t, err)
+	}
+	// Even a cache hit needs only current artifacts, including on old schemas.
+	_, err = db.Exec("DROP TABLE task_log_history")
+	require.NoError(t, err)
+	hit, err := store.FindLatestCachedTask(task.Namespace, "retry-key")
+	require.NoError(t, err)
+	require.NotNil(t, hit)
+	require.Equal(t, task.UUID, hit.UUID)
 }
