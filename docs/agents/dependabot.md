@@ -1,6 +1,7 @@
 # Dependency updates
 
-Scheduled Dependabot updates target the root and SDK Python workspace through uv.
+Scheduled Dependabot updates target the Python workspace through uv: the root, the
+SDK (`sdk/python`) and `kfp-local` (`local`), which share one lock.
 Independent Python projects retain normal pip version and security updates.
 The workspace tracks `pyproject.toml` manifests and `uv.lock`; root and SDK
 `requirements.txt` exports are no longer committed. Dependency fixes must update

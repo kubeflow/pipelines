@@ -154,17 +154,24 @@ runtime code handles artifact staging and transfer.
 
 ##### Metadata Schema
 
-The proposal is to extend the `run_details` table with execution metadata and keep temporary
-coordination state in runtime-specific tables.
+The proposal is to keep the runtime's execution metadata and its temporary coordination state in
+two runtime-specific tables, and to leave the existing tables as they are.
 
-Add these nullable columns to `run_details` so executor and workspace information belongs to the run
-and can be exposed through its API and UI:
+**`runtime_runs`** is a new table with one row per run of the new runtime, for as long as the run
+exists, so executor and workspace information belongs to the run and can be exposed through its API
+and UI:
 
-| New column             | Type                    | Purpose                                                                   |
-| ---------------------- | ----------------------- | ------------------------------------------------------------------------- |
-| `ExecutorType`         | Nullable string         | Resolved executor selection; non-null for runs managed by the new runtime |
-| `WorkspaceProvisioner` | Nullable string         | Provisioner selected when the pipeline requests a workspace               |
-| `WorkspaceReference`   | Nullable versioned JSON | Provisioner-owned handle for the pipeline run workspace                   |
+| Column                 | Type                    | Purpose                                                      |
+| ---------------------- | ----------------------- | ------------------------------------------------------------ |
+| `RunUUID`              | UUID, primary key       | The run in `run_details`; its presence makes the run the new runtime's |
+| `ExecutorType`         | String                  | Resolved executor selection, recorded when the run is first executed |
+| `WorkspaceProvisioner` | Nullable string         | Provisioner selected when the pipeline requests a workspace  |
+| `WorkspaceReference`   | Nullable versioned JSON | Provisioner-owned handle for the pipeline run workspace      |
+
+These were first proposed as nullable columns of `run_details`. That table is large and busy in
+existing installations, and a change to it runs on every one of them at upgrade, also where the new
+runtime is never used. A new table changes nothing about an existing one. The row is written and
+deleted in the same transaction as the run.
 
 **`runtime_tasks`** is a new table and has one row per non-terminal task, combining scheduling and
 current-attempt state rather than retaining execution history. Like Argo workflow CRs, it holds
@@ -186,7 +193,7 @@ finalization. The task's hierarchy, inputs, cache fingerprint, and API-visible s
 `tasks` columns. Skipped and cached tasks are finalized without launching a workload, removing any
 existing runtime row in the same transaction.
 
-Executor configuration is global in this proposal. Recording the selected executor in `run_details`
+Executor configuration is global in this proposal. Recording the selected executor in `runtime_runs`
 makes it visible to users and accommodates future per-run selection without introducing that API
 now. The recorded selection remains fixed while the run has unfinished work. On restart, if the
 configured executor differs from an unfinished run's recorded executor, the worker does not start:
@@ -206,15 +213,20 @@ needs recovery or cleanup.
 
 Reject new-runtime run deletion until the run is terminal, workloads have stopped, and required
 execution and workspace cleanup is complete. Return a failed-precondition error with recovery
-guidance; automated deletion skips such runs. Check and delete atomically against dispatch, retries,
-and cleanup, preserving recovery references until safe. Argo deletion is unchanged.
+guidance; automated deletion skips such runs. For a run that has finished these conditions only
+ever become true: nothing dispatches or retries its tasks, and cleanup only removes what it holds.
+They are therefore checked before the deletion, and the run and its `runtime_runs` row are deleted
+in one transaction, preserving recovery references until safe. Argo deletion is unchanged.
 
-In addition to the references shown in the table, a composite foreign key `(TaskUUID, RunUUID)`
-references `tasks(UUID, RunUUID)` so the task and owning run cannot disagree.
+Neither table declares a foreign key to `run_details` or `tasks`. Creating one takes a lock on the
+referenced table, which the upgrade of an existing installation must not wait for. The rows that
+belong together are written and deleted in the same transactions instead.
 
-Phase 1 adds the nullable run columns and `runtime_tasks` in all deployments, including Argo-backed
-deployments. Only the new runtime populates them; existing Argo rows retain null values and need no
-backfill.
+Phase 1 adds `runtime_runs` and `runtime_tasks` in all deployments, including Argo-backed
+deployments. Only the new runtime writes to them; Argo runs have no rows in either and need no
+backfill. A server on Argo Workflows reads them to leave alone what a server on the new runtime owns
+in the same database: it does not delete or terminate such a run, nor delete the experiment of one
+that is unfinished.
 
 #### Frontend and Logs
 
@@ -257,7 +269,7 @@ For a deployment without the scheduled-workflow controller, the added response f
   "capabilities": {
     "recurring_runs": {
       "supported": false,
-      "reason": "The scheduled-workflow controller is not enabled."
+      "reason": "Recurring runs need the scheduled-workflow controller of a Kubernetes deployment, which the KFP runtime does not have. Create one-off runs here, or schedule them on a deployment on Kubernetes."
     }
   }
 }
@@ -438,8 +450,9 @@ need.
 `CheckRequirements` validates installation and backend access, such as checking that the Docker CLI
 is installed and the Docker daemon is reachable for the Docker executor. Run submission
 synchronously validates requirements for every task, including nested DAGs, loop bodies, and all
-conditional branches, against `ExecutorCapabilities`. Unsupported requirements produce a structured
-API error identifying the task, requirement, executor, and corrective action; the SDK surfaces it
+conditional branches, against `ExecutorCapabilities`. Unsupported requirements produce an
+invalid-argument API error whose message names the task, requirement, executor, and corrective
+action; the SDK surfaces it
 and the UI displays it as input validation. The coordinator repeats this shared validation before
 execution to catch configuration changes. New requirements extend this check, not plugin-specific
 validators. Workspace compatibility uses the provisioner list described below.
@@ -591,6 +604,26 @@ case StaleAttemptReport:
 }
 ```
 
+#### Deferred From the First Implementation
+
+The first implementation of Phase 1 leaves these parts of the design above for later, and says so
+where a user meets them:
+
+- **Retry priority.** Retries and fresh attempts are admitted to the executor's capacity in the
+  order they ask for it. Retries after infrastructure failures still wait out their backoff, but
+  have no priority over new work.
+- **Admission at startup.** The worker takes up every interrupted run before it starts a pending
+  one, and each of those reconciles its attempts as its first step. It does not wait for all of them
+  to finish reconciling, so until the workloads that are still running have been found and counted,
+  capacity can be exceeded by at most their number.
+- **Retrying a run.** `RetryRun` is rejected and reported as unsupported through the `run_retry`
+  capability. After a fatal failure the user creates a new run.
+- **Logs.** Each attempt's log is retained in blob storage and shown as the task's log artifact.
+  Retrieval and streaming of a running task's log through an API keyed by task identity are not
+  implemented.
+- **Run details.** The executor and workspace provisioner are recorded with the run but not shown
+  in run details yet.
+
 ### Phase 2: Package the Local Experience
 
 Publish the server as a separate Python package, `kfp-local`, with platform-specific wheels for
@@ -665,7 +698,11 @@ documented for the published wheels.
 
 Local API, gRPC, and UI listeners bind to loopback; remote binding is unsupported initially. HTTP
 endpoints enforce local `Host` and browser-origin allowlists without requiring `Origin` from SDK
-clients.
+clients. A loopback name is not enough for an origin: another application on the machine, or a page
+of one that an attacker got a script into, is local too. The UI server accepts only its own origin,
+and the API server its own and those listed in `Runtime.AllowedOrigins`, which the launcher sets to
+the UI's. A UI server without a cluster, or with a local artifact root, does not start unless it
+listens on loopback.
 
 #### Migration
 
