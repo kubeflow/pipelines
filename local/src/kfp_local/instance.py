@@ -839,7 +839,7 @@ def worker_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
     first, so that a database reached under two names has one lock: when
     metadata.sqlite is a link, the lock is beside what it leads to. This
     names the file by the same rules, those of WorkerLockPath in
-    backend/src/apiserver/kfpruntime/lock.go; see _one_name. A link to a
+    backend/src/apiserver/kfpruntime/lock.go; see _resolve_name. A link to a
     database that does not exist yet is followed too, so that the lock is
     in one place before the database is made and after.
 
@@ -873,7 +873,7 @@ def use_lock_path(data_dir: pathlib.Path) -> pathlib.Path:
 def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
     """Returns the name of the database, with the symbolic links in it followed
     as the API server follows them, and the suffix added."""
-    return pathlib.Path(_one_name(str(data_dir / DATABASE)) + suffix)
+    return pathlib.Path(_resolve_name(str(data_dir / DATABASE)) + suffix)
 
 
 # How many links are followed in one name. That is well above what an
@@ -882,7 +882,7 @@ def _beside_the_database(data_dir: pathlib.Path, suffix: str) -> pathlib.Path:
 _MAX_LINK_HOPS = 255
 
 
-def _one_name(name: str) -> str:
+def _resolve_name(name: str) -> str:
     """Returns a path with the symbolic links in it followed, also those that
     lead to something that does not exist yet.
 
@@ -1051,7 +1051,7 @@ def stop_unrecorded_server(
     )
 
 
-def _both_names(data_dir: pathlib.Path, suffix: str) -> List[pathlib.Path]:
+def _lock_names(data_dir: pathlib.Path, suffix: str) -> List[pathlib.Path]:
     """Returns every name a server over the data directory can come to know one
     of its locks by while the data is deleted.
 
@@ -1165,7 +1165,7 @@ def _attempts_in_flight(data_dir: pathlib.Path) -> int:
     database = data_dir / DATABASE
     # Where the links in its name lead, which is where SQLite puts its
     # files, and a name that SQLite opens however many links there were.
-    real = _one_name(str(database))
+    real = _resolve_name(str(database))
     try:
         os.stat(real)
     except FileNotFoundError:
@@ -1226,7 +1226,7 @@ def delete_data(data_dir: pathlib.Path) -> None:
     database open all the same, so the lock that every process with the
     database open shares is held as well, alone; see use_lock_path. These
     locks are held under each name a server can know them by meanwhile;
-    see _both_names.
+    see _lock_names.
 
     The lock files are what that rests on, and they stay, in a directory
     that is otherwise empty. Deleted, a lock no longer keeps out a process
@@ -1279,8 +1279,8 @@ def delete_data(data_dir: pathlib.Path) -> None:
             )
         # Named before the database goes, which the first is named by, and
         # taken in this order by whoever deletes.
-        worker_locks = _both_names(data_dir, _WORKER_LOCK_SUFFIX)
-        use_locks = _both_names(data_dir, _USE_LOCK_SUFFIX)
+        worker_locks = _lock_names(data_dir, _WORKER_LOCK_SUFFIX)
+        use_locks = _lock_names(data_dir, _USE_LOCK_SUFFIX)
         for lock in (*worker_locks, *use_locks):
             for name in _KEPT_BY_AN_INSTALLATION:
                 if data_dir / name not in lock.parents:
@@ -1373,7 +1373,7 @@ def _exists(pid: int) -> bool:
     return not state.startswith('Z')
 
 
-def _is_still(pid: int, started: str) -> Optional[bool]:
+def _is_recorded_process(pid: int, started: str) -> Optional[bool]:
     """Says whether the process that was recorded is still there.
 
     Returns:
@@ -1443,7 +1443,7 @@ class _Orphan:
     def is_still_there(self) -> bool:
         """Says whether the server may still be there: False only when it is
         gone, also when another process has its ID by now."""
-        still = _is_still(self.pid, self.started)
+        still = _is_recorded_process(self.pid, self.started)
         self.known = self.known or bool(still)
         return still is not False
 
@@ -1460,7 +1460,7 @@ class _Orphan:
         """
         try:
             if self.handle is None:
-                if not _is_still(self.pid, self.started):
+                if not _is_recorded_process(self.pid, self.started):
                     return False
                 os.kill(self.pid, signum)
             else:

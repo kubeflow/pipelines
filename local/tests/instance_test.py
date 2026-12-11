@@ -1122,7 +1122,7 @@ def test_the_worker_lock_is_named_as_the_server_names_it(
         data_dir = dangling(name, f'pivot/../{target}')
         (data_dir / 'pivot').symlink_to('../elsewhere/inner')
         assert lock_of(data_dir) == f'elsewhere/{target}.worker.lock'
-    assert instance._one_name(str(root / 'made' / instance.DATABASE)) == (
+    assert instance._resolve_name(str(root / 'made' / instance.DATABASE)) == (
         os.path.realpath(root / 'made' / instance.DATABASE)
     )
 
@@ -1207,20 +1207,20 @@ def test_a_name_is_walked_as_the_operating_system_walks_it(
         (f'../{root.name}/data/made', 'elsewhere/real.sqlite'),
         (f'{root}//data/./made', 'elsewhere/real.sqlite'),
     ):
-        assert instance._one_name(name) == str(root / walked), name
+        assert instance._resolve_name(name) == str(root / walked), name
         if os.path.exists(name):
-            assert instance._one_name(name) == os.path.realpath(name), name
+            assert instance._resolve_name(name) == os.path.realpath(name), name
     # A link that leads back to itself has no name.
     with pytest.raises(instance.InstanceError, match='do not come to an end'):
-        instance._one_name('data/./loop')
+        instance._resolve_name('data/./loop')
     # A ".." written in the name itself is walked like one in a link's
     # target: from where the link before it led, as the system takes it.
-    assert instance._one_name('data/pivot/../new.sqlite') == str(
+    assert instance._resolve_name('data/pivot/../new.sqlite') == str(
         root / 'elsewhere' / 'new.sqlite'
     )
-    assert instance._one_name('data/pivot/../real.sqlite') == os.path.realpath(
+    assert instance._resolve_name(
         'data/pivot/../real.sqlite'
-    )
+    ) == os.path.realpath('data/pivot/../real.sqlite')
 
 
 def _installation(tmp_path: pathlib.Path) -> pathlib.Path:
