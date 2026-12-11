@@ -15,6 +15,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -22,8 +27,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 )
@@ -33,19 +40,145 @@ const scheduleWriterProtocol = "api-owned-v1"
 
 var scheduleWriterDeployments = []string{"ml-pipeline", "ml-pipeline-scheduledworkflow"}
 
+// KFP_SCHEDULE_WRITERS is trusted deployment configuration, shared by every
+// API/controller process. It must include all writers sharing this installation.
+const scheduleWritersEnv = "KFP_SCHEDULE_WRITERS"
+
+type scheduleWriterIdentity struct {
+	Role       string `json:"role"`
+	Deployment string `json:"deployment"`
+	App        string `json:"app"`
+	Container  string `json:"container"`
+}
+
+type scheduleWriterConfiguration []scheduleWriterIdentity
+
+func defaultScheduleWriters() scheduleWriterConfiguration {
+	return scheduleWriterConfiguration{
+		{Role: "api", Deployment: "ml-pipeline", App: "ml-pipeline", Container: "ml-pipeline-api-server"},
+		{Role: "controller", Deployment: "ml-pipeline-scheduledworkflow", App: "ml-pipeline-scheduledworkflow", Container: "ml-pipeline-scheduledworkflow"},
+	}
+}
+
+func configuredScheduleWriters() (scheduleWriterConfiguration, error) {
+	raw := os.Getenv(scheduleWritersEnv)
+	if raw == "" {
+		return defaultScheduleWriters(), nil
+	}
+	var config scheduleWriterConfiguration
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&config); err != nil {
+		return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": supply a JSON array of role, deployment, app, and container identities: " + err.Error())
+	}
+	var extra interface{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": supply exactly one JSON array")
+	}
+	roles, deployments := map[string]bool{}, map[string]bool{}
+	apps := map[string]scheduleWriterIdentity{}
+	for _, writer := range config {
+		if writer.Role != "api" && writer.Role != "controller" {
+			return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": each role must be api or controller")
+		}
+		if len(validation.IsDNS1123Subdomain(writer.Deployment)) != 0 || writer.App == "" || len(validation.IsValidLabelValue(writer.App)) != 0 || len(validation.IsDNS1123Label(writer.Container)) != 0 {
+			return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": deployment, app, and container must be nonempty valid Kubernetes names/label values")
+		}
+		if deployments[writer.Deployment] {
+			return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": deployment names must be unique")
+		}
+		if previous, exists := apps[writer.App]; exists && (previous.Role != writer.Role || previous.Container != writer.Container) {
+			return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": shared app labels must identify the same role and container")
+		}
+		roles[writer.Role], deployments[writer.Deployment], apps[writer.App] = true, true, writer
+	}
+	if !roles["api"] || !roles["controller"] {
+		return nil, apierrors.NewBadRequest(scheduleWritersEnv + ": include both api and controller writers; empty or partial writer sets are unsafe")
+	}
+	sort.Slice(config, func(i, j int) bool { return config[i].Deployment < config[j].Deployment })
+	return config, nil
+}
+
+func (config scheduleWriterConfiguration) identity(pod *corev1.Pod) (scheduleWriterIdentity, error) {
+	for _, writer := range config {
+		if pod.Labels["app"] == writer.App {
+			return writer, nil
+		}
+	}
+	return scheduleWriterIdentity{}, apierrors.NewBadRequest("schedule writer Pod has no configured app label; configure " + scheduleWritersEnv + " consistently on every writer")
+}
+
+// A changed app label must not hide an old writer whose container identity is
+// still recognizable. Unrelated installation Pods do not need ownership reads.
+func (config scheduleWriterConfiguration) possibleWriter(pod *corev1.Pod) bool {
+	identities := append(defaultScheduleWriters(), config...)
+	for _, writer := range identities {
+		if pod.Labels["app"] == writer.App {
+			return true
+		}
+		for _, container := range pod.Spec.Containers {
+			if container.Name == writer.Container {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Resolve controller ownership before selecting a writer Deployment. Multiple
+// retiring/current Deployments may share a role label; labels alone are not identity.
+func scheduleWriterOwner(ctx context.Context, client kubernetes.Interface, namespace string, pod *corev1.Pod) (*metav1.OwnerReference, error) {
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.APIVersion != "apps/v1" || owner.Kind != "ReplicaSet" || owner.UID == "" {
+		return nil, fmt.Errorf("schedule writer Pod %s must be controlled by a Deployment ReplicaSet", pod.Name)
+	}
+	replicaSet, err := client.AppsV1().ReplicaSets(namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("schedule writer Pod %s references missing ReplicaSet %s; waiting for rollout and Pod deletion to settle", pod.Name, owner.Name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get writer ReplicaSet %s; apply the complete handoff RBAC: %w", owner.Name, err)
+	}
+	parent := metav1.GetControllerOf(replicaSet)
+	if replicaSet.UID != owner.UID || parent == nil || parent.APIVersion != "apps/v1" || parent.Kind != "Deployment" || parent.UID == "" {
+		return nil, fmt.Errorf("schedule writer Pod %s has no verified Deployment owner", pod.Name)
+	}
+	return parent, nil
+}
+
+func (config scheduleWriterConfiguration) ownedIdentity(ctx context.Context, client kubernetes.Interface, namespace string, pod *corev1.Pod, deployments map[string]*appsv1.Deployment) (scheduleWriterIdentity, error) {
+	owner, err := scheduleWriterOwner(ctx, client, namespace, pod)
+	if err != nil {
+		return scheduleWriterIdentity{}, err
+	}
+	for _, writer := range config {
+		if writer.Deployment != owner.Name || writer.App != pod.Labels["app"] {
+			continue
+		}
+		deployment := deployments[writer.Deployment]
+		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+		if deployment.UID != owner.UID || err != nil || deployment.Spec.Selector == nil || selector.Empty() || !selector.Matches(labels.Set(pod.Labels)) {
+			return scheduleWriterIdentity{}, fmt.Errorf("schedule writer Pod %s does not match Deployment %s UID and selector", pod.Name, deployment.Name)
+		}
+		return writer, nil
+	}
+	return scheduleWriterIdentity{}, fmt.Errorf("schedule writer Pod %s belongs to unaccounted Deployment %s; include every writer in the managed handoff", pod.Name, owner.Name)
+}
+
 // scheduleWriterClaim binds registration to the currently running container.
 // An in-place Pod image change or a restarted container cannot inherit its
 // predecessor's registration, even though the Pod UID stays the same.
 func scheduleWriterClaim(pod *corev1.Pod) (string, error) {
-	containerName := pod.Labels["app"]
-	switch containerName {
-	case "ml-pipeline":
-		containerName = "ml-pipeline-api-server"
-	case "ml-pipeline-scheduledworkflow":
-	default:
-		return "", fmt.Errorf("pod is not a managed schedule writer")
+	config, err := configuredScheduleWriters()
+	if err != nil {
+		return "", err
 	}
-	if pod.UID == "" || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+	writer, err := config.identity(pod)
+	if err != nil {
+		return "", err
+	}
+	containerName := writer.Container
+	if pod.UID == "" || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 		return "", fmt.Errorf("schedule writer Pod is not live")
 	}
 	image := ""
@@ -63,7 +196,11 @@ func scheduleWriterClaim(pod *corev1.Pod) (string, error) {
 		if image == "" || status.ImageID == "" || status.ContainerID == "" || status.State.Running == nil {
 			return "", fmt.Errorf("schedule writer container is not running with an identified image and container")
 		}
-		identity, err := json.Marshal([]interface{}{scheduleWriterProtocol, string(pod.UID), image, status.ImageID, status.ContainerID, status.RestartCount})
+		claimParts := []interface{}{scheduleWriterProtocol, string(pod.UID), image, status.ImageID, status.ContainerID, status.RestartCount}
+		if !reflect.DeepEqual(config, defaultScheduleWriters()) {
+			claimParts = append(claimParts, config)
+		}
+		identity, err := json.Marshal(claimParts)
 		if err != nil {
 			return "", err
 		}
@@ -72,9 +209,13 @@ func scheduleWriterClaim(pod *corev1.Pod) (string, error) {
 	return "", fmt.Errorf("schedule writer container identity is unavailable")
 }
 
-// RegisterManagedScheduleWriter records a claim by the running, compatible
-// process, never by a Deployment template. UID and resource-version tests prevent
-// registration of a replacement Pod or overwriting a concurrent metadata edit.
+func scheduleWriterRegistry(role string) string {
+	return "ml-pipeline-schedule-writer-" + role
+}
+
+// RegisterManagedScheduleWriter records a runtime claim under the Pod UID.
+// Each account can update only its role's pre-created ConfigMap. The update
+// carries resourceVersion, so concurrent registrants retry on conflict.
 func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interface, namespace, podName string) error {
 	if namespace == "" || podName == "" {
 		return fmt.Errorf("managed schedule writer requires its Pod namespace and name")
@@ -83,20 +224,21 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 	if err != nil {
 		return fmt.Errorf("get schedule writer Pod: %w", err)
 	}
-	containerName := pod.Labels["app"]
-	switch containerName {
-	case "ml-pipeline":
-		containerName = "ml-pipeline-api-server"
-	case "ml-pipeline-scheduledworkflow":
-	default:
-		return apierrors.NewBadRequest("schedule writer Pod has no managed app label; apply the standard API/controller Deployment")
+	config, err := configuredScheduleWriters()
+	if err != nil {
+		return err
 	}
+	writer, err := config.identity(pod)
+	if err != nil {
+		return err
+	}
+	containerName := writer.Container
 	found := false
 	for _, container := range pod.Spec.Containers {
 		found = found || container.Name == containerName
 	}
 	if !found {
-		return apierrors.NewBadRequest("schedule writer Pod has no managed container; apply the standard API/controller Deployment")
+		return apierrors.NewBadRequest("schedule writer Pod has no configured container; correct KFP_SCHEDULE_WRITERS on every writer")
 	}
 	if pod.UID == "" || pod.ResourceVersion == "" || pod.DeletionTimestamp != nil {
 		return fmt.Errorf("schedule writer Pod is not a live identified Pod")
@@ -105,46 +247,44 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 	if err != nil {
 		return err
 	}
-	if pod.Annotations[scheduleWriterAnnotation] == claim {
+	registries := client.CoreV1().ConfigMaps(namespace)
+	registry, err := registries.Get(ctx, scheduleWriterRegistry(writer.Role), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get schedule writer registry: %w", err)
+	}
+	uid := string(pod.UID)
+	if registry.Data[uid] == claim {
 		return nil
 	}
-	annotations := make(map[string]string, len(pod.Annotations)+1)
-	for key, value := range pod.Annotations {
-		annotations[key] = value
-	}
-	annotations[scheduleWriterAnnotation] = claim
-	patch, err := json.Marshal([]map[string]interface{}{
-		{"op": "test", "path": "/metadata/uid", "value": string(pod.UID)},
-		{"op": "test", "path": "/metadata/resourceVersion", "value": pod.ResourceVersion},
-		{"op": "add", "path": "/metadata/annotations", "value": annotations},
-	})
+	// List after reading the registry so pruning cannot lose a concurrent
+	// registration. Keep terminating Pods until they disappear from the API.
+	peers, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return err
+		return fmt.Errorf("list schedule writer peers: %w", err)
 	}
-	updated, err := client.CoreV1().Pods(namespace).Patch(ctx, podName, types.JSONPatchType, patch, metav1.PatchOptions{})
-	if err != nil {
-		// JSON Patch test failures use HTTP 422, not 409. A concurrent Pod
-		// status/metadata update invalidates our resourceVersion precondition.
-		if apierrors.IsInvalid(err) {
-			current, readErr := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
-			if readErr != nil {
-				return fmt.Errorf("re-read schedule writer Pod after invalid patch: %w", readErr)
-			}
-			if current.UID != pod.UID || current.ResourceVersion != pod.ResourceVersion {
-				err = apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, podName, err)
+	claims := make(map[string]string)
+	for i := range peers.Items {
+		peer := &peers.Items[i]
+		if prior, ok := registry.Data[string(peer.UID)]; ok {
+			claims[string(peer.UID)] = prior
+		}
+		if peer.Name == podName && peer.UID == pod.UID {
+			current, err := scheduleWriterClaim(peer)
+			if err == nil && current == claim && peer.DeletionTimestamp == nil {
+				claims[uid] = claim
 			}
 		}
-		return fmt.Errorf("register schedule writer Pod: %w", err)
 	}
-	updatedClaim, err := scheduleWriterClaim(updated)
-	if err != nil {
-		return fmt.Errorf("verify patched schedule writer Pod: %w", err)
-	}
-	if updatedClaim != claim {
+	if claims[uid] != claim {
 		return apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, podName, fmt.Errorf("schedule writer identity changed during registration"))
 	}
-	if updated.Annotations[scheduleWriterAnnotation] != claim {
-		return fmt.Errorf("patched schedule writer Pod is missing the expected claim")
+	registry.Data = claims
+	updated, err := registries.Update(ctx, registry, metav1.UpdateOptions{})
+	if err != nil {
+		return fmt.Errorf("register schedule writer: %w", err)
+	}
+	if updated.Data[uid] != claim {
+		return fmt.Errorf("schedule writer registry did not retain claim")
 	}
 	return nil
 }
@@ -156,8 +296,21 @@ func ManagedScheduleWritersReady(ctx context.Context, client kubernetes.Interfac
 	if namespace == "" {
 		return fmt.Errorf("managed schedule writer namespace is required")
 	}
-	deployments := make(map[string]*appsv1.Deployment, len(scheduleWriterDeployments))
-	for _, name := range scheduleWriterDeployments {
+	config, err := configuredScheduleWriters()
+	if err != nil {
+		return err
+	}
+	automatic := os.Getenv(scheduleWritersEnv) == ""
+	var discovered map[string]*appsv1.Deployment
+	if automatic {
+		config, discovered, err = discoverScheduleWriters(ctx, client, namespace)
+		if err != nil {
+			return err
+		}
+	}
+	deployments := make(map[string]*appsv1.Deployment, len(config))
+	for _, writer := range config {
+		name := writer.Deployment
 		deployment, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			// Peer Deployments may be created after this Pod during installation.
@@ -177,14 +330,40 @@ func ManagedScheduleWritersReady(ctx context.Context, client kubernetes.Interfac
 		}
 		deployments[name] = deployment
 	}
-	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "app in (ml-pipeline,ml-pipeline-scheduledworkflow)"})
+	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("list managed writer Pods: %w", err)
+	}
+	registrations := make(map[string]map[string]string)
+	for _, role := range []string{"api", "controller"} {
+		registry, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, scheduleWriterRegistry(role), metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read %s schedule writer registry: %w", role, err)
+		}
+		registrations[role] = registry.Data
 	}
 	counts := make(map[string]int32)
 	for _, pod := range pods.Items {
 		// Completed Pods cannot write and may remain until cluster garbage collection.
 		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		if !config.possibleWriter(&pod) {
+			continue
+		}
+		writer, err := config.ownedIdentity(ctx, client, namespace, &pod, deployments)
+		if err != nil {
+			return err
+		}
+		// A 2.18 process may still have its Pod annotation. New writers
+		// never mutate Pods and can only register in their own role's map.
+		claim, err := scheduleWriterClaim(&pod)
+		if err != nil || (registrations[writer.Role][string(pod.UID)] != claim && pod.Annotations[scheduleWriterAnnotation] != claim) {
+			return fmt.Errorf("managed writer Pod %s is incompatible; verify compatible images and identical KFP_SCHEDULE_WRITERS", pod.Name)
+		}
+		// Terminating peers are no longer counted by Deployment status. They
+		// must be compatible, but need not remain Ready while draining.
+		if pod.DeletionTimestamp != nil {
 			continue
 		}
 		ready := false
@@ -196,13 +375,10 @@ func ManagedScheduleWritersReady(ctx context.Context, client kubernetes.Interfac
 		if !ready {
 			return fmt.Errorf("managed writer Pod %s is not Ready; wait for its readiness probe", pod.Name)
 		}
-		claim, err := scheduleWriterClaim(&pod)
-		if err != nil || pod.Annotations[scheduleWriterAnnotation] != claim {
-			return fmt.Errorf("managed writer Pod %s is incompatible or terminating; wait for its replacement and verify both managed writer Deployments use compatible images", pod.Name)
-		}
-		counts[pod.Labels["app"]]++
+		counts[writer.Deployment]++
 	}
-	for _, name := range scheduleWriterDeployments {
+	for _, writer := range config {
+		name := writer.Deployment
 		previous := deployments[name]
 		current, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -215,6 +391,21 @@ func ManagedScheduleWritersReady(ctx context.Context, client kubernetes.Interfac
 			return fmt.Errorf("managed writer Deployment %s changed during handoff", name)
 		}
 	}
+	if automatic {
+		currentConfig, current, err := discoverScheduleWriters(ctx, client, namespace)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(config, currentConfig) {
+			return fmt.Errorf("managed writer Deployment inventory changed during handoff; retry discovery")
+		}
+		for name, previous := range discovered {
+			if current[name].UID != previous.UID || current[name].ResourceVersion != previous.ResourceVersion || deployments[name].UID != previous.UID || deployments[name].ResourceVersion != previous.ResourceVersion {
+				return fmt.Errorf("managed writer Deployment %s changed during discovery; retry handoff", name)
+			}
+		}
+	}
+
 	return nil
 }
 

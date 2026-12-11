@@ -12,7 +12,7 @@ package util
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"sync"
 	"testing"
@@ -62,13 +62,25 @@ func handoffFixtures() ([]*appsv1.Deployment, []*corev1.Pod) {
 		}
 		pod.Annotations[scheduleWriterAnnotation] = claim
 	}
+	for i, pod := range pods {
+		deployment := deployments[i]
+		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": pod.Labels["app"]}}
+		deployment.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": pod.Labels["app"]}}, Spec: pod.Spec}
+		controller := true
+		pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: deployment.Name + "-rs", UID: types.UID(deployment.Name + "-rs"), Controller: &controller}}
+	}
 	return deployments, pods
 }
 
 func handoffClient(deployments []*appsv1.Deployment, pods []*corev1.Pod) *fake.Clientset {
 	var objects []runtime.Object
+	for _, role := range []string{"api", "controller"} {
+		objects = append(objects, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kubeflow", Name: scheduleWriterRegistry(role), ResourceVersion: "1"}})
+	}
 	for _, deployment := range deployments {
 		objects = append(objects, deployment)
+		controller := true
+		objects = append(objects, &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: deployment.Name + "-rs", Namespace: deployment.Namespace, UID: types.UID(deployment.Name + "-rs"), OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: deployment.Name, UID: deployment.UID, Controller: &controller}}}})
 	}
 	for _, pod := range pods {
 		objects = append(objects, pod)
@@ -92,7 +104,7 @@ func TestManagedScheduleWritersFence(t *testing.T) {
 		{name: "stale UID claim", mutate: func(_ []*appsv1.Deployment, p []*corev1.Pod) {
 			p[0].Annotations[scheduleWriterAnnotation] = scheduleWriterProtocol + ":old"
 		}},
-		{name: "terminating compatible Pod", mutate: func(_ []*appsv1.Deployment, p []*corev1.Pod) { now := metav1.Now(); p[1].DeletionTimestamp = &now }},
+		{name: "terminating Pod cannot replace a desired replica", mutate: func(_ []*appsv1.Deployment, p []*corev1.Pod) { now := metav1.Now(); p[1].DeletionTimestamp = &now }},
 		{name: "unobserved rollout", mutate: func(d []*appsv1.Deployment, _ []*corev1.Pod) { d[0].Generation++ }},
 		{name: "old replicas retained", mutate: func(d []*appsv1.Deployment, _ []*corev1.Pod) { d[1].Status.Replicas++ }},
 		{name: "updated replica missing", mutate: func(d []*appsv1.Deployment, _ []*corev1.Pod) { d[0].Status.UpdatedReplicas = 0 }},
@@ -149,72 +161,46 @@ func TestManagedScheduleWritersRechecksDeployment(t *testing.T) {
 	require.ErrorContains(t, ManagedScheduleWritersReady(context.Background(), client, "kubeflow"), "changed during handoff")
 }
 
-func TestRegisterManagedScheduleWriterVerifiesPatchedPod(t *testing.T) {
-	for _, identityChanged := range []bool{false, true} {
-		t.Run(fmt.Sprintf("identityChanged=%t", identityChanged), func(t *testing.T) {
-			deployments, pods := handoffFixtures()
-			updated := pods[0].DeepCopy()
-			pods[0].Annotations = nil
-			if identityChanged {
-				updated.Status.ContainerStatuses[0].RestartCount++
-			} else {
-				delete(updated.Annotations, scheduleWriterAnnotation)
-			}
-			client := handoffClient(deployments, pods)
-			client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-				return true, updated, nil
-			})
-			err := RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name)
-			if identityChanged {
-				require.True(t, apierrors.IsConflict(err))
-			} else {
-				require.ErrorContains(t, err, "missing the expected claim")
-			}
-		})
-	}
-}
-
-func TestRegisterManagedScheduleWriterUsesUIDAndVersionTests(t *testing.T) {
+func TestRegisterManagedScheduleWriterScopesClaims(t *testing.T) {
+	ctx := context.Background()
 	deployments, pods := handoffFixtures()
-	pods[0].Annotations = map[string]string{"unrelated": "preserved"}
+	pods[0].Annotations = nil
 	client := handoffClient(deployments, pods)
-	require.NoError(t, RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name))
-	var operations []map[string]interface{}
-	found := false
-	for _, action := range client.Actions() {
-		if action.GetVerb() == "patch" {
-			found = true
-			patch := action.(ktesting.PatchAction)
-			require.Equal(t, types.JSONPatchType, patch.GetPatchType())
-			require.NoError(t, json.Unmarshal(patch.GetPatch(), &operations))
-		}
-	}
-	require.True(t, found)
-	require.Equal(t, "test", operations[0]["op"])
-	require.Equal(t, "/metadata/uid", operations[0]["path"])
-	require.Equal(t, string(pods[0].UID), operations[0]["value"])
-	require.Equal(t, "test", operations[1]["op"])
-	require.Equal(t, "/metadata/resourceVersion", operations[1]["path"])
-	updated, err := client.CoreV1().Pods("kubeflow").Get(context.Background(), pods[0].Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	require.Equal(t, "preserved", updated.Annotations["unrelated"])
+	maps := client.CoreV1().ConfigMaps("kubeflow")
 	claim, err := scheduleWriterClaim(pods[0])
 	require.NoError(t, err)
-	require.Equal(t, claim, updated.Annotations[scheduleWriterAnnotation])
-	require.NoError(t, ManagedScheduleWritersReady(context.Background(), client, "kubeflow"))
+	foreign, err := maps.Get(ctx, scheduleWriterRegistry("controller"), metav1.GetOptions{})
+	require.NoError(t, err)
+	foreign.Data = map[string]string{string(pods[0].UID): claim}
+	_, err = maps.Update(ctx, foreign, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Error(t, ManagedScheduleWritersReady(ctx, client, "kubeflow"), "controller cannot register API")
+	own, err := maps.Get(ctx, scheduleWriterRegistry("api"), metav1.GetOptions{})
+	require.NoError(t, err)
+	own.Data = map[string]string{"gone": "stale"}
+	_, err = maps.Update(ctx, own, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, RegisterManagedScheduleWriter(ctx, client, "kubeflow", pods[0].Name))
+	own, err = maps.Get(ctx, own.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{string(pods[0].UID): claim}, own.Data)
+	require.NoError(t, ManagedScheduleWritersReady(ctx, client, "kubeflow"))
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource == "pods" {
+			require.Contains(t, []string{"get", "list"}, a.GetVerb())
+		}
+	}
 }
 
 func TestRegisterManagedScheduleWriterRejectsReplacement(t *testing.T) {
 	deployments, pods := handoffFixtures()
-	pods[0].Annotations = nil
 	client := handoffClient(deployments, pods)
-	client.PrependReactor("patch", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
-		replacement := pods[0].DeepCopy()
-		replacement.UID = "replacement"
-		require.NoError(t, client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), replacement, "kubeflow"))
-		return false, nil, nil
+	client.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		replaced := pods[0].DeepCopy()
+		replaced.UID = "replacement"
+		return true, &corev1.PodList{Items: []corev1.Pod{*replaced}}, nil
 	})
-	require.Error(t, RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name))
+	require.True(t, apierrors.IsConflict(RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name)))
 }
 
 func TestManagedScheduleWriterWaitRegistersBeforeFence(t *testing.T) {
@@ -271,11 +257,19 @@ func TestManagedScheduleWriterHandoffCachesOnlySuccess(t *testing.T) {
 	calls := len(client.Actions())
 	fail = true
 	var wg sync.WaitGroup
+	results := make(chan error, 20)
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); require.NoError(t, ready(context.Background())) }()
+		go func() {
+			defer wg.Done()
+			results <- ready(context.Background())
+		}()
 	}
 	wg.Wait()
+	close(results)
+	for err := range results {
+		require.NoError(t, err)
+	}
 	require.Len(t, client.Actions(), calls, "completed handoff must not read Kubernetes again")
 	// A replacement process must perform its own handoff.
 	require.Error(t, NewManagedScheduleWriterHandoff(client, "kubeflow", pods[0].Name)(context.Background()))
@@ -326,11 +320,8 @@ func TestManagedScheduleWriterRegistrationRaceRetries(t *testing.T) {
 	deployments, pods := handoffFixtures()
 	pods[0].Annotations = nil
 	client := handoffClient(deployments, pods)
-	client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-		pods[0].ResourceVersion = "2"
-		require.NoError(t, client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pods[0], pods[0].Namespace))
-		return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, pods[0].Name,
-			field.ErrorList{field.Invalid(field.NewPath("metadata", "resourceVersion"), "1", "JSON Patch test failed")})
+	client.PrependReactor("update", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, scheduleWriterRegistry("api"), fmt.Errorf("concurrent registration"))
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	waits := 0
@@ -341,35 +332,6 @@ func TestManagedScheduleWriterRegistrationRaceRetries(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, waits)
-}
-
-func TestManagedScheduleWriterRetriesFailedDiagnosticRead(t *testing.T) {
-	deployments, pods := handoffFixtures()
-	pods[0].Annotations = nil
-	client := handoffClient(deployments, pods)
-	client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-		client.PrependReactor("get", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewServiceUnavailable("temporarily unavailable")
-		})
-		return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, pods[0].Name, nil)
-	})
-	err := RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", pods[0].Name)
-	require.True(t, apierrors.IsServiceUnavailable(err))
-}
-
-func TestManagedScheduleWriterInvalidPatchIsTerminal(t *testing.T) {
-	deployments, pods := handoffFixtures()
-	pods[0].Annotations = nil
-	client := handoffClient(deployments, pods)
-	client.PrependReactor("patch", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, pods[0].Name,
-			field.ErrorList{field.Invalid(field.NewPath("metadata", "annotations"), "value", "admission rejected")})
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	err := WaitForManagedScheduleWriters(ctx, client, "kubeflow", pods[0].Name, func(error) { t.Error("unchanged invalid patch retried") })
-	require.True(t, apierrors.IsInvalid(err))
-	require.NoError(t, ctx.Err())
 }
 
 func TestManagedScheduleWriterHandoffCanceledWaiter(t *testing.T) {
@@ -503,4 +465,46 @@ func TestManagedScheduleWriterDeploymentDisappearsDuringRecheck(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, waits)
+}
+
+func TestManagedScheduleWriterInvalidRegistryUpdateIsTerminal(t *testing.T) {
+	deployments, pods := handoffFixtures()
+	pods[0].Annotations = nil
+	client := handoffClient(deployments, pods)
+	client.PrependReactor("update", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, scheduleWriterRegistry("api"), field.ErrorList{field.Invalid(field.NewPath("metadata", "annotations"), "invalid", "admission rejected")})
+	})
+	err := WaitForManagedScheduleWriters(context.Background(), client, "kubeflow", pods[0].Name, func(error) { t.Fatal("invalid registration retried") })
+	require.True(t, apierrors.IsInvalid(err))
+}
+
+func TestManagedScheduleWritersTerminatingPeer(t *testing.T) {
+	deployments, pods := handoffFixtures()
+	old := pods[0].DeepCopy()
+	old.Name = "old-api"
+	old.UID = "old-api"
+	claim, err := scheduleWriterClaim(old)
+	require.NoError(t, err)
+	old.Annotations[scheduleWriterAnnotation] = claim
+	now := metav1.Now()
+	old.DeletionTimestamp = &now
+	old.Status.Conditions = nil
+	pods = append(pods, old)
+	require.NoError(t, ManagedScheduleWritersReady(context.Background(), handoffClient(deployments, pods), "kubeflow"))
+	// A 3.0 peer registers in the role registry instead of a 2.18 annotation.
+	old.Annotations = nil
+	client := handoffClient(deployments, pods)
+	maps := client.CoreV1().ConfigMaps("kubeflow")
+	registry, err := maps.Get(context.Background(), scheduleWriterRegistry("api"), metav1.GetOptions{})
+	require.NoError(t, err)
+	registry.Data = map[string]string{string(old.UID): claim}
+	_, err = maps.Update(context.Background(), registry, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, ManagedScheduleWritersReady(context.Background(), client, "kubeflow"))
+	require.Error(t, RegisterManagedScheduleWriter(context.Background(), client, "kubeflow", old.Name))
+	old.Annotations = map[string]string{scheduleWriterAnnotation: claim}
+	old.Status.ContainerStatuses[0].RestartCount++
+	require.Error(t, ManagedScheduleWritersReady(context.Background(), handoffClient(deployments, pods), "kubeflow"))
+	old.Annotations = nil
+	require.Error(t, ManagedScheduleWritersReady(context.Background(), handoffClient(deployments, pods), "kubeflow"))
 }

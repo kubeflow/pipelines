@@ -78,34 +78,75 @@ class ScheduleWriterRBACTest(unittest.TestCase):
         ]
         self.assertEqual(len(roles), int(MULTI_USER))
         self.assertEqual(len(bindings), int(MULTI_USER))
+        for role, account in (
+            ('api', 'ml-pipeline'),
+            ('controller', 'ml-pipeline-scheduledworkflow'),
+        ):
+            registry = f'ml-pipeline-schedule-writer-{role}'
+            for kind in ('ConfigMap', 'Role', 'RoleBinding'):
+                resources = [
+                    r
+                    for r in self.resources
+                    if r.get('kind') == kind
+                    and r['metadata']['name'] == registry
+                ]
+                self.assertEqual(len(resources), int(MULTI_USER))
+                if not MULTI_USER:
+                    continue
+                resource = resources[0]
+                namespace = roles[0]['metadata']['namespace']
+                self.assertEqual(resource['metadata']['namespace'], namespace)
+                if kind == 'Role':
+                    self.assertEqual(
+                        resource['rules'],
+                        [
+                            {
+                                'apiGroups': [''],
+                                'resources': ['configmaps'],
+                                'resourceNames': [registry],
+                                'verbs': ['update'],
+                            }
+                        ],
+                    )
+                if kind == 'RoleBinding':
+                    self.assertEqual(resource['roleRef']['kind'], 'Role')
+                    self.assertEqual(resource['roleRef']['name'], registry)
+                    self.assertEqual(
+                        resource['subjects'],
+                        [
+                            {
+                                'kind': 'ServiceAccount',
+                                'name': account,
+                                'namespace': namespace,
+                            }
+                        ],
+                    )
+
+        # Catch moving the grant into another role, including standalone installs.
+        for binding in self.resources:
+            if binding.get('kind') not in ('RoleBinding', 'ClusterRoleBinding'):
+                continue
+            if not any(
+                s.get('kind') == 'ServiceAccount' and s.get('name') in ACCOUNTS
+                for s in binding.get('subjects', [])
+            ):
+                continue
+            for role in self.resources:
+                if (
+                    role.get('kind') != binding['roleRef']['kind']
+                    or role['metadata']['name'] != binding['roleRef']['name']
+                ):
+                    continue
+                for rule in role.get('rules', []):
+                    self.assertFalse(
+                        '' in rule.get('apiGroups', [])
+                        and 'pods' in rule.get('resources', [])
+                        and {'patch', 'update'}.intersection(
+                            rule.get('verbs', [])
+                        ),
+                        role['metadata']['name'],
+                    )
         if not MULTI_USER:
-            # Catch moving the same privilege into a differently named role.
-            for binding in self.resources:
-                if binding.get('kind') not in (
-                    'RoleBinding',
-                    'ClusterRoleBinding',
-                ):
-                    continue
-                if not any(
-                    s.get('kind') == 'ServiceAccount'
-                    and s.get('name') in ACCOUNTS
-                    for s in binding.get('subjects', [])
-                ):
-                    continue
-                for role in self.resources:
-                    if (
-                        role.get('kind') != binding['roleRef']['kind']
-                        or role['metadata']['name']
-                        != binding['roleRef']['name']
-                    ):
-                        continue
-                    for rule in role.get('rules', []):
-                        self.assertFalse(
-                            '' in rule.get('apiGroups', [])
-                            and 'pods' in rule.get('resources', [])
-                            and 'patch' in rule.get('verbs', []),
-                            role['metadata']['name'],
-                        )
             return
         role, binding = roles[0], bindings[0]
         namespace = role['metadata']['namespace']
@@ -131,14 +172,24 @@ class ScheduleWriterRBACTest(unittest.TestCase):
                 {
                     'apiGroups': [''],
                     'resources': ['pods'],
-                    'verbs': ['get', 'list', 'patch'],
+                    'verbs': ['get', 'list'],
                 },
                 {
                     'apiGroups': ['apps'],
                     'resources': ['deployments'],
+                    'verbs': ['get', 'list'],
+                },
+                {
+                    'apiGroups': ['apps'],
+                    'resources': ['replicasets'],
+                    'verbs': ['get'],
+                },
+                {
+                    'apiGroups': [''],
+                    'resources': ['configmaps'],
                     'resourceNames': [
-                        'ml-pipeline',
-                        'ml-pipeline-scheduledworkflow',
+                        'ml-pipeline-schedule-writer-api',
+                        'ml-pipeline-schedule-writer-controller',
                     ],
                     'verbs': ['get'],
                 },

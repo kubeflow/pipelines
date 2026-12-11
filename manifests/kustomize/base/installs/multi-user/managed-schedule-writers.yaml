@@ -1,6 +1,4 @@
-# Registration is written by each running process, not a Pod template.
-# Dynamic Pod names prevent resourceNames restriction; permissions stay in the
-# installation namespace and are granted only to the two control-plane accounts.
+# Both processes inspect the rollout. Registration never modifies Pods.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -8,10 +6,16 @@ metadata:
 rules:
 - apiGroups: ['']
   resources: [pods]
-  verbs: [get, list, patch]
+  verbs: [get, list]
 - apiGroups: [apps]
   resources: [deployments]
-  resourceNames: [ml-pipeline, ml-pipeline-scheduledworkflow]
+  verbs: [get, list]
+- apiGroups: [apps]
+  resources: [replicasets]
+  verbs: [get]
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [ml-pipeline-schedule-writer-api, ml-pipeline-schedule-writer-controller]
   verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -25,5 +29,61 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: ml-pipeline
+- kind: ServiceAccount
+  name: ml-pipeline-scheduledworkflow
+---
+# The API can register its replicas only in its own registry.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ml-pipeline-schedule-writer-api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ml-pipeline-schedule-writer-api
+rules:
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [ml-pipeline-schedule-writer-api]
+  verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-pipeline-schedule-writer-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ml-pipeline-schedule-writer-api
+subjects:
+- kind: ServiceAccount
+  name: ml-pipeline
+---
+# The controller can register its replicas only in its own registry.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ml-pipeline-schedule-writer-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ml-pipeline-schedule-writer-controller
+rules:
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [ml-pipeline-schedule-writer-controller]
+  verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-pipeline-schedule-writer-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ml-pipeline-schedule-writer-controller
+subjects:
 - kind: ServiceAccount
   name: ml-pipeline-scheduledworkflow
