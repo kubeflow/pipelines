@@ -30,8 +30,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 )
 
@@ -94,6 +96,9 @@ type commandRunner func(ctx context.Context, env []string, stdout, stderr io.Wri
 // Engine manages attempt containers through the Docker CLI.
 type Engine struct {
 	run commandRunner
+	// cpus is the number of CPUs the daemon has as Check learned it, or 0
+	// when that is not known.
+	cpus atomic.Int64
 }
 
 // NewEngine returns an Engine that invokes the given Docker CLI binary.
@@ -124,7 +129,33 @@ func (e *Engine) Check(ctx context.Context) error {
 	if _, err := e.output(ctx, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
 		return fmt.Errorf("the Docker daemon is not reachable; install Docker and start the daemon: %w", err)
 	}
+	// Learned once here, for cpuLimit, rather than for every task.
+	output, err := e.output(ctx, nil, "info", "--format", "{{.NCPU}}")
+	cpus, parseErr := strconv.Atoi(output)
+	if err == nil && (parseErr != nil || cpus <= 0) {
+		err = fmt.Errorf("docker info reported %q CPUs", output)
+	}
+	if err != nil {
+		glog.Warningf("The number of CPUs of the Docker daemon is not known, and tasks' CPU limits are passed to it as they are: %v", err)
+		cpus = 0
+	}
+	e.cpus.Store(int64(cpus))
 	return nil
+}
+
+// cpuLimit returns the --cpus to create a task's container with. Docker
+// refuses a limit above the number of CPUs its daemon has, which such a host
+// keeps to anyway, as a cluster's node with fewer CPUs than a limit does: the
+// limit is lowered to that number.
+func (e *Engine) cpuLimit(identity runtime.TaskAttemptIdentity, limit string) string {
+	cpus := e.cpus.Load()
+	requested, err := strconv.ParseFloat(limit, 64)
+	if cpus <= 0 || err != nil || requested <= float64(cpus) {
+		return limit
+	}
+	lowered := strconv.FormatInt(cpus, 10)
+	glog.Infof("Attempt %s has a CPU limit of %s, and the Docker daemon has %s CPUs: the container is limited to %s", identity.AttemptID, limit, lowered, lowered)
+	return lowered
 }
 
 // containerName is derived from the attempt so that creating the same attempt
@@ -216,7 +247,7 @@ func (e *Engine) Create(ctx context.Context, spec ContainerSpec) (ContainerState
 		args = append(args, "--mount", option)
 	}
 	if spec.Limits.CPUs != "" {
-		args = append(args, "--cpus", spec.Limits.CPUs)
+		args = append(args, "--cpus", e.cpuLimit(spec.Identity, spec.Limits.CPUs))
 	}
 	if spec.Limits.MemoryBytes > 0 {
 		args = append(args, "--memory", strconv.FormatInt(spec.Limits.MemoryBytes, 10))

@@ -17,10 +17,15 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -66,13 +71,71 @@ func TestEngine_AppliesLimitsToTheContainer(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	output, err := exec.Command("docker", "inspect", "--format", "{{json .HostConfig}}", created.ID).Output()
-	require.NoError(t, err)
-	var hostConfig struct {
-		NanoCpus int64
-		Memory   int64
+	hostConfig := func(id string) (nanoCPUs, memory int64) {
+		output, err := exec.Command("docker", "inspect", "--format", "{{json .HostConfig}}", id).Output()
+		require.NoError(t, err)
+		var config struct {
+			NanoCpus int64
+			Memory   int64
+		}
+		require.NoError(t, json.Unmarshal(output, &config))
+		return config.NanoCpus, config.Memory
 	}
-	require.NoError(t, json.Unmarshal(output, &hostConfig))
-	assert.Equal(t, int64(500_000_000), hostConfig.NanoCpus)
-	assert.Equal(t, int64(64<<20), hostConfig.Memory)
+	nanoCPUs, memory := hostConfig(created.ID)
+	assert.Equal(t, int64(500_000_000), nanoCPUs)
+	assert.Equal(t, int64(64<<20), memory)
+
+	// More CPUs than the daemon has is what all of them are.
+	_, above := newTestEngine(t)
+	created, err = engine.Create(ctx, ContainerSpec{Identity: above, Image: testImage, Command: []string{"true"}, Limits: Limits{CPUs: "100000"}})
+	require.NoError(t, err)
+	output, err := exec.Command("docker", "info", "--format", "{{.NCPU}}").Output()
+	require.NoError(t, err)
+	cpus, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	require.NoError(t, err)
+	nanoCPUs, _ = hostConfig(created.ID)
+	assert.Equal(t, cpus*1_000_000_000, nanoCPUs)
+}
+
+// Regression: Docker refuses a CPU limit above the number of CPUs its daemon
+// has. A pipeline written for a cluster failed at that task, and again on
+// every retry, on a machine with fewer CPUs, which keeps to such a limit
+// anyway. The limit is lowered to the daemon's CPUs.
+func TestEngine_LowersACPULimitToTheDaemonsCPUs(t *testing.T) {
+	ctx := context.Background()
+	identity := runtime.TaskAttemptIdentity{RunID: "run", TaskID: "task", AttemptID: "attempt"}
+	// passed returns the --cpus that a container with the limit is created
+	// with, by a daemon that says it has the given CPUs, or fails to say.
+	passed := func(daemonCPUs, limit string) string {
+		var cpus string
+		engine := &Engine{run: func(_ context.Context, _ []string, stdout, _ io.Writer, args ...string) error {
+			switch args[0] {
+			case "info":
+				if daemonCPUs == "" {
+					return errors.New("the daemon did not answer")
+				}
+				_, err := io.WriteString(stdout, daemonCPUs+"\n")
+				return err
+			case "create":
+				for index, argument := range args {
+					if argument == "--cpus" {
+						cpus = args[index+1]
+					}
+				}
+			}
+			return nil
+		}}
+		require.NoError(t, engine.Check(ctx))
+		// No container is found afterwards, which is not what is examined
+		// here.
+		_, _ = engine.Create(ctx, ContainerSpec{Identity: identity, Image: testImage, Command: []string{"true"}, Limits: Limits{CPUs: limit}})
+		return cpus
+	}
+
+	assert.Equal(t, "8", passed("8", "16"))
+	assert.Equal(t, "8", passed("8", "8.5"))
+	assert.Equal(t, "8", passed("8", "8"))
+	assert.Equal(t, "0.5", passed("8", "0.5"))
+	assert.Equal(t, "16", passed("", "16"), "a limit is passed as it is when the daemon's CPUs are not known")
+	assert.Equal(t, "16", passed("<no value>", "16"), "a limit is passed as it is when the daemon's CPUs are not known")
 }
