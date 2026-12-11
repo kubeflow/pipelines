@@ -530,7 +530,12 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 		return err
 	}
 
-	rows, err := s.db.Query(sqlQuery, args...)
+	tx, err := beginTaskReadSnapshot(s.db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(sqlQuery, args...)
 	if err != nil {
 		return err
 	}
@@ -564,7 +569,10 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 	for _, t := range taskByID {
 		allTasks = append(allTasks, t)
 	}
-	return hydrateArtifactsForTasks(s.db, allTasks, s.dbDialect)
+	if err := hydrateArtifactsForTasks(tx, allTasks, s.dbDialect); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // populateTaskCountsForRuns fetches task counts for the provided runs and assigns them to the Run model.

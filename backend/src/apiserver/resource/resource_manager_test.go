@@ -3472,6 +3472,13 @@ func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *
 	})
 	require.NoError(t, err)
 
+	// A history insert can fail before the workflow resumes. Releasing the
+	// claim must let the same request retry immediately after recovery.
+	_, err = store.DB().Exec("CREATE TRIGGER reject_snapshot BEFORE INSERT ON task_log_history BEGIN SELECT RAISE(ABORT, 'injected history failure'); END")
+	require.NoError(t, err)
+	require.ErrorContains(t, manager.RetryRun(context.Background(), runDetail.UUID), "injected history failure")
+	_, err = store.DB().Exec("DROP TRIGGER reject_snapshot")
+	require.NoError(t, err)
 	err = manager.RetryRun(context.Background(), runDetail.UUID)
 	require.NoError(t, err)
 

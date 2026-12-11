@@ -924,9 +924,16 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 
+	if err := createTaskLogHistory(db); err != nil {
+		return err
+	}
 	reconcileDB := db.Session(&gorm.Session{})
 	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
-	models := model.AllModels()
+	// The immutable history table uses its own create-only migration.
+	models := slices.DeleteFunc(model.AllModels(), func(entry any) bool {
+		_, history := entry.(*model.TaskLogHistory)
+		return history
+	})
 	if db.Name() == "mysql" {
 		layout, err := transfer.InspectMySQLReceiptLayout(db)
 		if err != nil {
