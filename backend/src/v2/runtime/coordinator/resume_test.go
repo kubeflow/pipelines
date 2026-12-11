@@ -27,6 +27,7 @@ import (
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,6 +188,84 @@ func TestResume_ContinuesTheSameAttempt(t *testing.T) {
 	assert.Equal(t, produced.GetTaskId(), finished.GetTaskId())
 	assert.Equal(t, apiv2.PipelineTask_SUCCEEDED, finished.GetState())
 	assert.Contains(t, f.executor.cleaned, inFlight[0], "the continued attempt is released like any other")
+}
+
+// stopDuringRecordAPI fails a call whose context is over, as the API client
+// does and the mock does not, and stops the worker as the outputs of the task
+// named stopAt are written.
+type stopDuringRecordAPI struct {
+	kfpapi.API
+	stopAt     string
+	stopWorker func()
+	stopped    atomic.Bool
+}
+
+func (a *stopDuringRecordAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
+	for _, task := range request.GetTasks() {
+		if task.GetName() == a.stopAt && len(task.GetOutputs().GetParameters()) > 0 && a.stopped.CompareAndSwap(false, true) {
+			a.stopWorker()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTasksBulk(ctx, request)
+}
+
+func (a *stopDuringRecordAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTask(ctx, request)
+}
+
+func (a *stopDuringRecordAPI) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*apiv2.Run, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.GetRun(ctx, request)
+}
+
+func (a *stopDuringRecordAPI) GetTask(ctx context.Context, request *apiv2.GetTaskRequest) (*apiv2.PipelineTask, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.GetTask(ctx, request)
+}
+
+func (a *stopDuringRecordAPI) UpdateStatuses(ctx context.Context, run *apiv2.Run, spec *structpb.Struct, task *apiv2.PipelineTask) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.API.UpdateStatuses(ctx, run, spec, task)
+}
+
+// A worker that stops while it records a task's result lets the record
+// finish: a component that succeeded is not stored as failed because the
+// server was stopped at that moment.
+func TestResume_AStopWhileAResultIsRecordedLetsTheRecordFinish(t *testing.T) {
+	ctx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
+	var api *stopDuringRecordAPI
+	f := newFixtureForJob(t, jobFromYAML(t, twoStepPipeline), func(_ *fakeExecutor, options *Options) {
+		api = &stopDuringRecordAPI{API: options.API, stopAt: "produce", stopWorker: stopWorker}
+		options.API = api
+	})
+	f.executor.behaviors["produce"] = succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})
+	f.executor.behaviors["consume"] = succeedWith(nil)
+
+	require.ErrorIs(t, f.coordinator.Execute(ctx, "run-1"), context.Canceled)
+	require.True(t, api.stopped.Load(), "the worker was not stopped while the result was recorded")
+	assert.Equal(t, []string{"RUNNING"}, f.transitions(), "the run has no outcome")
+	produce := f.tasks(t)["produce"]
+	require.Equal(t, apiv2.PipelineTask_SUCCEEDED.String(), produce.GetState().String(), produce.GetStatusMetadata().GetMessage())
+	require.Len(t, produce.GetOutputs().GetParameters(), 1)
+	assert.Equal(t, float64(3), produce.GetOutputs().GetParameters()[0].GetValue().GetNumberValue())
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, map[string]int{"produce": 1, "consume": 1}, f.executor.launches())
+	assert.Empty(t, f.attemptsInFlight())
 }
 
 // A workload that was launched can be gone when the worker is back: its

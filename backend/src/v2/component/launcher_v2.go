@@ -71,6 +71,14 @@ type LauncherV2Options struct {
 	// globally registered plugin dispatcher. Tests inject a recorder here to
 	// assert the driver→launcher OnTaskEnd ownership handoff.
 	PluginDispatcher plugins.TaskPluginDispatcher
+	// LeaveTaskWhenContextEnds is for a caller that records the task again
+	// when a record is cut short, as the KFP runtime's coordinator does
+	// (KEP-15214). When it is set, a finalization step that fails once ctx
+	// has ended does not store the task as failed on a context of its own:
+	// the task is left as it is stored, and the error includes
+	// ErrTaskNotRecorded, also when only the statuses above the task were not
+	// written. The zero value stores the task as failed, as in a pod.
+	LeaveTaskWhenContextEnds bool
 	// Set to true if apiserver is serving over TLS
 	MLPipelineTLSEnabled bool
 	MLPipelineServerAddress,
@@ -412,6 +420,11 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 	executionErr error,
 	finalizationErr error,
 ) error {
+	if l.options.LeaveTaskWhenContextEnds && ctx.Err() != nil {
+		// The step failed because the caller's time for the record is over,
+		// not because of the task, which the caller records again.
+		return errors.Join(executionErr, finalizationErr, ErrTaskNotRecorded)
+	}
 	l.options.Task.State = apiV2.PipelineTask_FAILED
 	executionErr = errors.Join(executionErr, finalizationErr)
 	if l.options.Task.StatusMetadata == nil {

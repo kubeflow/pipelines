@@ -165,6 +165,57 @@ func TestRecordExecution_FailsTheTaskWhenPublicationFails(t *testing.T) {
 	assert.Equal(t, apiv2.PipelineTask_FAILED, fixture.storedTask(t).GetState())
 }
 
+// contextBoundAPI fails a write whose context is over, as the API client does
+// and the mock does not.
+type contextBoundAPI struct{ kfpapi.API }
+
+func (a contextBoundAPI) CreateArtifactsBulk(ctx context.Context, request *apiv2.CreateArtifactsBulkRequest) (*apiv2.CreateArtifactsBulkResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.CreateArtifactsBulk(ctx, request)
+}
+
+func (a contextBoundAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTasksBulk(ctx, request)
+}
+
+func (a contextBoundAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTask(ctx, request)
+}
+
+// A record whose context ends before it is written stores the task as failed
+// in a pod, as it always did, and leaves it as it is for a caller that records
+// it again.
+func TestRecordExecution_ARecordCutShortIsLeftToACallerThatRecordsAgain(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recordsAgain bool
+		want         apiv2.PipelineTask_TaskState
+	}{
+		"in a pod":                        {recordsAgain: false, want: apiv2.PipelineTask_FAILED},
+		"for a caller that records again": {recordsAgain: true, want: apiv2.PipelineTask_RUNNING},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newRecordingFixture(t)
+			fixture.launcher.clientManager = client_manager.NewFakeClientManager(fake.NewClientset(), contextBoundAPI{fixture.api})
+			fixture.launcher.options.LeaveTaskWhenContextEnds = scenario.recordsAgain
+			over, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := fixture.launcher.RecordExecution(over, &pipelinespec.ExecutorOutput{}, nil)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, scenario.recordsAgain, errors.Is(err, ErrTaskNotRecorded))
+			assert.Equal(t, scenario.want.String(), fixture.storedTask(t).GetState().String())
+		})
+	}
+}
+
 func TestLocalPathForURI_FileScheme(t *testing.T) {
 	localPath, err := LocalPathForURI("file:///data/artifacts/run/model")
 	require.NoError(t, err)

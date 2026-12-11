@@ -43,6 +43,14 @@ import (
 // reference is tried.
 const referenceWrites = 3
 
+// recordTimeout bounds the recording of a task's result: a few writes to the
+// API, made on a context of their own that the worker's stop does not cancel.
+// A stop waits for a record that has begun instead of cutting it short, which
+// would store a component that succeeded as failed; the API server serves
+// until its worker has stopped. It is the bound a launcher in a pod gives its
+// finalization after a SIGTERM, and the API client one write.
+const recordTimeout = 30 * time.Second
+
 // Retry defaults of the pipeline spec.
 const (
 	defaultBackoffFactor      = 2.0
@@ -404,6 +412,9 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 		component: e.component, task: e.task, scope: e.scope, run: e.run, parent: e.parent,
 	}, attemptID)
 	launcherOptions.Task = e.recorded
+	// A record that is cut short is made again from the attempt, which is
+	// kept for it: the task is not stored as failed over it.
+	launcherOptions.LeaveTaskWhenContextEnds = true
 	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, e.container.GetCommand()...), e.container.GetArgs()...), launcherOptions, c.clients)
 	if err != nil {
 		return r.lost(err)
@@ -414,7 +425,11 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	if result.failure != "" {
 		failure = errors.New(result.failure)
 	}
-	recordErr := launcher.RecordExecution(r.ctx, result.output, failure)
+	// See recordTimeout. A record that is not over in time does not store the
+	// task as failed: its attempt is kept, and the record is made again.
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), recordTimeout)
+	defer cancel()
+	recordErr := launcher.RecordExecution(recordCtx, result.output, failure)
 	identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: e.recorded.GetTaskId(), AttemptID: attemptID}
 	// Whether the task's final state is stored is a question of its own. The
 	// launcher returns a failed task's failure also when it stored it, so an
