@@ -16,6 +16,7 @@
 import argparse
 import sys
 from html.parser import HTMLParser
+from http.client import HTTPException
 from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
@@ -72,7 +73,7 @@ def check(source: str, peer: str) -> bool:
             expected = read_asset(original)
             if read_asset(candidate) != expected:
                 raise ValueError('content differs')
-        except (OSError, ValueError) as error:
+        except (HTTPException, OSError, ValueError) as error:
             print(f'{original} <-> {candidate}: {error}', file=sys.stderr)
             ok = False
     return ok
@@ -90,6 +91,6 @@ if __name__ == '__main__':
     try:
         forward = check(args.old_ui, args.new_ui)
         reverse = check(args.new_ui, args.old_ui)
-    except (OSError, ValueError) as error:
+    except (HTTPException, OSError, ValueError) as error:
         sys.exit(str(error))
     sys.exit(0 if forward and reverse else 1)
