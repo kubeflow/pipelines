@@ -216,6 +216,49 @@ func TestRecordExecution_ARecordCutShortIsLeftToACallerThatRecordsAgain(t *testi
 	}
 }
 
+// outOfTimeAPI fails the last step of a record for a reason of its own, and
+// is out of the caller's time when the task is then to be stored as failed.
+type outOfTimeAPI struct {
+	contextBoundAPI
+	timeIsUp context.CancelFunc
+}
+
+func (a outOfTimeAPI) UpdateStatuses(context.Context, *apiv2.Run, *structpb.Struct, *apiv2.PipelineTask) error {
+	return errors.New("database is locked")
+}
+
+func (a outOfTimeAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	a.timeIsUp()
+	return a.contextBoundAPI.UpdateTask(ctx, request)
+}
+
+// A caller that records again bounds the whole record, the write that stores
+// the task as failed included: a succeeded task is not stored as failed
+// after the caller's time is over. In a pod that write has time of its own,
+// as it always had.
+func TestRecordExecution_TheFailedStateIsNotStoredAfterTheTimeOfACallerThatRecordsAgain(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recordsAgain bool
+		want         apiv2.PipelineTask_TaskState
+	}{
+		"in a pod":                        {recordsAgain: false, want: apiv2.PipelineTask_FAILED},
+		"for a caller that records again": {recordsAgain: true, want: apiv2.PipelineTask_SUCCEEDED},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newRecordingFixture(t)
+			bounded, timeIsUp := context.WithCancel(context.Background())
+			defer timeIsUp()
+			fixture.launcher.clientManager = client_manager.NewFakeClientManager(fake.NewClientset(), outOfTimeAPI{contextBoundAPI{fixture.api}, timeIsUp})
+			fixture.launcher.options.LeaveTaskWhenContextEnds = scenario.recordsAgain
+
+			err := fixture.launcher.RecordExecution(bounded, &pipelinespec.ExecutorOutput{}, nil)
+			require.ErrorContains(t, err, "database is locked")
+			assert.Equal(t, scenario.recordsAgain, errors.Is(err, ErrTaskNotRecorded))
+			assert.Equal(t, scenario.want.String(), fixture.storedTask(t).GetState().String())
+		})
+	}
+}
+
 func TestLocalPathForURI_FileScheme(t *testing.T) {
 	localPath, err := LocalPathForURI("file:///data/artifacts/run/model")
 	require.NoError(t, err)

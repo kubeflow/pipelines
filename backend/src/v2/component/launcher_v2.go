@@ -79,7 +79,9 @@ type LauncherV2Options struct {
 	// has ended does not store the task as failed on a context of its own:
 	// the task is left as it is stored, and the error includes
 	// ErrTaskNotRecorded, also when only the statuses above the task were not
-	// written. The zero value stores the task as failed, as in a pod.
+	// written. The write that stores the task as failed after a step that
+	// failed for another reason is bounded by ctx as well. The zero value
+	// stores the task as failed, as in a pod.
 	LeaveTaskWhenContextEnds bool
 	// ArtifactOperationIDPrefix, when set, gives each artifact the launcher
 	// creates an operation ID made from it and from what tells the artifact
@@ -443,7 +445,13 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 	// A fresh, detached timeout: ctx may already be at or near its deadline after the
 	// finalization step that just failed, and FAILED state persisting is the one thing
 	// this fallback exists to do, so it gets its own budget rather than whatever is left.
-	fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	parent := context.WithoutCancel(ctx)
+	if l.options.LeaveTaskWhenContextEnds {
+		// The caller's context bounds the whole record, this write included:
+		// what it cuts short, the caller records again.
+		parent = ctx
+	}
+	fallbackCtx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	_, updateTaskErr := l.clientManager.KFPAPIClient().UpdateTask(fallbackCtx, &apiV2.UpdateTaskRequest{
 		TaskId: l.options.Task.GetTaskId(),
