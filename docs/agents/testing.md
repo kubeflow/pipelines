@@ -34,6 +34,8 @@ Runtime command regressions require a wheel built with `uv build --package kfp -
 
 Pipeline inputs live in `test_data/pipeline_files/valid/`; compiler goldens live in `test_data/compiled-workflows/`.
 
+Runtime API disruption tests run the real runtime client (`backend/src/v2/apiclient/kfpapi`) against an in-process gRPC server whose interceptor injects faults: a failed status, or a call that blocks until the test releases it. They cover an API server restart during an allowlisted read, a server that stays down, accepted calls that never complete (per attempt and against the overall time budget), and caller cancellation during an attempt and during backoff. Channels decide when blocked calls and backoff continue, so the tests assert status codes, attempt counts and the recorded outcome of each call (RPC name, attempt and outcome only, never payloads) instead of elapsed time. Run them with `go test ./backend/src/v2/apiclient/kfpapi/ -run Disruption`; KFP Backend Tests runs them in CI. CI does not use `-race`, so check concurrency changes locally with `go test -race -count=50 ./backend/src/v2/apiclient/kfpapi/ -run Disruption`. Write replay, interrupted finalization and the MySQL/PostgreSQL cases tracked in #14424 are not covered yet.
+
 ## Formatting and linting
 
 ```bash

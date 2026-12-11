@@ -4,6 +4,10 @@ Changelog
 
 ### Upgrade notes
 
+- **SDK component builds:** When using `pip_index_urls`, supply each
+  `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
+  IPv6 with a port. The CLI rejects malformed entries before writing build files.
+
 - **Artifact compatibility reset (3.0 development):** matching native Artifact
   records permit existing custom roots without a mandatory namespace prefix.
   HTTP proxy mode again uses namespace receivers and their local credentials;

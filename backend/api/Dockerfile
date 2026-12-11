@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Generate client code (go & json) from API protocol buffers
-FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS generator
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS generator
 ARG TARGETARCH
 ENV PROTOC_VERSION=31.1
 ENV GOBIN=/go/bin
@@ -30,6 +30,11 @@ COPY backend/api/tools/go.sum /tmp/api-generator-tools/go.sum
 
 # Install protoc and Java (needed for KFP server API package generation).
 RUN apt-get update -y && apt-get install -y jq sed unzip default-jdk
+# The release image inherits this tool. Remote ADD defaults to owner-only access;
+# generation runs under the caller's UID.
+ADD --checksum=sha256:f438cd16bc1db28d3363e314cefb59384f252361db9cb1a04a322e7eb5b331c1 --chmod=0444 \
+    https://repo.maven.apache.org/maven2/org/openapitools/openapi-generator-cli/4.3.1/openapi-generator-cli-4.3.1.jar \
+    /usr/local/share/openapi-generator-cli-4.3.1.jar
 RUN set -eu; \
     case "${TARGETARCH}" in \
         amd64) protoc_arch=x86_64 ;; \

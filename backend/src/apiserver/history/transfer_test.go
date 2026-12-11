@@ -8,8 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
+	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/stretchr/testify/require"
@@ -162,6 +164,46 @@ func TestNamespaceTransferDatabaseEngines(t *testing.T) {
 	}
 }
 
+func TestNamespaceTransferReleasedReceiptLayout(t *testing.T) {
+	dsn := os.Getenv("KFP_HISTORY_MYSQL_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set KFP_HISTORY_MYSQL_TEST_DSN to run the MySQL integration test")
+	}
+	for _, width := range []string{"36", "64"} {
+		t.Run(width, func(t *testing.T) {
+			dest := externalDatabase(t, "mysql", dsn)
+			require.NoError(t, dest.Exec(`ALTER TABLE transfer_receipts MODIFY Source VARCHAR(`+width+`) NOT NULL,
+				ADD COLUMN NamePrefix VARCHAR(128) NOT NULL,
+				ADD COLUMN LocalNote VARCHAR(16) NULL,
+				ADD COLUMN LocalClass INT NOT NULL DEFAULT 0,
+				ADD COLUMN LocalKindWidth INT GENERATED ALWAYS AS (CHAR_LENGTH(Kind)) STORED NOT NULL`).Error)
+			if width == "36" {
+				b := namespaceFixture(t, database(t))
+				b.Source = strings.Repeat("a", 37)
+				_, err := PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{})
+				require.ErrorContains(t, err, "transfer_receipts.Source")
+				require.Zero(t, count(t, dest, &model.TransferIdentity{}))
+			}
+			exerciseNamespaceTransfer(t, externalDatabase(t, "mysql", dsn), dest)
+			var prefixes []string
+			require.NoError(t, dest.Table("transfer_receipts").Distinct("NamePrefix").Pluck("NamePrefix", &prefixes).Error)
+			require.Equal(t, []string{"old-"}, prefixes)
+			var unexpected int64
+			require.NoError(t, dest.Table("transfer_receipts").Where("LocalNote IS NOT NULL OR LocalClass <> 0 OR LocalKindWidth <> CHAR_LENGTH(Kind)").Count(&unexpected).Error)
+			require.Zero(t, unexpected)
+			if width == "64" {
+				b := namespaceFixture(t, database(t))
+				b.Source = strings.Repeat("a", 63)
+				_, err := PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{DryRun: true})
+				require.NoError(t, err)
+				require.NoError(t, dest.Exec("ALTER TABLE transfer_receipts ADD COLUMN LocalRequired INT NOT NULL").Error)
+				_, err = PrepareTransfer(context.Background(), dest, b, transfer.ImportOptions{DryRun: true})
+				require.ErrorContains(t, err, "cannot omit extra transfer_receipts.LocalRequired")
+			}
+		})
+	}
+}
+
 func TestNamespaceTransferCompletionWindow(t *testing.T) {
 	ctx := context.Background()
 	db := database(t)
@@ -172,6 +214,72 @@ func TestNamespaceTransferCompletionWindow(t *testing.T) {
 	before, err := ExportNamespace(ctx, db, "team", "team", transfer.ExportOptions{CompletedBefore: 300}, b.Pipelines, b.Versions)
 	require.NoError(t, err)
 	require.Empty(t, before.Entries)
+}
+
+func TestNamespaceTransferCachedTaskProvenance(t *testing.T) {
+	ctx := context.Background()
+	source := database(t)
+	fixture := namespaceFixture(t, source)
+	var consumerRun model.Run
+	require.NoError(t, source.Where(clause.Eq{Column: "UUID", Value: "run"}).Take(&consumerRun).Error)
+	consumerRun.UUID = "consumer-run"
+	consumerRun.FinishedAtInSec = 400
+	create(t, source, &consumerRun)
+	producerID := "z-parent"
+	create(t, source, &model.Task{
+		UUID: "cached-consumer", Name: "cached-consumer", Namespace: "team", RunUUID: consumerRun.UUID,
+		State: model.TaskStatus(api.PipelineTask_CACHED), CachedTaskUUID: &producerID,
+		Pods: model.JSONSlice{}, TypeAttrs: model.JSONData{},
+	})
+	all, err := ExportNamespace(ctx, source, "team", "team", transfer.ExportOptions{}, fixture.Pipelines, fixture.Versions)
+	require.NoError(t, err)
+	require.Len(t, all.Entries, 2)
+	consumerOnly, err := ExportNamespace(ctx, source, "team", "team", transfer.ExportOptions{CompletedAfter: 350}, fixture.Pipelines, fixture.Versions)
+	require.NoError(t, err)
+	require.Len(t, consumerOnly.Entries, 1)
+
+	for _, tc := range []struct {
+		name    string
+		archive *NamespaceBundle
+	}{
+		{name: "producer in archive", archive: all},
+		{name: "producer outside archive", archive: consumerOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := database(t)
+			plan, err := PrepareTransfer(ctx, dest, cloneTransfer(t, tc.archive), transfer.ImportOptions{})
+			require.NoError(t, err)
+			require.NoError(t, CommitTransfer(ctx, dest, plan, false))
+
+			var consumer model.Task
+			require.NoError(t, dest.Where(clause.Eq{Column: "Name", Value: "cached-consumer"}).Take(&consumer).Error)
+			if tc.archive == all {
+				var producer model.Task
+				require.NoError(t, dest.Where(clause.Eq{Column: "Fingerprint", Value: "cache-key"}).Take(&producer).Error)
+				require.NotEqual(t, producerID, producer.UUID)
+				require.NotEqual(t, consumer.RunUUID, producer.RunUUID)
+				require.NotNil(t, consumer.CachedTaskUUID)
+				require.Equal(t, producer.UUID, *consumer.CachedTaskUUID)
+			} else {
+				require.Nil(t, consumer.CachedTaskUUID)
+			}
+
+			retry, err := PrepareTransfer(ctx, dest, cloneTransfer(t, tc.archive), transfer.ImportOptions{})
+			require.NoError(t, err)
+			require.Zero(t, retry.Summary.Imported)
+			require.NoError(t, CommitTransfer(ctx, dest, retry, false))
+			require.EqualValues(t, len(tc.archive.Entries), count(t, dest, &model.Run{}))
+
+			if tc.archive == consumerOnly {
+				overlap, err := PrepareTransfer(ctx, dest, cloneTransfer(t, all), transfer.ImportOptions{})
+				require.NoError(t, err)
+				require.NoError(t, CommitTransfer(ctx, dest, overlap, false))
+				require.EqualValues(t, 2, count(t, dest, &model.Run{}))
+				require.NoError(t, dest.Where(clause.Eq{Column: "UUID", Value: consumer.UUID}).Take(&consumer).Error)
+				require.Nil(t, consumer.CachedTaskUUID, "the later archive must preserve the previously imported snapshot")
+			}
+		})
+	}
 }
 
 func TestNamespaceTransferLaterBatchSharesArtifacts(t *testing.T) {

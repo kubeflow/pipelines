@@ -299,6 +299,7 @@ function DagCanvasView({
     >
       <ReactFlowProvider>
         <ReactFlow<PipelineNode, Edge>
+          forceColorMode='light'
           style={{ background: color.lightGrey }}
           nodes={nodes}
           edges={edges}

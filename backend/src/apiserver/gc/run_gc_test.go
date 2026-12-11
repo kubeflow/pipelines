@@ -797,7 +797,7 @@ func TestCollect_KeepsExperimentArchivedRunsForRetentionWindow(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, expStore.ArchiveExperiment(expID))
+	require.NoError(t, expStore.ArchiveExperiment(expID, nil))
 
 	now := archivedAt + 60*60
 	gc := &RunGarbageCollector{runStore: runStore, nowFunc: func() int64 { return now }}

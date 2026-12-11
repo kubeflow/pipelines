@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"google.golang.org/grpc/credentials"
@@ -196,6 +197,17 @@ func initCerts() (*tls.Config, error) {
 	return tlsCfg, nil
 }
 
+func newLivenessServer() *http.Server {
+	return &http.Server{
+		Addr: ":8889",
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+	}
+}
+
 func main() {
 	flag.Parse()
 
@@ -218,6 +230,15 @@ func main() {
 
 	backgroundCtx, backgroundCancel := context.WithCancel(signals.SetupSignalHandler())
 	defer backgroundCancel()
+	// Migration can outlast the normal API startup probe. Keep liveness separate
+	// from API readiness while the database is being converted.
+	liveServer := newLivenessServer()
+	go func() {
+		if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			glog.Fatalf("Failed to start liveness server: %v", err)
+		}
+	}()
+	defer liveServer.Shutdown(context.Background())
 
 	wg := sync.WaitGroup{}
 

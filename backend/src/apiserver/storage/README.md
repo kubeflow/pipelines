@@ -180,7 +180,7 @@ func TestArchiveExperiment(t *testing.T) {
     store := NewExperimentStore(db, dialect, time.Now, uuid.New)
 
     // Test behavior, not SQL strings
-    err := store.ArchiveExperiment(experimentID)
+    err := store.ArchiveExperiment(experimentID, nil)
     assert.Nil(t, err)
 
     exp, _ := store.GetExperiment(experimentID)
