@@ -12,6 +12,10 @@ The controller keeps the original absent-prefix rule so browsing still works
 if the controller rolls out first or SeaweedFS rolls back to 4.54. It also
 preserves additional operator statements.
 
+If SeaweedFS is unavailable, existing profiles keep their credentials and
+continue reconciling other resources. The next sync retries the migration.
+New profiles wait for policy setup before receiving credentials.
+
 If you customized the KFP-managed statements, the controller leaves the policy
 in place. Review your root browsing rule: SeaweedFS 4.55 evaluates the root as
 an empty `s3:prefix`, and folder browsing uses `s3:delimiter` equal to `/`.

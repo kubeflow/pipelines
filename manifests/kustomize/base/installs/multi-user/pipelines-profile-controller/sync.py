@@ -33,7 +33,7 @@ from botocore.config import Config
 
 
 class BucketPolicyUnavailable(Exception):
-    """Retry profile reconciliation when the bucket policy is unavailable."""
+    """Policy setup must succeed before the controller issues new keys."""
 
 
 S3_BUCKET_NAME = 'mlpipeline'
@@ -73,27 +73,24 @@ def migrate_4_54_bucket_policy(stored_policy, desired_policy):
     """Return an updated policy only for the managed 4.54 statements."""
     # Remove once all supported KFP upgrade paths start on SeaweedFS 4.55+.
     statements = stored_policy.get('Statement', [])
-    if isinstance(statements, dict):
-        statements = [statements]
-    legacy_root_statement_id = 'AllowTopLevelDelimitedBrowse'
+    if not isinstance(statements, list):
+        return None
+    legacy_root_id = 'AllowTopLevelDelimitedBrowse'
+    current_root_id = 'AllowEmptyPrefixDelimitedBrowse'
     statement_ids = {rule.get('Sid') for rule in statements}
-    if (
-        legacy_root_statement_id not in statement_ids
-        or 'AllowEmptyPrefixDelimitedBrowse' in statement_ids
-    ):
+    if legacy_root_id not in statement_ids or current_root_id in statement_ids:
         return None
 
     expected_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
-    current_root_rule = expected_rules.pop('AllowEmptyPrefixDelimitedBrowse')
-    legacy_root_rule = {
+    current_root_rule = expected_rules.pop(current_root_id)
+    expected_rules[legacy_root_id] = {
         **current_root_rule,
-        'Sid': legacy_root_statement_id,
+        'Sid': legacy_root_id,
         'Condition': {
             'Null': {'s3:prefix': 'true'},
             'StringEquals': {'s3:delimiter': '/'},
         },
     }
-    expected_rules[legacy_root_statement_id] = legacy_root_rule
     managed_rules = [
         rule for rule in statements if rule.get('Sid') in expected_rules
     ]
@@ -803,14 +800,26 @@ def server_factory(
                 json.dumps(desired_resources, sort_keys=True),
             )
 
-            # Moved after the print argument because this is sensitive data.
-
-            # Check if secret is already there when the controller made the request. If yes, then
-            # use it. Else create a new credentials on seaweedfs for the namespace.
-            self.reconcile_bucket_list_policy(S3_BUCKET_NAME)
-            if s3_secret := attachments['Secret.v1'].get(
+            s3_secret = attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
-            ):
+            )
+            try:
+                self.reconcile_bucket_list_policy(S3_BUCKET_NAME)
+            except BucketPolicyUnavailable as error:
+                cause = error.__cause__
+                code = (
+                    getattr(cause, 'response', {}).get('Error', {}).get('Code')
+                )
+                self.log_error(
+                    'Failed to %s bucket policy: %s',
+                    error,
+                    code or type(cause).__name__,
+                )
+                # Existing profiles can retry migration on their next sync.
+                if not s3_secret:
+                    raise
+
+            if s3_secret:
                 desired_resources.append(s3_secret)
                 print('Using existing secret')
             else:
@@ -919,16 +928,7 @@ def server_factory(
             )
             try:
                 desired = self.sync(observed['object'], observed['attachments'])
-            except BucketPolicyUnavailable as error:
-                cause = error.__cause__
-                code = (
-                    getattr(cause, 'response', {}).get('Error', {}).get('Code')
-                )
-                self.log_error(
-                    'Failed to %s bucket policy: %s',
-                    error,
-                    code or type(cause).__name__,
-                )
+            except BucketPolicyUnavailable:
                 self.send_error(
                     503, 'Bucket policy unavailable; retry profile provisioning'
                 )

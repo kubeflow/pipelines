@@ -221,6 +221,7 @@ def test_existing_profile_upgrades_bucket_policy_once(
         'Resource': 'arn:aws:s3:::mlpipeline',
     }
     legacy_policy['Id'] = 'operator-policy'
+    legacy_policy['Statement'].reverse()
     legacy_policy['Statement'].insert(0, operator_rule)
     bucket_client.get_bucket_policy.return_value = {
         'Policy': json.dumps(legacy_policy)
@@ -244,7 +245,9 @@ def test_existing_profile_upgrades_bucket_policy_once(
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('change', ['customized', 'missing', 'duplicate'])
+@pytest.mark.parametrize(
+    'change', ['customized', 'missing', 'duplicate', 'collision', 'version']
+)
 def test_preserve_operator_changes_to_managed_rules(
     sync_server, bucket_client, legacy_policy, change
 ):
@@ -253,8 +256,14 @@ def test_preserve_operator_changes_to_managed_rules(
         statements[0]['Principal'] = {'AWS': 'operator'}
     elif change == 'missing':
         statements.pop(0)
-    else:
+    elif change == 'duplicate':
         statements.append(statements[0])
+    elif change == 'collision':
+        statements.append(
+            {'Sid': 'AllowEmptyPrefixDelimitedBrowse', 'Effect': 'Deny'}
+        )
+    else:
+        legacy_policy['Version'] = '2008-10-17'
     bucket_client.get_bucket_policy.return_value = {
         'Policy': json.dumps(legacy_policy)
     }
@@ -321,22 +330,25 @@ def test_profile_retries_when_bucket_policy_unavailable(
     ]
     if operation == 'write':
         bucket_client.put_bucket_policy.side_effect = [unavailable, None]
+    attachments = observed_attachments()
     with mock.patch.object(sync, 'iam') as iam:
-        iam.create_access_key.return_value = {
-            'AccessKey': {'AccessKeyId': 'key', 'SecretAccessKey': 'secret'}
-        }
-        attachments = observed_attachments()
-        if not existing_secret:
+        if existing_secret:
+            result = post_sync(sync_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert_profile_resources(result, expected_image=None)
+        else:
             attachments['Secret.v1'].clear()
-        with pytest.raises(requests.HTTPError, match='503') as failure:
-            post_sync(sync_server, PARENT, attachments)
+            with pytest.raises(requests.HTTPError, match='503') as failure:
+                post_sync(sync_server, PARENT, attachments)
+            assert 'ServiceUnavailable' not in failure.value.response.text
         assert (
             f'{operation} bucket policy: ServiceUnavailable'
             in capsys.readouterr().err
         )
-        assert 'ServiceUnavailable' not in failure.value.response.text
         iam.create_access_key.assert_not_called()
+    bucket_client.reset_mock()
     result = synchronize_profile_with_credentials(sync_server, existing_secret)
+    bucket_client.put_bucket_policy.assert_called_once()
     assert any(
         resource['metadata']['name'] == 'mlpipeline-minio-artifact'
         for resource in result['attachments']
