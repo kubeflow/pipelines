@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // restart returns a coordinator like the fixture's, as a worker that starts
@@ -234,6 +236,32 @@ func TestResume_AWorkloadLostWhileTheWorkerWasDownIsRetriedIfThePipelineAllowsIt
 	assert.Equal(t, "produce", componentOf(f.executor.submitted[1]))
 	assert.NotEqual(t, inFlight[0], f.executor.submitted[1].Identity.AttemptID, "a retry is a new attempt")
 	assert.Contains(t, f.executor.cleaned, inFlight[0], "what the lost attempt staged is released")
+}
+
+// The time a policy allows for retries does not start again with the worker:
+// it is counted from when the task was created, which is stored with it.
+func TestResume_DoesNotRetryATaskWhoseTimeForRetriesPassedWhileTheWorkerWasDown(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, backoffMaxDuration: 60s}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	// The container disappears while no worker runs, which is for two
+	// minutes.
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.mutex.Unlock()
+	produce := f.tasks(t)["produce"]
+	produce.CreateTime = timestamppb.New(time.Now().Add(-2 * time.Minute))
+	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
+	require.NoError(t, err)
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, 1, f.executor.launches()["produce"], "the task was retried after the time its policy allows")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.attemptsInFlight())
 }
 
 // An executor may keep the result of a workload that ended while no worker

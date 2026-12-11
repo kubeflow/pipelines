@@ -403,6 +403,22 @@ func TestExecute_GivesUpWhenRetriesAreExhausted(t *testing.T) {
 	assert.Equal(t, "FAILED", f.taskStates(t)["flaky-add"])
 }
 
+// The longest time a policy allows for retries is counted from the task's
+// first attempt, as Argo Workflows counts it: a retry whose wait would end
+// after it is not made, whatever is left of the count.
+func TestExecute_DoesNotRetryPastTheLongestTimeForRetries(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 5, backoffDuration: 10s, backoffFactor: 2, backoffMaxDuration: 15s, policy: POLICY_ON_FAILURE}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	f.executor.behaviors["produce"] = fails("the component exited with code 1")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	// The first retry waits 10s. The second would wait 20s more.
+	assert.Equal(t, 2, f.executor.launches()["produce"])
+	assert.Equal(t, "FAILED", f.taskStates(t)["produce"])
+}
+
 func TestRetryAfter(t *testing.T) {
 	failure := func(condition runtime.FailureCondition) attemptOutcome {
 		return attemptOutcome{failure: "failed", condition: condition, resolved: true}
@@ -438,17 +454,55 @@ func TestRetryAfter(t *testing.T) {
 		"infrastructure, on error":        {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR), 0, failure(runtime.RetryableInfrastructureFailure), true},
 		"infrastructure, transient error": {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_TRANSIENT_ERROR), 0, failure(runtime.RetryableInfrastructureFailure), true},
 	} {
-		_, again := retryAfter(test.policy, test.used, test.outcome)
+		_, again := retryAfter(test.policy, test.used, test.outcome, 0, 0)
 		assert.Equal(t, test.want, again, name)
 	}
 
-	// The wait grows by the factor and stops at the maximum.
+	// The wait grows by the factor. A retry is made while its wait ends
+	// within the policy's maximum duration, counted from the first attempt.
 	backoff := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 10, BackoffDuration: durationSeconds(10), BackoffFactor: 3, BackoffMaxDuration: durationSeconds(60), Policy: pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE}
-	for used, want := range []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 60 * time.Second} {
-		wait, again := retryAfter(backoff, used, failure(runtime.UserWorkloadFailure))
-		require.True(t, again)
-		assert.Equal(t, want, wait, "retry %d", used)
+	for _, test := range []struct {
+		used    int
+		elapsed time.Duration
+		wait    time.Duration
+		again   bool
+	}{
+		{used: 0, elapsed: 0, wait: 10 * time.Second, again: true},
+		{used: 1, elapsed: 10 * time.Second, wait: 30 * time.Second, again: true},
+		// Attempts that took no time leave room for a wait up to the end.
+		{used: 1, elapsed: 30 * time.Second, wait: 30 * time.Second, again: true},
+		{used: 1, elapsed: 31 * time.Second, again: false},
+		// 90s more, where the wait alone is longer than the maximum.
+		{used: 2, elapsed: 40 * time.Second, again: false},
+		// A wait that no duration holds.
+		{used: 9, elapsed: 0, again: false},
+		{used: 0, elapsed: 61 * time.Second, again: false},
+	} {
+		wait, again := retryAfter(backoff, test.used, failure(runtime.UserWorkloadFailure), test.elapsed, 0)
+		assert.Equal(t, test.again, again, "retry %d after %s", test.used, test.elapsed)
+		assert.Equal(t, test.wait, wait, "retry %d after %s", test.used, test.elapsed)
 	}
+	huge := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 5000, BackoffDuration: durationSeconds(10), BackoffFactor: 3, Policy: pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE}
+	_, again := retryAfter(huge, 4000, failure(runtime.UserWorkloadFailure), 0, 0)
+	assert.False(t, again, "a wait beyond what a duration holds")
+
+	// Without a backoff of its own a retry waits nothing, and is made until
+	// the default maximum of an hour has passed.
+	immediate := policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE)
+	wait, again := retryAfter(immediate, 0, failure(runtime.UserWorkloadFailure), 59*time.Minute, 0)
+	assert.True(t, again)
+	assert.Zero(t, wait)
+	_, again = retryAfter(immediate, 0, failure(runtime.UserWorkloadFailure), 61*time.Minute, 0)
+	assert.False(t, again)
+
+	// After an infrastructure failure the wait is at least the runtime's
+	// own, and that one counts toward the maximum as well.
+	infrastructure := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 10, BackoffMaxDuration: durationSeconds(60)}
+	wait, again = retryAfter(infrastructure, 2, failure(runtime.RetryableInfrastructureFailure), 0, 0)
+	assert.True(t, again)
+	assert.Equal(t, infrastructureBackoff(2, 0), wait)
+	_, again = retryAfter(infrastructure, 2, failure(runtime.RetryableInfrastructureFailure), 59*time.Second, 0)
+	assert.False(t, again)
 }
 
 func TestInfrastructureBackoff(t *testing.T) {

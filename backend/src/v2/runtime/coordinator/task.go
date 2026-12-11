@@ -264,6 +264,15 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		return r.lost(err)
 	}
 
+	// The time the policy allows for retries is counted from the task's
+	// first attempt. The task is created just before it, and that time is
+	// stored with the task: a worker that takes over counts from the same
+	// moment.
+	firstAttempt := time.Now()
+	if created := e.recorded.GetCreateTime(); created.GetSeconds() > 0 {
+		firstAttempt = created.AsTime()
+	}
+
 	var result attemptOutcome
 	var executorInput *pipelinespec.ExecutorInput
 	for ; ; retry++ {
@@ -277,16 +286,9 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		} else {
 			result = r.attempt(request, executorInput)
 		}
-		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result)
+		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, time.Since(firstAttempt), rand.Float64())
 		if !again || r.stopping() {
 			break
-		}
-		if result.condition == runtime.RetryableInfrastructureFailure {
-			// Whatever the pipeline asks for, a failing backend is given
-			// time before it is tried again.
-			if floor := infrastructureBackoff(retry, rand.Float64()); floor > wait {
-				wait = floor
-			}
 		}
 		if scale := c.options.RetryBackoffScale; scale > 0 {
 			wait = time.Duration(float64(wait) * scale)
@@ -460,7 +462,16 @@ func (r *run) sleep(wait time.Duration) bool {
 // the executor marked fatal, or an outcome that is unknown, is never retried
 // automatically under any policy: repeating it could repeat work that
 // already happened.
-func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed int, result attemptOutcome) (time.Duration, bool) {
+//
+// The wait is the policy's backoff, which grows by its factor with each
+// retry. After an infrastructure failure it is at least
+// infrastructureBackoff, which jitter spreads: whatever the pipeline asks
+// for, a failing backend is given time before it is tried again.
+//
+// The policy's maximum duration is the time it allows for retries, counted
+// from the task's first attempt, of which elapsed has passed. A retry whose
+// wait would end after it is not made. Argo Workflows decides the same way.
+func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed int, result attemptOutcome, elapsed time.Duration, jitter float64) (time.Duration, bool) {
 	if result.failure == "" || !result.resolved || retriesUsed >= int(policy.GetMaxRetryCount()) {
 		return 0, false
 	}
@@ -492,11 +503,19 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 	if policy.GetBackoffMaxDuration() != nil {
 		limit = policy.GetBackoffMaxDuration().AsDuration()
 	}
-	wait := time.Duration(float64(policy.GetBackoffDuration().AsDuration()) * math.Pow(factor, float64(retriesUsed)))
-	if wait > limit || wait < 0 {
-		wait = limit
+	// In floating point, which a wait that has grown beyond any duration
+	// does not overflow.
+	wait := 0.0
+	if base := policy.GetBackoffDuration().AsDuration(); base > 0 {
+		wait = float64(base) * math.Pow(factor, float64(retriesUsed))
 	}
-	return wait, true
+	if infrastructureFailure {
+		wait = math.Max(wait, float64(infrastructureBackoff(retriesUsed, jitter)))
+	}
+	if float64(max(elapsed, 0))+wait > float64(limit) {
+		return 0, false
+	}
+	return time.Duration(wait), true
 }
 
 // Retries after an infrastructure failure wait at least this long, doubling
