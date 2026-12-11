@@ -25,12 +25,15 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ini/ini v1.67.0 // indirect
 	github.com/go-openapi/analysis v1.0.2 // indirect
-	github.com/go-openapi/codescan v0.36.7 // indirect
+	github.com/go-openapi/codegen/mangling v0.0.9 // indirect
+	github.com/go-openapi/codescan v0.36.8 // indirect
+	github.com/go-openapi/core/json v0.0.5 // indirect
 	github.com/go-openapi/errors v0.22.9 // indirect
+	github.com/go-openapi/go-yaml v0.0.3 // indirect
 	github.com/go-openapi/inflect v1.0.1 // indirect
-	github.com/go-openapi/jsonpointer v1.0.3 // indirect
+	github.com/go-openapi/jsonpointer v1.0.4 // indirect
 	github.com/go-openapi/jsonreference v1.0.3 // indirect
-	github.com/go-openapi/loads v0.25.4 // indirect
+	github.com/go-openapi/loads v0.25.5 // indirect
 	github.com/go-openapi/runtime v0.33.5 // indirect
 	github.com/go-openapi/runtime/server-middleware v0.33.5 // indirect
 	github.com/go-openapi/spec v1.0.2 // indirect
@@ -45,7 +48,7 @@ require (
 	github.com/go-openapi/swag/stringutils v0.29.3 // indirect
 	github.com/go-openapi/swag/typeutils v0.29.3 // indirect
 	github.com/go-openapi/swag/yamlutils v0.29.3 // indirect
-	github.com/go-openapi/validate v1.0.3 // indirect
+	github.com/go-openapi/validate v1.0.4 // indirect
 	github.com/go-swagger/go-swagger v0.36.8 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
@@ -83,11 +86,11 @@ require (
 	github.com/zclconf/go-cty v1.20.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/tools v0.53.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect

@@ -379,21 +379,13 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 
 // Archives the experiment with the given id.
 func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId string) error {
-	// To archive an experiment
-	// (1) update our persistent agent to disable CRDs of jobs in experiment
-	// (2) update database to
-	// (2.1) archive experiments
-	// (2.2) archive runs
-	// (2.3) disable jobs
-	opts, err := list.NewOptions(&model.Job{}, 50, "name", nil)
-	if err != nil {
-		return util.NewInternalServerError(err,
-			"Failed to archive experiment %v", experimentId)
-	}
+	// Disable the workflows first. The archive transaction records their patch
+	// generations so a delayed mode write cannot undo a newer disable.
+	const pageSize = 50
+	jobGenerations := make(map[string]int64)
+	afterID := ""
 	for {
-		jobs, _, newToken, err := r.jobStore.ListJobs(&model.FilterContext{
-			ReferenceKey: &model.ReferenceKey{Type: model.ExperimentResourceType, ID: experimentId},
-		}, opts)
+		jobs, err := r.jobStore.ListJobsForExperimentArchive(experimentId, afterID, pageSize)
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
@@ -403,32 +395,18 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 			if k8sNamespace == "" {
 				k8sNamespace = common.GetPodNamespace()
 			}
-			_, err = r.getScheduledWorkflowClient(k8sNamespace).Patch(
-				ctx,
-				job.K8SName,
-				types.MergePatchType,
-				[]byte(fmt.Sprintf(`{"spec":{"enabled":%s}}`, strconv.FormatBool(false))))
+			generation, err := r.patchJobMode(ctx, job, k8sNamespace, false)
 			if err != nil {
-				if util.IsNotFound(err) {
-					// A missing ScheduledWorkflow cannot trigger runs, so it is already disabled.
-					glog.Infof("Archiving experiment '%v', but skipped disabling ScheduledWorkflow '%v' of recurring run '%v' in namespace '%v' because it was not found", experimentId, job.K8SName, job.UUID, k8sNamespace)
-					continue
-				}
-				return util.NewInternalServerError(err,
-					"Failed to disable job %v while archiving experiment %v", job.UUID, experimentId)
+				return util.Wrapf(err, "Failed to disable job %v while archiving experiment %v", job.UUID, experimentId)
 			}
+			jobGenerations[job.UUID] = generation
 		}
-		if newToken == "" {
+		if len(jobs) < pageSize {
 			break
-		} else {
-			opts, err = list.NewOptionsFromToken(newToken, 50)
-			if err != nil {
-				return util.NewInternalServerError(err,
-					"Failed to create list jobs options from page token when archiving experiment %v", experimentId)
-			}
 		}
+		afterID = jobs[len(jobs)-1].UUID
 	}
-	return r.experimentStore.ArchiveExperiment(experimentId)
+	return r.experimentStore.ArchiveExperiment(experimentId, jobGenerations)
 }
 
 // Un-archives the experiment with the given id.
@@ -909,9 +887,12 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 			return
 		}
-		if pr, prErr := apiserverPlugins.ModelToPersistedRun(run, k8sNamespace); prErr == nil {
-			r.pluginDispatcher.OnRunEnd(ctx, pr)
-		}
+		// The Workflow exists and keeps running, so its parents stay open. The
+		// persistence agent ends them when it removes a one-off orphan, or when
+		// an adopted recurring run finishes. A lost report, or a plugin backend
+		// that is unreachable at that point, leaves them open.
+		glog.Warningf("Run %q in namespace %q was not stored after its Workflow was created; leaving plugin parents %s open",
+			run.UUID, run.Namespace, executionSpec.ExecutionObjectMeta().Annotations[apiserverPlugins.AnnotationKeyPluginParents])
 	}()
 
 	pluginErr := r.pluginDispatcher.OnBeforeRunCreation(ctx, pendingRun, executionSpec)
@@ -929,9 +910,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			return nil, util.Wrap(err, "Failed to create a run due to service account authorization error after plugin processing")
 		}
 	}
-	if run.RecurringRunId != "" {
+	if run.RecurringRunId != "" || pendingRun.PluginsOutput != nil {
 		if err := apiserverPlugins.SetExecutionPluginParents(pendingRun, executionSpec); err != nil {
-			return nil, util.NewInternalServerError(err, "Failed to record recurring-run plugin parents")
+			return nil, util.NewInternalServerError(err, "Failed to record plugin parents")
 		}
 	}
 
@@ -2101,25 +2082,36 @@ func (r *ResourceManager) ChangeJobMode(ctx context.Context, jobId string, enabl
 		}
 	}
 
-	_, err = r.getScheduledWorkflowClient(k8sNamespace).Patch(
-		ctx,
-		job.K8SName,
-		types.MergePatchType,
-		[]byte(fmt.Sprintf(`{"spec":{"enabled":%s}}`, strconv.FormatBool(enable))),
-	)
+	generation, err := r.patchJobMode(ctx, job, k8sNamespace, enable)
 	if err != nil {
-		if enable || !util.IsNotFound(err) {
-			return util.NewInternalServerError(err, "Failed to change recurring run's %v mode to enable:%v", jobId, enable)
-		}
-		// A missing ScheduledWorkflow cannot trigger runs, so it is already disabled.
-		glog.Infof("Disabling recurring run '%v', but skipped patching ScheduledWorkflow '%v' in namespace '%v' because it was not found", jobId, job.K8SName, k8sNamespace)
+		return err
 	}
-
-	err = r.jobStore.ChangeJobMode(jobId, enable)
+	err = r.jobStore.ChangeJobModeAtGeneration(jobId, enable, generation)
 	if err != nil {
 		return util.Wrapf(err, "Failed to change recurring run's %v mode to enable:%v", jobId, enable)
 	}
 	return nil
+}
+
+// patchJobMode returns the generation that SQL must fence for this mode write.
+func (r *ResourceManager) patchJobMode(ctx context.Context, job *model.Job, namespace string, enable bool) (int64, error) {
+	workflow, err := r.getScheduledWorkflowClient(namespace).Patch(ctx, job.K8SName, types.MergePatchType,
+		[]byte(fmt.Sprintf(`{"metadata":{"uid":%q},"spec":{"enabled":%t}}`, job.UUID, enable)))
+	if err != nil {
+		if !enable && util.IsNotFound(err) {
+			// A missing ScheduledWorkflow cannot trigger runs.
+			glog.Infof("Disabling recurring run %q: ScheduledWorkflow %s/%s was not found", job.UUID, namespace, job.K8SName)
+			return storage.DeletedScheduledWorkflowGeneration, nil
+		}
+		return 0, util.NewInternalServerError(err, "Failed to change recurring run's %v mode to enable:%v", job.UUID, enable)
+	}
+	if workflow == nil {
+		return 0, util.NewInternalServerError(fmt.Errorf("empty ScheduledWorkflow patch response"), "Failed to change recurring run %s mode", job.UUID)
+	}
+	if string(workflow.UID) != job.UUID {
+		return 0, util.NewResourceNotFoundError("ScheduledWorkflow", job.UUID)
+	}
+	return workflow.Generation, nil
 }
 
 // DeleteJob deletes a recurring run with given id.
@@ -2421,6 +2413,7 @@ func (r *ResourceManager) reportWorkflowResource(
 				"Skipping report for workflow %s - will retry",
 				execSpec.ExecutionName())
 		}
+		removedWorkflow := execSpec
 		deleteOperation := func() error {
 			currentWorkflow, err := r.validateLiveWorkflowReportIdentity(
 				ctx, execSpec, nil, runId, "", "", false)
@@ -2436,6 +2429,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			if err := r.deleteLiveWorkflow(ctx, currentWorkflow); err != nil && !util.IsNotFound(err) {
 				return err
 			}
+			removedWorkflow = currentWorkflow
 			return nil
 		}
 		if err := backoff.Retry(deleteOperation, newStandardBackoffPolicy()); err != nil {
@@ -2447,6 +2441,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			return nil, util.NewInternalServerError(
 				err, "Failed to delete orphaned workflow for missing run %s after multiple retries", runId)
 		}
+		r.closeOrphanPluginParents(ctx, runId, removedWorkflow)
 		if r.options.CollectMetrics {
 			workflowGCCounter.Inc()
 		}
@@ -2482,6 +2477,7 @@ func (r *ResourceManager) reportWorkflowResource(
 			RecurringRunId: jobId,
 			DisplayName:    displayName,
 			K8SName:        execSpec.ExecutionName(),
+			ServiceAccount: execSpec.ServiceAccount(),
 			StorageState:   model.StorageStateAvailable,
 			Namespace:      namespace,
 			PipelineSpec:   pipelineSpec,
@@ -2494,6 +2490,7 @@ func (r *ResourceManager) reportWorkflowResource(
 				State:                   state,
 			},
 		}
+		r.restorePluginsOutput(ctx, proposedRun, execSpec)
 		createdRun, err := r.runStore.CreateRun(proposedRun)
 		if err != nil {
 			return nil, util.Wrapf(err, "Failed to report a workflow due to error creating run %s", runId)
@@ -3940,14 +3937,20 @@ func (r *ResourceManager) CreatePipelineVersion(pv *model.PipelineVersion) (*mod
 		return nil, err
 	}
 
-	// Create a record in DB (tags are inserted in the same transaction to avoid deadlocks).
+	if readyCreator, ok := r.pipelineStore.(storage.PipelineVersionReadyCreator); ok {
+		version, err := readyCreator.CreatePipelineVersionReady(pv)
+		if err != nil {
+			return nil, util.Wrap(err, "Failed to create pipeline version in PipelineStore")
+		}
+		return version, nil
+	}
+
+	// Preserve the existing flow for stores without SQL READY creation support.
 	version, err := r.pipelineStore.CreatePipelineVersion(pv)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to create pipeline version in PipelineStore")
 	}
 
-	// After pipeline version being created in DB and pipeline file being
-	// saved in minio server, set this pipeline version to status ready.
 	version.Status = model.PipelineVersionReady
 	err = r.pipelineStore.UpdatePipelineVersionStatus(version.UUID, version.Status)
 	if err != nil {

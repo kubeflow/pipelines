@@ -9555,6 +9555,40 @@ func TestCreateRun_WorkflowCreateFailure_CleansUpPluginsOnlyOnConfirmedRejection
 	}
 }
 
+func TestCreateRun_RunStoreFailureAfterWorkflowCreated_LeavesPluginParentsOpen(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recurring=%t", recurring), func(t *testing.T) {
+			var store *FakeClientManager
+			var manager *ResourceManager
+			run := &model.Run{DisplayName: "run1"}
+			if recurring {
+				var job *model.Job
+				store, manager, job = initWithJob(t)
+				run.ExperimentId, run.RecurringRunId = job.ExperimentId, job.UUID
+				run.Namespace, run.PipelineSpec = job.Namespace, job.PipelineSpec
+			} else {
+				var experiment *model.Experiment
+				store, manager, experiment = initWithExperiment(t)
+				run.ExperimentId = experiment.UUID
+				run.PipelineSpec = model.PipelineSpec{PipelineSpecManifest: model.LargeText(v2SpecHelloWorld), RuntimeConfig: model.RuntimeConfig{Parameters: `{"text":"world"}`}}
+			}
+			defer store.Close()
+			dispatcher := &runtimeEnvFailingDispatcher{
+				output: apiservermlflow.SuccessfulPluginOutput("exp-1", "experiment", "parent-run-1", "https://mlflow.example/runs/parent-run-1"),
+			}
+			manager.pluginDispatcher = dispatcher
+			manager.runStore = &lostRowRunStore{RunStoreInterface: manager.runStore}
+
+			_, err := manager.CreateRun(context.Background(), run)
+
+			require.Error(t, err)
+			assert.Equal(t, 1, store.ExecClientFake.GetWorkflowCount(), "the Workflow was created and keeps running")
+			assert.Empty(t, dispatcher.endedRuns, "the parent of a running Workflow must not be ended")
+			assert.Empty(t, dispatcher.rejectedRuns, "the Workflow exists, so this is not a rejected creation")
+		})
+	}
+}
+
 func assertRejectedRunOutput(t *testing.T, runID string, want *apiv2.PluginOutput, rejected *apiserverPlugins.PendingRun) {
 	t.Helper()
 	assert.Equal(t, runID, rejected.RunID)
@@ -10445,4 +10479,64 @@ func TestCreateDefaultExperiment_AdoptsExperimentCreatedConcurrently(t *testing.
 	got, err := manager.CreateDefaultExperiment(multiUserContext(), "ns1")
 	require.NoError(t, err, "a concurrent create must not fail an otherwise valid request")
 	assert.Equal(t, winner.UUID, got, "the loser must adopt the winner's experiment")
+}
+
+// TestCreatePipelineVersion_UsesAtomicReadyCreation verifies that SQL-backed
+// creation does not rely on a separate status UPDATE to transition a version
+// from CREATING to READY.
+func TestCreatePipelineVersion_UsesAtomicReadyCreation(t *testing.T) {
+	initEnvVars()
+	store := NewFakeClientManagerOrFatalV2()
+	defer store.Close()
+	manager := NewResourceManager(store, &ResourceManagerOptions{CollectMetrics: false})
+
+	pipeline, err := manager.CreatePipeline(createPipelineV1("atomic-version-pipeline"))
+	require.NoError(t, err)
+
+	// The old create-then-update flow would fail this trigger after inserting
+	// a CREATING row. The SQL-backed atomic path should never execute this UPDATE.
+	_, err = store.DB().Exec(`
+CREATE TRIGGER reject_ready_pipeline_version_update
+BEFORE UPDATE OF Status ON pipeline_versions
+WHEN NEW.Status = 'READY'
+BEGIN
+	SELECT RAISE(ABORT, 'simulated READY status update failure');
+END
+`)
+	require.NoError(t, err)
+
+	pv := createPipelineVersion(
+		pipeline.UUID,
+		"atomic-version",
+		"",
+		"",
+		v2SpecHelloWorld,
+		"",
+		"",
+	)
+	pv.Tags = map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+
+	created, err := manager.CreatePipelineVersion(pv)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Equal(t, model.PipelineVersionReady, created.Status)
+
+	persisted, err := manager.GetPipelineVersion(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, model.PipelineVersionReady, persisted.Status)
+
+	persistedTags, err := store.PipelineStore().GetPipelineVersionTags(created.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, pv.Tags, persistedTags)
+
+	var creatingCount int
+	err = store.DB().QueryRow(
+		"SELECT COUNT(*) FROM pipeline_versions WHERE Status = ?",
+		model.PipelineVersionCreating,
+	).Scan(&creatingCount)
+	require.NoError(t, err)
+	assert.Zero(t, creatingCount, "no orphaned CREATING pipeline version should remain")
 }

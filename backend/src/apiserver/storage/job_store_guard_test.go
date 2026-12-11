@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -44,7 +46,7 @@ func guardedReport() *util.ScheduledWorkflow {
 func TestUpdateJobWithGuard_StaleReportPreservesDisabledMode(t *testing.T) {
 	db, _, store := initializeDBAndStore()
 	defer db.Close()
-	require.NoError(t, store.ChangeJobMode("1", false))
+	require.NoError(t, store.ChangeJobModeAtGeneration("1", false, 0))
 	guardCalled := false
 	guard := func(context.Context) (bool, error) { guardCalled = true; return false, nil }
 	err := store.UpdateJobWithGuard(context.Background(), guardedReport(), guard)
@@ -53,6 +55,32 @@ func TestUpdateJobWithGuard_StaleReportPreservesDisabledMode(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, job.Enabled, "an old ENABLE report must not undo a completed Disable")
 	require.True(t, guardCalled)
+}
+
+func TestUpdateJobWithGuard_SkipsLiveReadForFencedReports(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fence int64
+	}{
+		{"older report", 3},
+		{"deleted workflow", DeletedScheduledWorkflowGeneration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _, store := initializeDBAndStore()
+			defer db.Close()
+			require.NoError(t, store.ChangeJobModeAtGeneration("1", false, tc.fence))
+			before, err := store.GetJob("1")
+			require.NoError(t, err)
+			err = store.UpdateJobWithGuard(context.Background(), guardedReport(), func(context.Context) (bool, error) {
+				t.Error("obsolete report reached Kubernetes")
+				return false, context.DeadlineExceeded
+			})
+			require.NoError(t, err)
+			after, err := store.GetJob("1")
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
 }
 
 func TestUpdateJobWithGuard_CurrentReportPreservesStandaloneEdits(t *testing.T) {
@@ -82,7 +110,8 @@ func TestUpdateJobWithGuard_GuardFailureAndMissingJob(t *testing.T) {
 	require.True(t, job.Enabled)
 	swf.UID = "missing"
 	called := false
-	require.Error(t, store.UpdateJobWithGuard(context.Background(), swf, func(context.Context) (bool, error) { called = true; return true, nil }))
+	err = store.UpdateJobWithGuard(context.Background(), swf, func(context.Context) (bool, error) { called = true; return true, nil })
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "%v", err)
 	require.False(t, called)
 	require.Error(t, store.UpdateJobWithGuard(context.Background(), guardedReport(), nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -135,6 +164,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 	if len(args) != 1 || args[0].Value != "1" {
 		return nil, errors.New("wrong job lock")
 	}
+	if strings.Contains(query, "recurring_run_report_states") {
+		c.state.events = append(c.state.events, "read-generation")
+		return &errStreamRows{cols: []string{"Generation"}}, nil
+	}
 	c.state.events = append(c.state.events, "lock")
 	c.state.lockQuery = query
 	if c.state.queryErr != nil {
@@ -149,6 +182,10 @@ func (c *jobGuardConn) QueryContext(ctx context.Context, query string, args []dr
 func (c *jobGuardConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	if ctx != c.state.ctx {
 		return nil, errors.New("write lost caller context")
+	}
+	if strings.HasPrefix(query, "INSERT ") {
+		c.state.events = append(c.state.events, "record-generation")
+		return driver.RowsAffected(1), nil
 	}
 	if !strings.HasPrefix(query, "UPDATE ") {
 		return nil, errors.New("unexpected write")
@@ -184,7 +221,7 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 					called := false
 					err := store.UpdateJobWithGuard(ctx, guardedReport(), func(got context.Context) (bool, error) {
 						called = true
-						require.Equal(t, []string{"begin", "lock"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation"}, state.events)
 						require.Equal(t, ctx, got)
 						state.events = append(state.events, "guard")
 						if scenario == "guard-error" {
@@ -200,23 +237,23 @@ func TestUpdateJobWithGuard_ProductionDialectLockOrdering(t *testing.T) {
 					switch scenario {
 					case "current":
 						require.NoError(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "commit"}, state.events)
 					case "stale":
 						require.NoError(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "rollback"}, state.events)
 					case "guard-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "rollback"}, state.events)
 					case "missing", "lock-error":
 						require.Error(t, err)
 						require.False(t, called)
 						require.Equal(t, []string{"begin", "lock", "rollback"}, state.events)
 					case "write-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "rollback"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "rollback"}, state.events)
 					case "commit-error":
 						require.Error(t, err)
-						require.Equal(t, []string{"begin", "lock", "guard", "update", "commit"}, state.events)
+						require.Equal(t, []string{"begin", "lock", "read-generation", "guard", "record-generation", "update", "commit"}, state.events)
 					}
 				})
 			}
@@ -230,7 +267,7 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 	for _, engine := range []string{"mysql", "pgx"} {
 		t.Run(engine, func(t *testing.T) {
 			dbs, d := recurringIntegrationDatabases(t, engine)
-			for _, operation := range []string{"disable", "enable", "archive"} {
+			for _, operation := range []string{"disable", "enable", "archive", "stale-archive"} {
 				t.Run(operation, func(t *testing.T) {
 					id := "mode-" + operation
 					expID := util.NewDeterministicUUID("experiment-" + operation)
@@ -244,14 +281,40 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					_, err = jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", Enabled: wantEnabled, ExperimentId: expID})
 					require.NoError(t, err)
 
-					sessionQuery := "SELECT CONNECTION_ID()"
-					waitQuery := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
-					if engine == "pgx" {
-						sessionQuery = "SELECT pg_backend_pid()"
-						waitQuery = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`
+					archive := operation == "archive" || operation == "stale-archive"
+					generations := make(map[string]int64)
+					const legacyID = "a-legacy"
+					if operation == "stale-archive" {
+						// This older job sorts before the locked one and only has a
+						// legacy owner reference, forcing the membership subquery to run.
+						_, err = jobs.CreateJob(&model.Job{UUID: legacyID, DisplayName: legacyID, Namespace: "test", Enabled: true})
+						require.NoError(t, err)
+						tx, err := dbs[0].Begin()
+						require.NoError(t, err)
+						defer tx.Rollback()
+						require.NoError(t, NewResourceReferenceStore(dbs[0], nil, d).CreateResourceReferences(tx, []*model.ResourceReference{{
+							ResourceUUID: legacyID, ResourceType: model.JobResourceType, ReferenceUUID: expID,
+							ReferenceType: model.ExperimentResourceType, Relationship: model.OwnerRelationship,
+						}}))
+						require.NoError(t, tx.Commit())
+						generations[legacyID] = 1
+						// Put the contested job beyond the original 100-key batch.
+						addArchiveJobs(t, jobs, expID, 100, generations)
 					}
-					var sessionID int64
-					require.NoError(t, dbs[1].QueryRow(sessionQuery).Scan(&sessionID))
+					if operation == "stale-archive" && engine == "mysql" {
+						var logging bool
+						require.NoError(t, dbs[1].QueryRow("SELECT @@GLOBAL.log_bin AND @@SESSION.sql_log_bin").Scan(&logging))
+						if logging {
+							_, err = dbs[1].Exec("SET SESSION binlog_format = 'STATEMENT'")
+							require.NoError(t, err)
+							defer func() {
+								_, err := dbs[1].Exec("SET SESSION binlog_format = DEFAULT")
+								require.NoError(t, err)
+							}()
+						}
+					}
+
+					waitingForLock := observeSessionLockWait(t, engine, dbs[1], dbs[2])
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					locked := make(chan struct{})
@@ -283,10 +346,14 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					}
 					modeDone := make(chan error, 1)
 					go func() {
-						if operation == "archive" {
-							modeDone <- experiments.ArchiveExperiment(expID)
+						if archive {
+							generations[id] = report.Generation + 1
+							if operation == "stale-archive" {
+								generations[id] = report.Generation - 1
+							}
+							modeDone <- experiments.ArchiveExperiment(expID, generations)
 						} else {
-							modeDone <- modeJobs.ChangeJobMode(id, wantEnabled)
+							modeDone <- modeJobs.ChangeJobModeAtGeneration(id, wantEnabled, report.Generation+1)
 						}
 					}()
 					completedEarly := false
@@ -298,13 +365,12 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 							return true
 						default:
 						}
-						var waiting int
-						err := dbs[2].QueryRowContext(ctx, waitQuery, sessionID).Scan(&waiting)
+						waiting, err := waitingForLock(ctx)
 						if err != nil {
 							t.Errorf("inspect row-lock wait: %v", err)
 							return false
 						}
-						return waiting > 0
+						return waiting
 					}, 10*time.Second, 10*time.Millisecond, "mode write did not reach the report's row lock")
 					require.False(t, completedEarly, "no-op %s returned before the locked report committed: %v", operation, modeErr)
 					releaseReport()
@@ -318,8 +384,110 @@ func TestJobModeWritesWaitForGuardedReportProductionDatabases(t *testing.T) {
 					}
 					job, err := jobs.GetJob(id)
 					require.NoError(t, err)
-					require.Equal(t, wantEnabled, job.Enabled, "%s must win over the earlier report", operation)
+					require.Equal(t, wantEnabled || operation == "stale-archive", job.Enabled, "the newest generation must win for %s", operation)
+					if operation == "stale-archive" {
+						legacy, err := jobs.GetJob(legacyID)
+						require.NoError(t, err)
+						require.False(t, legacy.Enabled)
+					}
+					if operation == "archive" {
+						// The earlier Enable patched Kubernetes before archive but
+						// returned to SQL only after the archive transaction committed.
+						require.NoError(t, modeJobs.ChangeJobModeAtGeneration(id, true, report.Generation))
+						job, err := jobs.GetJob(id)
+						require.NoError(t, err)
+						require.False(t, job.Enabled, "archive must fence the delayed Enable")
+					}
 				})
+			}
+		})
+	}
+}
+
+// Capture the session ID before the operation takes its only connection.
+func observeSessionLockWait(t *testing.T, engine string, session, observer *sql.DB) func(context.Context) (bool, error) {
+	t.Helper()
+	sessionQuery := "SELECT CONNECTION_ID()"
+	waitQuery := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.threads t ON t.THREAD_ID = w.REQUESTING_THREAD_ID WHERE t.PROCESSLIST_ID = ?`
+	if engine == "pgx" {
+		sessionQuery = "SELECT pg_backend_pid()"
+		waitQuery = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`
+	}
+	var sessionID int64
+	require.NoError(t, session.QueryRow(sessionQuery).Scan(&sessionID))
+	return func(ctx context.Context) (bool, error) {
+		var count int
+		err := observer.QueryRowContext(ctx, waitQuery, sessionID).Scan(&count)
+		return count > 0, err
+	}
+}
+
+func addArchiveJobs(t *testing.T, jobs *JobStore, expID string, count int, generations map[string]int64) {
+	t.Helper()
+	for i := range count {
+		id := fmt.Sprintf("extra-job-%03d", i)
+		_, err := jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", ExperimentId: expID, Enabled: true})
+		require.NoError(t, err)
+		generations[id] = 1
+	}
+}
+
+func TestArchiveExperiment_DisjointArchivesProductionDatabases(t *testing.T) {
+	for _, engine := range []string{"mysql", "pgx"} {
+		t.Run(engine, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, engine)
+			jobs := NewJobStore(dbs[0], util.NewFakeTimeForEpoch(), nil, d)
+			jobIDs := []string{"job-a", "job-b"}
+			var experiments []*ExperimentStore
+			var expIDs []string
+			for i, id := range jobIDs {
+				expID := util.NewDeterministicUUID(id)
+				store, err := NewExperimentStore(dbs[i], util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(expID, nil), d)
+				require.NoError(t, err)
+				_, err = store.CreateExperiment(&model.Experiment{Name: expID, Namespace: "test"})
+				require.NoError(t, err)
+				_, err = jobs.CreateJob(&model.Job{UUID: id, DisplayName: id, Namespace: "test", ExperimentId: expID, Enabled: true})
+				require.NoError(t, err)
+				experiments = append(experiments, store)
+				expIDs = append(expIDs, expID)
+			}
+
+			// A dense IN list can make MySQL scan unrelated primary keys.
+			generationsA := map[string]int64{jobIDs[0]: 1}
+			addArchiveJobs(t, jobs, expIDs[0], 101, generationsA)
+
+			// Keep archive B waiting on its own job until archive A completes.
+			// A locking membership scan in A would wait for B's unrelated job.
+			blocker, err := dbs[2].Begin()
+			require.NoError(t, err)
+			defer blocker.Rollback()
+			q := d.QuoteIdentifier
+			lock, args, err := d.QueryBuilder().Select(q("UUID")).From(q("jobs")).Where(q("UUID")+" = ?", jobIDs[1]).ToSql()
+			require.NoError(t, err)
+			var lockedID string
+			require.NoError(t, blocker.QueryRow(d.SelectForUpdate(lock), args...).Scan(&lockedID))
+			waitingForLock := observeSessionLockWait(t, engine, dbs[1], dbs[3])
+			archiveB := make(chan error, 1)
+			go func() { archiveB <- experiments[1].ArchiveExperiment(expIDs[1], map[string]int64{jobIDs[1]: 1}) }()
+			require.Eventually(t, func() bool {
+				waiting, err := waitingForLock(t.Context())
+				if err != nil {
+					t.Errorf("inspect archive lock wait: %v", err)
+				}
+				return waiting
+			}, 10*time.Second, 10*time.Millisecond, "archive B did not reach its job lock")
+			archiveA := experiments[0].ArchiveExperiment(expIDs[0], generationsA)
+			require.NoError(t, blocker.Rollback())
+			archiveBErr := <-archiveB
+			require.NoError(t, archiveA)
+			require.NoError(t, archiveBErr)
+			for i, id := range jobIDs {
+				job, err := jobs.GetJob(id)
+				require.NoError(t, err)
+				require.False(t, job.Enabled)
+				exp, err := experiments[i].GetExperiment(expIDs[i])
+				require.NoError(t, err)
+				require.Equal(t, model.StorageStateArchived, exp.StorageState)
 			}
 		})
 	}

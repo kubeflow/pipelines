@@ -28,6 +28,7 @@ IMAGES = {
     'driver',
     'frontend',
     'viewer-crd-controller',
+    'profile-controller',
     'tensorboard',
 }
 
@@ -40,6 +41,18 @@ def workflow(name):
 
 
 class SharedImageProducerTest(unittest.TestCase):
+    def test_checked_in_inventory_selects_arm64_for_presubmit(self) -> None:
+        script = """
+const assert = require('node:assert/strict');
+const {loadLocalInventory} = require('./.github/resources/scripts/ci_expected_workflows');
+const {architectures} = require('./.github/resources/scripts/shared_ci_image_plan');
+const {inventory} = loadLocalInventory(process.cwd());
+const event = {pull_request: {base: {ref: 'master'}}};
+assert.deepEqual(architectures(inventory, 'pull_request', event,
+  ['.github/workflows/arm64-presubmit.yml']), {amd64: false, arm64: true});
+"""
+        subprocess.run(['node', '-e', script], cwd=ROOT, check=True)
+
     def test_queue_architectures_accept_only_supported_base_branches(
         self,
     ) -> None:
@@ -55,6 +68,49 @@ assert.throws(() => architectures({}, 'merge_group',
   {merge_group: {base_ref: 'refs/heads/release-2.19'}}, []));
 """
         subprocess.run(['node', '-e', script], cwd=ROOT, check=True)
+
+    def test_profile_runtime_is_built_and_published_on_both_architectures(
+        self,
+    ) -> None:
+        from arm64_smoke import CI_IMAGES, CONTROL_IMAGES
+        from osv_manifest_images import is_first_party
+        from shared_ci_images import IMAGES as shared_images
+
+        context = 'manifests/kustomize/base/installs/multi-user/pipelines-profile-controller'
+        for line in ('master', 'release'):
+            jobs = workflow(f'image-builds-{line}.yml')['jobs']
+            matrix = jobs[f'build-images-for-{line}']['strategy']['matrix']
+            profile = [
+                item
+                for item in matrix['image']
+                if item['name'] == 'kfp-profile-controller'
+            ]
+            self.assertEqual(
+                profile,
+                [
+                    {
+                        'name': 'kfp-profile-controller',
+                        'dockerfile': context + '/Dockerfile',
+                        'context': context,
+                    }
+                ],
+            )
+            self.assertEqual(
+                {item['platform'] for item in matrix['arch']},
+                {'linux/amd64', 'linux/arm64'},
+            )
+            self.assertIn(
+                {'image': 'kfp-profile-controller'},
+                jobs['create-manifests']['strategy']['matrix']['component'],
+            )
+        self.assertIn('profile-controller', shared_images)
+        self.assertEqual(
+            CI_IMAGES['kfp-profile-controller'], 'profile-controller'
+        )
+        self.assertNotIn('kfp-profile-controller', CONTROL_IMAGES)
+        self.assertTrue(
+            is_first_party('ghcr.io/kubeflow/kfp-profile-controller:2.18.1')
+        )
 
     def test_tensorboard_filters_match_producer_for_docs_and_runtime(
         self,
@@ -113,8 +169,6 @@ for (const files of [['backend/src/tensorboard/tensorboard.sh'],
         )
         for name in CONSUMERS:
             self.assertNotIn('build', workflow(name)['jobs'])
-        for job in workflow('upgrade-test.yml')['jobs'].values():
-            self.assertEqual(job['if'], '${{ false }}')
 
     def test_source_identity_precedes_plan_and_revision_cancellation_is_disabled(
         self,
@@ -141,8 +195,6 @@ for (const files of [['backend/src/tensorboard/tensorboard.sh'],
     def test_producer_filters_cover_every_active_consumer(self) -> None:
         producer = workflow('ci-images.yml')[True]['pull_request']['paths']
         for name in CONSUMERS:
-            if name == 'upgrade-test.yml':
-                continue
             paths = workflow(name)[True]['pull_request']['paths']
             for pattern in paths:
                 self.assertIn(pattern, producer, (name, pattern))
@@ -168,6 +220,10 @@ for (const files of [['backend/src/tensorboard/tensorboard.sh'],
             == './.github/actions/download-artifact-with-retry'
         )
         self.assertNotIn('github-token', download['with'])
+        from shared_ci_images import IMAGES as required_images
+
+        names = download['with']['pattern'].split('}', 1)[0].removeprefix('{')
+        self.assertEqual(set(names.split(',')), set(required_images))
         self.assertIn('github.run_attempt', download['with']['pattern'])
         self.assertIn('inputs.architecture', download['with']['pattern'])
         verify = next(
@@ -245,6 +301,10 @@ for (const files of [['backend/src/tensorboard/tensorboard.sh'],
         prepare = next(s for s in steps if s.get('id') == 'go-context')
         self.assertIn('image-build-provenance.py prepare', prepare['run'])
         self.assertIn('--sha "$GITHUB_SHA"', prepare['run'])
+        self.assertEqual(
+            prepare['env']['IMAGE_CONTEXT'], '${{ matrix.context }}'
+        )
+        self.assertIn('--context "$IMAGE_CONTEXT"', prepare['run'])
         for name in ('save-image', 'rebuild'):
             build = next(s for s in steps if s.get('id') == name)
             self.assertEqual(
@@ -360,7 +420,7 @@ assert.deepEqual(calls, ['pulls/23', 'pulls/23/files?per_page=100', 'pulls/23'])
             (
                 'pull_request',
                 '.github/workflows/upgrade-test.yml',
-                {'amd64': False, 'arm64': False},
+                {'amd64': True, 'arm64': False},
             ),
             ('push', 'docs/example.md', {'amd64': True, 'arm64': False}),
             ('workflow_dispatch', '', {'amd64': True, 'arm64': True}),
