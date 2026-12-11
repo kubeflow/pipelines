@@ -21,9 +21,10 @@ and the UI server it starts.
 
 This builds the wheel, installs it with the SDK of this checkout into a new
 virtual environment, starts "kfp local ui", runs a pipeline of lightweight
-Python components with the subprocess executor, reads the run back through
-the UI server, and stops the installation. It needs Go, the Node.js version
-of frontend/.nvmrc and Python, and neither Docker nor Kubernetes.
+Python components with the subprocess executor from a client that is given
+host='local', reads the run back through the UI server, and stops the
+installation. It needs Go, the Node.js version of frontend/.nvmrc and
+Python, and neither Docker nor Kubernetes.
 
   python3 local/smoke.py
 """
@@ -61,7 +62,8 @@ _SUBMIT = """
 import json, os, sys
 from kfp import client
 
-c = client.Client()
+# The installation that is running, wherever its launcher put it.
+c = client.Client(host='local')
 run = c.create_run_from_pipeline_package(
     os.environ['PIPELINE'], arguments=json.loads(os.environ['ARGUMENTS'])
 )
@@ -181,6 +183,13 @@ def exercise(
     # A kubeconfig that cannot be read: the UI of a local installation reads
     # none, and asks no cluster for anything.
     environment['KUBECONFIG'] = str(data_dir.parent / 'no-such-kubeconfig')
+    # The installations this user has running are listed here. One of its own
+    # keeps the list to this installation, which the SDK then finds as
+    # "local" whatever else runs on the machine.
+    environment['XDG_STATE_HOME'] = str(data_dir.parent / 'state')
+    # Nor is the SDK to be pointed anywhere by the shell this runs from.
+    environment.pop('KF_PIPELINES_ENDPOINT', None)
+    environment.pop('KF_PIPELINES_UI_ENDPOINT', None)
     step('Starting "kfp local ui" with the subprocess executor')
     with open(log, 'w') as output:
         launcher = subprocess.Popen(
@@ -229,8 +238,6 @@ def exercise(
             [str(bin_dir / 'python'), '-W', 'ignore', '-c', _SUBMIT],
             env=dict(
                 environment,
-                KF_PIPELINES_ENDPOINT=api,
-                KF_PIPELINES_UI_ENDPOINT=ui,
                 PIPELINE=str(PIPELINE),
                 ARGUMENTS='{}',
                 TIMEOUT=str(RUN_TIMEOUT),
