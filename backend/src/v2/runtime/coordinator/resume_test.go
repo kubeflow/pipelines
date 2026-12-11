@@ -264,6 +264,41 @@ func TestResume_DoesNotRetryATaskWhoseTimeForRetriesPassedWhileTheWorkerWasDown(
 	assert.Empty(t, f.attemptsInFlight())
 }
 
+// A retry that was waiting when the worker stopped is not launched by a
+// worker that starts after the time the policy allows for retries.
+func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, backoffMaxDuration: 60s}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	require.True(t, f.executeWithAStop(t, 1))
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	// As if the attempt were the retry, recorded and still waiting, of a
+	// task that was created two minutes ago.
+	produce := f.tasks(t)["produce"]
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.mutex.Unlock()
+	f.runs.mutex.Lock()
+	delete(f.runs.references, inFlight[0])
+	waiting := f.runs.started[produce.GetTaskId()]
+	waiting.Retry, waiting.NotBefore = 1, time.Now().Add(-time.Minute)
+	f.runs.started[produce.GetTaskId()] = waiting
+	f.runs.mutex.Unlock()
+	produce.CreateTime = timestamppb.New(time.Now().Add(-2 * time.Minute))
+	_, err := f.api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{TaskId: produce.GetTaskId(), RunId: "run-1", Task: produce})
+	require.NoError(t, err)
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, 1, f.executor.launches()["produce"], "the retry was launched after the time its policy allows")
+	transitions := f.transitions()
+	assert.Contains(t, transitions[len(transitions)-1], "FAILED")
+	assert.Contains(t, transitions[len(transitions)-1], "the time its retry policy allows")
+	assert.Equal(t, apiv2.PipelineTask_FAILED, f.tasks(t)["produce"].GetState())
+	assert.Empty(t, f.attemptsInFlight())
+}
+
 // An executor may keep the result of a workload that ended while no worker
 // was watching. It is recorded as it is.
 func TestResume_AResultKeptByTheExecutorIsRecordedWithoutRunningAnything(t *testing.T) {

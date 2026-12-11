@@ -281,7 +281,7 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
 		if started != nil {
-			result = r.adopt(request, executorInput, *started)
+			result = r.adopt(request, executorInput, *started, firstAttempt.Add(retryTimeLimit(e.task.GetRetryPolicy())))
 			started = nil
 		} else {
 			result = r.attempt(request, executorInput)
@@ -499,10 +499,6 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 	if factor <= 0 {
 		factor = defaultBackoffFactor
 	}
-	limit := defaultBackoffMaxDuration
-	if policy.GetBackoffMaxDuration() != nil {
-		limit = policy.GetBackoffMaxDuration().AsDuration()
-	}
 	// In floating point, which a wait that has grown beyond any duration
 	// does not overflow.
 	wait := 0.0
@@ -512,10 +508,19 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 	if infrastructureFailure {
 		wait = math.Max(wait, float64(infrastructureBackoff(retriesUsed, jitter)))
 	}
-	if float64(max(elapsed, 0))+wait > float64(limit) {
+	if float64(max(elapsed, 0))+wait > float64(retryTimeLimit(policy)) {
 		return 0, false
 	}
 	return time.Duration(wait), true
+}
+
+// retryTimeLimit returns the time a policy allows for retries, counted from
+// the task's first attempt.
+func retryTimeLimit(policy *pipelinespec.PipelineTaskSpec_RetryPolicy) time.Duration {
+	if policy.GetBackoffMaxDuration() != nil {
+		return policy.GetBackoffMaxDuration().AsDuration()
+	}
+	return defaultBackoffMaxDuration
 }
 
 // Retries after an infrastructure failure wait at least this long, doubling
