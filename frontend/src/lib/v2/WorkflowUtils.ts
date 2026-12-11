@@ -22,7 +22,6 @@ import {
 } from 'src/generated/pipeline_spec';
 import * as StaticGraphParser from 'src/lib/StaticGraphParser';
 import { convertFlowElements } from 'src/lib/v2/StaticFlow';
-import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
 import { Workflow } from 'src/third_party/mlmd/argo_template';
 
 // This key is used to retrieve the platform-agnostic pipeline definition
@@ -66,7 +65,7 @@ export function isTemplateV2(templateString: string): boolean {
     if (isArgoWorkflowTemplate(template)) {
       return false;
     } else if (isFeatureEnabled(FeatureKey.V2_ALPHA)) {
-      WorkflowUtils.convertYamlToV2PipelineSpec(templateString);
+      convertYamlToV2PipelineSpec(templateString);
       return true;
     } else {
       return false;
@@ -106,11 +105,11 @@ export function isPipelineSpec(templateString: string) {
   }
   try {
     const template = getPipelineDefFromYaml(templateString);
-    if (WorkflowUtils.isArgoWorkflowTemplate(template)) {
+    if (isArgoWorkflowTemplate(template)) {
       StaticGraphParser.createGraph(template as Workflow);
       return false;
     } else if (isFeatureEnabled(FeatureKey.V2_ALPHA)) {
-      const pipelineSpec = WorkflowUtils.convertYamlToV2PipelineSpec(templateString);
+      const pipelineSpec = convertYamlToV2PipelineSpec(templateString);
       convertFlowElements(pipelineSpec);
       return true;
     } else {
