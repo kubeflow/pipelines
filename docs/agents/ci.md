@@ -471,7 +471,7 @@ render namespace, cluster-scoped, and cluster-install overlays for both versions
   job is not a per-PR eligibility result. See [queue admission diagnostics](merge-queue-activation.md#why-a-pr-is-waiting).
   Keep this diagnostic out of required checks and CI evidence to avoid an enqueue cycle.
 
-- Read the Docs release-readiness builds limit `sphinx_immaterial` font fetching to four workers with `SPHINX_IMMATERIAL_FONT_FETCH_MAX_WORKERS`, rather than its default 128. This reduces connection pressure on Google Fonts after observed TLS EOF and remote-disconnect failures. Both SDK documentation steps inherit the limit. Their current theme configuration disables font downloads entirely. Sphinx errors still fail the job.
+- Read the Docs release-readiness builds limit `sphinx_immaterial` font fetching to four workers with `SPHINX_IMMATERIAL_FONT_FETCH_MAX_WORKERS`, rather than its default 128. This reduces connection pressure on Google Fonts after observed TLS EOF and remote-disconnect failures. Both SDK documentation steps inherit the limit; fonts are still bundled, TLS verification stays enabled, and Sphinx errors still fail the job.
 
 - The `sdk-viewer-assets` pre-commit hook rebuilds the SDK bundle on frontend, bundled-asset, or hook/workflow configuration changes; modified outputs fail the check and must be committed. Pre-commit CI installs the pinned Node/npm toolchain and locked dependencies only for these changes or configuration smoke tests. Local contributors must run `npm ci` in `frontend` first, and again after lockfile changes. See [viewer build instructions](../../frontend/src/standalone/README.md#rebuild-the-sdk-assets).
 
@@ -561,14 +561,6 @@ The frontend qualification reliability reporter supports `--collect --repository
 - The offline cache fixture builder exports its preloaded Python base with `ctr images export --local` using the Kind node platform. Keep this synchronous: the transfer exporter can return before its stdout copy completes. Validate the tar and Docker compatibility manifest before loading it, and keep command diagnostics out of binary image streams. Other CI exporters use named Docker/BuildKit output files; do not redirect a whole `retry` call into an archive because the wrapper writes progress to stdout.
 
 - The deploy action first restores the existing runtime-image cache using the producer’s exact source fingerprint, UTC date, and archive paths; matrix jobs never save caches. A missing, failed, or incomplete restore falls back to the same-run runtime artifact with digest checking and bounded recovery. Both archives must be nonempty before accepting a cache hit, and all required image tags are still verified in Kind. Runtime preparation overlaps branch image builds; the later barrier and positive download pattern select only the eight branch images. The two archive inventories preserve optional Modelcar coverage. Measure the full job, including cache misses: artifact transfer/extraction variability can dominate cluster setup.
-
-- Both SDK reference sites set the Sphinx Immaterial `font` option to `False`.
-  This uses the theme's system fallback fonts and disables build-time Google
-  Fonts downloads. ReadTheDocs readiness builds a minimal site using each real
-  font configuration with network connections rejected before building the full
-  references. Keep the no-network regression when changing themes or fonts.
-
-- Automatic single-user E2E lanes cap Ginkgo workers at half the runner CPUs (minimum one), retaining stricter per-lane caps, because Kind and pipeline pods share those CPUs. Explicit workflow-dispatch concurrency overrides remain authoritative. All specs and suite timeouts are unchanged.
 
 ## PostgreSQL image upgrade checks
 

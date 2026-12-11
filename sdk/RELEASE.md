@@ -9,6 +9,7 @@
   Operators must finish the API-server rollout before updating the UI,
   persistence agent, scheduled-workflow controller, or driver/launcher images,
   which use v2. See [rollout order](../docs/reference/version-compatibility.md#rollout-order).
+
 * By-name pipeline-version uploads accept an explicit `namespace` in the Python
   client. CLI `pipeline create-version` and `run create` accept
   `--pipeline-namespace` with `--pipeline-name`. Omitting it searches shared

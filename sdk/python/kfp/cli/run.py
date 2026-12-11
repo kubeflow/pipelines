@@ -14,6 +14,7 @@
 import sys
 import time
 from typing import List
+from typing import Optional
 
 import click
 
@@ -142,7 +143,7 @@ def create(
     timeout: int,
     version: str,
     args: List[str],
-    pipeline_namespace: str,
+    pipeline_namespace: Optional[str],
 ):
     """Submit a pipeline run."""
     client_obj: client.Client = ctx.obj['client']

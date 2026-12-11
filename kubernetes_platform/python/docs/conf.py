@@ -127,8 +127,7 @@ html_theme_options = {
             },
         },
     ],
-    # Use the theme's system fallback stack without build-time Google Fonts fetches.
-    'font': False,
+    'font': {'text': 'Open Sans'},
     'version_dropdown': True,
     'version_info': [
         {
