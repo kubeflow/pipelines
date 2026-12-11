@@ -386,7 +386,7 @@ def upgrade_store(storage: list[dict]) -> None:
 
 
 def poll_resource(deadline: float, *args: str) -> dict:
-    """Bound a polling read and disregard responses received after the deadline."""
+    """Bound the polling read and reject late responses."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError('Credential migration polling deadline expired')
