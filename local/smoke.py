@@ -241,10 +241,13 @@ def exercise(
         )
 
         step('Calling the API as pages do')
-        # The UI's own pages reach the API through the UI server.
-        status, body = fetch(ui + '/apis/v2beta1/healthz', origin=ui)
+        # The UI's own pages reach the API through the UI server, which
+        # passes the origin of the page on for the API server to decide.
+        # Asked of a route that is proxied: the UI server answers the
+        # health route itself, whatever the API server makes of the page.
+        status, body = fetch(ui + '/apis/v2beta1/experiments', origin=ui)
         check(
-            status == 200,
+            status == 200 and 'experiments' in body,
             f'a page of the UI was refused its own API: {status}: {body[:300]}',
         )
         # A page of another application on this machine reaches neither
