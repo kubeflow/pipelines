@@ -399,6 +399,13 @@ func TestResume_ATaskWhoseRetryWasNotLaunchedKeepsTheLogOfTheAttemptThatRan(t *t
 			f.executeUntil(t, decided(f))
 			f.runs.cancelRequested.Store(true)
 			require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+			// The failed attempt, with the retry decided, is settled later.
+			f.executor.mutex.Lock()
+			f.executor.cleanupErr = nil
+			f.executor.mutex.Unlock()
+			released, err := f.coordinator.Settle(context.Background(), "run-1")
+			require.NoError(t, err)
+			require.Equal(t, 1, released)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -421,6 +428,7 @@ func TestResume_ATaskWhoseRetryWasNotLaunchedKeepsTheLogOfTheAttemptThatRan(t *t
 			content, err := os.ReadFile(strings.TrimPrefix(logged, "file://"))
 			require.NoError(t, err, "the task's log was never written")
 			assert.Equal(t, "log of attempt "+first+"\n", string(content))
+			assert.Equal(t, []string{string(content)}, f.retainedLogs(t), "the log of the attempt that ran was kept under another name too")
 		})
 	}
 }

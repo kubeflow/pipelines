@@ -492,8 +492,13 @@ func (c *Coordinator) settleAttempt(ctx context.Context, runID string, attempt A
 			// because the copy failed when the task ended, or because the
 			// workload is only stopped now. The log is copied before they
 			// go, and they stay if it cannot be.
+			retry := attempt.Retry
+			if attempt.RetryDecided {
+				// The recorded count is the retry's, not this attempt's.
+				retry--
+			}
 			if executorInput, err := decodeAttemptRequest(attempt.Request); err == nil {
-				if err := c.copyLogs(ctx, *reference, forAttempt(executorInput, attempt.Retry)); err != nil && !givenUp(attempt.AttemptID, err) {
+				if err := c.copyLogs(ctx, *reference, forAttempt(executorInput, retry)); err != nil && !givenUp(attempt.AttemptID, err) {
 					return fmt.Errorf("its log could not be retained, and is kept with its workload: %w", err)
 				}
 			}
