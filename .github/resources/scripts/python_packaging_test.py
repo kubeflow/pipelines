@@ -74,13 +74,13 @@ class PythonPackagingTest(unittest.TestCase):
                 ]
                 self.assertEqual(len(selected), 1)
                 versions[platform] = next(iter(selected[0].specifier)).version
-                if platform == 'linux':
+                if platform in ('linux', 'win32'):
                     self.assertTrue(versions[platform].endswith('+cpu'))
                 else:
                     self.assertNotIn('+', versions[platform])
         self.assertEqual(versions['linux'].removesuffix('+cpu'),
                          versions['darwin'])
-        self.assertEqual(versions['darwin'], versions['win32'])
+        self.assertEqual(versions['linux'], versions['win32'])
 
     def test_docs_requirements_are_independent_of_checkout_paths(self) -> None:
         # Dependabot evaluates /docs without the repository-root SDK checkout.
