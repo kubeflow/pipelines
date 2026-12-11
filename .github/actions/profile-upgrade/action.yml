@@ -28,6 +28,10 @@ runs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.11'
+    - name: Install pipeline fixture YAML parser
+      shell: bash
+      run: |
+        python3 -m pip install --only-binary=:all: PyYAML==6.0.4
     - name: Deploy previous release
       shell: bash
       env:

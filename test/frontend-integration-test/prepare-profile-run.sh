@@ -74,7 +74,8 @@ kubectl -n "$foreign_namespace" wait --for=create secret/mlpipeline-minio-artifa
 # Give the second fixture's workload the same network access inside this disposable cluster.
 allow_profile_workloads "$foreign_namespace"
 spec=$(
-  yq -o=json '.' test_data/sdk_compiled_pipelines/valid/critical/two_step_pipeline_containerized.yaml |
+  python3 -c 'import json, sys, yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)' \
+    < test_data/sdk_compiled_pipelines/valid/critical/two_step_pipeline_containerized.yaml |
     jq --rawfile producer test/frontend-integration-test/profile-upgrade-output.py '
       .root.inputDefinitions.parameters.score = {parameterType: "NUMBER_INTEGER"}
       | .root.dag.tasks.component1.inputs.parameters.score = {componentInputParameter: "score"}
