@@ -1,6 +1,7 @@
 docformatter==1.7.7
 isort==6.1.0
-mypy==0.941
+mypy==1.19.1; python_version < "3.10"
+mypy==2.4.1; python_version >= "3.10"
 pre-commit==4.3.0; python_version < "3.10"
 pre-commit==4.6.2; python_version == "3.10"
 pre-commit==4.7.0; python_version >= "3.11"
