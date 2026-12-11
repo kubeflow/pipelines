@@ -56,8 +56,7 @@ def _refers_to_workspace(value: Any, _is_top_level: bool = True) -> bool:
         if _is_top_level:
             return mount_path in value
         return (
-            dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
-            is not None
+            dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value) is not None
             or 'file://' + mount_path in value
             or '-o' + mount_path in value
         )

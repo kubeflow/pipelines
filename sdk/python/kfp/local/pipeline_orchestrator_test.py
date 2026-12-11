@@ -1146,9 +1146,7 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         self.assertEqual(overridden().output, '/data/override')
 
         # Actually using the default still requires a workspace.
-        with self.assertRaisesRegex(
-            RuntimeError, r'Workspace not configured'
-        ):
+        with self.assertRaisesRegex(RuntimeError, r'Workspace not configured'):
             omitted_scalar()
 
     def test_lists_expand_only_authored_workspace_paths(self):

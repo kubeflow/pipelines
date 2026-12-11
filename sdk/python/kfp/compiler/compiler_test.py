@@ -5568,9 +5568,9 @@ class TestFanInTaskOutputs(unittest.TestCase):
                     UserWarning, 'compiled as a constant with pipeline channel'
                 ),
             ):
-                pipeline = dsl.pipeline(
-                    name=body.__name__.replace('_', '-')
-                )(body)
+                pipeline = dsl.pipeline(name=body.__name__.replace('_', '-'))(
+                    body
+                )
                 self.assertEqual(
                     consumer_input(pipeline).WhichOneof('kind'),
                     'runtime_value',
@@ -6887,9 +6887,7 @@ class TestPlatformConfig(unittest.TestCase):
             uses_paths(paths=['-o' + '/kfp-workspace/data/model'])
 
         def list_placeholder_compact_flag():
-            uses_paths(
-                paths=['-o' + dsl.WORKSPACE_PATH_PLACEHOLDER + '/model']
-            )
+            uses_paths(paths=['-o' + dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'])
 
         for pipeline_func in [
             scalar_file_uri,
