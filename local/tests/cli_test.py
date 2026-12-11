@@ -31,6 +31,7 @@ import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
+from kfp.client import local_installation
 from kfp_local import instance, runtime
 from kfp_local import payload as payload_lib
 
@@ -274,6 +275,76 @@ def test_ui_serves_until_interrupted(launcher: Launcher) -> None:
         str(rpc_port),
         '--ui-port',
         str(ui_port),
+    )
+    assert launcher.interrupt() == 0
+
+
+# A client that is given host='local' asks the SDK where the installation is,
+# and the SDK asks this package for the installations that are running. Both
+# are the real ones here; only the servers are stand-ins.
+def test_the_sdk_finds_the_running_installation(
+    launcher: Launcher, tmp_path: pathlib.Path
+) -> None:
+    with pytest.raises(
+        local_installation.LocalInstallationError, match='kfp local ui'
+    ):
+        local_installation.endpoints()
+
+    api_port, rpc_port, ui_port = _free_port(), _free_port(), _free_port()
+    launcher.start(
+        'ui',
+        '--no-browser',
+        '--api-port',
+        str(api_port),
+        '--rpc-port',
+        str(rpc_port),
+        '--ui-port',
+        str(ui_port),
+    )
+    # The user is told how, where they started it.
+    assert "kfp.Client(host='local')" in launcher.text()
+
+    assert local_installation.endpoints() == (
+        f'http://127.0.0.1:{api_port}',
+        f'http://127.0.0.1:{ui_port}',
+    )
+
+    # With a second installation running, the choice is the caller's.
+    other = tmp_path / 'other'
+    other.mkdir()
+    instance.write_instance(
+        other,
+        instance.Instance(
+            pid=os.getpid(),
+            api_endpoint='http://127.0.0.1:1',
+            ui_endpoint=None,
+            data_dir=str(other),
+        ),
+    )
+    with pytest.raises(local_installation.LocalInstallationError) as refused:
+        local_installation.endpoints()
+    assert f"host='http://127.0.0.1:{api_port}'" in str(refused.value)
+    assert "host='http://127.0.0.1:1'" in str(refused.value)
+    assert str(other) in str(refused.value)
+    instance.remove_instance(other)
+
+    assert launcher.interrupt() == 0
+    with pytest.raises(
+        local_installation.LocalInstallationError,
+        match='No local installation is running',
+    ):
+        local_installation.endpoints()
+
+
+def test_the_sdk_finds_an_installation_without_a_ui(
+    launcher: Launcher,
+) -> None:
+    api_port = _free_port()
+    launcher.start('server', '--api-port', str(api_port))
+
+    assert local_installation.endpoints() == (
+        f'http://127.0.0.1:{api_port}',
+        None,
     )
     assert launcher.interrupt() == 0
 

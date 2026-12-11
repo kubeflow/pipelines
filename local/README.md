@@ -72,11 +72,13 @@ make -C local run                                   # a sample pipeline
 make -C local run PIPELINE=path/to/pipeline.yaml ARGUMENTS='{"name": "world"}'
 ```
 
-Or use the SDK or the `kfp` command line against it:
+Or use the SDK or the `kfp` command line against it. Given `local` as the
+host, both find the installation that is running:
 
 ```shell
-eval "$(make -s -C local env)"                      # sets KF_PIPELINES_ENDPOINT
-local/.venv/bin/python my_script.py                 # anything that uses kfp.client.Client()
+local/.venv/bin/python my_script.py                 # with kfp.client.Client(host='local')
+local/.venv/bin/kfp --endpoint local run list
+eval "$(make -s -C local env)"                      # sets KF_PIPELINES_ENDPOINT, for anything else
 ```
 
 `make -C local` lists every task. The variables that matter most:

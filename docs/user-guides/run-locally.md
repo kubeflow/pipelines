@@ -43,24 +43,32 @@ Starting Kubeflow Pipelines...
 KFP UI:  http://127.0.0.1:3000
 KFP API: http://127.0.0.1:3002
 Data and logs: /home/me/.local/share/kfp-local
-To use the SDK from another terminal: eval "$(kfp local env)"
+To use the SDK: kfp.Client(host='local')
 Press Ctrl+C to stop.
 ```
 
 The command opens the UI in your browser and runs in the foreground. Upload a
 pipeline and create runs in the UI as you would on a cluster.
 
-To submit from Python, point the SDK at the running server from another
-terminal:
-
-```shell
-eval "$(kfp local env)"
-```
+To submit from Python, give the client `local` as its host. It connects to the
+installation that is running, on whatever ports that was started:
 
 ```python
 from kfp import client
 
-client.Client().create_run_from_pipeline_package('pipeline.yaml')
+local = client.Client(host='local')
+local.create_run_from_pipeline_package('pipeline.yaml')
+```
+
+The `kfp` command takes the same name, as in `kfp --endpoint local run list`.
+When no installation is running, the client says how to start one. When
+several are, it lists their addresses and you name one as the host instead.
+
+Other tools read the address from the environment. `kfp local env` prints the
+commands that set it, for a shell:
+
+```shell
+eval "$(kfp local env)"
 ```
 
 Press Ctrl+C to stop. Runs, artifacts and logs stay in the data directory, and
@@ -72,7 +80,7 @@ Press Ctrl+C to stop. Runs, artifacts and logs stay in the data directory, and
 | --- | --- |
 | `kfp local ui` | Starts the API server and the UI, and opens the UI in a browser |
 | `kfp local server` | Starts the API server only; needs no Node.js |
-| `kfp local env` | Prints shell commands that point the SDK at the running server |
+| `kfp local env` | Prints shell commands that set the running server's address in the environment, for tools that are not given `host='local'` |
 | `kfp local gc` | Releases what finished runs still hold, if releasing it failed when they ended |
 
 `kfp local ui` and `kfp local server` take these options:

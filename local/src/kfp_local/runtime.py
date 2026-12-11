@@ -473,9 +473,7 @@ def _serve(
             out.write(f'KFP UI:  {ui_endpoint}\n')
         out.write(f'KFP API: {api_endpoint}\n')
         out.write(f'Data and logs: {data_dir}\n')
-        out.write(
-            'To use the SDK from another terminal: eval "$(kfp local env)"\n'
-        )
+        out.write("To use the SDK: kfp.Client(host='local')\n")
         out.write('Press Ctrl+C to stop.\n')
         out.flush()
         if ui_endpoint and options.open_browser:
