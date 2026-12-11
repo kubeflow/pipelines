@@ -148,6 +148,43 @@ class UpgradeWorkflowTest(unittest.TestCase):
             result.stdout.splitlines(),
         )
 
+    def test_pinned_deploy_requires_mysql_before_api_rollout(self):
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/upgrade-test.yml').read_text()
+        )
+        deploy = next(
+            step['run']
+            for step in workflow['jobs']['upgrade-test']['steps']
+            if step['name'] == 'Deploy pinned KFP 2.18.0'
+        )
+        mocks = """
+kubectl() {
+  if [[ "$*" == *'rollout status deployment/ml-pipeline'* ]]; then
+    echo api-rollout
+  elif [[ "$*" == *'exec deployment/mysql'* && "$*" == *'SELECT 1'* ]]; then
+    echo "$SQL_RESULT"
+  fi
+}
+timeout() { shift 3; "$@"; }
+sleep() { SECONDS=$((SECONDS + 500)); }
+"""
+        for reply in ('0', '1'):
+            with self.subTest(reply=reply):
+                result = subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', mocks + deploy],
+                    cwd=ROOT,
+                    env={**os.environ, 'SQL_RESULT': reply},
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(reply == '1', 'api-rollout' in result.stdout)
+                self.assertEqual(
+                    reply == '1', result.returncode == 0, result.stderr
+                )
+                if reply == '0':
+                    self.assertIn('MySQL did not accept', result.stderr)
+
     def test_both_upgrade_modes_run_the_pinned_fixture(self):
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/upgrade-test.yml').read_text()

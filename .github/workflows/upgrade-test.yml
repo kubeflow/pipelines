@@ -228,6 +228,9 @@ jobs:
           kubectl wait crd/applications.app.k8s.io --for=condition=Established --timeout=60s
           kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=$release"
           kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
+          # The pinned MySQL deployment has no readiness probe.
+          source .github/resources/scripts/mlmd-upgrade-helpers.sh
+          wait_for_mysql_tcp kubeflow deployment/mysql 240
           kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
 
       - name: Install Istio for the maintenance ingress test
@@ -259,6 +262,11 @@ jobs:
           mkdir -p "$evidence"
           kubectl -n kubeflow get pods -o wide | tee "$evidence/pods.log" || true
           kubectl -n kubeflow get events --sort-by=.lastTimestamp | tee "$evidence/events.log" || true
+          kubectl -n kubeflow get pods -l app=mysql -o json |
+            jq '[.items[] | {pod: .metadata.name, containers: [.status.containerStatuses[]? |
+              {name, imageID, restartCount, state, lastState}]}]' > "$evidence/mysql-status.json" || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --previous --tail=150 > "$evidence/mysql-previous.log" 2>&1 || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --tail=150 > "$evidence/mysql-current.log" 2>&1 || true
           kubectl -n kubeflow logs deployment/ml-pipeline --all-containers --tail=150 2>&1 | tee "$evidence/api-failure.log" || true
 
       - name: Retain migration verification evidence

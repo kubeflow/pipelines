@@ -7,7 +7,7 @@
 mysql_connection=(--protocol=TCP --host=127.0.0.1 --port=3306 --user=root)
 
 wait_for_upgrade_mysql() {
-  local namespace="$1" selector result deadline
+  local namespace="$1" selector
   local mysql_kube=(kubectl -n "$namespace")
   timeout -k 5s 130s "${mysql_kube[@]}" rollout status deployment/mysql --timeout=120s
   selector=$(deployment_selector mysql)
@@ -17,17 +17,22 @@ wait_for_upgrade_mysql() {
       and any(.spec.containers[]; .name == "mysql"))] |
       if length == 1 then .[0].metadata.name else error("expected one ready MySQL pod") end')
   mysql_exec=("${mysql_kube[@]}" exec "$mysql_pod" -c mysql)
-  deadline=$((SECONDS + 60))
+  wait_for_mysql_tcp "$namespace" "pod/$mysql_pod" 60
+}
+
+wait_for_mysql_tcp() {
+  local namespace="$1" target="$2" wait_seconds="$3" result deadline
+  deadline=$((SECONDS + wait_seconds))
   while (( SECONDS < deadline )); do
-    if result=$(timeout -k 2s 8s "${mysql_exec[@]}" -- mysql --no-defaults "${mysql_connection[@]}" \
+    if result=$(timeout -k 2s 8s kubectl -n "$namespace" exec "$target" -c mysql -- mysql --no-defaults "${mysql_connection[@]}" \
       --connect-timeout=3 -N -e 'SELECT 1' 2>&1) && [[ "$result" == 1 ]]; then
-      printf 'MySQL TCP query ready on pod/%s (container mysql)\n' "$mysql_pod"
+      printf 'MySQL TCP query ready on %s (container mysql)\n' "$target"
       return
     fi
-    printf 'Waiting for MySQL in pod/%s: %s\n' "$mysql_pod" "$result" >&2
+    printf 'Waiting for MySQL in %s: %s\n' "$target" "$result" >&2
     sleep 2
   done
-  echo 'MySQL did not accept the TCP readiness query before fixture replay' >&2
+  echo "MySQL did not accept the TCP readiness query within $wait_seconds seconds" >&2
   return 1
 }
 
