@@ -1035,7 +1035,11 @@ describe('RunDetailsV2', () => {
       render(
         <CommonTestWrapper>
           <BuildInfoContext.Provider value={buildInfo}>
-            <RunDetailsV2 pipeline_job={v2YamlTemplateString} run={failedRun} {...generateProps()} />
+            <RunDetailsV2
+              pipeline_job={v2YamlTemplateString}
+              run={failedRun}
+              {...generateProps()}
+            />
           </BuildInfoContext.Provider>
         </CommonTestWrapper>,
       );
