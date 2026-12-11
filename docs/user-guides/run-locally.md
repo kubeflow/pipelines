@@ -153,7 +153,9 @@ its process.
 ## Differences from a cluster
 
 - The server listens on `127.0.0.1` only and has no authentication. It runs
-  the pipelines you submit with your own privileges.
+  the pipelines you submit with your own privileges. From a browser it takes
+  requests from the pages of its own UI only, not from other applications on
+  the machine.
 - Settings that only mean something on Kubernetes, such as node selectors,
   Secrets, persistent volume claims and accelerators, are rejected when a run
   is created, with every task that uses them named. Nothing is silently
@@ -161,6 +163,11 @@ its process.
 - A pipeline workspace is provided as a directory. Its size is not enforced.
 - Recurring runs are not available, and a failed run cannot be retried: create
   a new run. The UI disables both and says why.
+- `set_retry()` without a `policy` retries a task when the runtime could not
+  run it, such as an image that could not be pulled, and not when the
+  component itself fails. That is the default of a cluster installed from the
+  bundled manifests too. Pass `policy='OnFailure'` or `'Always'` to retry a
+  component that fails.
 - A task's log can be read when the task has finished, also while its run is
   still going. It is not streamed while the task runs.
 - An experiment cannot be deleted while one of its runs is pending, running

@@ -11,8 +11,10 @@ uv sync --frozen --extra dev
 make -C sdk generate-python
 ```
 
-The only distributable workspace member is `sdk/python` (`kfp`); regenerate
-`uv.lock` with `uv lock` after dependency changes. Workspace requirements exports are not committed; see
+The distributable workspace members are `sdk/python` (`kfp`) and `local`
+(`kfp-local`, the server and UI behind `kfp local`, which the SDK's `local` extra
+installs); the two pin each other's version. Regenerate `uv.lock` with `uv lock`
+after dependency changes. Workspace requirements exports are not committed; see
 [dependency artifacts](dependabot.md) for optional pip consumers.
 
 Install Ginkgo into the repository when running its suites:
