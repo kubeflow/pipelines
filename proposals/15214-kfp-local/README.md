@@ -113,6 +113,9 @@ the pipeline specifies no delay, and never retry sooner than its configured back
 become eligible only after that delay, preventing persistent infrastructure failures from hogging
 the queue. Backoff does not occupy execution capacity.
 
+The maximum duration of a retry policy is counted from the task's first attempt, as Argo Workflows
+counts it, and across restarts: a retry whose wait would end after it is not made.
+
 The database remains authoritative, so pending work and retry eligibility can be reconstructed after
 a restart.
 
@@ -616,6 +619,9 @@ where a user meets them:
   one, and each of those reconciles its attempts as its first step. It does not wait for all of them
   to finish reconciling, so until the workloads that are still running have been found and counted,
   capacity can be exceeded by at most their number.
+- **Ending a retry at the policy's maximum duration.** Argo Workflows ends a retry that is still
+  running when the policy's maximum duration is over. Here a retry that started in time runs to its
+  end.
 - **Retrying a run.** `RetryRun` is rejected and reported as unsupported through the `run_retry`
   capability. After a fatal failure the user creates a new run.
 - **Logs.** Each attempt's log is retained in blob storage and shown as the task's log artifact.
