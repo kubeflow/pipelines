@@ -33,6 +33,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1054,4 +1055,37 @@ func TestPipelineUploadAuthorizationErrorDoesNotExposeInfrastructureDetails(t *t
 			assert.NotContains(t, err.Error(), "permission to create")
 		})
 	}
+}
+
+func TestUploadPipeline_UpdatesPipelineAndVersionCountMetrics(t *testing.T) {
+	_, server := setupClientManagerAndServer()
+	server.options = &PipelineUploadServerOptions{CollectMetrics: true}
+
+	beforePipelineCount := testutil.ToFloat64(pipelineCount)
+	beforeVersionCount := testutil.ToFloat64(pipelineVersionCount)
+
+	bytesBuffer, writer := setupWriter("")
+	setWriterWithBuffer("uploadfile", "hello-world.yaml", testIRPipeline, writer)
+	response := uploadPipeline(
+		fmt.Sprintf("/apis/v2/pipelines/upload?name=%s", url.PathEscape("metrics-test-pipeline")),
+		bytes.NewReader(bytesBuffer.Bytes()),
+		writer,
+		server.UploadPipeline,
+	)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, beforePipelineCount+1, testutil.ToFloat64(pipelineCount))
+	assert.Equal(t, beforeVersionCount+1, testutil.ToFloat64(pipelineVersionCount))
+
+	// Duplicate upload returns 409 and must not increment pipeline or version counts.
+	dupBuffer, dupWriter := setupWriter("")
+	setWriterWithBuffer("uploadfile", "hello-world.yaml", testIRPipeline, dupWriter)
+	dupResponse := uploadPipeline(
+		fmt.Sprintf("/apis/v2/pipelines/upload?name=%s", url.PathEscape("metrics-test-pipeline")),
+		bytes.NewReader(dupBuffer.Bytes()),
+		dupWriter,
+		server.UploadPipeline,
+	)
+	require.Equal(t, http.StatusConflict, dupResponse.Code)
+	assert.Equal(t, beforePipelineCount+1, testutil.ToFloat64(pipelineCount))
+	assert.Equal(t, beforeVersionCount+1, testutil.ToFloat64(pipelineVersionCount))
 }
