@@ -312,8 +312,42 @@ func TestExecute_ExitHandlerWaitsForAnOutcomeThatCouldNotBeStored(t *testing.T) 
 	assert.Contains(t, f.transitions()[len(f.transitions())-1], "FAILED")
 }
 
-func TestExecute_RetriesAFailedTaskWithItsOwnLogAndIndex(t *testing.T) {
+// retryOnFailure gives a task's retry policy the kind that retries what its
+// component does. A policy that names no kind, as set_retry() compiles it
+// without its policy argument, retries only what the runtime could not do.
+func retryOnFailure(t *testing.T, job *pipelinespec.PipelineJob, task string) *pipelinespec.PipelineJob {
+	t.Helper()
+	fields := func(of *structpb.Value, name string) *structpb.Value {
+		return of.GetStructValue().GetFields()[name]
+	}
+	tasks := fields(fields(job.GetPipelineSpec().GetFields()["root"], "dag"), "tasks")
+	policy := fields(fields(tasks, task), "retryPolicy").GetStructValue()
+	require.NotNil(t, policy, "task %s has no retry policy", task)
+	policy.Fields["policy"] = structpb.NewStringValue(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE.String())
+	return job
+}
+
+// set_retry() without a policy leaves the kind of failure to the deployment,
+// and KFP's bundled Argo Workflows configuration retries errors, not a
+// component that fails. The runtime does the same.
+func TestExecute_APolicyThatNamesNoKindDoesNotRetryAComponentThatFails(t *testing.T) {
 	f := newFixtureForJob(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), nil)
+	f.executor.behaviors["flaky_add"] = fails("the component exited with code 1")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	attempts := 0
+	for _, component := range f.executor.ran() {
+		if component == "flaky_add" {
+			attempts++
+		}
+	}
+	assert.Equal(t, 1, attempts, "the pipeline allows two retries, of errors")
+	assert.Contains(t, f.transitions()[1], "FAILED")
+}
+
+func TestExecute_RetriesAFailedTaskWithItsOwnLogAndIndex(t *testing.T) {
+	f := newFixtureForJob(t, retryOnFailure(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), "flaky-add"), nil)
 	// Like the real component: fail unless told this is a retry.
 	f.executor.behaviors["flaky_add"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
 		for _, variable := range request.Container.GetEnv() {
@@ -352,7 +386,7 @@ func TestExecute_RetriesAFailedTaskWithItsOwnLogAndIndex(t *testing.T) {
 }
 
 func TestExecute_GivesUpWhenRetriesAreExhausted(t *testing.T) {
-	f := newFixtureForJob(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), nil)
+	f := newFixtureForJob(t, retryOnFailure(t, compiledJob(t, "driver_plugin/pipeline_with_flaky_retry.yaml"), "flaky-add"), nil)
 	f.executor.behaviors["flaky_add"] = fails("the component exited with code 1")
 
 	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
@@ -384,12 +418,18 @@ func TestRetryAfter(t *testing.T) {
 		outcome attemptOutcome
 		want    bool
 	}{
-		"no policy":                       {nil, 0, failure(runtime.UserWorkloadFailure), false},
-		"user failure, unspecified":       {policy(unspecified), 0, failure(runtime.UserWorkloadFailure), true},
-		"missing output, unspecified":     {policy(unspecified), 0, failure(runtime.InvalidDeclaredOutput), true},
+		"no policy": {nil, 0, failure(runtime.UserWorkloadFailure), false},
+		// A policy that names no kind is the one of KFP's bundled Argo
+		// Workflows configuration, OnError: set_retry() without a policy
+		// retries what the runtime could not do, not what the component did.
+		"user failure, unspecified":       {policy(unspecified), 0, failure(runtime.UserWorkloadFailure), false},
+		"missing output, unspecified":     {policy(unspecified), 0, failure(runtime.InvalidDeclaredOutput), false},
 		"infrastructure, unspecified":     {policy(unspecified), 1, failure(runtime.RetryableInfrastructureFailure), true},
-		"budget spent":                    {policy(unspecified), 2, failure(runtime.UserWorkloadFailure), false},
+		"budget spent":                    {policy(unspecified), 2, failure(runtime.RetryableInfrastructureFailure), false},
 		"success":                         {policy(unspecified), 0, attemptOutcome{resolved: true}, false},
+		"user failure, always":            {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, failure(runtime.UserWorkloadFailure), true},
+		"missing output, on failure":      {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), 0, failure(runtime.InvalidDeclaredOutput), true},
+		"infrastructure, always":          {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, failure(runtime.RetryableInfrastructureFailure), true},
 		"fatal, even with always":         {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, failure(runtime.FatalInfrastructureFailure), false},
 		"unknown outcome":                 {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), 0, attemptOutcome{failure: "unknown", condition: runtime.ObservationError}, false},
 		"user failure, on failure":        {policy(pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), 0, failure(runtime.UserWorkloadFailure), true},
@@ -403,7 +443,7 @@ func TestRetryAfter(t *testing.T) {
 	}
 
 	// The wait grows by the factor and stops at the maximum.
-	backoff := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 10, BackoffDuration: durationSeconds(10), BackoffFactor: 3, BackoffMaxDuration: durationSeconds(60)}
+	backoff := &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 10, BackoffDuration: durationSeconds(10), BackoffFactor: 3, BackoffMaxDuration: durationSeconds(60), Policy: pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE}
 	for used, want := range []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second, 60 * time.Second} {
 		wait, again := retryAfter(backoff, used, failure(runtime.UserWorkloadFailure))
 		require.True(t, again)

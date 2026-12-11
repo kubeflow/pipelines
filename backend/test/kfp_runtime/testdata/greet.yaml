@@ -64,7 +64,7 @@ root:
         inputs:
           parameters:
             name: {componentInputParameter: name}
-        retryPolicy: {maxRetryCount: 1, backoffDuration: 1s}
+        retryPolicy: {maxRetryCount: 1, backoffDuration: 1s, policy: POLICY_ON_FAILURE}
         taskInfo: {name: produce}
   inputDefinitions:
     parameters:
