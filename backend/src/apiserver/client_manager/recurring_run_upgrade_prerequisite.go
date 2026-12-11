@@ -66,7 +66,7 @@ func checkCompletedRecurringRunAdoption(db *gorm.DB) error {
 			return err
 		}
 	}
-	var globalIDs map[string]bool
+	globalChecked := false
 	for len(ids) > 0 {
 		var stateIDs []string
 		if err := db.Model(&model.RecurringRunState{}).Where(map[string]any{"JobUUID": ids}).Pluck("JobUUID", &stateIDs).Error; err != nil {
@@ -120,18 +120,14 @@ func checkCompletedRecurringRunAdoption(db *gorm.DB) error {
 				}
 				continue
 			}
-			// Native API-owned schedules can predate adoption receipts.
-			if len(globalRecords) == 0 {
-				continue
-			}
-			if globalIDs == nil {
-				globalIDs, err = recurringRunReceiptInventory(globalRecords[0])
-				if err != nil {
+			// A per-job receipt supersedes the global receipt. Validate the
+			// latter once when needed. Membership is not a prerequisite because
+			// native schedules can predate receipts or follow the global snapshot.
+			if !globalChecked && len(globalRecords) > 0 {
+				if _, err := recurringRunReceiptInventory(globalRecords[0]); err != nil {
 					return err
 				}
-			}
-			if !globalIDs[id] {
-				continue
+				globalChecked = true
 			}
 		}
 		after := ids[len(ids)-1]

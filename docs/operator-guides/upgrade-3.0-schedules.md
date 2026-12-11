@@ -46,10 +46,22 @@ schedule does not bypass it.
 ## Rolling handoff and continued recovery
 
 Apply the complete manifests for the API server and ScheduledWorkflow controller,
-including their managed-writer permissions. Fixed 2.18 and 3.0 processes use the
-same writer protocol to recognize a completed managed rollout. This coordination
-retries automatically; operators do not need to shut down all schedule writers
-or perform a coordinated cutover.
+including their managed-writer permissions. The 3.0 API and controller register
+their current Pod and container identities in two namespaced ConfigMaps,
+`ml-pipeline-schedule-writer-api` and `ml-pipeline-schedule-writer-controller`.
+Each account can read both registries and update only its own. Keep their names
+unchanged and leave their data to the running processes. Preserve namespace-scoped
+read access to Pods, Deployments and ReplicaSets. The handoff does not grant Pod
+patch access. Remove any obsolete Pod patch grants in custom overlays.
+
+Finish the 2.18 handoff before upgrading. A 3.0 process recognizes existing 2.18
+Pod annotations with a matching runtime claim. A 2.18 process cannot read the
+new registrations and cannot re-register after the old Pod patch grant is removed.
+If a 2.18 writer restarts during the upgrade, finish replacing both writer
+Deployments with the 3.0 images. Do not leave the two versions running together
+indefinitely. An unregistered or stale writer blocks handoff until replaced,
+including a terminating Pod. A terminating writer with a valid claim can drain
+without delaying the handoff and does not count toward desired replicas.
 
 Every counted writer Pod must report `Ready=True`. The shipped controller has
 no HTTP readiness probe, so Kubernetes can mark it Ready while it waits for the
@@ -70,8 +82,29 @@ During an incomplete handoff, schedule creation and enable/disable operations
 can return retryable `Unavailable` errors before changing
 persistent state. Retry after the rollout completes. Schedule reads and ordinary
 run operations remain available, subject to their normal authorization checks.
-The writer check covers the standard managed API and controller Deployments;
-custom deployment layouts and independent writers require separate assessment.
+
+### Custom writer identities
+
+As in 2.18, automatic discovery supports renamed Deployments with the standard
+role labels and container names. It verifies Pod, ReplicaSet and Deployment
+ownership in the installation namespace. For changed `app` labels or container
+names, keep the same `KFP_SCHEDULE_WRITERS` JSON array on every writer. For example,
+
+```yaml
+env:
+- name: KFP_SCHEDULE_WRITERS
+  value: >-
+    [{"role":"api","deployment":"custom-api","app":"custom-api","container":"api-server"},
+     {"role":"controller","deployment":"custom-scheduler","app":"custom-scheduler","container":"scheduler"}]
+```
+
+Explicit configuration replaces automatic discovery. Include both roles and
+every current and retiring writer Deployment. Keep names unique and map shared
+labels to the same role and container. Keep the inventory stable during rollout
+and bind each registry's Role to the correct service account. Independent writers
+outside this namespace are outside the handoff.
+
+### Recovery and restart cost
 
 Master retains the state and receipts produced by 2.18 and reconciles outstanding
 Kubernetes synchronization from trusted SQL state after the handoff. Each affected
@@ -91,6 +124,13 @@ Failed records remain eligible for the ordinary reconciliation loop. Background
 and submission-triggered retries share per-record capped exponential backoff, so
 a persistent error does not repeatedly synchronize the same schedule on every
 request or prevent other schedules from recovering.
+
+Each startup page covers up to 100 schedules. Each ready record is marked
+pending before checking its Kubernetes object, then marked ready again on success.
+This can temporarily delay claims on that page. Budget one Kubernetes read and
+two receipt writes per unchanged schedule per restarting API replica, plus
+database reads and conflict retries. The worker polls every 15 seconds. Stagger
+replica restarts for large installations.
 
 See [scheduled service accounts](scheduled-service-accounts.md) for authorization,
 revocation, and execution recovery limits.

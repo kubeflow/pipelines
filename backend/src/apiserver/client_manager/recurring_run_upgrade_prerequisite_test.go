@@ -6,6 +6,7 @@
 package clientmanager
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -55,7 +56,7 @@ func TestRecurringRunUpgradePrerequisiteRejectsBeforeMigration(t *testing.T) {
 	require.NoError(t, err)
 	var schemaBefore []struct{ SQL string }
 	require.NoError(t, db.Raw("SELECT sql FROM sqlite_master ORDER BY name").Scan(&schemaBefore).Error)
-	err = requireCompletedRecurringRunAdoption(db)
+	err = migrateDatabaseOnStartup(context.Background(), db, "mysql", nil, true, true)
 	require.ErrorContains(t, err, "finish automatic SQL-state adoption")
 	after, err := db.Migrator().GetTables()
 	require.NoError(t, err)
@@ -227,4 +228,13 @@ func TestRecurringRunUpgradePrerequisiteReadsGlobalReceiptOnce(t *testing.T) {
 	}))
 	require.NoError(t, requireCompletedRecurringRunAdoption(db))
 	require.Equal(t, 1, reads, "global receipt must not be loaded again for each page")
+}
+
+func TestRecurringRunUpgradePrerequisiteHonorsCanceledStartup(t *testing.T) {
+	db := getTestSQLite(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := migrateDatabaseOnStartup(ctx, db, "mysql", nil, true, true)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "recurring-run upgrade prerequisite")
 }

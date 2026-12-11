@@ -38,7 +38,11 @@ func onlineAdoptionManager(t *testing.T) (*ResourceManager, *FakeClientManager) 
 }
 func onlineLegacyJob(t *testing.T, clients *FakeClientManager, enabled bool) *model.Job {
 	t.Helper()
-	name := "adopted"
+	return onlineNamedLegacyJob(t, clients, enabled, "adopted")
+}
+
+func onlineNamedLegacyJob(t *testing.T, clients *FakeClientManager, enabled bool, name string) *model.Job {
+	t.Helper()
 	swf, err := clients.SwfClient().ScheduledWorkflow("ns1").Create(context.Background(), &swfapi.ScheduledWorkflow{ObjectMeta: metav1.ObjectMeta{GenerateName: name}, Spec: swfapi.ScheduledWorkflowSpec{Enabled: enabled, ServiceAccount: "untrusted"}})
 	require.NoError(t, err)
 	swf.UID = types.UID(name)
@@ -313,4 +317,56 @@ func TestStartupSynchronizationPreservesPipelineNames(t *testing.T) {
 			require.Equal(t, tc.wantVersion, swf.Spec.PipelineVersionName)
 		})
 	}
+}
+
+type countingStartupClient struct {
+	swfclient.ScheduledWorkflowInterface
+	reads, writes int
+}
+
+func (c *countingStartupClient) ScheduledWorkflow(string) swfclient.ScheduledWorkflowInterface {
+	return c
+}
+func (c *countingStartupClient) Get(ctx context.Context, name string, opts metav1.GetOptions) (*swfapi.ScheduledWorkflow, error) {
+	c.reads++
+	return c.ScheduledWorkflowInterface.Get(ctx, name, opts)
+}
+func (c *countingStartupClient) Update(ctx context.Context, workflow *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	c.writes++
+	return c.ScheduledWorkflowInterface.Update(ctx, workflow)
+}
+
+func TestRecurringRunStartupRepairScale(t *testing.T) {
+	manager, clients := onlineAdoptionManager(t)
+	ctx := context.Background()
+	const schedules = 205
+	for i := 0; i < schedules; i++ {
+		onlineNamedLegacyJob(t, clients, i%2 == 0, fmt.Sprintf("schedule-%04d", i))
+	}
+	// Bring all fixtures into sync before measuring a routine restart.
+	restart := func() {
+		worker := NewAutomaticRecurringRunSynchronization(manager, func(context.Context) error { return nil })
+		for i := 0; i < 3; i++ {
+			require.NoError(t, worker.scan(ctx))
+		}
+		require.True(t, worker.startupDone)
+		require.Empty(t, worker.startupRetries)
+		require.Empty(t, worker.retries)
+	}
+	restart()
+	_, err := clients.DB().Exec("CREATE TABLE receipt_changes(ready BOOLEAN)")
+	require.NoError(t, err)
+	_, err = clients.DB().Exec("CREATE TRIGGER measure_receipts AFTER UPDATE OF Ready ON recurring_run_adoptions BEGIN INSERT INTO receipt_changes VALUES (NEW.Ready); END")
+	require.NoError(t, err)
+	counter := &countingStartupClient{ScheduledWorkflowInterface: clients.SwfClient().ScheduledWorkflow("ns1")}
+	manager.swfClient = counter
+	start := time.Now()
+	restart()
+	elapsed := time.Since(start)
+	var writes int
+	require.NoError(t, clients.DB().QueryRow("SELECT COUNT(*) FROM receipt_changes").Scan(&writes))
+	require.LessOrEqual(t, writes, 2*schedules)
+	require.Equal(t, schedules, counter.reads)
+	require.Zero(t, counter.writes)
+	t.Logf("%d synchronized schedules, 3 pages: %d SQL receipt updates, %d CR reads, %d CR writes, %s excluding ticker waits (SQLite and fake Kubernetes)", schedules, writes, counter.reads, counter.writes, elapsed)
 }
