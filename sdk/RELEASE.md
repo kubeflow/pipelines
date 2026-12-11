@@ -56,7 +56,7 @@
   an untyped `dsl.ParallelFor` list or fields of a loop item without a declared
   type, and lists that contain `None`. Loop item fields with a declared type,
   and scalar loop item fields passed to an untyped `list`, do compile as static
-  lists.
+  lists when compatible.
 
 ## Breaking changes
 
