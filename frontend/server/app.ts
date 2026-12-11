@@ -112,7 +112,7 @@ function getInternalApiGuard(basePath: string, apiPrefix: string): express.Handl
     }
 
     if (isInternal(segments) || isInternal(routedSegments)) {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      res.status(403).type('text/plain').send('This endpoint is for internal use only.');
       return;
     }
     next();
