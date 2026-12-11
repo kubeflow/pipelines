@@ -14,7 +14,7 @@
     "google-auth-library": "^11.3.3",
     "gunzip-maybe": "^1.4.1",
     "http-proxy-middleware": "^4.2.2",
-    "js-yaml": "^5.5.0",
+    "js-yaml": "^5.5.1",
     "lodash": ">=4.18.1",
     "peek-stream": "^1.1.3",
     "tar-stream": "^2.1.0"
