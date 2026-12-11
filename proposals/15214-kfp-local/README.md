@@ -188,17 +188,19 @@ durable but temporary coordination state needed for execution and recovery:
 | `TaskUUID`           | UUID, primary key       | References `tasks.UUID`                                                                                                 |
 | `RunUUID`            | UUID                    | References `run_details.UUID`; identifies the owning run                                                                |
 | `AttemptUUID`        | Nullable UUID, unique   | Current execution identity, assigned before submission                                                                  |
-| `State`              | Enum                    | Current scheduling or execution phase, through finalization                                                             |
+| `State`              | Enum                    | Phase of the current attempt: `SUBMITTING`, `BACKOFF`, `RUNNING` or `RETRY_DECIDED`                                     |
 | `RetryCount`         | Integer                 | Task retries used; recovery and internal executor retries do not increment it                                           |
 | `NextEligibleAt`     | Nullable timestamp      | Earliest dispatch time for a scheduled retry                                                                            |
 | `FirstSubmittedAt`   | Nullable timestamp      | When the task's first attempt was submitted; the retry policy's maximum duration is counted from it                     |
 | `ExecutionRequest`   | Nullable versioned JSON | Resolved request, immutable within an attempt; uses credential references rather than resolved secrets or access tokens |
 | `ExecutionReference` | Nullable versioned JSON | Backend-owned workload reference, absent until known                                                                    |
 
-`State` covers dependency waiting, readiness, in-flight execution, retry backoff, recovery, and
-finalization. The task's hierarchy, inputs, cache fingerprint, and API-visible state reuse existing
-`tasks` columns. Skipped and cached tasks are finalized without launching a workload, removing any
-existing runtime row in the same transaction.
+`State` is `SUBMITTING` from when an attempt is recorded until its workload's reference is, or
+`BACKOFF` for an attempt that may not be launched before `NextEligibleAt`; `RUNNING` once the
+reference is recorded; and `RETRY_DECIDED` from when a retry is decided until the retry's attempt
+replaces the failed one. The task's hierarchy, inputs, cache fingerprint, and API-visible state
+reuse existing `tasks` columns. Skipped and cached tasks are finalized without launching a workload,
+removing any existing runtime row in the same transaction.
 
 Executor configuration is global in this proposal. Recording the selected executor in `runtime_runs`
 makes it visible to users and accommodates future per-run selection without introducing that API

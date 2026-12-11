@@ -49,10 +49,6 @@ func (RuntimeRun) TableName() string {
 type RuntimeTaskState string
 
 const (
-	// RuntimeTaskWaiting has unfinished dependencies.
-	RuntimeTaskWaiting RuntimeTaskState = "WAITING"
-	// RuntimeTaskReady is eligible for dispatch once capacity allows.
-	RuntimeTaskReady RuntimeTaskState = "READY"
 	// RuntimeTaskSubmitting has a durable attempt identity but no recorded
 	// execution reference; the workload may or may not exist.
 	RuntimeTaskSubmitting RuntimeTaskState = "SUBMITTING"
@@ -65,12 +61,6 @@ const (
 	// attempt stays recorded until what it holds is released, and the
 	// retry's attempt replaces it then.
 	RuntimeTaskRetryDecided RuntimeTaskState = "RETRY_DECIDED"
-	// RuntimeTaskRecovering has an outcome that could not be established and
-	// must be reconciled before any resubmission.
-	RuntimeTaskRecovering RuntimeTaskState = "RECOVERING"
-	// RuntimeTaskFinalizing has a terminal result and awaits log retention
-	// and executor cleanup before its row is deleted.
-	RuntimeTaskFinalizing RuntimeTaskState = "FINALIZING"
 )
 
 // RuntimeTask holds the coordination state of one non-terminal task. Like an
@@ -82,12 +72,12 @@ type RuntimeTask struct {
 	// AttemptUUID identifies the current execution. It is assigned before
 	// submission so a crash between launch and bookkeeping can be recovered.
 	AttemptUUID *string          `gorm:"column:AttemptUUID; type:varchar(191); default:null; uniqueIndex:idx_runtime_tasks_attempt;"`
-	State       RuntimeTaskState `gorm:"column:State; not null; type:varchar(32); index:idx_runtime_tasks_dispatch,priority:1;"`
+	State       RuntimeTaskState `gorm:"column:State; not null; type:varchar(32);"`
 	// RetryCount counts task retries. Recovery of the same attempt and an
 	// executor's internal retries do not increment it.
 	RetryCount int32 `gorm:"column:RetryCount; not null; default:0;"`
 	// NextEligibleAtInSec is the earliest dispatch time of a scheduled retry.
-	NextEligibleAtInSec *int64 `gorm:"column:NextEligibleAtInSec; default:null; index:idx_runtime_tasks_dispatch,priority:2;"`
+	NextEligibleAtInSec *int64 `gorm:"column:NextEligibleAtInSec; default:null;"`
 	// FirstSubmittedAtInSec is when the task's first attempt was submitted,
 	// once executor capacity was free. The time a retry policy allows for
 	// retries is counted from it, so later attempts keep it.
