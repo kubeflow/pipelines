@@ -113,8 +113,11 @@ the pipeline specifies no delay, and never retry sooner than its configured back
 become eligible only after that delay, preventing persistent infrastructure failures from hogging
 the queue. Backoff does not occupy execution capacity.
 
-The maximum duration of a retry policy is counted from the task's first attempt, as Argo Workflows
-counts it, and across restarts: a retry whose wait would end after it is not made.
+The maximum duration of a retry policy is counted from the submission of the task's first attempt,
+once capacity was available, as Argo Workflows counts it from the start of the first attempt's node,
+and across restarts. A retry whose wait would end after it is not made, and one that can be launched
+only after it, because it waited for capacity or for the cleanup of the attempt before it, is not
+launched.
 
 The database remains authoritative, so pending work and retry eligibility can be reconstructed after
 a restart.
@@ -188,6 +191,7 @@ durable but temporary coordination state needed for execution and recovery:
 | `State`              | Enum                    | Current scheduling or execution phase, through finalization                                                             |
 | `RetryCount`         | Integer                 | Task retries used; recovery and internal executor retries do not increment it                                           |
 | `NextEligibleAt`     | Nullable timestamp      | Earliest dispatch time for a scheduled retry                                                                            |
+| `FirstSubmittedAt`   | Nullable timestamp      | When the task's first attempt was submitted; the retry policy's maximum duration is counted from it                     |
 | `ExecutionRequest`   | Nullable versioned JSON | Resolved request, immutable within an attempt; uses credential references rather than resolved secrets or access tokens |
 | `ExecutionReference` | Nullable versioned JSON | Backend-owned workload reference, absent until known                                                                    |
 
@@ -230,6 +234,57 @@ deployments. Only the new runtime writes to them; Argo runs have no rows in eith
 backfill. A server on Argo Workflows reads them to leave alone what a server on the new runtime owns
 in the same database: it does not delete or terminate such a run, nor delete the experiment of one
 that is unfinished.
+
+##### Task and Attempt Lifecycle
+
+A container task has one `runtime_tasks` row from its first attempt until its result is recorded and
+what its last attempt held is released. A retry replaces the attempt in the same row. Each write is
+made before the step that depends on it, so a worker that stops at any point leaves a record that
+the next worker continues from. That worker walks the run's DAG again and continues each task from
+its row.
+
+Whether an attempt is launched is decided in one place, `attempt` in the coordinator, once the
+attempt holds a unit of executor capacity and immediately before `Submit`. Nothing is launched for a
+run that is being stopped, and no retry is launched after the retry policy's maximum duration,
+counted from the task's first submission. Every path that submits a workload goes through it: a
+task's first attempt, a retry after its backoff, and an attempt that a worker taking over finds
+recorded and not launched. A retry that is too late gives its capacity back, and its task fails with
+the reason.
+
+Recovering a workload that already exists is not a launch. A worker that takes over first asks the
+executor for the attempt's workload (`adopt`), and only an attempt that has none goes to the launch
+rule. A workload that is found is waited for and counted against capacity, and a Docker container
+whose launch stopped between create and start is started, since the decision to launch it was made
+before.
+
+The table below names, for each transition, what is written and by which code, and what the worker
+that takes over does when the worker stops immediately before or after the write. Waiting for
+capacity, waiting for a backoff and learning a result write nothing; for these, the table says what
+happens when the worker stops during them. Docker finds a workload by its attempt's labels.
+Subprocess cannot find, or wait for, a process that another worker started.
+
+| Transition | Durable record | Written by | The worker stops just before | The worker stops just after |
+| --- | --- | --- | --- | --- |
+| Task created | `tasks` row, running; no `runtime_tasks` row | The driver, from `executeContainer` | Nothing of the task exists. It is created when the DAG is walked again. | The task has no attempt, and its resolved inputs were not kept. It is failed as prepared but not started (`resumeTask`). |
+| Attempt recorded | Row `SUBMITTING`: attempt ID, retry count 0, execution request | `StartAttempt`, in `runContainer` | As after the task was created. | `adopt` finds no workload, and the same attempt goes to the launch rule. |
+| Waiting for executor capacity | Nothing; the row is `SUBMITTING`, or `BACKOFF` for a retry | `acquire`, in `attempt` | | As after the attempt or the retry's attempt was recorded. A first attempt has no first submission yet, so the time for its retries has not started. |
+| First submission | `FirstSubmittedAt`, to the second, unless it is set | `SetFirstSubmission`, in `attempt`, once the launch rule let the first attempt go | As while waiting for capacity. | The same attempt is submitted again, and the time for retries is counted from the recorded time. A write that failed is logged, the attempt is submitted all the same, and a worker that takes over counts from the task's creation. |
+| Workload submitted, reference recorded | The workload; then row `RUNNING` with `ExecutionReference` | `Submit`, in `submitAndObserve`; then `SetAttemptReference`, in `observe`, tried three times. A workload whose reference cannot be written is waited for all the same. | Row `SUBMITTING`. Docker finds the container, starts one that was only created and waits for it; when there is none, the attempt goes to the launch rule again. Subprocess starts the process if nothing was staged for the attempt; otherwise `Submit` reports an uncertain submission, and the task fails with the row and its capacity kept. | Docker waits for the container again. A finished one is collected and published again, with the same result, and one that is gone is a retryable infrastructure failure. Subprocess reads the process's outcome if it ended while its worker ran. Otherwise the process is ended: once that is confirmed, it is a retryable infrastructure failure, and if not, the task fails with its outcome unknown and the row kept. |
+| Result known | Nothing in the row; the attempt's log is copied to its artifact | `observe` and `resultOf` | | As after the reference was recorded: the result is collected again, and `retryAfter` decides again, counting from the recorded first submission. |
+| Retry decided | Row `RETRY_DECIDED`: the retry's count and `NextEligibleAt`; the failed attempt's ID and reference are kept | `DecideRetry`, in `runContainer`, once `retryAfter` allows a retry and the failed attempt's log is retained | As when the result was known. | The decision is not made again. The failed attempt's workload is found by its reference, or by its attempt when none was recorded, and cleaned up, and the retry's attempt is recorded. While the executor cannot tell whether that workload exists, the run is left for a later start. |
+| Failed attempt cleaned up | Nothing; the workload and its staged files are removed | `cleanUpEventually`, tried again with growing pauses | As after the retry was decided. | As after the retry was decided. Cleanup can be repeated. |
+| Retry's attempt recorded | Row replaced in place: `BACKOFF`, new attempt ID, `NextEligibleAt`, no reference; `FirstSubmittedAt` is kept | `StartAttempt`, in `runContainer` | As after the retry was decided. | `adopt` finds no workload, waits until `NextEligibleAt`, and the attempt goes to the launch rule. |
+| Waiting for backoff | Nothing; the row is `BACKOFF` | `sleep`, in `runContainer`, or `adopt` after a restart | | As after the retry's attempt was recorded. |
+| Result recorded | The task's final state, outputs and log artifact | `record`, through the launcher's `RecordExecution` | As when the result was known. When the write fails, the row is kept and the run is left unfinished. | The task is over and is not continued. At the end of the run, `settleLeftAttempts` stops its workload if one is found, copies the log, cleans up and deletes the row. For a run that is over, garbage collection does the same through `Settle`. |
+| Attempt released | The workload's resources are removed and the row is deleted; capacity the attempt kept is returned | `release`, after `record`. The row is kept while the workload's log is not retained or its fate is unknown. | As after the result was recorded. | Nothing of the task is left in `runtime_tasks`. |
+| Run stopped | The run's state `CANCELING`, then `CANCELED` | The API, on the user's request; `watchForCancel` notices it, and `Execute` records `CANCELED` | The run goes on. | Nothing more is launched. Workloads are stopped and their logs kept, an attempt that waited ends as terminated with the log of the attempt before it, and what the run holds is released, where it can be, before it is recorded as canceled. A worker that takes over looks for the run's workloads without resuming them, and stops what it finds. |
+
+A task's log artifact is that of the last attempt that was launched. A retry that ends before it is
+launched, however that happens, leaves the log of the attempt before it.
+
+A worker that takes over a run it cannot execute, because the executor no longer supports its
+pipeline or its workspace cannot be provided, settles what the run holds before it records the run
+as failed, as at the end of every run. What cannot be released is kept for a later settlement.
 
 #### Frontend and Logs
 

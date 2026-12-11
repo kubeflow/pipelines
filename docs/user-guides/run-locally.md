@@ -169,9 +169,11 @@ its process.
   bundled manifests too. Pass `policy='OnFailure'` or `'Always'` to retry a
   component that fails.
 - The time `set_retry()` allows for retries, `backoff_max_duration`, is
-  counted from a task's first attempt, as on a cluster: a retry that would
-  start after it is not made. A retry that started in time runs to its end;
-  a cluster ends it when the time is over.
+  counted from when a task's first attempt starts, as on a cluster, and not
+  from the time the task waited for a free slot before. A retry that would
+  start after it is not made, also when it waited for a slot until then. A
+  retry that started in time runs to its end; a cluster ends it when the
+  time is over.
 - A task's log can be read when the task has finished, also while its run is
   still going. It is not streamed while the task runs.
 - An experiment cannot be deleted while one of its runs is pending, running
