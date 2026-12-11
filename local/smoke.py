@@ -85,10 +85,17 @@ def run(command: List[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(command, check=True, **kwargs)
 
 
-def fetch(url: str) -> 'tuple[int, str]':
-    """Returns the status and body of a GET, also for an error status."""
+def fetch(url: str, origin: Optional[str] = None) -> 'tuple[int, str]':
+    """Returns the status and body of a GET, also for an error status.
+
+    With an origin, it is sent as a browser does for a page of that
+    origin.
+    """
+    request = urllib.request.Request(
+        url, headers={'Origin': origin} if origin else {}
+    )
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, response.read().decode('utf-8', 'replace')
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode('utf-8', 'replace')
@@ -232,6 +239,25 @@ def exercise(
             status == 501 and 'needs a Kubernetes cluster' in body,
             f'the UI server answered a question about a pod with {status}: {body[:300]}',
         )
+
+        step('Calling the API as pages do')
+        # The UI's own pages reach the API through the UI server.
+        status, body = fetch(ui + '/apis/v2beta1/healthz', origin=ui)
+        check(
+            status == 200,
+            f'a page of the UI was refused its own API: {status}: {body[:300]}',
+        )
+        # A page of another application on this machine reaches neither
+        # server: the API runs what it is sent as the local user.
+        elsewhere = 'http://127.0.0.1:1'
+        for name, address in (('UI server', ui), ('API server', api)):
+            status, body = fetch(
+                address + '/apis/v2beta1/healthz', origin=elsewhere
+            )
+            check(
+                status == 403,
+                f'the {name} answered a page of {elsewhere} with {status}: {body[:300]}',
+            )
 
         step('Running a pipeline through the SDK')
         submitted = subprocess.run(

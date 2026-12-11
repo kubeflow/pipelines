@@ -100,8 +100,18 @@ describe('UI server without Kubernetes', () => {
     vi.spyOn(fs.promises, 'readdir').mockImplementation(listing as typeof fs.promises.readdir);
   }
 
+  /**
+   * An installation without a cluster, or one that serves local files, listens on
+   * this machine only, as "kfp local ui" starts it. A test that names neither, or its
+   * own listen address, is left as it is.
+   */
+  function onThisMachine(env: Record<string, string>): Record<string, string> {
+    const local = 'ARTIFACTS_LOCAL_ROOT' in env || 'DISABLE_KUBERNETES' in env;
+    return local ? { FRONTEND_SERVER_LISTEN_HOST: '127.0.0.1', ...env } : env;
+  }
+
   function start(env: Record<string, string>): UIServer {
-    app = new UIServer(loadConfigs(argv, env));
+    app = new UIServer(loadConfigs(argv, onThisMachine(env)));
     return app;
   }
 
@@ -354,6 +364,23 @@ describe('UI server without Kubernetes', () => {
         /must be an absolute directory/,
       );
     });
+
+    // The files are served to whoever can reach the server, without authentication.
+    it('does not start where other machines could read the files', () => {
+      const root = temporaryDirectory();
+      for (const listenHost of [undefined, '0.0.0.0', '192.168.1.10']) {
+        const env: Record<string, string> = { ARTIFACTS_LOCAL_ROOT: root };
+        if (listenHost !== undefined) {
+          env.FRONTEND_SERVER_LISTEN_HOST = listenHost;
+        }
+        expect(() => loadConfigs(argv, env), String(listenHost)).toThrow(
+          /FRONTEND_SERVER_LISTEN_HOST=127\.0\.0\.1/,
+        );
+      }
+      expect(() =>
+        loadConfigs(argv, { ARTIFACTS_LOCAL_ROOT: root, FRONTEND_SERVER_LISTEN_HOST: 'localhost' }),
+      ).not.toThrow();
+    });
   });
 
   describe('content previews of file:// artifacts', () => {
@@ -506,12 +533,7 @@ describe('UI server without Kubernetes', () => {
         return origin === undefined ? request : request.set('Origin', origin);
       };
       // The UI's own pages, a navigation and a command-line client.
-      for (const origin of [
-        undefined,
-        'http://127.0.0.1:3000',
-        'http://localhost:8080',
-        'http://[::1]:3000',
-      ]) {
+      for (const origin of [undefined, 'http://127.0.0.1:3000', 'HTTP://127.0.0.1:3000']) {
         expect((await get(origin)).status, String(origin)).toBe(200);
       }
       // A page elsewhere that addresses this machine from the user's browser.
@@ -522,6 +544,39 @@ describe('UI server without Kubernetes', () => {
         'null',
       ]) {
         expect((await get(origin)).status, origin).toBe(403);
+      }
+    });
+
+    // A loopback name is not enough: a notebook server, a development server, or a
+    // page of either that somebody got a script into, is on this machine too.
+    it('refuses requests made by a page of another application on this machine', async () => {
+      const server = start({ FRONTEND_SERVER_LISTEN_HOST: '127.0.0.1' }).app;
+      for (const origin of [
+        'http://localhost:8888',
+        'http://127.0.0.1:8888',
+        'http://localhost:3000',
+        'http://[::1]:3000',
+      ]) {
+        const response = await requests(server)
+          .get('/')
+          .set('Host', '127.0.0.1:3000')
+          .set('Origin', origin);
+        expect(response.status, origin).toBe(403);
+        expect(response.text).toContain('pages it serves itself');
+      }
+    });
+
+    // It would hand the API server, which runs what it is sent as the local user
+    // and has no authentication, to every machine that can reach this one.
+    it('does not start an installation without a cluster where other machines reach it', () => {
+      for (const listenHost of [undefined, '0.0.0.0']) {
+        const env: Record<string, string> = { DISABLE_KUBERNETES: 'true' };
+        if (listenHost !== undefined) {
+          env.FRONTEND_SERVER_LISTEN_HOST = listenHost;
+        }
+        expect(() => loadConfigs(argv, env), String(listenHost)).toThrow(
+          /FRONTEND_SERVER_LISTEN_HOST=127\.0\.0\.1/,
+        );
       }
     });
 
@@ -593,7 +648,7 @@ describe('UI server without Kubernetes', () => {
       vi.resetModules();
       const server = await import('./app.js');
       const configs = await import('./configs.js');
-      app = new server.UIServer(configs.loadConfigs(argv, env)) as UIServer;
+      app = new server.UIServer(configs.loadConfigs(argv, onThisMachine(env))) as UIServer;
       return app;
     }
 

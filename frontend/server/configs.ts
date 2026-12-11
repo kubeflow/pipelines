@@ -15,6 +15,7 @@ import { randomBytes } from 'crypto';
 import * as path from 'path';
 import { getArtifactStoreOrigin, parseArtifactStoreEndpoint } from './artifact-store.js';
 import { loadJSON } from './utils.js';
+import { isLoopbackHost } from './helpers/loopback.js';
 import { loadArtifactsProxyConfig, ArtifactsProxyConfig } from './handlers/artifacts.js';
 export const BASEPATH = '/pipeline';
 export const apiVersion2 = 'v2';
@@ -184,6 +185,21 @@ function parseLocalRoot(value: string): string | undefined {
   return path.resolve(root);
 }
 
+/**
+ * A server that has no cluster proxies an API server which runs what it is sent as
+ * the local user, and one that is given a local root serves files of this machine.
+ * Neither has authentication, so both listen on this machine only.
+ */
+function requireLoopbackListenHost(listenHost: string | undefined, setting: string): void {
+  if (!isLoopbackHost(listenHost)) {
+    throw new Error(
+      `${setting} needs a server that only this machine can reach, and it would listen on ` +
+        `${listenHost ? JSON.stringify(listenHost) : 'every interface'}. ` +
+        'Set FRONTEND_SERVER_LISTEN_HOST=127.0.0.1.',
+    );
+  }
+}
+
 export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
   const { staticDir, port } = parseArgs(argv);
   /** All configurable environment variables can be found here. */
@@ -326,6 +342,15 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     useSSL: asBool(MINIO_SSL),
   };
 
+  const listenHost = FRONTEND_SERVER_LISTEN_HOST.trim() || undefined;
+  const localRoot = parseLocalRoot(ARTIFACTS_LOCAL_ROOT);
+  if (localRoot) {
+    requireLoopbackListenHost(listenHost, 'ARTIFACTS_LOCAL_ROOT');
+  }
+  if (asBool(DISABLE_KUBERNETES)) {
+    requireLoopbackListenHost(listenHost, 'DISABLE_KUBERNETES=true');
+  }
+
   return {
     argo: {
       archiveArtifactory: ARGO_ARCHIVE_ARTIFACTORY,
@@ -376,7 +401,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         .map((domain) => domain.trim().toLowerCase())
         .filter(Boolean),
       rateLimitDisabled: asBool(ARTIFACTS_RATE_LIMIT_DISABLED),
-      localRoot: parseLocalRoot(ARTIFACTS_LOCAL_ROOT),
+      localRoot,
     },
     pipeline: {
       host: ML_PIPELINE_SERVICE_HOST,
@@ -384,7 +409,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       schema: ML_PIPELINE_SERVICE_SCHEME,
     },
     server: {
-      listenHost: FRONTEND_SERVER_LISTEN_HOST.trim() || undefined,
+      listenHost,
       apiVersion2Prefix,
       basePath: BASEPATH,
       deployment:

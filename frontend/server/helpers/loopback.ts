@@ -37,15 +37,17 @@ function hostOf(authority: string | undefined): string | undefined {
   return authority.split(':')[0];
 }
 
-/** Returns the host of an Origin header, or undefined when it names none. */
-function originHost(origin: string): string | undefined {
-  try {
-    const host = new URL(origin).hostname;
-    return host.startsWith('[') ? host.slice(1, -1) : host;
-  } catch {
-    // "null", which a sandboxed page sends, and anything else that is not a URL.
-    return undefined;
+/**
+ * Reports whether an Origin header names the server that a request is addressed to:
+ * the same host and port as its Host header, over http or https.
+ */
+function isOwnOrigin(origin: string, authority: string | undefined): boolean {
+  if (!authority) {
+    return false;
   }
+  const own = authority.toLowerCase();
+  // "null", which a sandboxed page sends, is neither.
+  return [`http://${own}`, `https://${own}`].includes(origin.toLowerCase());
 }
 
 /**
@@ -56,10 +58,12 @@ function originHost(origin: string): string | undefined {
  * another site whose domain is made to resolve to 127.0.0.1 (DNS rebinding). Such a
  * request carries that site's name in its Host header, which this refuses.
  *
- * A page on another site can also simply address http://127.0.0.1 from the browser of
- * someone who runs this server. The browser then names the page's site in the Origin
- * header, which is refused unless it is this machine too. Requests without an Origin, as
- * a navigation or a command-line client sends them, are not affected.
+ * Any other page can also simply address http://127.0.0.1 from the browser of someone
+ * who runs this server. The browser then names the page's origin in the Origin header,
+ * which is refused unless it is this server's own. A loopback name is not enough: a
+ * notebook server or a development server on another port is on this machine too, and
+ * so is a page of theirs that somebody got a script into. Requests without an Origin,
+ * as a navigation or a command-line client sends them, are not affected.
  */
 export const loopbackHostOnly: Handler = (req, res, next) => {
   if (!isLoopbackHost(hostOf(req.headers.host))) {
@@ -70,7 +74,7 @@ export const loopbackHostOnly: Handler = (req, res, next) => {
     return;
   }
   const origin = req.headers.origin;
-  if (typeof origin === 'string' && !isLoopbackHost(originHost(origin))) {
+  if (typeof origin === 'string' && !isOwnOrigin(origin, req.headers.host)) {
     res
       .status(403)
       .type('text/plain')
