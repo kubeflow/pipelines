@@ -256,12 +256,34 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 	}
 
 	attemptID := uuid.NewString()
-	if started != nil {
+	switch {
+	case started != nil && started.RetryDecided:
+		// The earlier worker stopped between deciding the retry and
+		// recording its attempt. What the attempt before it holds is
+		// released, if it was not yet, and the retry takes its place.
+		over := attemptOutcome{resolved: true, failure: terminatedMessage}
+		if started.Reference != "" {
+			over.reference = &runtime.ExecutionReference{}
+			if err := json.Unmarshal([]byte(started.Reference), over.reference); err != nil {
+				return r.fail("task %q cannot be continued: the execution reference of its attempt is unreadable: %v", e.name, err)
+			}
+		}
+		if !r.cleanUpEventually(runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: started.AttemptID}, over) {
+			// The run was stopped meanwhile, or the worker is stopping.
+			return r.record(e, started.AttemptID, forAttempt(e.executorInput, retry), over)
+		}
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, started.NotBefore); err != nil {
+			return r.lost(err)
+		}
+		started = &Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: started.Request, NotBefore: started.NotBefore}
+	case started != nil:
 		attemptID = started.AttemptID
-	} else if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, time.Time{}); err != nil {
-		// Durable before submission: a crash after launch must leave a trace
-		// of the workload.
-		return r.lost(err)
+	default:
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, time.Time{}); err != nil {
+			// Durable before submission: a crash after launch must leave a
+			// trace of the workload.
+			return r.lost(err)
+		}
 	}
 
 	// The time the policy allows for retries is counted from the task's
@@ -305,6 +327,14 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			}
 			result.logUnretained = false
 		}
+		// That the task is retried is recorded before the attempt is cleaned
+		// up. What is left of a workload is the only other record of how it
+		// ended, and a worker that takes over once it is gone would take it
+		// for a workload that was lost.
+		notBefore := time.Now().Add(wait)
+		if err := c.options.Runs.DecideRetry(taskID, attemptID, retry+1, notBefore); err != nil {
+			return r.lost(err)
+		}
 		if !r.cleanUpEventually(request.Identity, result) {
 			break
 		}
@@ -312,12 +342,12 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		// one, so that a worker that takes over during the wait finds the
 		// retry to continue with.
 		attemptID = uuid.NewString()
-		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored, time.Now().Add(wait)); err != nil {
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored, notBefore); err != nil {
 			return r.lost(err)
 		}
 		request.Identity.AttemptID = attemptID
 		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, e.name, result.failure, retry+1, e.task.GetRetryPolicy().GetMaxRetryCount(), wait)
-		if !r.sleep(wait) {
+		if !r.sleep(time.Until(notBefore)) {
 			// Stopped during the wait: the new attempt launched nothing.
 			result = attemptOutcome{resolved: true, failure: terminatedMessage}
 			break

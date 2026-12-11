@@ -299,6 +299,43 @@ func TestResume_DoesNotLaunchARetryWhoseTimePassedWhileItWaited(t *testing.T) {
 	assert.Empty(t, f.attemptsInFlight())
 }
 
+// A failed attempt is cleaned up before its retry replaces it, and what is
+// left of a workload is the only record of how it ended. A worker that stops
+// between the two must not leave the next one to take the cleaned-up
+// workload for one that was lost, which a policy for failures does not retry.
+func TestResume_ARetryThatWasDecidedIsMadeAlthoughItsAttemptWasNotRecorded(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1, policy: POLICY_ON_FAILURE}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+	var calls atomic.Int32
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		if calls.Add(1) == 1 {
+			return fails("the component exited with code 1")(request)
+		}
+		return succeedWith(map[string]*structpb.Value{"rows": structpb.NewNumberValue(3)})(request)
+	}
+	f.executor.behaviors["consume"] = succeedWith(nil)
+	// The retry's attempt cannot be recorded, and the run is left as it is.
+	f.runs.retryStartFailures = 1
+	require.Error(t, f.coordinator.Execute(context.Background(), "run-1"))
+	require.Equal(t, []string{"RUNNING"}, f.transitions())
+	inFlight := f.attemptsInFlight()
+	require.Len(t, inFlight, 1)
+	require.Contains(t, f.executor.cleaned, inFlight[0])
+	// Cleaning up removed the workload, as it removes a container.
+	f.executor.mutex.Lock()
+	delete(f.executor.requests, inFlight[0])
+	f.executor.mutex.Unlock()
+
+	require.NoError(t, f.restart(t).Execute(context.Background(), "run-1"))
+
+	transitions := f.transitions()
+	assert.Equal(t, "SUCCEEDED", transitions[len(transitions)-1])
+	require.Equal(t, 2, f.executor.launches()["produce"], "the retry the policy allows was not made")
+	assert.NotEqual(t, inFlight[0], f.executor.submitted[1].Identity.AttemptID, "a retry is a new attempt")
+	assert.Empty(t, f.attemptsInFlight())
+}
+
 // An executor may keep the result of a workload that ended while no worker
 // was watching. It is recorded as it is.
 func TestResume_AResultKeptByTheExecutorIsRecordedWithoutRunningAnything(t *testing.T) {

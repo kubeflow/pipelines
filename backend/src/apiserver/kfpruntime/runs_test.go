@@ -17,11 +17,13 @@ package kfpruntime
 import (
 	"context"
 	"testing"
+	"time"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/kubeflow/pipelines/backend/src/v2/runtime/coordinator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -66,6 +68,28 @@ func TestRuns_PipelineJob(t *testing.T) {
 	argo, _, _, _ := newStoredRun(t, `{"kind":"Workflow","spec":{"entrypoint":"root"}}`)
 	_, err = argo.PipelineJob(context.Background(), "run-1")
 	require.ErrorContains(t, err, "was not created for the KFP runtime")
+}
+
+// A worker that takes over is told which attempts are over and to be
+// retried, and by which reference to release them.
+func TestRuns_AttemptsNameTheOnesWhoseRetryIsDecided(t *testing.T) {
+	runs, _, _, taskID := newStoredRun(t, "{}")
+	require.NoError(t, runs.StartAttempt("run-1", taskID, "attempt-1", 0, "{}", time.Time{}))
+	require.NoError(t, runs.SetAttemptReference(taskID, "attempt-1", `{"containerId":"abc"}`))
+	attempts, err := runs.Attempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.False(t, attempts[0].RetryDecided)
+
+	notBefore := time.Unix(1_800_000_000, 0)
+	require.NoError(t, runs.DecideRetry(taskID, "attempt-1", 1, notBefore))
+	attempts, err = runs.Attempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, coordinator.Attempt{
+		TaskID: taskID, AttemptID: "attempt-1", Retry: 1, Request: "{}",
+		Reference: `{"containerId":"abc"}`, NotBefore: notBefore, RetryDecided: true,
+	}, attempts[0])
 }
 
 func TestRuns_SetRunStateRecordsTransitions(t *testing.T) {

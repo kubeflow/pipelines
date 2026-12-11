@@ -255,6 +255,9 @@ type fakeRuns struct {
 	// referenceFailures is how many more recordings of an attempt's
 	// reference fail; negative means all of them.
 	referenceFailures int
+	// retryStartFailures is how many more recordings of a retry's attempt
+	// fail.
+	retryStartFailures int
 }
 
 func (r *fakeRuns) Workspace(string) (string, string, error) {
@@ -304,11 +307,27 @@ func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
 func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request string, notBefore time.Time) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	if retry > 0 && r.retryStartFailures > 0 {
+		r.retryStartFailures--
+		return errors.New("the database is busy")
+	}
 	r.attempts[taskID] = attemptID
 	if r.started == nil {
 		r.started = map[string]Attempt{}
 	}
 	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore}
+	return nil
+}
+
+func (r *fakeRuns) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if r.attempts[taskID] != attemptID {
+		return errors.New("stale attempt")
+	}
+	attempt := r.started[taskID]
+	attempt.Retry, attempt.NotBefore, attempt.RetryDecided = retry, notBefore, true
+	r.started[taskID] = attempt
 	return nil
 }
 

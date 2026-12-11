@@ -60,6 +60,11 @@ const (
 	RuntimeTaskRunning RuntimeTaskState = "RUNNING"
 	// RuntimeTaskBackoff waits for NextEligibleAtInSec before a retry.
 	RuntimeTaskBackoff RuntimeTaskState = "BACKOFF"
+	// RuntimeTaskRetryDecided has an attempt that is over and is to be
+	// retried: RetryCount and NextEligibleAtInSec are the retry's. The
+	// attempt stays recorded until what it holds is released, and the
+	// retry's attempt replaces it then.
+	RuntimeTaskRetryDecided RuntimeTaskState = "RETRY_DECIDED"
 	// RuntimeTaskRecovering has an outcome that could not be established and
 	// must be reconciled before any resubmission.
 	RuntimeTaskRecovering RuntimeTaskState = "RECOVERING"

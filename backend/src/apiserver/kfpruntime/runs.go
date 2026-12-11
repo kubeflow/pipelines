@@ -68,7 +68,10 @@ func (r *Runs) Attempts(runID string) ([]coordinator.Attempt, error) {
 		if row.AttemptUUID == nil {
 			continue
 		}
-		attempt := coordinator.Attempt{TaskID: row.TaskUUID, AttemptID: *row.AttemptUUID, Retry: int(row.RetryCount)}
+		attempt := coordinator.Attempt{
+			TaskID: row.TaskUUID, AttemptID: *row.AttemptUUID, Retry: int(row.RetryCount),
+			RetryDecided: row.State == model.RuntimeTaskRetryDecided,
+		}
 		if row.ExecutionRequest != nil {
 			attempt.Request = string(*row.ExecutionRequest)
 		}

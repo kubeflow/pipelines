@@ -77,6 +77,13 @@ type RunStore interface {
 	// the attempt after a restart. It replaces the task's earlier attempt.
 	// notBefore is when a retry may be launched; the zero time means at once.
 	StartAttempt(runID, taskID, attemptID string, retry int, request string, notBefore time.Time) error
+	// DecideRetry records that the attempt is over and that the task is
+	// retried, before anything of the attempt is released: what is left of
+	// a workload is the only other record of how it ended. retry is the
+	// number of retries the task will then have used, and notBefore when
+	// the retry may be launched. The attempt stays the task's, with its
+	// reference, until StartAttempt replaces it.
+	DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error
 	// Attempts returns the attempts of the run that are not finished.
 	Attempts(runID string) ([]Attempt, error)
 	// SetAttemptReference records the executor's handle of the workload.
@@ -105,6 +112,9 @@ type Attempt struct {
 	Reference string
 	// NotBefore is when a retry may be launched; zero means at once.
 	NotBefore time.Time
+	// RetryDecided is set for an attempt that is over and is to be retried,
+	// as DecideRetry recorded it: Retry and NotBefore are the retry's.
+	RetryDecided bool
 }
 
 // Options configures a Coordinator.

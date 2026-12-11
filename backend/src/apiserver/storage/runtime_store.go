@@ -155,12 +155,7 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 		RetryCount: int32(retry), ExecutionRequest: &stored,
 	}
 	if !notBefore.IsZero() {
-		// Rounded up to the second that is stored: rounded down, a worker
-		// that takes over would launch the retry up to a second early.
-		eligibleAt := notBefore.Unix()
-		if notBefore.Nanosecond() > 0 {
-			eligibleAt++
-		}
+		eligibleAt := eligibleAtInSec(notBefore)
 		attempt.NextEligibleAtInSec = &eligibleAt
 		attempt.State = model.RuntimeTaskBackoff
 	}
@@ -170,6 +165,35 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 	}).Create(attempt).Error
 	if err != nil {
 		return fmt.Errorf("record attempt %s of task %s: %w", attemptID, taskID, err)
+	}
+	return nil
+}
+
+// eligibleAtInSec returns the second that is stored for when a retry may be
+// launched. It is rounded up: rounded down, a worker that takes over would
+// launch the retry up to a second early.
+func eligibleAtInSec(notBefore time.Time) int64 {
+	eligibleAt := notBefore.Unix()
+	if notBefore.Nanosecond() > 0 {
+		eligibleAt++
+	}
+	return eligibleAt
+}
+
+// DecideRetry records that the attempt is over and that the task is retried,
+// before anything of the attempt is released: retry is the number of retries
+// the task will then have used, notBefore when the retry may be launched.
+// The attempt keeps its reference, by which what it holds is released, until
+// StartAttempt replaces it with the retry's. A stale attempt is rejected.
+func (s *RuntimeStore) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {
+	result := s.db.Model(&model.RuntimeTask{}).
+		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
+		Updates(map[string]any{"State": model.RuntimeTaskRetryDecided, "RetryCount": int32(retry), "NextEligibleAtInSec": eligibleAtInSec(notBefore)})
+	if result.Error != nil {
+		return fmt.Errorf("record the retry that follows attempt %s: %w", attemptID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("attempt %s of task %s: %w", attemptID, taskID, errStaleAttempt)
 	}
 	return nil
 }
