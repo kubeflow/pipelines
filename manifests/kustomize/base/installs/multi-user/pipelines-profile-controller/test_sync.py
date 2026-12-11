@@ -233,15 +233,8 @@ def test_existing_profile_upgrades_bucket_policy_once(
     updated = json.loads(
         bucket_client.put_bucket_policy.call_args.kwargs['Policy']
     )
-    root_index = next(
-        index
-        for index, statement in enumerate(legacy_policy['Statement'])
-        if statement['Sid'] == 'AllowTopLevelDelimitedBrowse'
-    )
-    assert_root_browse_statement(updated['Statement'][root_index])
-    expected = copy.deepcopy(legacy_policy)
-    expected['Statement'][root_index] = updated['Statement'][root_index]
-    assert updated == expected
+    assert_root_browse_statement(updated['Statement'][-1])
+    assert {**updated, 'Statement': updated['Statement'][:-1]} == legacy_policy
 
     bucket_client.get_bucket_policy.return_value = {
         'Policy': json.dumps(updated)
@@ -306,7 +299,12 @@ def test_new_bucket_gets_delimited_root_policy(sync_server, bucket_client):
 @pytest.mark.parametrize('operation', ['read', 'write'])
 @pytest.mark.parametrize('existing_secret', [False, True])
 def test_profile_retries_when_bucket_policy_unavailable(
-    sync_server, bucket_client, operation, existing_secret, legacy_policy
+    sync_server,
+    bucket_client,
+    operation,
+    existing_secret,
+    legacy_policy,
+    capsys,
 ):
     missing = ClientError(
         {'Error': {'Code': 'NoSuchBucketPolicy'}}, 'GetBucketPolicy'
@@ -330,8 +328,13 @@ def test_profile_retries_when_bucket_policy_unavailable(
         attachments = observed_attachments()
         if not existing_secret:
             attachments['Secret.v1'].clear()
-        with pytest.raises(requests.HTTPError, match='503'):
+        with pytest.raises(requests.HTTPError, match='503') as failure:
             post_sync(sync_server, PARENT, attachments)
+        assert (
+            f'{operation} bucket policy: ServiceUnavailable'
+            in capsys.readouterr().err
+        )
+        assert 'ServiceUnavailable' not in failure.value.response.text
         iam.create_access_key.assert_not_called()
     result = synchronize_profile_with_credentials(sync_server, existing_secret)
     assert any(

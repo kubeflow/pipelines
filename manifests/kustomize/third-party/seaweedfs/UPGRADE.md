@@ -8,7 +8,9 @@ Roll out the updated profile controller along with SeaweedFS. On the next
 enabled profile sync (scheduled hourly even on an idle cluster), the controller
 updates the KFP-managed bucket policy to allow root browsing with an empty
 prefix and a slash delimiter. Existing profile credentials remain valid.
-Additional operator statements are preserved.
+The controller keeps the original absent-prefix rule so browsing still works
+if the controller rolls out first or SeaweedFS rolls back to 4.54. It also
+preserves additional operator statements.
 
 If you customized the KFP-managed statements, the controller leaves the policy
 in place. Review your root browsing rule: SeaweedFS 4.55 evaluates the root as

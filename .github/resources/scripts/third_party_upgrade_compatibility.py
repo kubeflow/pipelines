@@ -294,7 +294,9 @@ def upgrade_store(target):
     wait_ready('seaweedfs')
 
 
-def reconcile_profile(profile_directory, evidence, secret=None):
+def reconcile_profile(
+    profile_directory, evidence, secret=None, namespace='compat-user'
+):
     # Invoke the webhook directly as Metacontroller would on namespace update.
     apply(
         [
@@ -310,7 +312,22 @@ def reconcile_profile(profile_directory, evidence, secret=None):
         PROFILE_PORT,
         evidence,
     ) as webhook:
-        return sync_profile(webhook, 'compat-user', secret)
+        return sync_profile(webhook, namespace, secret)
+
+
+def verify_root_browse(user):
+    for parameters in ({'Prefix': ''}, {}):
+        pages = user.get_paginator('list_objects_v2').paginate(
+            Bucket=BUCKET, Delimiter='/', **parameters
+        )
+        if not any(
+            prefix['Prefix'] == 'shared/'
+            for page in pages
+            for prefix in page.get('CommonPrefixes', [])
+        ):
+            raise AssertionError(
+                'Retained profile could not browse shared/ after upgrade'
+            )
 
 
 def exercise_profile(admin_credentials, evidence, old_secret):
@@ -327,18 +344,7 @@ def exercise_profile(admin_credentials, evidence, old_secret):
             endpoint,
             *secret_credentials(secret),
         )
-        for parameters in ({'Prefix': ''}, {}):
-            pages = user.get_paginator('list_objects_v2').paginate(
-                Bucket=BUCKET, Delimiter='/', **parameters
-            )
-            if not any(
-                prefix['Prefix'] == 'shared/'
-                for page in pages
-                for prefix in page.get('CommonPrefixes', [])
-            ):
-                raise AssertionError(
-                    'Retained profile could not browse shared/ after upgrade'
-                )
+        verify_root_browse(user)
         user.put_object(
             Bucket=BUCKET,
             Key='private-artifacts/compat-user/after-upgrade',
@@ -347,6 +353,21 @@ def exercise_profile(admin_credentials, evidence, old_secret):
         verify_payload(user, 'private-artifacts/compat-user/after-upgrade')
         verify_state(s3)
     return secret
+
+
+def exercise_new_profile(evidence):
+    namespace = 'compat-new-user'
+    secret = reconcile_profile(PROFILE, evidence, namespace=namespace)
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        user = client(endpoint, *secret_credentials(secret))
+        key = f'private-artifacts/{namespace}/after-upgrade'
+        user.put_object(Bucket=BUCKET, Key=key, Body=PAYLOAD)
+        verify_payload(user, key)
+    if (
+        reconcile_profile(PROFILE, evidence, secret, namespace)['data']
+        != secret['data']
+    ):
+        raise AssertionError('Second sync replaced newly issued credentials')
 
 
 def verify_after_restart(admin_credentials, secret, pvc_uid, evidence):
@@ -425,8 +446,22 @@ def exercise(evidence, baseline):
     old_secret = reconcile_profile(
         baseline / PROFILE.relative_to(ROOT), evidence
     )
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        baseline_policy = client(endpoint, *credentials).get_bucket_policy(
+            Bucket=BUCKET
+        )['Policy']
+
+    # Controller first: the migrated policy must work on both storage versions.
+    exercise_profile(credentials, evidence, old_secret)
     upgrade_store(target)
+    with forward('seaweedfs', S3_LOCAL_PORT, S3_PORT, evidence) as endpoint:
+        verify_root_browse(client(endpoint, *secret_credentials(old_secret)))
+        # Replay storage first from the policy actually installed by the baseline.
+        client(endpoint, *credentials).put_bucket_policy(
+            Bucket=BUCKET, Policy=baseline_policy
+        )
     secret = exercise_profile(credentials, evidence, old_secret)
+    exercise_new_profile(evidence)
     verify_after_restart(credentials, secret, pvc_uid, evidence)
     write_result(evidence, baseline_image, target, pvc_uid)
 

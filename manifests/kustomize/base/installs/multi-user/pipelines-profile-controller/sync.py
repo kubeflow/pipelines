@@ -76,8 +76,10 @@ def migrate_4_54_bucket_policy(stored_policy, desired_policy):
     if isinstance(statements, dict):
         statements = [statements]
     legacy_root_statement_id = 'AllowTopLevelDelimitedBrowse'
-    if not any(
-        rule.get('Sid') == legacy_root_statement_id for rule in statements
+    statement_ids = {rule.get('Sid') for rule in statements}
+    if (
+        legacy_root_statement_id not in statement_ids
+        or 'AllowEmptyPrefixDelimitedBrowse' in statement_ids
     ):
         return None
 
@@ -93,10 +95,7 @@ def migrate_4_54_bucket_policy(stored_policy, desired_policy):
     }
     expected_rules[legacy_root_statement_id] = legacy_root_rule
     managed_rules = [
-        rule
-        for rule in statements
-        if rule.get('Sid') in expected_rules
-        or rule.get('Sid') == current_root_rule['Sid']
+        rule for rule in statements if rule.get('Sid') in expected_rules
     ]
     if (
         stored_policy.get('Version') != desired_policy['Version']
@@ -107,13 +106,8 @@ def migrate_4_54_bucket_policy(stored_policy, desired_policy):
             'Customized 4.54 mlpipeline bucket policy; review the root browse rule'
         )
         return None
-    return {
-        **stored_policy,
-        'Statement': [
-            current_root_rule if rule == legacy_root_rule else rule
-            for rule in statements
-        ],
-    }
+    # Keep the absent-prefix rule for controller-first rollouts and rollbacks.
+    return {**stored_policy, 'Statement': [*statements, current_root_rule]}
 
 
 def preserved_secret(observed):
@@ -582,7 +576,7 @@ def server_factory(
                     getattr(error, 'response', {}).get('Error', {}).get('Code')
                     != 'NoSuchBucketPolicy'
                 ):
-                    raise BucketPolicyUnavailable from error
+                    raise BucketPolicyUnavailable('read') from error
             else:
                 policy = migrate_4_54_bucket_policy(json.loads(stored), policy)
                 if policy is None:
@@ -593,7 +587,7 @@ def server_factory(
                     Bucket=bucket_name, Policy=json.dumps(policy)
                 )
             except Exception as error:
-                raise BucketPolicyUnavailable from error
+                raise BucketPolicyUnavailable('write') from error
 
         def sync(self, parent, attachments):
             # parent is a namespace
@@ -912,7 +906,16 @@ def server_factory(
             )
             try:
                 desired = self.sync(observed['object'], observed['attachments'])
-            except BucketPolicyUnavailable:
+            except BucketPolicyUnavailable as error:
+                cause = error.__cause__
+                code = (
+                    getattr(cause, 'response', {}).get('Error', {}).get('Code')
+                )
+                self.log_error(
+                    'Failed to %s bucket policy: %s',
+                    error,
+                    code or type(cause).__name__,
+                )
                 self.send_error(
                     503, 'Bucket policy unavailable; retry profile provisioning'
                 )

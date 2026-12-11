@@ -171,8 +171,20 @@ class CompatibilityTest(unittest.TestCase):
                 return_value=(('user', 'key'), 'pvc'),
             ) as seed,
             patch.object(
-                compatibility, 'reconcile_profile', return_value={'data': {}}
+                compatibility,
+                'reconcile_profile',
+                return_value={
+                    'data': {'accesskey': 'dQ==', 'secretkey': 'aw=='}
+                },
             ) as reconcile,
+            patch.object(
+                compatibility,
+                'forward',
+                side_effect=lambda *args: nullcontext('s3'),
+            ),
+            patch.object(compatibility, 'client') as client,
+            patch.object(compatibility, 'verify_root_browse'),
+            patch.object(compatibility, 'exercise_new_profile') as new_profile,
             patch.object(compatibility, 'upgrade_store') as upgrade,
             patch.object(compatibility, 'exercise_profile') as profile,
             patch.object(compatibility, 'verify_after_restart'),
@@ -191,8 +203,15 @@ class CompatibilityTest(unittest.TestCase):
             Path('evidence'),
         )
         upgrade.assert_called_once_with('candidate:4.50')
-        profile.assert_called_once_with(
+        self.assertEqual(profile.call_count, 2)
+        profile.assert_called_with(
             ('user', 'key'), Path('evidence'), reconcile.return_value
+        )
+        new_profile.assert_called_once_with(Path('evidence'))
+        admin = client.return_value
+        admin.put_bucket_policy.assert_called_once_with(
+            Bucket=compatibility.BUCKET,
+            Policy=admin.get_bucket_policy.return_value['Policy'],
         )
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
