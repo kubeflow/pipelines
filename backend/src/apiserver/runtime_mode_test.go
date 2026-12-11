@@ -93,7 +93,7 @@ func TestKFPRuntimeInterceptor(t *testing.T) {
 		"/kubeflow.pipelines.backend.api.v2.RecurringRunService/CreateRecurringRun":      recurringRunsUnsupported,
 		"/kubeflow.pipelines.backend.api.v2beta1.RecurringRunService/CreateRecurringRun": recurringRunsUnsupported,
 		"/kubeflow.pipelines.backend.api.v2.ReportService/ReportWorkflow":                argoOnly,
-		"/kubeflow.pipelines.backend.api.v2.RunService/RetryRun":                         notPortedYet,
+		"/kubeflow.pipelines.backend.api.v2.RunService/RetryRun":                         runRetryUnsupported,
 		// A method added without classification is rejected, not passed on.
 		"/kubeflow.pipelines.backend.api.v2.RunService/SomeFutureMethod": notPortedYet,
 	} {
@@ -160,7 +160,7 @@ func TestHealthzAdvertisesRecurringRunSupport(t *testing.T) {
 	assert.Equal(t, capability{Supported: true}, read()["run_retry"])
 
 	useKFPRuntime(t, "docker")
-	assert.Equal(t, capability{Supported: false, Reason: "The scheduled-workflow controller is not enabled."}, read()["recurring_runs"])
+	assert.Equal(t, capability{Supported: false, Reason: recurringRunsUnsupported}, read()["recurring_runs"])
 	assert.False(t, read()["run_retry"].Supported)
 	assert.NotEmpty(t, read()["run_retry"].Reason)
 }

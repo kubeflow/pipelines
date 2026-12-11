@@ -17,7 +17,6 @@ package resource
 import (
 	"fmt"
 
-	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
@@ -39,18 +38,14 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	}
 	// The worker repeats this check before executing, in case the stored job
 	// outlives the server version that accepted it.
-	var platform *pipelinespec.PlatformSpec
-	if withPlatform, ok := tmpl.(interface {
-		PlatformSpec() *pipelinespec.PlatformSpec
-	}); ok {
-		platform = withPlatform.PlatformSpec()
-	}
+	platform := tmpl.PlatformSpec()
 	capabilities, err := executors.Capabilities(common.GetRuntimeExecutor())
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create a run")
 	}
 	if err := coordinator.Validate(job, platform, capabilities); err != nil {
-		return nil, util.NewInvalidInputErrorWithDetails(err, "Failed to create a run")
+		// The error names the task, what it needs and what to do instead.
+		return nil, util.NewInvalidInputErrorWithDetails(err, fmt.Sprintf("Failed to create a run on the KFP runtime with the %s executor", common.GetRuntimeExecutor()))
 	}
 	// A root of the run's own that nothing can be written under: every task
 	// would execute, and then have nowhere to publish its outputs or its
@@ -99,9 +94,6 @@ func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Temp
 	return newRun, nil
 }
 
-// deleteKFPRuntimeRun deletes a run of the KFP runtime, once nothing of it is
-// still executing or awaiting cleanup. Deleting earlier would lose the only
-// record of a workload that may still be running.
 // runEngine says which engine a run belongs to and whether this server can
 // act on it. A run stays with the engine it was created for: a server that
 // was since configured for the other one has no means to stop the run's
@@ -131,6 +123,13 @@ func (r *ResourceManager) runEngine(run *model.Run, operation string) (bool, err
 	return owned, nil
 }
 
+// deleteKFPRuntimeRun deletes a run of the KFP runtime, once nothing of it is
+// still executing or awaiting cleanup. Deleting earlier would lose the only
+// record of a workload that may still be running.
+//
+// The conditions are checked before the deleting transaction, not in it. For
+// a run that has finished they only ever become true: no attempt is added to
+// it, and its workspace is only released.
 func (r *ResourceManager) deleteKFPRuntimeRun(run *model.Run) error {
 	switch run.State {
 	case model.RuntimeStateSucceeded, model.RuntimeStateFailed, model.RuntimeStateCanceled, model.RuntimeStateSkipped:
