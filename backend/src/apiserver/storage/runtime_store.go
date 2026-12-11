@@ -58,15 +58,7 @@ func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
 		Updates(map[string]any{"ExecutorType": executorType}).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
 	}
-	var stored model.RuntimeRun
-	err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("run %s was not created on the KFP runtime, or was deleted", runID)
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
-	}
-	return stored.ExecutorType, nil
+	return s.Executor(runID)
 }
 
 // Executor returns the type of the executor the run was claimed for, or ""
