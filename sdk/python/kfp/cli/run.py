@@ -13,8 +13,7 @@
 # limitations under the License.
 import sys
 import time
-from typing import List
-from typing import Optional
+from typing import List, Optional
 
 import click
 
