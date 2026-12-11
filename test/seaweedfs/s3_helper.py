@@ -127,9 +127,11 @@ def list_prefix(client, bucket, prefix, delimiter):
         parameters['Prefix'] = prefix
     if delimiter is not None:
         parameters['Delimiter'] = delimiter
+    received_page = False
     try:
         pages = client.get_paginator('list_objects_v2').paginate(**parameters)
         for page in pages:
+            received_page = True
             keys = [item['Key'] for item in page.get('Contents', [])]
             prefixes = [
                 item['Prefix'] for item in page.get('CommonPrefixes', [])
@@ -148,7 +150,7 @@ def list_prefix(client, bucket, prefix, delimiter):
         return True
     except ClientError as error:
         code = error.response['Error']['Code']
-        if code not in DENIED:
+        if received_page or code not in DENIED:
             raise
         print(f'DENIED: list {bucket}/{label} ({code})')
         return False
