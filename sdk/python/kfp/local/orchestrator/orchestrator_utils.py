@@ -381,6 +381,16 @@ class OrchestratorUtils:
                         input_spec.default_value
                     )
                 )
+
+        # An unset artifact input, such as an optional artifact the caller
+        # didn't provide, is present with a null value, as an unset parameter
+        # is. Artifact inputs have no default in the spec. Without this, a
+        # binding that forwards the unset artifact into a nested pipeline
+        # fails to resolve even when the nested pipeline never uses it,
+        # while one that passes it to a component still fails there.
+        for input_name in dag_inputs_spec.artifacts:
+            if input_name not in copied_dag_arguments:
+                copied_dag_arguments[input_name] = None
         return copied_dag_arguments
 
     @classmethod

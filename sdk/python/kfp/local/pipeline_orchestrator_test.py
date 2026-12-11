@@ -16,7 +16,7 @@
 import io as stdlib_io
 import os
 import unittest
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional
 from unittest import mock
 
 from kfp import dsl, local
@@ -1174,6 +1174,27 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
             ]
             self.assertEqual(forwarded(values=values).output, values)
             looped(batches=[[dsl.WORKSPACE_PATH_PLACEHOLDER + '/file']])
+
+    def test_optional_artifact_passed_to_unused_nested_pipeline(self):
+        local.init(
+            local.SubprocessRunner(use_venv=False),
+            pipeline_root=ROOT_FOR_TESTING,
+        )
+
+        @dsl.component
+        def noop(text: str = 'hi'):
+            print(text)
+
+        @dsl.pipeline
+        def inner(d: Optional[Input[Dataset]] = None):
+            noop(text='inner ran')
+
+        @dsl.pipeline
+        def outer(d: Optional[Input[Dataset]] = None):
+            inner(d=d)
+
+        # No artifact is provided, and the nested pipeline does not use it.
+        outer()
 
     def test_docker_runner_workspace_functionality(self):
         import tempfile
