@@ -50,6 +50,14 @@
 
 ## Breaking changes
 
+* Python components that use a pip index now validate `pip_trusted_hosts`
+  before writing a Dockerfile or component spec. Pass a list of hostname or IP
+  address strings. Replace trusted-host URLs with just the host and optional
+  port, and remove any embedded credentials. For an internationalized hostname,
+  use its ASCII (Punycode) form. Omit an unspecified port or supply a port from
+  1 through 65535. Enclose IPv6 addresses in brackets when specifying a port.
+  With no configured index URL, KFP continues to ignore trusted hosts.
+
 * Recompiling a pipeline that passes a list of task outputs or pipeline
   inputs, optionally mixed with ordinary values, to a `List[T]` input now
   produces a static list (see Features). The component receives typed values
@@ -174,6 +182,11 @@
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
   `AttributeError: 'Constant' object has no attribute 's'`.
+
+* Comparing a pipeline channel to `None` in `dsl.If`, `dsl.Elif` or
+  `dsl.Condition` (for example `x == None`) now raises a `ValueError` where
+  the comparison is written, instead of failing with `AssertionError: None`
+  during compilation. Comparisons with the string `"None"` are unchanged.
 
 # 2.15.2
 

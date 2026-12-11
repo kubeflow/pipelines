@@ -85,6 +85,7 @@ func AllModels() []any {
 		&Job{},
 		&RecurringRunState{},
 		&RecurringRunAdoption{},
+		&RecurringRunReportState{},
 		&Run{},
 		&RunMetricV1{},
 		&Task{},

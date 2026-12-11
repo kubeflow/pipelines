@@ -53,6 +53,8 @@ migration_rbac_needs_cleanup=false
 context="kind-${CLUSTER_NAME:-kfp-mlmd-upgrade}"
 kubectl config view --minify --flatten --raw --context "$context" > "$root/kubeconfig"
 export KUBECONFIG="$root/kubeconfig"
+# On ARC runners client-go otherwise prefers the runner pod's service account.
+unset KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
 kube=(kubectl -n kubeflow)
 forwards=()
 observers=()

@@ -29,6 +29,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 )
 
 // ErrJobCreateRolledBack means the new job insert was rolled back before commit.
@@ -78,8 +79,10 @@ type JobStoreInterface interface {
 	// Fetches recurring runs from the database with the specified filtering and listing options.
 	ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error)
 
-	// Enable or disables a recurring run in the database.
-	ChangeJobMode(id string, enabled bool) error
+	ListJobsForExperimentArchive(expID, afterID string, limit int) ([]*model.Job, error)
+
+	// Change mode only if its ScheduledWorkflow generation has not been superseded.
+	ChangeJobModeAtGeneration(id string, enabled bool, generation int64) error
 
 	// Update a recurring run entry in the database.
 	UpdateJob(swf *util.ScheduledWorkflow) error
@@ -405,6 +408,13 @@ func (s *JobStore) DeleteJob(id string) error {
 	if _, err = tx.Exec(stateSQL, stateArgs...); err != nil {
 		return util.NewInternalServerError(err, "Failed to delete scheduling state for recurring run %s", id)
 	}
+	reportSQL, reportArgs, err := qb.Delete(q("recurring_run_report_states")).Where(sq.Eq{q("JobUUID"): id}).ToSql()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to build report-state deletion for recurring run %s", id)
+	}
+	if _, err = tx.Exec(reportSQL, reportArgs...); err != nil {
+		return util.NewInternalServerError(err, "Failed to delete report state for recurring run %s", id)
+	}
 	err = s.resourceReferenceStore.DeleteResourceReferences(tx, id, model.JobResourceType)
 	if err != nil {
 		tx.Rollback()
@@ -519,36 +529,13 @@ func insertNativeRecurringRunReceipt(tx *sql.Tx, d dialect.DBDialect, job *model
 	return err
 }
 
-func (s *JobStore) ChangeJobMode(id string, enabled bool) error {
-	// Match by identity even for no-op requests so PostgreSQL waits for an
-	// in-flight report's row lock before applying the requested mode.
-	now := s.time.Now().Unix()
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	sql, args, err := qb.
-		Update(q("jobs")).
-		SetMap(sq.Eq{
-			q("Enabled"):        enabled,
-			q("UpdatedAtInSec"): now,
-		}).
-		Where(sq.Eq{q("UUID"): id}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Error when creating query to enable job %v to %v", id, enabled)
-	}
-	_, err = s.db.Exec(sql, args...)
-	if err != nil {
-		return util.NewInternalServerError(err, "Error when enabling job %v to %v", id, enabled)
-	}
-	return nil
-}
-
 func (s *JobStore) UpdateJob(swf *util.ScheduledWorkflow) error {
-	updateSQL, err := s.jobUpdateQuery(swf)
-	if err != nil {
-		return err
+	err := s.updateReportedJob(context.Background(), swf, nil)
+	// Unguarded reports historically treat an unknown workflow UID as invalid input.
+	if util.IsUserErrorCodeMatch(err, codes.NotFound) {
+		return util.NewInvalidInputError("There is no job corresponding to this scheduled workflow: %s", swf.UID)
 	}
-	return s.updateJob(swf, updateSQL)
+	return err
 }
 
 // UpdateJobWithGuard serializes a report with API mode changes. The guard must
@@ -558,43 +545,16 @@ func (s *JobStore) UpdateJobWithGuard(ctx context.Context, swf *util.ScheduledWo
 	if guard == nil {
 		return util.NewInvalidInputError("A scheduled workflow report requires a freshness guard")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to start scheduled workflow report transaction")
+	return s.updateReportedJob(ctx, swf, guard)
+}
+
+func (s *JobStore) updateReportedJob(ctx context.Context, swf *util.ScheduledWorkflow, guard func(context.Context) (bool, error)) error {
+	if swf.Generation < 0 {
+		return util.NewInvalidInputError("ScheduledWorkflow generation must not be negative")
 	}
-	defer tx.Rollback()
-	q := s.dbDialect.QuoteIdentifier
-	query, args, err := s.dbDialect.QueryBuilder().Select(q("UUID")).From(q("jobs")).Where(sq.Eq{q("UUID"): string(swf.UID)}).ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to build scheduled workflow report lock")
-	}
-	var id string
-	if err := tx.QueryRowContext(ctx, s.dbDialect.SelectForUpdate(query), args...).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return util.NewResourceNotFoundError("Recurring run", string(swf.UID))
-		}
-		return util.NewInternalServerError(err, "Failed to lock recurring run %s for reporting", swf.UID)
-	}
-	current, err := guard(ctx)
-	if err != nil {
-		return err
-	}
-	if !current {
-		return nil
-	}
-	updateSQL, err := s.jobUpdateQuery(swf)
-	if err != nil {
-		return err
-	}
-	if err := s.updateJobWithExecutor(swf, updateSQL, func(query string, args ...any) (sql.Result, error) {
-		return tx.ExecContext(ctx, query, args...)
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return util.NewInternalServerError(err, "Failed to commit scheduled workflow report")
-	}
-	return nil
+	return s.updateJobAtGeneration(ctx, string(swf.UID), swf.Generation, func() (sq.UpdateBuilder, error) {
+		return s.jobUpdateQuery(swf)
+	}, guard)
 }
 
 func (s *JobStore) jobUpdateQuery(swf *util.ScheduledWorkflow) (sq.UpdateBuilder, error) {
