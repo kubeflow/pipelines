@@ -1317,6 +1317,100 @@ class TestClientHealthzMaxAttempts(parameterized.TestCase):
         get_healthz.assert_not_called()
 
 
+@patch.object(
+    client.Client, '_load_context_setting_or_default', _no_cached_namespace
+)
+@patch(
+    'kfp.server_api.HealthzServiceApi.healthz_service_get_healthz',
+    return_value=kfp.server_api.V2GetHealthzResponse(multi_user=False),
+)
+class TestClientOfTheLocalInstallation(parameterized.TestCase):
+    """Tests ``Client(host='local')``, which connects to the installation that
+    ``kfp local`` runs on this machine."""
+
+    API = 'http://127.0.0.1:3002'
+    UI = 'http://127.0.0.1:3000'
+
+    def setUp(self):
+        super().setUp()
+        # A shell that pointed at something else before.
+        environment = patch.dict(os.environ, {}, clear=False)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop('KF_PIPELINES_ENDPOINT', None)
+        os.environ.pop('KF_PIPELINES_UI_ENDPOINT', None)
+
+    def _running(self, ui=UI):
+        return patch(
+            'kfp.client.local_installation.endpoints',
+            return_value=(self.API, ui),
+        )
+
+    def test_connects_to_the_running_installation(self, _):
+        with self._running() as endpoints:
+            local = client.Client(host='local')
+        endpoints.assert_called_once_with()
+        self.assertEqual(local._existing_config.host, self.API)
+        self.assertEqual(local._get_url_prefix(), self.UI)
+
+    def test_asks_no_cluster(self, _):
+        with (
+            self._running(),
+            patch.object(k8s.config, 'load_incluster_config') as in_cluster,
+            patch.object(k8s.config, 'load_kube_config') as kube_config,
+        ):
+            client.Client(host='local')
+        in_cluster.assert_not_called()
+        kube_config.assert_not_called()
+
+    def test_links_to_the_api_of_an_installation_without_a_ui(self, _):
+        with self._running(ui=None):
+            local = client.Client(host='local')
+        self.assertEqual(local._get_url_prefix(), self.API)
+
+    def test_does_not_link_to_the_ui_the_shell_pointed_at_before(self, _):
+        # KF_PIPELINES_UI_ENDPOINT is of whatever the shell used last: runs
+        # of this installation would be linked to another one's UI.
+        os.environ['KF_PIPELINES_UI_ENDPOINT'] = 'https://kfp.example.com'
+        with self._running():
+            local = client.Client(host='local')
+        self.assertEqual(local._get_url_prefix(), self.UI)
+
+    def test_links_to_the_ui_host_the_caller_names(self, _):
+        with self._running():
+            local = client.Client(host='local', ui_host='http://ui.test')
+        self.assertEqual(local._get_url_prefix(), 'http://ui.test')
+
+    def test_is_also_named_by_the_environment(self, _):
+        # As "kfp --endpoint local run list" and KF_PIPELINES_ENDPOINT=local.
+        os.environ['KF_PIPELINES_ENDPOINT'] = 'local'
+        with self._running():
+            local = client.Client()
+        self.assertEqual(local._existing_config.host, self.API)
+
+    def test_a_host_the_caller_names_is_not_looked_up(self, _):
+        with self._running() as endpoints:
+            named = client.Client(host='http://127.0.0.1:4002')
+        endpoints.assert_not_called()
+        self.assertEqual(named._existing_config.host, 'http://127.0.0.1:4002')
+
+    def test_reports_why_there_is_nothing_to_connect_to(self, get_healthz):
+        from kfp.client import local_installation
+
+        with patch(
+            'kfp.client.local_installation.endpoints',
+            side_effect=local_installation.LocalInstallationError(
+                'No local installation is running.'
+            ),
+        ):
+            with self.assertRaisesRegex(
+                local_installation.LocalInstallationError,
+                'No local installation is running',
+            ):
+                client.Client(host='local')
+        get_healthz.assert_not_called()
+
+
 class TestInverseProxyCredentials(parameterized.TestCase):
     def setUp(self):
         super().setUp()

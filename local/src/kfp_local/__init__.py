@@ -20,7 +20,9 @@ and run as local Docker containers.
 
 __version__ = '2.17.0'
 
-# Version of the contract between the SDK's ``kfp local`` command group
-# and this package's ``main``. The SDK refuses a package that speaks a
-# different one instead of failing in an arbitrary place.
+# Version of the contract between the SDK and this package: the SDK's
+# ``kfp local`` command group calls ``cli.main``, and a client that is given
+# ``host='local'`` calls ``instance.running_instances``. The SDK refuses a
+# package that speaks a different one instead of failing in an arbitrary
+# place.
 CLI_PROTOCOL = 1

@@ -625,7 +625,24 @@ pip install "kfp[local]"
 kfp local ui
 ```
 
-The launcher prints the API endpoint. In another terminal, configure the existing SDK client:
+The launcher prints the API endpoint. The existing SDK client connects to the running local
+instance when it is given `local` as its host:
+
+```python
+from kfp import client
+
+api = client.Client(host="local")
+api.create_run_from_pipeline_package("pipeline.yaml")
+```
+
+The client reads the endpoints the launcher recorded when it started; it asks nothing of the
+network and no cluster. `KF_PIPELINES_ENDPOINT=local` and `kfp --endpoint local` name the same
+instance. Run links go to the instance's UI, or to its API when it was started without one, and not
+to a `KF_PIPELINES_UI_ENDPOINT` left in the environment. Missing or ambiguous instances produce an
+explicit error that says how to start one or lists the addresses to choose from. A client that is
+given no host, or any other host, behaves as before.
+
+For tools that read the environment, `kfp local env` prints the same endpoints:
 
 ```shell
 eval "$(kfp local env)"
@@ -634,15 +651,7 @@ eval "$(kfp local env)"
 `kfp local env` emits shell-quoted exports for `KF_PIPELINES_ENDPOINT` and
 `KF_PIPELINES_UI_ENDPOINT` for the running local instance. Standard output contains only those
 exports; diagnostics go to standard error. Missing or ambiguous instances produce an explicit error
-and no exports, without starting a server. Client defaults and explicit host overrides are
-unchanged.
-
-```python
-from kfp import client
-
-api = client.Client()
-api.create_run_from_pipeline_package("pipeline.yaml")
-```
+and no exports, without starting a server.
 
 `kfp local ui` starts the API server, worker, and UI, then opens the browser after readiness unless
 `--no-browser` is set. It always prints the URL; browser-opening failures produce a warning without
