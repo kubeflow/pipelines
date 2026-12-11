@@ -413,6 +413,37 @@ func mode(inPlace bool) string {
 	return "mounted, "
 }
 
+// A component may return an artifact it was given, as in
+// "def forward(x: Dataset) -> Dataset: return x". It reports the artifact as
+// it saw it: by a path, and for a process that ran in place by where the
+// input was staged. What is recorded is where the artifact is stored, which
+// is what the tasks after this one are given.
+func TestCollect_AnInputArtifactThatIsReturnedKeepsWhereItIsStored(t *testing.T) {
+	ctx := context.Background()
+	for _, inPlace := range []bool{false, true} {
+		f := newFixture(t, inPlace)
+		prepared, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		given := prepared.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0]
+		require.NotEmpty(t, given.GetUri())
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		output := `{"artifacts":{"model":{"artifacts":[{"uri":"` + given.GetUri() + `","custom_path":"` + given.GetCustomPath() + `","metadata":{"rows":3}}]}}}`
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp_outputs/output_metadata.json"), []byte(output), 0o644))
+
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		model := result.OutputArtifacts["model"].GetArtifacts()[0]
+		stored := f.request.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0].GetUri()
+		assert.Equal(t, stored, model.GetUri(), "in place: %v", inPlace)
+		assert.Empty(t, model.GetCustomPath())
+		assert.Equal(t, float64(3), model.GetMetadata().GetFields()["rows"].GetNumberValue())
+		content, err := os.ReadFile(filepath.Join(f.artifactRoot, "run", "ingest", "dataset"))
+		require.NoError(t, err)
+		assert.Equal(t, "1\n2\n3\n", string(content))
+	}
+}
+
 // A container shares directories with the host, and a link it leaves there is
 // followed on the host. Nothing a component writes may make the worker read,
 // and publish, a file of the host.

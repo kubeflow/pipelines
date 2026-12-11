@@ -813,6 +813,17 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		}
 	}
 
+	// A component may return an artifact it was given. It reports the
+	// artifact as it saw it; what is recorded is where it is stored.
+	storedInputs := map[string]string{}
+	for name, list := range workload.GetInputs().GetArtifacts() {
+		for index, seen := range list.GetArtifacts() {
+			if stored := executorInput.GetInputs().GetArtifacts()[name].GetArtifacts()[index].GetUri(); seen.GetUri() != "" && stored != "" {
+				storedInputs[seen.GetUri()] = stored
+			}
+		}
+	}
+
 	for name, list := range executorInput.GetOutputs().GetArtifacts() {
 		published := &pipelinespec.ArtifactList{}
 		for index, declared := range list.GetArtifacts() {
@@ -830,6 +841,11 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 				// different URI means it stored the artifact itself.
 				if update.GetUri() == workload.GetOutputs().GetArtifacts()[name].GetArtifacts()[index].GetUri() {
 					update.Uri = ""
+				}
+				if stored, isInput := storedInputs[update.GetUri()]; isInput {
+					// Nothing is published: the content is the input's,
+					// where the input is.
+					update.Uri, customPath = stored, ""
 				}
 				storedElsewhere = update.GetUri() != ""
 				component.MergeRuntimeArtifacts(update, artifact)
