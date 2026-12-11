@@ -28,7 +28,7 @@ import (
 // historical global receipt must not stall unrelated or newly created schedules.
 func (r *ResourceManager) RequireRecurringRunAdoptionReady(ctx context.Context, id string) (operationErr error) {
 	defer func() { operationErr = recurringRunOperationError(operationErr, id) }()
-	if _, err := r.jobStore.GetRecurringRunState(id); err != nil {
+	if _, err := r.jobStore.GetRecurringRunStateWithContext(ctx, id); err != nil {
 		return err
 	}
 	db, err := r.recurringRunAdoptionDB(ctx)

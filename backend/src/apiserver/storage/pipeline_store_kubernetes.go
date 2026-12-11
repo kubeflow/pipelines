@@ -772,7 +772,7 @@ func (k *PipelineStoreKubernetes) getK8sPipeline(pipelineId string) (*v2beta1.Pi
 	return k.getK8sPipelineWithContext(context.Background(), pipelineId)
 }
 
-func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context, pipelineId string) (*v2beta1.Pipeline, error) {
+func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context, pipelineID string) (*v2beta1.Pipeline, error) {
 	pipelines := v2beta1.PipelineList{}
 
 	// Be careful, the deep copy is disabled here to reduce memory allocations.
@@ -789,7 +789,7 @@ func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context,
 	}
 
 	for _, k8sPipeline := range pipelines.Items {
-		if string(k8sPipeline.UID) == pipelineId {
+		if string(k8sPipeline.UID) == pipelineID {
 			return &k8sPipeline, nil
 		}
 	}
@@ -801,12 +801,12 @@ func (k *PipelineStoreKubernetes) getK8sPipelineWithContext(ctx context.Context,
 	}
 
 	for _, k8sPipeline := range pipelines.Items {
-		if string(k8sPipeline.UID) == pipelineId {
+		if string(k8sPipeline.UID) == pipelineID {
 			return &k8sPipeline, nil
 		}
 	}
 
-	return nil, util.NewResourceNotFoundError("Pipeline", pipelineId)
+	return nil, util.NewResourceNotFoundError("Pipeline", pipelineID)
 }
 
 func (k *PipelineStoreKubernetes) getK8sPipelineVersions(

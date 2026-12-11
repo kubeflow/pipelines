@@ -364,7 +364,7 @@ func (s *PipelineStore) scanPipelinesRowsWithNamespaces(rows *sql.Rows) ([]*mode
 	return pipelines, namespaces, nil
 }
 
-// Schedule reconciliation only needs names, not tags or compiled pipeline specs.
+// GetPipelineName resolves a schedule’s pipeline name without loading tags or compiled specs.
 func (s *PipelineStore) GetPipelineName(ctx context.Context, id string) (string, error) {
 	return s.getReadyName(ctx, "pipelines", "Pipeline", id, string(model.PipelineReady))
 }

@@ -66,6 +66,29 @@ func (c *adoptionInterruptedCR) Update(ctx context.Context, swf *swfapi.Schedule
 	return c.ScheduledWorkflowInterface.Update(ctx, swf)
 }
 
+func TestAdoptionReadinessCancelsBlockedStateRead(t *testing.T) {
+	manager, clients := onlineAdoptionManager(t)
+	db := clients.DB()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waitCount := db.Stats().WaitCount
+	done := make(chan error, 1)
+	go func() { done <- manager.RequireRecurringRunAdoptionReady(ctx, "waiting") }()
+	require.Eventually(t, func() bool { return db.Stats().WaitCount > waitCount }, 5*time.Second, time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.True(t, util.IsUserErrorCodeMatch(err, codes.Canceled), "unexpected readiness error: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("readiness still waiting for a database connection after cancellation")
+	}
+}
+
 func TestOnlineModeFailureRemainsDurablyPending(t *testing.T) {
 	manager, clients := onlineAdoptionManager(t)
 	job := onlineLegacyJob(t, clients, true)
