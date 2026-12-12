@@ -1951,6 +1951,18 @@ test('native fixtures reject extra workers and reserve the optional root ID', ()
   response.tasks.push({
     type: 'RUNTIME',
     name: 'extra-worker',
+    outputs: {
+      artifacts: [
+        {
+          artifact_key: 'files',
+          artifacts: ['1', '2'].map((id) => ({
+            artifact_id: id,
+            name: 'file',
+            uri: 's3://bucket/' + id,
+          })),
+        },
+      ],
+    },
     task_id: 'extra',
     parent_task_id: 'nested-dag',
   });
@@ -1973,10 +1985,27 @@ test('native fixtures reject extra workers and reserve the optional root ID', ()
   assert.throws(() => validateCombinedSemanticManifest(manifest), /duplicate native task ID/);
   run.rootTask.taskId = ' ';
   assert.throws(() => validateCombinedSemanticManifest(manifest), /invalid native ROOT task/);
-  delete run.rootTask;
+  run.rootTask.taskId = 'root';
+  run.taskInstances['task.write-metrics'][0].parentTaskId = 'root';
+  assert.throws(
+    () => validateCombinedSemanticManifest(manifest),
+    /task.consume-metrics must identify ROOT/,
+  );
+  for (const key of [
+    'task.consume-metrics',
+    'task.nested-dag',
+    'task.parallel-loop',
+    'task.retry-once',
+  ]) {
+    run.taskInstances[key][0].parentTaskId = 'root';
+  }
+  assert.equal(validateCombinedSemanticManifest(manifest), manifest);
   const metrics = manifest.deployments.head.bindings.runs['run.training-2'];
   metrics.rootTask = { taskId: 'root', type: 'ROOT' };
-  assert.throws(() => validateCombinedSemanticManifest(manifest), /ROOT must be referenced/);
+  assert.throws(
+    () => validateCombinedSemanticManifest(manifest),
+    /task.write-metrics must identify ROOT/,
+  );
   metrics.taskInstances['task.write-metrics'][0].parentTaskId = 'root';
   assert.equal(validateCombinedSemanticManifest(manifest), manifest);
 });

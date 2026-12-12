@@ -3137,7 +3137,14 @@ test('upgrade success requires a persisted, valid comparison that passes its thr
           fs.readFileSync(path.join(run.runDir, 'upgrade-result.json'), 'utf8'),
         );
         assert.equal(persisted.complete, false);
-        assert.equal(persisted.phase, 'cleanup_environment');
+        assert.equal(persisted.phase, 'verify_retained_comparison');
+        assert.equal(persisted.error.category, 'artifact_validation_failure');
+        assert.equal(persisted.cleanupError, undefined);
+        assert.equal(persisted.captureValidity, 'comparison_failed');
+        assert.deepEqual(persisted.phaseHistory.at(-1), {
+          phase: persisted.phase,
+          status: 'failed',
+        });
       }
       assert.equal(fs.existsSync(path.join(run.runDir, 'upgrade-result.json')), true);
     });
@@ -3389,4 +3396,21 @@ test('runner rejects a twenty-first viewport before starting capture', () => {
   const options = (list) => parseCli(['--compare', 'origin/main', '--viewports', list.join(',')]);
   assert.equal(options(entries.slice(0, 20)).viewports.split(',').length, 20);
   assert.throws(() => options(entries), /at most 20/);
+});
+
+test('unstaged directory replacement snapshots the same bytes as its staged counterpart', (t) => {
+  const { root, sourceRoot } = initializeSnapshotRepository(t);
+  const dir = path.join(sourceRoot, 'dir');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'a'), 'old file');
+  runGit(['add', 'dir'], sourceRoot);
+  runGit(['commit', '-m', 'tracked child'], sourceRoot);
+  fs.rmSync(dir, { recursive: true });
+  fs.writeFileSync(dir, 'replacement');
+  const target = path.join(root, 'unstaged');
+  const unstaged = materializeTrustedHeadSnapshot(sourceRoot, target);
+  assert.equal(fs.readFileSync(path.join(target, 'dir'), 'utf8'), 'replacement');
+  runGit(['add', '--all'], sourceRoot);
+  const staged = materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'staged'));
+  assert.equal(unstaged.fingerprint, staged.fingerprint);
 });

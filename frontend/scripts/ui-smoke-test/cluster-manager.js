@@ -197,39 +197,40 @@ function validateName(value, description) {
   return value;
 }
 
-// Publish the PID and lock together. A contender can recover only the observed dead
-// owner's marker, never a later owner's. Renaming over a nonempty directory fails.
-function withKindCreationLock(clusterName, create) {
+// Older runners keep an empty directory for the duration of cluster creation.
+// mkdir is exclusive even for empty directories, unlike rename on POSIX.
+function withKindLock(clusterName, action) {
   const lock = path.join(os.tmpdir(), `kfp-kind-${clusterName}.lock`);
-  const staging = fs.mkdtempSync(lock + '-');
-  const marker = String(process.pid);
   try {
-    fs.writeFileSync(path.join(staging, marker), '');
-    try {
-      fs.renameSync(staging, lock);
-    } catch (error) {
-      if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
-      const entries = fs.readdirSync(lock);
-      const owner = entries[0];
-      if (entries.length !== 1 || !/^[1-9]\d*$/.test(owner)) {
-        throw new Error(`Cannot verify Kind creation lock owner: ${lock}`);
-      }
-      try {
-        process.kill(Number(owner), 0);
-        throw new Error(`Kind creation lock already exists: ${lock}`);
-      } catch (probeError) {
-        if (probeError.code !== 'ESRCH') throw probeError;
-        fs.unlinkSync(path.join(lock, owner));
-        fs.renameSync(staging, lock);
-      }
+    fs.mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const entries = fs.readdirSync(lock);
+    const owner = entries[0];
+    if (entries.length !== 1 || !/^[1-9]\d*$/.test(owner)) {
+      throw new Error(`Cannot verify Kind creation lock owner: ${lock}`);
     }
     try {
-      return create();
+      process.kill(Number(owner), 0);
+      throw new Error(`Kind creation lock already exists: ${lock}`);
+    } catch (probeError) {
+      if (probeError.code !== 'ESRCH') throw probeError;
+    }
+    // Only the contender that removes the verified stale marker can retry.
+    fs.unlinkSync(path.join(lock, owner));
+    fs.rmdirSync(lock);
+    fs.mkdirSync(lock, { mode: 0o700 });
+  }
+  const marker = path.join(lock, String(process.pid));
+  try {
+    fs.writeFileSync(marker, '', { flag: 'wx' });
+    try {
+      return action();
     } finally {
-      fs.renameSync(lock, staging);
+      fs.unlinkSync(marker);
     }
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    fs.rmdirSync(lock);
   }
 }
 
@@ -575,7 +576,7 @@ function createKindStack(config = {}) {
   let frontendServerProcess = null;
   let seedRuntimeLoaded = false;
   let pendingRollbackError = null;
-  let ownsCluster = false;
+  let ownedClusterId = null;
 
   const portForwards = Object.freeze(
     [
@@ -2013,16 +2014,16 @@ function createKindStack(config = {}) {
 
     const diagnostic = {
       clusterName,
-      collected: ownsCluster,
+      collected: !!ownedClusterId,
       context,
       limits: { maxOutputBytes, maxPods, tailLines },
       logs: [],
       namespace,
-      owned: ownsCluster,
+      owned: !!ownedClusterId,
       role,
       status: [],
     };
-    if (!ownsCluster) {
+    if (!ownedClusterId) {
       diagnostic.reason = 'cluster_not_owned';
       return diagnostic;
     }
@@ -2255,6 +2256,39 @@ function createKindStack(config = {}) {
     }
   }
 
+  function clusterIdentity(runner) {
+    const nodes = requireSuccess(
+      runner(
+        'docker',
+        [
+          'ps',
+          '--all',
+          '--no-trunc',
+          '--filter',
+          `label=io.x-k8s.kind.cluster=${clusterName}`,
+          '--format',
+          '{{.ID}}',
+        ],
+        commandOptions(),
+      ),
+      `Cannot inspect Kind nodes for ${clusterName}`,
+    );
+    if (!nodes.output.trim()) return null;
+    const ids = nodes.output.trim().split(/\s+/);
+    if (!ids.every((id) => /^[0-9a-f]{64}$/.test(id))) {
+      throw new Error(`Cannot verify Kind node identity for ${clusterName}.`);
+    }
+    return ids.sort().join(',');
+  }
+
+  function clearClusterState() {
+    pendingRollbackError = null;
+    ownedClusterId = null;
+    seedRuntimeLoaded = false;
+    loadedImages.clear();
+    verifiedEmulationPlatforms.clear();
+  }
+
   function deleteCluster(options = {}) {
     const runner = stackRunner(options);
     log(`Deleting Kind cluster ${clusterName}...`);
@@ -2263,30 +2297,42 @@ function createKindStack(config = {}) {
       ['delete', 'cluster', '--name', clusterName, '--kubeconfig', kubeconfigPath],
       commandOptions(),
     );
-    if (result.success) {
-      pendingRollbackError = null;
-      ownsCluster = false;
-      seedRuntimeLoaded = false;
-      loadedImages.clear();
-      verifiedEmulationPlatforms.clear();
-    }
+    if (result.success) clearClusterState();
     return result;
   }
 
   function destroyOwnedCluster(options = {}) {
     // Once the creation lock has been released, another run may own this name.
     if (pendingRollbackError) return { success: false, skipped: true, error: pendingRollbackError };
-    if (!ownsCluster) {
+    if (!ownedClusterId) {
       log(`Skipping deletion of unowned Kind cluster ${clusterName}.`, 'debug');
       return { skipped: true, success: true };
     }
-    return deleteCluster(options);
+    return withKindLock(clusterName, () => {
+      try {
+        const current = clusterIdentity(stackRunner(options));
+        if (!current) {
+          clearClusterState();
+          return { success: true, skipped: true };
+        }
+        if (current !== ownedClusterId) {
+          return {
+            success: false,
+            skipped: true,
+            error: `Kind cluster ${clusterName} identity changed. Refusing to delete its replacement.`,
+          };
+        }
+      } catch (error) {
+        return { success: false, skipped: true, error: error.message };
+      }
+      return deleteCluster(options);
+    });
   }
 
   function throwWithRollback(setupErrors, options = {}) {
     const runner = stackRunner(options);
     let rollbackError = null;
-    let shouldDelete = ownsCluster;
+    let shouldDelete = !!ownedClusterId;
     if (options.partialCreate) {
       const inventory = runner('kind', ['get', 'clusters']);
       if (!inventory.success) {
@@ -2302,7 +2348,7 @@ function createKindStack(config = {}) {
       log(`Rolling back failed Kind cluster setup for ${clusterName}...`, 'warn');
       try {
         requireSuccess(
-          deleteCluster({ runner }),
+          options.partialCreate ? deleteCluster({ runner }) : destroyOwnedCluster({ runner }),
           `Failed to roll back managed Kind cluster ${clusterName}`,
         );
       } catch (error) {
@@ -2328,7 +2374,7 @@ function createKindStack(config = {}) {
     if (!isKubectlInstalled({ runner })) throw new Error('kubectl is not installed');
     if (!isDockerRunning({ runner })) throw new Error('Docker is not running');
     // Compatibility runs share a fixed name. Serialize the absence check, creation and rollback.
-    return withKindCreationLock(clusterName, () => createLockedCluster(runner));
+    return withKindLock(clusterName, () => createLockedCluster(runner));
   }
 
   function createLockedCluster(runner) {
@@ -2344,7 +2390,7 @@ function createKindStack(config = {}) {
     }
 
     fs.mkdirSync(path.dirname(kubeconfigPath), { recursive: true });
-    ownsCluster = false;
+    ownedClusterId = null;
     pendingRollbackError = null;
     log(`Creating Kind cluster ${clusterName}...`);
     const result = runner(
@@ -2365,7 +2411,13 @@ function createKindStack(config = {}) {
         { runner, partialCreate: !nameConflict },
       );
     }
-    ownsCluster = true;
+    try {
+      ownedClusterId = clusterIdentity(runner);
+      if (!ownedClusterId) throw new Error(`No Kind nodes found after creating ${clusterName}.`);
+    } catch (error) {
+      pendingRollbackError = `${error.message} Check Kind inventory before manual cleanup.`;
+      throw new Error(pendingRollbackError, { cause: error });
+    }
     return { clusterName, context, created: true, kubeconfigPath };
   }
 
@@ -2412,7 +2464,7 @@ function createKindStack(config = {}) {
   }
 
   function teardownCluster(options = {}) {
-    return deleteCluster(options).success;
+    return withKindLock(clusterName, () => deleteCluster(options)).success;
   }
 
   function applyLiveImageOverrides(imageOverrides, options = {}) {

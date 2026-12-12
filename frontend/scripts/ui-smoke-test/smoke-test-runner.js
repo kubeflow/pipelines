@@ -1152,8 +1152,14 @@ function verifyMaterializedTree(sourceRoot, root, git, paths) {
     );
   // A tracked file intentionally deleted in the working tree remains in its index.
   for (const name of selected) {
-    if (fs.lstatSync(path.join(sourceRoot, name), { throwIfNoEntry: false }))
-      throw new Error('Snapshot omitted selected source: ' + name);
+    try {
+      if (!fs.lstatSync(path.join(sourceRoot, name), { throwIfNoEntry: false })) continue;
+    } catch (error) {
+      // Replacing a directory with a file removes its indexed children too.
+      if (error.code === 'ENOTDIR') continue;
+      throw error;
+    }
+    throw new Error('Snapshot omitted selected source: ' + name);
   }
 }
 
@@ -2286,7 +2292,6 @@ async function runUpgradeComparison({
     if (cleanupUpgradeEnvironment) {
       try {
         await cleanupUpgradeEnvironment();
-        if (result?.complete) verifyRetainedComparison(result.comparison, run.runDir);
       } catch (error) {
         cleanupError = error;
       }
@@ -2328,6 +2333,26 @@ async function runUpgradeComparison({
     );
   }
 
+  if (!cleanupError && result?.complete) {
+    try {
+      verifyRetainedComparison(result.comparison, run.runDir);
+    } catch (error) {
+      const phase = UPGRADE_PHASES.VERIFY_RETAINED_COMPARISON;
+      result = {
+        ...result,
+        complete: false,
+        captureValidity: CAPTURE_VALIDITY.COMPARISON_FAILED,
+        error: {
+          category: 'artifact_validation_failure',
+          message: `Retained comparison validation failed: ${error.message}`,
+          name: error.name,
+        },
+        phase,
+        phaseHistory: [...(result.phaseHistory || []), { phase, status: 'failed' }],
+      };
+      stagedResult = result;
+    }
+  }
   const finalResult = cleanupError ? result : stagedResult;
   if (!finalResult) {
     log('The orchestrator did not stage an upgrade result.', 'error');

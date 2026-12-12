@@ -3110,12 +3110,11 @@ function existingOutputStat(outputPath) {
   }
 }
 
-function cleanComparisonOutputs(outputDir, currentFilenames = []) {
+function planComparisonCleanup(outputDir, currentFilenames, stage) {
   fs.mkdirSync(outputDir, { recursive: true });
   const nextFilenames = validateManagedOutputFilenames(currentFilenames, 'Comparison output list');
   const markerPath = path.join(outputDir, MANAGED_OUTPUTS_FILENAME);
-  const entries = fs.readdirSync(outputDir, { withFileTypes: true });
-  const removed = [];
+  const entries = fs.readdirSync(outputDir).filter((name) => path.join(outputDir, name) !== stage);
 
   let previousFilenames = [];
   let previousStaticOutputs = [];
@@ -3178,6 +3177,12 @@ function cleanComparisonOutputs(outputDir, currentFilenames = []) {
     }
     existing.push(filename);
   }
+  return { existing, nextFilenames };
+}
+
+function cleanComparisonOutputs(outputDir, currentFilenames = [], stage) {
+  const { existing, nextFilenames } = planComparisonCleanup(outputDir, currentFilenames, stage);
+  const removed = [];
   try {
     for (const filename of existing) {
       fs.unlinkSync(path.join(outputDir, filename));
@@ -3459,6 +3464,18 @@ function failedPairResult(pair, error) {
 
 async function runComparison(options, dependencies = {}) {
   validateDistinctDirectories(options);
+  fs.mkdirSync(options.outputDir, { recursive: true });
+  // A private child keeps staged files on the destination filesystem. No managed
+  // evidence is touched until all images, the HTML stream and the summary are ready.
+  const stage = fs.mkdtempSync(path.join(options.outputDir, '.comparison-'));
+  try {
+    return await stageComparison(options, dependencies, stage);
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+async function stageComparison(options, dependencies, stage) {
   const compareImages = dependencies.looksSame || looksSame;
   const fatalErrors = validateComparisonOptions(options);
   const results = [];
@@ -3473,8 +3490,7 @@ async function runComparison(options, dependencies = {}) {
   console.log(`PR screenshots: ${options.prDir}`);
   console.log(`Output: ${options.outputDir}`);
 
-  fs.mkdirSync(options.outputDir, { recursive: true });
-  let prepared = false;
+  let outputFilenames;
 
   if (fatalErrors.length === 0) {
     try {
@@ -3492,7 +3508,8 @@ async function runComparison(options, dependencies = {}) {
       applyScenarioPolicies(plan, options);
       // On replay, validate masks against actual attested PNGs before discarding a prior report.
       // Fresh comparisons retain per-pair diagnostics for malformed masks.
-      if (fs.readdirSync(options.outputDir).length) {
+      const { existing } = planComparisonCleanup(options.outputDir, plan.outputFilenames, stage);
+      if (existing.length) {
         for (const pair of plan.pairs) {
           if (!pair.policy.masks.length) continue;
           try {
@@ -3520,8 +3537,7 @@ async function runComparison(options, dependencies = {}) {
         if (results.length)
           throw new ComparisonError('Cannot validate masks for failed screenshot pairs.', 'config');
       }
-      cleanComparisonOutputs(options.outputDir, plan.outputFilenames);
-      prepared = true;
+      outputFilenames = plan.outputFilenames;
       results.push(...plan.results);
 
       if (plan.filenames.length === 0) {
@@ -3554,7 +3570,7 @@ async function runComparison(options, dependencies = {}) {
             hasVisualDiff,
             headImage,
             mainLabel,
-            outputDir: options.outputDir,
+            outputDir: stage,
             page: pair.scenarioTitle,
             prLabel,
           });
@@ -3604,7 +3620,7 @@ async function runComparison(options, dependencies = {}) {
           console.error(`  ✗ Failed: ${error.message}`);
           for (const filename of Object.values(pair.artifactFilenames)) {
             try {
-              const artifactPath = path.join(options.outputDir, filename);
+              const artifactPath = path.join(stage, filename);
               if (fs.existsSync(artifactPath)) {
                 fs.unlinkSync(artifactPath);
               }
@@ -3618,7 +3634,6 @@ async function runComparison(options, dependencies = {}) {
         }
       }
     } catch (error) {
-      if (error.failureType === 'partial-cleanup') throw error;
       fatalErrors.push(error.message);
     }
   }
@@ -3635,12 +3650,9 @@ async function runComparison(options, dependencies = {}) {
   });
   const summaryPath = path.join(options.outputDir, COMPARISON_SUMMARY_FILENAME);
   const reportPath = path.join(options.outputDir, COMPARISON_REPORT_FILENAME);
-  if (!prepared) {
-    if (fs.existsSync(reportPath) || fs.existsSync(summaryPath)) {
-      console.error('Retained previous comparison. ' + fatalErrors.join('; '));
-      return { exitCode: 1, summary, summaryPath: null, reportPath: null };
-    }
-    cleanComparisonOutputs(options.outputDir);
+  if (!outputFilenames && (fs.existsSync(reportPath) || fs.existsSync(summaryPath))) {
+    console.error('Retained previous comparison. ' + fatalErrors.join('; '));
+    return { exitCode: 1, summary, summaryPath: null, reportPath: null };
   }
   const summaryJson = `${JSON.stringify(summary, null, 2)}\n`;
   if (Buffer.byteLength(summaryJson) > MAX_SUMMARY_BYTES) {
@@ -3649,11 +3661,24 @@ async function runComparison(options, dependencies = {}) {
       'config',
     );
   }
-  fs.writeFileSync(summaryPath, summaryJson, { flag: 'wx' });
+  const stagedReport = path.join(stage, COMPARISON_REPORT_FILENAME);
+  const stagedSummary = path.join(stage, COMPARISON_SUMMARY_FILENAME);
   await pipeline(
-    createComparisonReport(summary, options.outputDir),
-    fs.createWriteStream(reportPath, { flags: 'wx' }),
+    createComparisonReport(summary, stage),
+    fs.createWriteStream(stagedReport, { flags: 'wx' }),
   );
+  fs.writeFileSync(stagedSummary, summaryJson, { flag: 'wx' });
+
+  // Recheck ownership after rendering. Hard links publish complete files without
+  // overwriting unexpected entries. The uploader treats the summary as the verdict.
+  cleanComparisonOutputs(options.outputDir, outputFilenames, stage);
+  for (const result of summary.results) {
+    for (const { filename } of Object.values(result.artifacts || {})) {
+      fs.linkSync(path.join(stage, filename), path.join(options.outputDir, filename));
+    }
+  }
+  fs.linkSync(stagedReport, reportPath);
+  fs.linkSync(stagedSummary, summaryPath);
   logSummary(summary, summaryPath);
   console.log(`Report saved to: ${reportPath}`);
 

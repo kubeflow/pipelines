@@ -43,6 +43,7 @@ function withBuiltImageIds(runner) {
   return (command, args, options) => {
     const result = runner(command, args, options);
     if (command !== 'docker') return result;
+    if (args[0] === 'ps' && result.success && !result.output) return success('a'.repeat(64));
     if (result.success && args[0] === 'pull') builtImages.set(args.at(-1), TEST_IMAGE_ID);
     if (result.success && args.includes('--tag')) {
       builtImages.set(args[args.indexOf('--tag') + 1], TEST_IMAGE_ID);
@@ -378,6 +379,7 @@ test('two stack instances route creation and kubectl through independent kubecon
   const runner = (command, args, options) => {
     calls.push({ args, command, options });
     if (command === 'kind' && args[0] === 'get') return success('');
+    if (command === 'docker' && args[0] === 'ps') return success('a'.repeat(64));
     return success();
   };
   const base = cluster.createKindStack({
@@ -2348,6 +2350,7 @@ test('stack diagnostics are bounded and always use the run-scoped kubeconfig and
         return success(clusterExists ? stack.clusterName : '');
       }
       if (command === 'kind' && args[0] === 'create') clusterExists = true;
+      if (command === 'docker' && args[0] === 'ps') return success('a'.repeat(64));
       if (
         command === 'kubectl' &&
         args.includes('get') &&
@@ -2857,6 +2860,81 @@ test('cluster creation locks inventory and never owns a conflicting cluster', as
   await assert.rejects(competing, /creation lock already exists/);
   assert.equal(stack.destroyOwnedCluster().skipped, true);
   await competitor.createCluster();
+});
+
+test('a markerless lock from an older runner blocks Kind creation', async (t) => {
+  const stack = createTestStack(t, { runner: () => success() });
+  const lock = path.join(os.tmpdir(), `kfp-kind-${stack.clusterName}.lock`);
+  fs.mkdirSync(lock);
+  t.after(() => fs.rmdirSync(lock));
+  const inode = fs.statSync(lock).ino;
+  await assert.rejects(stack.createCluster(), /Cannot verify Kind creation lock owner/);
+  assert.equal(fs.statSync(lock).ino, inode);
+  assert.deepEqual(fs.readdirSync(lock), []);
+});
+
+test('delayed cleanup cannot delete a replacement cluster with the same name', async (t) => {
+  let id = 'a'.repeat(64);
+  let deletes = 0;
+  const runner = (command, args) => {
+    if (command === 'docker' && args[0] === 'ps') {
+      assert.ok(args.includes(`label=io.x-k8s.kind.cluster=${stack.clusterName}`));
+      return success(id);
+    }
+    if (command === 'kind' && args[0] === 'delete') deletes++;
+    return success();
+  };
+  const stack = createTestStack(t, { runner });
+  await stack.createCluster();
+  const replacement = createTestStack(t, { runner, clusterName: stack.clusterName });
+  assert.equal(replacement.teardownCluster(), true);
+  id = 'b'.repeat(64);
+  await replacement.createCluster();
+  const cleanup = stack.destroyOwnedCluster();
+  assert.equal(cleanup.skipped, true);
+  assert.equal(cleanup.success, false);
+  assert.match(cleanup.error, /identity changed/);
+  assert.equal(deletes, 1);
+  assert.equal(replacement.destroyOwnedCluster().success, true);
+  assert.equal(deletes, 2);
+});
+
+test('cleanup is idempotent when another teardown has already removed all nodes', async (t) => {
+  let present = true;
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'docker' && args[0] === 'ps') return success(present ? 'a'.repeat(64) : '\n');
+      if (command === 'kind' && args[0] === 'delete') assert.fail('no remaining cluster to delete');
+      return success();
+    },
+  });
+  await stack.createCluster();
+  present = false;
+  assert.deepEqual(stack.destroyOwnedCluster(), { success: true, skipped: true });
+  present = true;
+  assert.deepEqual(stack.destroyOwnedCluster(), { success: true, skipped: true });
+});
+
+test('Kind cleanup skips deletion if Docker cannot confirm node identity', async (t) => {
+  let deletes = 0;
+  let available = true;
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'docker' && args[0] === 'ps' && !available)
+        return { success: false, error: 'Docker unavailable' };
+      if (command === 'kind' && args[0] === 'delete') deletes++;
+      return success();
+    },
+  });
+  await stack.createCluster();
+  available = false;
+  const skipped = stack.destroyOwnedCluster();
+  assert.equal(skipped.success, false);
+  assert.match(skipped.error, /Docker unavailable/);
+  assert.equal(deletes, 0);
+  available = true;
+  assert.equal(stack.destroyOwnedCluster().success, true);
+  assert.equal(deletes, 1);
 });
 
 test('Kind creation recovers a lock left by an exited process', async (t) => {

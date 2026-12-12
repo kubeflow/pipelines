@@ -1978,6 +1978,13 @@ test('writes a standalone report one pair at a time for 1,005 managed images', a
   assert.match(report, /<\/html>\s*$/);
 });
 
+function snapshotOutputs(directory) {
+  return fs
+    .readdirSync(directory)
+    .sort()
+    .map((name) => [name, sha256(fs.readFileSync(path.join(directory, name)))]);
+}
+
 test('rejects summaries over the uploader byte limit before publishing either file', async (t) => {
   const diagnostics = {
     consoleErrors: Array.from({ length: 50 }, () => ({ message: '界'.repeat(2000) })),
@@ -1994,6 +2001,47 @@ test('rejects summaries over the uploader byte limit before publishing either fi
   await assert.rejects(comparison.runComparison(options(root)), /summary exceeds the upload limit/);
   for (const name of ['summary.json', 'report.html'])
     assert.equal(fs.existsSync(path.join(root, 'comparison', name)), false);
+  const image = captureResult('runs-10x10.png');
+  const prior = await createBrowserPair(t, [{ base: image, head: image, headColor: '#111111' }]);
+  const outputDir = options(prior).outputDir;
+  const previous = await comparison.runComparison(options(prior));
+  assert.equal(previous.exitCode, 0);
+  const saved = snapshotOutputs(outputDir);
+  await assert.rejects(
+    comparison.runComparison(options(root, { outputDir })),
+    /summary exceeds the upload limit/,
+  );
+  assert.deepEqual(snapshotOutputs(outputDir), saved);
+  const next = await comparison.runComparison(options(prior, { mainLabel: 'updated' }));
+  assert.equal(next.exitCode, 0);
+  assert.equal(JSON.parse(fs.readFileSync(next.summaryPath)).mainLabel, 'updated');
+  assert.match(fs.readFileSync(next.reportPath, 'utf8'), /updated/);
+});
+
+test('a failed HTML stream publishes no summary and leaves prior evidence intact', async (t) => {
+  const image = captureResult('runs-10x10.png');
+  const root = await createBrowserPair(t, [{ base: image, head: image, headColor: '#111111' }]);
+  const config = options(root);
+  const stream = fs.createWriteStream;
+  const failReport = () =>
+    t.mock.method(fs, 'createWriteStream', (filename, options) => {
+      const out = stream(filename, options);
+      out.once('open', () => out.destroy(new Error('simulated report write failure')));
+      return out;
+    });
+  const failure = failReport();
+  await assert.rejects(comparison.runComparison(config), /simulated report write failure/);
+  failure.mock.restore();
+  assert.deepEqual(fs.readdirSync(config.outputDir), []);
+  assert.equal((await comparison.runComparison(config)).exitCode, 0);
+  const before = snapshotOutputs(config.outputDir);
+  const secondFailure = failReport();
+  await assert.rejects(
+    comparison.runComparison({ ...config, mainLabel: 'replacement' }),
+    /simulated report write failure/,
+  );
+  secondFailure.mock.restore();
+  assert.deepEqual(snapshotOutputs(config.outputDir), before);
 });
 
 test('replay checks all managed paths before deleting a report and detects partial cleanup', async (t) => {

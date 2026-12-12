@@ -985,7 +985,13 @@ function buildTaskBindings(tasks, flavor, hydratedArtifacts = []) {
     const semanticKey = taskSemanticKey(task);
     if (!semanticKey) {
       if (flavor === REVISION_FLAVORS.NATIVE) {
-        unrecognizedTasks.push(normalizeTaskBinding(task, flavor, hydratedArtifacts));
+        // Reject unknown workers without interpreting their unrelated output schemas.
+        unrecognizedTasks.push({
+          name: stringValue(field(task, 'name', 'display_name', 'displayName')),
+          taskId: stringValue(field(task, 'task_id', 'taskId', 'id')),
+          parentTaskId: stringValue(field(task, 'parent_task_id', 'parentTaskId')),
+          type: stringValue(field(task, 'type')),
+        });
       }
       continue;
     }
@@ -1996,13 +2002,21 @@ function validateRunBinding(runKey, binding, profile, errors) {
         errors.push(`${runKey}: invalid native ROOT task`);
       } else {
         nativeTaskIds.add(rootId);
-        const referenced = Object.keys(profile.tasks).some((key) => {
+        const nested = new Set(
+          (profile.relationships || [])
+            .filter((edge) => edge.kind === 'contains')
+            .map((edge) => edge.target),
+        );
+        for (const key of Object.keys(profile.tasks)) {
+          if (nested.has(key)) continue;
           const instances = binding.taskInstances?.[key];
-          return (
-            Array.isArray(instances) && instances.some((task) => task?.parentTaskId === rootId)
-          );
-        });
-        if (!referenced) errors.push(`${runKey}: native ROOT must be referenced by a fixture task`);
+          if (
+            Array.isArray(instances) &&
+            instances.some((task) => canonicalIdentifier(task?.parentTaskId) !== rootId)
+          ) {
+            errors.push(`${runKey}: ${key} must identify ROOT as its parent`);
+          }
+        }
       }
     }
     for (const edge of profile.relationships || []) {

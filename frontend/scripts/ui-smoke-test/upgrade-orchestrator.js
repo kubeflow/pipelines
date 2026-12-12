@@ -94,6 +94,7 @@ const PHASES = Object.freeze({
   CREATE_OPERATIONS: 'create_operations',
   RUNTIME_PREFLIGHT: 'runtime_preflight',
   CLEANUP_ENVIRONMENT: 'cleanup_environment',
+  VERIFY_RETAINED_COMPARISON: 'verify_retained_comparison',
 });
 
 // Upgrade cleanup is intentionally narrower than Kubernetes' general prune
