@@ -394,15 +394,6 @@ class OrchestratorUtils:
                     )
                 )
 
-        # An unset artifact input, such as an optional artifact the caller
-        # didn't provide, is present with a null value, as an unset parameter
-        # is. Artifact inputs have no default in the spec. Without this, a
-        # binding that forwards the unset artifact into a nested pipeline
-        # fails to resolve even when the nested pipeline never uses it,
-        # while one that passes it to a component still fails there.
-        for input_name in dag_inputs_spec.artifacts:
-            if input_name not in copied_dag_arguments:
-                copied_dag_arguments[input_name] = None
         return copied_dag_arguments
 
     @classmethod
@@ -500,9 +491,15 @@ class OrchestratorUtils:
                     input_spec.task_output_artifact.output_artifact_key,
                 )
             elif input_spec.HasField('component_input_artifact'):
-                task_arguments[input_name] = io_store.get_parent_input(
-                    input_spec.component_input_artifact
-                )
+                # An unset optional artifact resolves to None at the binding
+                # site instead of raising; a genuinely set binding (for
+                # example a loop item) is found by the walk-up lookup above.
+                try:
+                    task_arguments[input_name] = io_store.get_parent_input(
+                        input_spec.component_input_artifact
+                    )
+                except ValueError:
+                    task_arguments[input_name] = None
             elif input_spec.HasField('artifact_list'):
                 task_arguments[input_name] = cls._resolve_artifact_list(
                     input_name, input_spec, io_store
