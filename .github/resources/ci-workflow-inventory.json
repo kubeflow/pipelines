@@ -347,7 +347,7 @@
     {
       "path": ".github/workflows/ci-scripts-tests.yml",
       "name": "CI Scripts Tests",
-      "header_sha256": "79094b2abbce4ba06f90e0bd546fe023dbfc399e738d0ab72ddb9ea0f4b5afd5",
+      "header_sha256": "27ea852c26875c86a6baa6bd1c822c7c0bacc97309835cd884108e9d89176e90",
       "pull_request": {
         "paths": [
           ".github/dependabot.yml",
@@ -375,6 +375,7 @@
           ".github/resources/ci-workflow-inventory.json",
           ".github/resources/legacy-v2-migration-specs.json",
           ".github/resources/legacy-v2-service-account-specs.json",
+          "frontend/scripts/check-rolling-ui-assets.py",
           "test/artifact-proxy/test-artifact-proxy.sh",
           "test/presubmit-backend-test.sh",
           "test/retention-index-mysql-recovery.py",

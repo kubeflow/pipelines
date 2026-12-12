@@ -56,6 +56,7 @@ on:
       - '.github/resources/ci-workflow-inventory.json'
       - '.github/resources/legacy-v2-migration-specs.json'
       - '.github/resources/legacy-v2-service-account-specs.json'
+      - 'frontend/scripts/check-rolling-ui-assets.py'
       - 'test/artifact-proxy/test-artifact-proxy.sh'
       - 'test/presubmit-backend-test.sh'
       - 'test/retention-index-mysql-recovery.py'
