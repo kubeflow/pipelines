@@ -2,8 +2,12 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { parseDocument } = require('yaml');
-const { COMPARISON_RUN_FIXTURES } = require('../semantic-manifest');
+const { COMPARISON_RUN_FIXTURES, SEMANTIC_RESOURCE_DEFINITIONS } = require('../semantic-manifest');
 const {
   metricsExecutorOutputForRun,
   createRun,
@@ -33,7 +37,7 @@ test('classification fixture includes a nonempty deterministic confusion matrix'
   }
 });
 
-test('comparison runs have distinct deterministic curves/scalars and equivalent base/head values', async () => {
+test('comparison runs have distinct deterministic curves/scalars and equivalent base/head values', async (t) => {
   const manifest = strictSemanticFixtureManifest();
   const curves = new Set();
   const scalars = new Set();
@@ -80,7 +84,21 @@ test('comparison runs have distinct deterministic curves/scalars and equivalent 
       );
       const args = pipeline.deploymentSpec.executors['exec-write-metrics'].container.args;
       assert.equal(args.at(-1), "{{$.inputs.parameters['fixture_run']}}");
-      assert.ok(args[0].includes(`${runKey}) printf '%s' '${JSON.stringify(output)}'`));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke metrics '));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const outputs = ['metrics', 'curve', 'report.html', 'report.md'].map((file) =>
+        path.join(dir, file),
+      );
+      execFileSync('/bin/sh', ['-ec', args[0], args[1], ...outputs, runKey]);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(path.join(dir, 'output_metadata.json'), 'utf8')),
+        output,
+      );
+      const { displayName } = SEMANTIC_RESOURCE_DEFINITIONS.runs.find(
+        (run) => run.semanticKey === runKey,
+      );
+      for (const file of outputs.slice(2))
+        assert.ok(fs.readFileSync(file, 'utf8').includes(displayName));
     }
   }
   assert.equal(curves.size, 3);
