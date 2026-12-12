@@ -224,6 +224,7 @@ kubectl() {
                     'RUNNER_TEMP': temp,
                     'PODS': json.dumps({'items': [pod]}),
                 },
+                stdout=subprocess.PIPE,
                 check=True,
             )
             evidence = Path(temp) / 'mlmd-upgrade-evidence'
