@@ -87,9 +87,11 @@ def synchronized_contents(repo_root: Path,
         repo_root / VERSION_PATH)
     compatibility_version = _read_version(
         repo_root / 'third_party/argo/COMPATIBILITY_VERSION')
-    if _version_key(compatibility_version) >= _version_key(current_version):
-        raise ValueError('COMPATIBILITY_VERSION must be older than VERSION: '
-                         f'{compatibility_version} >= {current_version}')
+    if _version_key(compatibility_version)[:2] >= _version_key(
+            current_version)[:2]:
+        raise ValueError(
+            'COMPATIBILITY_VERSION must select an older minor release than VERSION: '
+            f'{compatibility_version} and {current_version}')
     existing_versions = _workflow_versions(repo_root)
     if len(existing_versions) != 2:
         raise ValueError('expected exactly two Argo versions in CI matrices, '
@@ -221,6 +223,23 @@ def _tidied_module(repo_root: Path, expected_mod: str,
         sum_path.unlink(missing_ok=True)
 
 
+def _updated_readme(repo_root: Path, target: str) -> str:
+    retained = _read_version(repo_root /
+                             'third_party/argo/COMPATIBILITY_VERSION')
+    older = retained.rsplit('.', 1)[0]
+    newer = target.rsplit('.', 1)[0]
+    readme = (repo_root / 'README.md').read_text(encoding='utf-8')
+    readme, count = re.subn(
+        r'(?m)^\| Argo Workflows \| v\d+\.\d+, v\d+\.\d+ \|$',
+        f'| Argo Workflows | {older}, {newer} |',
+        readme,
+    )
+    if count != 1:
+        raise ValueError(
+            'README.md must contain one Argo Workflows compatibility row')
+    return readme
+
+
 def planned_contents(repo_root: Path,
                      scope: str,
                      version: Optional[str] = None) -> Dict[Path, str]:
@@ -230,6 +249,10 @@ def planned_contents(repo_root: Path,
         raise ValueError('--version requires --scope all')
     current = _read_version(repo_root / VERSION_PATH)
     target = _validate_version(version) if version is not None else current
+    if _version_key(current)[0] != _version_key(target)[0]:
+        raise ValueError(
+            f'Argo major upgrades require a code migration: {current} -> {target}'
+        )
     planned = synchronized_contents(repo_root,
                                     target) if scope in ('all', 'ci') else {}
     if scope == 'ci':
@@ -259,6 +282,7 @@ def planned_contents(repo_root: Path,
             planned[path] = _replace_pin(contents, prefix, target,
                                          relative_path, count)
     if scope in ('all', 'docs'):
+        planned[repo_root / 'README.md'] = _updated_readme(repo_root, target)
         path = repo_root / 'third_party/argo/UPGRADE.md'
         planned[path] = _replace_pin(
             path.read_text(encoding='utf-8'), 'ARGO_TAG=', target, path)

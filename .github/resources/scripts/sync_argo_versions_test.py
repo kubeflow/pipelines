@@ -22,6 +22,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 SCRIPT_PATH = Path(__file__).with_name('sync_argo_versions.py')
 SPEC = importlib.util.spec_from_file_location('sync_argo_versions', SCRIPT_PATH)
 sync_argo_versions = importlib.util.module_from_spec(SPEC)
@@ -146,6 +148,8 @@ class SyncArgoVersionsTest(unittest.TestCase):
     def add_runtime_files(self):
         module = 'github.com/argoproj/argo-workflows/v4'
         files = {
+            'README.md':
+                '| Argo Workflows | v4.0, v4.1 |\nUnrelated v4.1.2\n',
             'go.mod':
                 'module example.test/pipelines\n\ngo 1.27.0\n\ntoolchain go1.27.1\n\nrequire '
                 + module + ' v4.1.2\n',
@@ -227,6 +231,71 @@ class SyncArgoVersionsTest(unittest.TestCase):
             self.assertEqual(
                 sync_argo_versions.sync(
                     self.repo_root, scope='all', check=True), [])
+
+    def test_minor_image_proposal_keeps_retained_lane_and_updates_readme(
+            self) -> None:
+        self.add_runtime_files()
+        deployment = self.repo_root / sync_argo_versions.MANIFEST_ROOT / 'base/workflow-controller-deployment-patch.yaml'
+        deployment.write_text(deployment.read_text().replace(
+            'workflow-controller:v4.1.2', 'workflow-controller:v4.2.0'))
+        planned = sync_argo_versions.planned_contents(self.repo_root, 'all',
+                                                      'v4.2.0')
+        self.assertIn('argoexec:v4.2.0', planned[deployment])
+        self.assertIn('argo-workflows/v4 v4.2.0',
+                      planned[self.repo_root / 'go.mod'])
+        readme = planned[self.repo_root / 'README.md']
+        self.assertIn('| Argo Workflows | v4.0, v4.2 |', readme)
+        self.assertIn('Unrelated v4.1.2', readme)
+        self.assertNotIn(
+            self.repo_root / 'third_party/argo/COMPATIBILITY_VERSION', planned)
+
+    def test_candidates_cannot_collapse_minor_lanes_or_bypass_major_review(
+            self) -> None:
+        self.add_runtime_files()
+        # A partially updated dependency PR may already contain a new Go module.
+        module = self.repo_root / 'go.mod'
+        module.write_text(module.read_text().replace('/v4 v4.1.2',
+                                                     '/v5 v5.0.0'))
+        before = self.snapshot()
+        for target, reason in [('v4.0.6', 'older minor'),
+                               ('v5.0.0', 'major upgrades')]:
+            with self.subTest(target=target), self.assertRaisesRegex(
+                    ValueError, reason):
+                sync_argo_versions.sync(
+                    self.repo_root, scope='all', version=target, check=True)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_primary_jobs_deploy_the_candidate_and_retained_versions(
+            self) -> None:
+        root = SCRIPT_PATH.parents[3]
+        retained = (
+            root /
+            'third_party/argo/COMPATIBILITY_VERSION').read_text().strip()
+        current = (root / 'third_party/argo/VERSION').read_text().strip()
+        major, minor, patch = (int(part) for part in current[1:].split('.'))
+        jobs = {
+            'api-server-tests.yml':
+                ('api-test-standalone', 'api-test-k8s-native'),
+            'e2e-test.yml': ('end-to-end-scenario-tests',),
+        }
+        for target in (current, f'v{major}.{minor}.{patch + 1}',
+                       f'v{major}.{minor + 1}.0'):
+            planned = sync_argo_versions.planned_contents(root, 'all', target)
+            for filename, names in jobs.items():
+                workflow = yaml.safe_load(planned[root / '.github/workflows' /
+                                                  filename])
+                for name in names:
+                    with self.subTest(job=name, target=target):
+                        job = workflow['jobs'][name]
+                        self.assertCountEqual(
+                            job['strategy']['matrix']['argo_version'],
+                            [retained, target])
+                        deploy, = [
+                            step for step in job['steps']
+                            if step.get('uses') == './.github/actions/deploy'
+                        ]
+                        self.assertEqual(deploy['with']['argo_version'],
+                                         '${{ matrix.argo_version }}')
 
     def test_all_completes_a_partially_updated_dependabot_module(self):
         self.add_runtime_files()
