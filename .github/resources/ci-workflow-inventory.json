@@ -235,7 +235,7 @@
     {
       "path": ".github/workflows/ci-images.yml",
       "name": "Shared CI Images",
-      "header_sha256": "6f23bc9f8a16ad135fa1d03f06a109a07bff8cad48d762419d527fc8173f3198",
+      "header_sha256": "4c9eb732accac3b8fffe0a9433cca9e7d9c33c54b53f3d9c86a8936e348bc3d9",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
@@ -261,6 +261,7 @@
           ".github/workflows/ci-images.yml",
           ".github/workflows/shared-ci-images-ready.yml",
           ".github/workflows/e2e-test-frontend.yml",
+          ".github/workflows/e2e-nested.yml",
           ".github/workflows/e2e-test.yml",
           ".github/workflows/image-builds.yml",
           ".github/workflows/kfp-kubernetes-native-migration-tests.yaml",
@@ -347,7 +348,7 @@
     {
       "path": ".github/workflows/ci-scripts-tests.yml",
       "name": "CI Scripts Tests",
-      "header_sha256": "ae4b12603d3a39a3c9485c7aadf24124a32bcc74aba96c5dfcf99f8cc7f6a154",
+      "header_sha256": "0d0cca9fee43ff2e815d70971bfb01129d33340e89b386070cb7ee17b7186958",
       "pull_request": {
         "paths": [
           ".github/dependabot.yml",
@@ -391,6 +392,7 @@
           ".github/actions/test-and-report/**",
           ".github/workflows/api-server-tests.yml",
           ".github/workflows/create-manifest.yml",
+          ".github/workflows/e2e-nested.yml",
           ".github/workflows/e2e-test.yml",
           ".github/workflows/e2e-test-frontend.yml",
           ".github/workflows/image-builds.yml",
@@ -573,6 +575,13 @@
       }
     },
     {
+      "path": ".github/workflows/e2e-nested.yml",
+      "name": "Nested pipeline tests",
+      "header_sha256": "d90721014fbfd9ec54d8b6f7df784c0e32bba626a5aba3db59da58f3344afd0a",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/e2e-test-frontend.yml",
       "name": "KFP e2e frontend tests",
       "header_sha256": "25ccf50d66f78bcb38589d6dbb13dd05a96d5b31b80ab6d7f773cdbf65bf740d",
@@ -610,11 +619,12 @@
     {
       "path": ".github/workflows/e2e-test.yml",
       "name": "KFP E2E Pipeline tests",
-      "header_sha256": "dc9672f360af70bcb7db04a6d019e6cf76037b704b76b67042a779dc9fa9b1eb",
+      "header_sha256": "c874a1c4c94f872de2e1701844e58a3543183a4540fda21b96708f6679bb0951",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
           "uv.lock",
+          ".github/workflows/e2e-nested.yml",
           ".github/workflows/e2e-test.yml",
           ".github/workflows/image-builds.yml",
           ".github/workflows/ci-images.yml",

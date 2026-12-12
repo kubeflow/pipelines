@@ -24,6 +24,7 @@ on:
     paths:
       - '**/pyproject.toml'
       - 'uv.lock'
+      - '.github/workflows/e2e-nested.yml'
       - '.github/workflows/e2e-test.yml'
       - '.github/workflows/image-builds.yml'
       - '.github/workflows/ci-images.yml'
@@ -129,7 +130,7 @@ jobs:
         proxy: [ "false" ]
         # Automatic runs split the dominant Critical suite across two Kind
         # runners. Manual dispatch retains the historical unsharded labels.
-        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB", "E2EEssential", "E2EParallelNested"]') }}
+        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB", "E2EEssential"]') }}
         pod_to_pod_tls_enabled: [ "false" ]
         include:
           - k8s_version: "v1.33.12"
@@ -287,10 +288,6 @@ jobs:
             TEST_LABEL="E2ECritical && $TEST_LABEL"
           elif [ "$TEST_LABEL" == "E2ECritical" ] || [ "$TEST_LABEL" == "E2EEssential" ]; then
             NUMBER_OF_NODES=10
-          elif [ "$TEST_LABEL" == "E2EParallelNested" ]; then
-            # Each spec fans out into nested child pipelines, so retain its
-            # historical lower cap instead of using the global default.
-            NUMBER_OF_NODES=3
           fi
 
           # Explicit dispatch inputs take precedence over automatic lane caps.
@@ -321,6 +318,28 @@ jobs:
           report_name: "${{ matrix.test_label}}Tests_K8s=${{ matrix.k8s_version }}_cacheEnabled=${{ matrix.cache_enabled }}_argoVersion=${{ matrix.argo_version}}_proxy=${{ matrix.proxy }}"
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
+
+  # Keep the retry decision local to each nested configuration. Manual
+  # dispatch continues to use the operator's label and worker count above.
+  nested-pipelines:
+    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    needs: image-artifacts-ready
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s_version: ["v1.36.1"]
+        cache_enabled: ["true", "false"]
+        argo_version: [ "v4.0.13", "v4.1.7" ]
+    name: End to End E2EParallelNested Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }}
+    uses: ./.github/workflows/e2e-nested.yml
+    with:
+      image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
+      k8s_version: ${{ matrix.k8s_version }}
+      cache_enabled: ${{ format('{0}', matrix.cache_enabled) }}
+      argo_version: ${{ matrix.argo_version }}
 
   dag-scale-test:
     needs: image-artifacts-ready
