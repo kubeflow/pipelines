@@ -24,12 +24,15 @@ import (
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/archive"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
 func TestArchiveKeyPolicy(t *testing.T) {
@@ -231,6 +234,12 @@ func TestArchiveContextResolvesLegacyNamespace(t *testing.T) {
 	}
 }
 
+type missingLogPods struct{ client.KubernetesCoreInterface }
+
+func (missingLogPods) PodClient(namespace string) coreclient.PodInterface {
+	return fake.NewClientset().CoreV1().Pods(namespace)
+}
+
 // A namespace editor can rewrite the status of their own Workflow, and the
 // persistence agent reports what it finds. The reported main-logs key nominates
 // an object; it cannot widen a native run beyond its own namespace/workflow.
@@ -275,7 +284,8 @@ func TestNativeArchiveLogsStayInReportedRunScope(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(stored.WorkflowRuntimeManifest), key)
 
-			// No Pod exists, so the read falls back to the archive.
+			// A real Kubernetes NotFound response allows archive fallback.
+			manager.k8sCoreClient = missingLogPods{}
 			objects := &readerOnlyObjectStore{files: map[string][]byte{key: []byte("ARCHIVED_LOG\n")}}
 			manager.objectStore = objects
 			manager.logArchive = archive.NewLogArchive("/logs", "main.log")

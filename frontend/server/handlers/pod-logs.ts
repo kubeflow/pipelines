@@ -15,6 +15,8 @@ import { Handler } from 'express';
 import {
   createAuthorizedPodLogsReader,
   PodLogAccessError,
+  PodLogSourceUnavailable,
+  errorStatus,
 } from '../helpers/authorized-pod-logs.js';
 import {
   createPodLogsArtifactReadRequest,
@@ -69,7 +71,9 @@ export function getPodLogsHandler(
   ].filter((endpoint): endpoint is string => endpoint !== undefined);
   const getPodLogsStreamFromWorkflow = createPodLogsStreamFromWorkflow(trustedEndpoints);
 
-  // get pod log from the provided bucket and keyFormat.
+  const getLiveLogs = (podName: string, createdAt: string, namespace?: string) =>
+    getPodLogsStreamFromK8s(podName, createdAt, namespace, podLogContainerName);
+
   const getPodLogsStreamFromArchive = toGetPodLogsStream(
     createPodLogsArtifactReadRequest(
       archiveArtifactory === 'minio' ? artifactsOptions.minio : artifactsOptions.aws,
@@ -79,17 +83,22 @@ export function getPodLogsHandler(
     ),
   );
 
-  // get the pod log stream (with fallbacks).
-  const getPodLogsStream = composePodLogsStreamHandler(
-    (podName: string, createdAt: string, namespace?: string) => {
-      return getPodLogsStreamFromK8s(podName, createdAt, namespace, podLogContainerName);
-    },
-    // if archive logs flag is set, then final attempt will try to retrieve the artifacts
-    // from the bucket and prefix provided in the config. Otherwise, only attempts
-    // to read from worflow status if the default handler fails.
-    archiveLogs && archiveBucketName
-      ? composePodLogsStreamHandler(getPodLogsStreamFromWorkflow, getPodLogsStreamFromArchive)
-      : getPodLogsStreamFromWorkflow,
+  // The legacy standalone route without a run ID retains its existing fallback policy.
+  // For a run-scoped read, only an explicitly missing source permits another lookup.
+  function standaloneReader(canFallBack?: (error: unknown) => boolean) {
+    const getArchive =
+      archiveLogs && archiveBucketName
+        ? composePodLogsStreamHandler(
+            getPodLogsStreamFromWorkflow,
+            getPodLogsStreamFromArchive,
+            canFallBack,
+          )
+        : getPodLogsStreamFromWorkflow;
+    return composePodLogsStreamHandler(getLiveLogs, getArchive, canFallBack);
+  }
+  const getPodLogsStream = standaloneReader();
+  const getStandaloneRunLogs = standaloneReader(
+    (error) => podLogContainerName === 'main' && error instanceof PodLogSourceUnavailable,
   );
 
   const authorizedReader =
@@ -103,7 +112,7 @@ export function getPodLogsHandler(
           authEnabled
             ? undefined
             : (req) =>
-                getPodLogsStream(
+                getStandaloneRunLogs(
                   decodeURIComponent(req.query.podname as string),
                   decodeURIComponent((req.query.createdat as string) || ''),
                   decodeURIComponent((req.query.podnamespace as string) || '') || undefined,
@@ -112,6 +121,7 @@ export function getPodLogsHandler(
       : undefined;
 
   return async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'attachment');
     res.type('text/plain');
@@ -133,6 +143,22 @@ export function getPodLogsHandler(
     const podNamespace = requiresContext
       ? undefined
       : decodeURIComponent((req.query.podnamespace as string) || '') || undefined;
+
+    const sendLogError = (error: unknown) => {
+      if (requiresContext && error instanceof PodLogSourceUnavailable) {
+        res.setHeader('X-KFP-Log-Source', 'unavailable');
+      }
+      if (error instanceof PodLogAccessError) {
+        res.status(error.statusCode).send(error.message);
+        return;
+      }
+      if (requiresContext) {
+        const status = errorStatus(error instanceof Error ? (error.cause ?? error) : error);
+        res.status(status === 401 || status === 403 ? 403 : 500).send('Could not read run logs');
+        return;
+      }
+      res.status(500).send('Could not get main container logs: ' + error);
+    };
 
     // Check access to namespace if podNamespace is provided
     if (!requiresContext && podNamespace) {
@@ -192,9 +218,7 @@ export function getPodLogsHandler(
         ) {
           res.status(404).send('pod not found');
         } else {
-          res
-            .status(err instanceof PodLogAccessError ? err.statusCode : 500)
-            .send('Could not get main container logs: ' + err);
+          sendLogError(err);
         }
       };
       const finishOnce = () => {
@@ -230,9 +254,7 @@ export function getPodLogsHandler(
       }
       stream.pipe(res, { end: false });
     } catch (err) {
-      res
-        .status(err instanceof PodLogAccessError ? err.statusCode : 500)
-        .send('Could not get main container logs: ' + err);
+      sendLogError(err);
     }
   };
 }

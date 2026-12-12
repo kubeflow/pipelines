@@ -593,11 +593,13 @@ allowlisting and tenant ConfigMaps cannot expand log ownership.
 
 The UI retains its configured archive store/bucket and requires
 `ARGO_ARCHIVE_LOGS=true` (enabled in the shipped deployment). Explicit API
-streaming uses the API server's archive storage configuration. Upgrade UI and API
-with the API first; verify a native historical run after Pod deletion and an
+streaming uses the API server's archive storage configuration. Upgrade the API
+before the UI. Preserve `Cache-Control: private, no-store` and the
+`X-KFP-Log-Source: unavailable` marker on authorized 404 responses. A denial
+must never become a missing-source response. Verify a native run after Pod deletion and an
 imported run when using shared-storage transfer. Imported histories use the same
 configured archive policy and never access live destination Pods. Current
 `readLog` permission must cover the original workflow name in the destination
 namespace. Missing namespace/workflow scope and foreign paths remain denied.
 No re-import or log copying is required for qualifying histories. See the
-[full log compatibility guidance](https://github.com/kubeflow/pipelines/blob/master/frontend/README.md#pod-log-access).
+[full log compatibility guidance](../../frontend/README.md#pod-log-access).

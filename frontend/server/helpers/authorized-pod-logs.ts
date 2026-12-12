@@ -26,7 +26,7 @@ import {
 } from './log-archive-policy.js';
 
 interface ArchiveContext extends LogArchiveContext {
-  archiveOnly?: boolean;
+  archiveOnly: boolean;
   archiveKey?: string;
   archiveBucket?: string;
   archiveEndpoint?: string;
@@ -43,14 +43,27 @@ export class PodLogAccessError extends Error {
   }
 }
 
-function errorStatus(error: unknown): number | undefined {
+export class PodLogSourceUnavailable extends PodLogAccessError {
+  constructor(message: string) {
+    super(404, message);
+  }
+}
+
+export function errorStatus(error: unknown): number | undefined {
   const value = error as {
     code?: number;
     statusCode?: number;
     response?: { statusCode?: number };
     body?: { code?: number };
+    $metadata?: { httpStatusCode?: number };
   };
-  return value?.statusCode ?? value?.response?.statusCode ?? value?.body?.code ?? value?.code;
+  return (
+    value?.statusCode ??
+    value?.response?.statusCode ??
+    value?.$metadata?.httpStatusCode ??
+    value?.body?.code ??
+    value?.code
+  );
 }
 
 /** Authorize through the API before any Kubernetes or object-store request. */
@@ -97,6 +110,15 @@ export function createAuthorizedPodLogsReader(
         'Run log authorization failed',
       );
     }
+    // A previous API may ignore archive_context and stream user-controlled log text.
+    // Never interpret those bytes as the authority for a Kubernetes or storage read.
+    if (
+      response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
+      'application/json'
+    ) {
+      await response.body?.cancel();
+      throw new PodLogAccessError(502, 'Expected a JSON run log context');
+    }
     let body: unknown;
     try {
       body = await response.json();
@@ -111,27 +133,16 @@ export function createAuthorizedPodLogsReader(
       typeof context.runId !== 'string' ||
       typeof context.namespace !== 'string' ||
       typeof context.workflowName !== 'string' ||
-      (context.archiveOnly !== undefined && typeof context.archiveOnly !== 'boolean')
+      typeof context.archiveOnly !== 'boolean'
     ) {
       throw new PodLogAccessError(502, 'Invalid run log context response');
     }
     if (context.runId !== runId) {
       throw new PodLogAccessError(403, 'Run log context does not match the requested run');
     }
-    if (nativeStandaloneReader) {
-      if (context.archiveOnly === false) return nativeStandaloneReader(req);
-      if (context.archiveOnly !== true) {
-        throw new PodLogAccessError(
-          502,
-          'Run log context must identify native or imported history',
-        );
-      }
-    }
+    if (nativeStandaloneReader && !context.archiveOnly) return nativeStandaloneReader(req);
     const identityProbe = `private-artifacts/${context.namespace}/${context.workflowName}/2000/01/01/${podName}/main.log`;
-    if (
-      context.runId !== runId ||
-      !validateLogArchiveKey(identityProbe, podName, context, DEFAULT_LOG_ARCHIVE_KEY_FORMAT)
-    ) {
+    if (!validateLogArchiveKey(identityProbe, podName, context, DEFAULT_LOG_ARCHIVE_KEY_FORMAT)) {
       throw new PodLogAccessError(403, 'Run log context is missing a valid run identity');
     }
     if (!context.archiveOnly) {
@@ -151,11 +162,20 @@ export function createAuthorizedPodLogsReader(
       }
     }
 
+    if (
+      context.archiveOnly &&
+      (!argo.archiveLogs || !argo.archiveBucketName || containerName !== 'main')
+    ) {
+      throw new PodLogAccessError(
+        403,
+        'Imported logs require configured main-container archive access',
+      );
+    }
     if (containerName !== 'main') {
-      throw new PodLogAccessError(404, 'Only main container logs have a supported archive layout');
+      throw new PodLogSourceUnavailable('Only main container logs have a supported archive layout');
     }
     if (!argo.archiveLogs || !argo.archiveBucketName) {
-      throw new PodLogAccessError(404, 'Log archives are not configured');
+      throw new PodLogSourceUnavailable('Log archives are not configured');
     }
     const options = argo.archiveArtifactory === 'minio' ? artifacts.minio : artifacts.aws;
     const origins = [
@@ -206,6 +226,13 @@ export function createAuthorizedPodLogsReader(
       throw new PodLogAccessError(403, 'Archived log key is outside the authorized run layout');
     }
     const store = await createS3ArtifactStore(options, 's3', argo.archiveBucketName);
-    return getObjectStream({ store, key });
+    try {
+      return await getObjectStream({ store, key });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'NoSuchKey' && errorStatus(error) === 404) {
+        throw new PodLogSourceUnavailable('Archived log not found');
+      }
+      throw error;
+    }
   };
 }

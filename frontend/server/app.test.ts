@@ -628,7 +628,10 @@ describe('UIServer apis', () => {
     });
 
     it('asks for podname if not provided', async () => {
-      await request.get('/k8s/pod/logs').expect(400, 'podname argument is required');
+      await request
+        .get('/k8s/pod/logs')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(400, 'podname argument is required');
     });
   });
 
@@ -673,13 +676,15 @@ describe('UIServer apis', () => {
       expect(response.headers['content-type']).toBe('text/plain; charset=utf-8');
     });
 
-    it.each([200, 403])(
+    it.each([200, 403, 404])(
       'proxies encoded v2 log paths and preserves identity and status %s',
       async (status) => {
         const upstreamRequests: Array<{ path: string; user: string | string[] | undefined }> = [];
         kfpApiServer = express()
           .all('/*', (req, res) => {
             upstreamRequests.push({ path: req.originalUrl, user: req.headers['kubeflow-userid'] });
+            res.set('Cache-Control', 'public, max-age=86400');
+            if (status === 404) res.set('X-KFP-Log-Source', 'unavailable');
             res.status(status).type('text/html').send('upstream response');
           })
           .listen(0);
@@ -711,6 +716,10 @@ describe('UIServer apis', () => {
           },
         ]);
         expect(response.text).toBe('upstream response');
+        expect(response.headers['cache-control']).toBe('private, no-store');
+        expect(response.headers['x-kfp-log-source']).toBe(
+          status === 404 ? 'unavailable' : undefined,
+        );
         expect(response.headers['content-type']).toBe('text/plain; charset=utf-8');
         expect(response.headers['content-disposition']).toBe('attachment');
         expect(response.headers['x-content-type-options']).toBe('nosniff');
@@ -722,6 +731,7 @@ describe('UIServer apis', () => {
       async (query) => {
         app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
         const response = await requests(app.app).get(`/k8s/pod/logs?${query}`).expect(400);
+        expect(response.headers['cache-control']).toBe('private, no-store');
         expect(response.headers['x-content-type-options']).toBe('nosniff');
       },
     );
@@ -745,9 +755,96 @@ describe('UIServer apis', () => {
       const response = await requests(app.app).get('/k8s/pod/logs?runid=test-run&podname=test-pod');
 
       expect(response.status).toBeGreaterThanOrEqual(500);
+      expect(response.headers['cache-control']).toBe('private, no-store');
       expect(response.headers['content-disposition']).toBe('attachment');
       expect(response.headers['x-content-type-options']).toBe('nosniff');
     });
+  });
+
+  it.each([403, 404, 500])(
+    'keeps context failure %s distinct from missing logs',
+    async (status) => {
+      app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true' }));
+      mockedFetch.mockResolvedValue({ ok: false, status });
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(status);
+      expect(response.headers['x-kfp-log-source']).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('private, no-store');
+    },
+  );
+
+  it('does not treat unconfigured imported storage as a missing live source', async () => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: true,
+      }),
+    );
+    const response = await requests(app.app)
+      .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+      .expect(403);
+    expect(response.headers['x-kfp-log-source']).toBeUndefined();
+  });
+
+  it('marks only an authorized missing log source as unavailable', async () => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'true', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: false,
+      }),
+    );
+    const podRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPod')
+      .mockRejectedValue({ code: 404 });
+    try {
+      await requests(app.app)
+        .get('/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(404)
+        .expect('X-KFP-Log-Source', 'unavailable')
+        .expect('Cache-Control', 'private, no-store');
+    } finally {
+      podRead.mockRestore();
+    }
+  });
+
+  it.each([403, 404, 500])('restricts standalone run fallback after a pod %s', async (status) => {
+    app = new UIServer(loadConfigs(argv, { ENABLE_AUTHZ: 'false', ARGO_ARCHIVE_LOGS: 'false' }));
+    mockedFetch.mockResolvedValue(
+      Response.json({
+        runId: 'run-a',
+        namespace: 'team-a',
+        workflowName: 'workflow-a',
+        archiveOnly: false,
+      }),
+    );
+    const podRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1Client, 'readNamespacedPodLog')
+      .mockRejectedValue({
+        code: status,
+        body: { code: status, message: 'private provider details' },
+      });
+    const workflowRead = vi
+      .spyOn(K8S_TEST_EXPORT.k8sV1CustomObjectClient, 'getNamespacedCustomObject')
+      .mockRejectedValue({ code: 404 });
+    try {
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a&podnamespace=team-a')
+        .expect(status);
+      expect(podRead).toHaveBeenCalledOnce();
+      expect(workflowRead).toHaveBeenCalledTimes(status === 404 ? 1 : 0);
+      expect(response.headers['x-kfp-log-source']).toBe(status === 404 ? 'unavailable' : undefined);
+      expect(response.text).not.toContain('private provider details');
+    } finally {
+      podRead.mockRestore();
+      workflowRead.mockRestore();
+    }
   });
 
   it('authorizes the default multi-user log reader through the canonical log-context route', async () => {
@@ -793,6 +890,7 @@ describe('UIServer apis', () => {
       mockedFetch.mockClear();
       mockedFetch.mockResolvedValue({
         ok: true,
+        headers: new Headers({ 'content-type': 'application/json' }),
         json: async () => ({
           runId: 'run-a',
           namespace: 'team-a',

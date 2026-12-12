@@ -291,7 +291,7 @@ export function getPodLogs(
     .then(
       (response: string) => response || '',
       (error: any) => {
-        throw new Error(JSON.stringify(error.body));
+        throw new Error(JSON.stringify(error.body), { cause: error });
       },
     );
 }

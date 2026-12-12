@@ -26,6 +26,7 @@ vi.mock('../artifact-store.js', async (importOriginal) => ({
 }));
 
 const context = {
+  archiveOnly: false,
   runId: 'run-a',
   namespace: 'team-a',
   workflowName: 'workflow-a',
@@ -78,7 +79,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   archive = new PassThrough();
   archive.end('SYNTHETIC_HISTORICAL_LOG\n');
-  vi.stubGlobal('fetch', api);
+  vi.stubGlobal('fetch', async (...args: unknown[]) => {
+    const response = await api(...args);
+    return { headers: new Headers({ 'content-type': 'application/json' }), ...response };
+  });
   api.mockResolvedValue({ ok: true, json: async () => ({ ...context }) });
   vi.mocked(getPodForLogAuthorization).mockRejectedValue({ code: 404 });
   vi.mocked(getObjectStream).mockResolvedValue(archive);
@@ -86,6 +90,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('authorized pod logs', () => {
+  it('rejects JSON-looking plain text logs returned by a backend without context support', async () => {
+    api.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+      json: async () => ({ ...context }),
+    });
+    await expect(reader()(request())).rejects.toMatchObject({ statusCode: 502 });
+    expect(getPodForLogAuthorization).not.toHaveBeenCalled();
+    expect(createS3ArtifactStore).not.toHaveBeenCalled();
+  });
+
   it('retains native standalone readers only after an explicit matching native context', async () => {
     api.mockResolvedValue({
       ok: true,
@@ -123,7 +138,7 @@ describe('authorized pod logs', () => {
   });
 
   it.each([
-    { ...context },
+    { ...context, archiveOnly: undefined },
     { ...context, runId: 'different-run', archiveOnly: false },
     { ...context, archiveOnly: 'false' },
   ])('does not restore standalone fallback for an invalid context %j', async (body) => {
@@ -183,12 +198,15 @@ describe('authorized pod logs', () => {
     expect(getObjectStream).not.toHaveBeenCalled();
   });
 
-  it.each(['true', 1, null, {}])('rejects invalid archiveOnly flag %j', async (archiveOnly) => {
-    api.mockResolvedValue({ ok: true, json: async () => ({ ...context, archiveOnly }) });
-    await expect(reader()(request())).rejects.toMatchObject({ statusCode: 502 });
-    expect(getPodForLogAuthorization).not.toHaveBeenCalled();
-    expect(getObjectStream).not.toHaveBeenCalled();
-  });
+  it.each(['true', 1, null, {}, undefined])(
+    'rejects invalid archiveOnly flag %j',
+    async (archiveOnly) => {
+      api.mockResolvedValue({ ok: true, json: async () => ({ ...context, archiveOnly }) });
+      await expect(reader()(request())).rejects.toMatchObject({ statusCode: 502 });
+      expect(getPodForLogAuthorization).not.toHaveBeenCalled();
+      expect(getObjectStream).not.toHaveBeenCalled();
+    },
+  );
 
   it('retains live behavior for an explicit false archiveOnly flag', async () => {
     api.mockResolvedValue({ ok: true, json: async () => ({ ...context, archiveOnly: false }) });
@@ -274,6 +292,21 @@ describe('authorized pod logs', () => {
       await expect(reader()(request())).rejects.toMatchObject({ code });
       expect(getObjectStream).not.toHaveBeenCalled();
     }
+  });
+
+  it('distinguishes a missing archived object from a storage denial', async () => {
+    const missing = Object.assign(new Error('missing'), {
+      name: 'NoSuchKey',
+      $metadata: { httpStatusCode: 404 },
+    });
+    vi.mocked(getObjectStream).mockRejectedValueOnce(missing);
+    await expect(reader()(request())).rejects.toMatchObject({ statusCode: 404 });
+    const denied = Object.assign(new Error('NoSuchKey'), {
+      name: 'AccessDenied',
+      $metadata: { httpStatusCode: 403 },
+    });
+    vi.mocked(getObjectStream).mockRejectedValueOnce(denied);
+    await expect(reader()(request())).rejects.toBe(denied);
   });
 
   it('rejects a pod belonging to another run without reading any logs', async () => {

@@ -232,11 +232,24 @@ permissive missing-evidence behavior.
 With `ENABLE_AUTHZ=true`, `/k8s/pod/logs` requires `runid` and `podname`.
 The UI forwards the caller's identity to the API server for `readLog`
 authorization and persisted run scope. The run's persisted namespace selects the
-scope; `podnamespace` cannot redirect the read. Live Pods must carry that run's
+scope. `podnamespace` cannot redirect the read. Live Pods must carry that run's
 `pipeline/runid` label before their logs are read.
 
+Deploy the API first. The compatibility reader requires an authorized JSON
+context with an explicit `archiveOnly` flag. An older API can return log text
+instead. The UI rejects that response even when the log text looks like JSON.
+
+Run-scoped log responses carry `Cache-Control: private, no-store`, including
+errors. An authorized missing source returns HTTP 404 with
+`X-KFP-Log-Source: unavailable`. Preserve that header through the gateway.
+Only that combination permits Run Details to try an alternate source after a
+failed request. An unmarked 404, denial, provider failure, cancellation or
+interrupted transfer stops the read. When no executor Pod was recorded, the
+UI can still request a recorded log artifact or clearly labeled driver logs.
+Each request requires its own authorization.
+
 Standard native historical logs remain accessible after Pod/Workflow garbage
-collection. The UI retains its configured storage adapter and credentials, but
+collection. In compatibility mode the UI retains its storage adapter and credentials, and
 checks archive hints against the operator-configured store, bucket, and authorized
 namespace/workflow path. Tenant Workflow status and ConfigMaps cannot change
 that authorization policy. No data copy or per-run migration is required.
@@ -282,5 +295,6 @@ container on the UI's direct path. When a custom non-`main` container is selecte
 a missing Pod does not fall back to the `main` archive. Authenticated UI archive
 reads require `ARGO_ARCHIVE_LOGS=true` and the configured archive bucket; the
 shipped deployment already enables this.
-Standalone native runs retain their existing direct/archive behavior. Changing
-to standalone mode is not a multi-user compatibility workaround.
+For standalone requests with a run ID, only a missing source can trigger
+archive fallback. Standalone requests without a run ID keep their legacy
+behavior.

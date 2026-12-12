@@ -41,12 +41,14 @@ import { HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS } from './consts.js';
 import registerTensorboardProxy from './handlers/tensorboard-proxy.js';
 
 function hardenPodLogsProxyResponse(proxyRes: IncomingMessage): void {
+  proxyRes.headers['cache-control'] = 'private, no-store';
   proxyRes.headers['x-content-type-options'] = 'nosniff';
   proxyRes.headers['content-disposition'] = 'attachment';
   proxyRes.headers['content-type'] = 'text/plain; charset=utf-8';
 }
 
 const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', 'attachment');
   res.type('text/plain');

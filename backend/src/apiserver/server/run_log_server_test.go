@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -76,6 +77,7 @@ func TestReadRunLog_MissingRunId(t *testing.T) {
 	server.ReadRunLog(recorder, req)
 
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Equal(t, "private, no-store", recorder.Result().Header.Get("Cache-Control"))
 	assert.Contains(t, recorder.Body.String(), RunKey)
 }
 
@@ -94,6 +96,7 @@ func TestReadRunLog_MissingNodeId(t *testing.T) {
 	server.ReadRunLog(recorder, req)
 
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Equal(t, "private, no-store", recorder.Result().Header.Get("Cache-Control"))
 	assert.Contains(t, recorder.Body.String(), NodeKey)
 }
 
@@ -183,9 +186,10 @@ func TestReadRunLog_PodNotFromRun(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	server.ReadRunLog(recorder, req)
 
-	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.Equal(t, http.StatusForbidden, recorder.Code)
+	assert.Empty(t, recorder.Header().Get("X-KFP-Log-Source"))
 	assert.Equal(t, "application/json", recorder.Result().Header.Get("Content-Type"))
-	assert.Contains(t, recorder.Body.String(), "Failed to read logs for run "+run.UUID)
+	assert.NotContains(t, recorder.Body.String(), "victim-pod")
 }
 
 func TestReadRunLog_AuthorizedOverPlainHTTP(t *testing.T) {
@@ -258,13 +262,47 @@ func TestReadRunLog_ForwardsFollowQueryToPodLogs(t *testing.T) {
 			require.Equal(t, "IR run log\n", response.Body.String())
 			require.Equal(t, tc.wantFollow, response.Flushed)
 			require.Equal(t, "text/plain", response.Header().Get("Content-Type"))
-			require.Equal(t, "no-cache, private", response.Header().Get("Cache-Control"))
+			require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
 			select {
 			case follow := <-logRequests:
 				require.Equal(t, tc.wantFollow, follow == "true")
 			default:
 				t.Fatal("the request did not reach pod logs")
 			}
+		})
+	}
+}
+
+func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
+	t.Setenv("KFP_LOG_ARCHIVE_KEY_FORMAT", "")
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, manager, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	server := NewRunLogServer(manager)
+	for _, tc := range []struct {
+		workflow string
+		status   int
+		marker   string
+	}{
+		{"workflow-a", http.StatusNotFound, "unavailable"},
+		{"workflow-b", http.StatusForbidden, ""},
+	} {
+		t.Run(tc.workflow, func(t *testing.T) {
+			key := fmt.Sprintf("private-artifacts/tenant-a/%s/2026/11/12/pod-a/main.log", tc.workflow)
+			manifest := fmt.Sprintf(`{"status":{"nodes":{"pod-a":{"outputs":{"artifacts":[{"name":"main-logs","s3":{"key":%q}}]}}}}}`, key)
+			_, err := clients.DB().Exec(`UPDATE run_details SET ImportedFrom = ?, Namespace = ?, Name = ?, WorkflowRuntimeManifest = ? WHERE UUID = ?`, "source", "tenant-a", "workflow-a", manifest, run.UUID)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, "/log", nil)
+			req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+			req = mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"})
+			response := httptest.NewRecorder()
+			server.ReadRunLog(response, req)
+			assert.Equal(t, tc.status, response.Code)
+			assert.Equal(t, tc.marker, response.Result().Header.Get("X-KFP-Log-Source"))
+			assert.Equal(t, "private, no-store", response.Result().Header.Get("Cache-Control"))
+			assert.NotContains(t, response.Body.String(), key)
 		})
 	}
 }
@@ -282,7 +320,7 @@ func TestRunLogArchiveContextAuthorized(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.ReadRunLog(response, req)
 	assert.Equal(t, http.StatusOK, response.Code)
-	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	assert.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
 	var identity resource.RunLogArchiveContext
 	assert.NoError(t, json.Unmarshal(response.Body.Bytes(), &identity))
 	assert.Equal(t, run.UUID, identity.RunID)

@@ -74,6 +74,7 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
       },
     );
   });
@@ -87,6 +88,7 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=some-namespace-name',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
       },
     );
   });
@@ -100,6 +102,7 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns&createdat=2024-08-13',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
       },
     );
   });

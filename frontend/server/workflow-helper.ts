@@ -26,6 +26,7 @@ import {
   getObjectStream,
   parseArtifactStoreEndpoint,
 } from './artifact-store.js';
+import { PodLogSourceUnavailable, errorStatus } from './helpers/authorized-pod-logs.js';
 import { isTrustedArtifactEndpoint } from './handlers/domain-checker.js';
 import { CORE_SCHEMA, load as jsYamlLoad, mergeTag } from 'js-yaml';
 
@@ -88,15 +89,15 @@ export interface SecretSelector {
 export function composePodLogsStreamHandler<T = Stream>(
   handler: (podName: string, createdAt: string, namespace?: string) => Promise<T>,
   fallback?: (podName: string, createdAt: string, namespace?: string) => Promise<T>,
+  canFallBack: (error: unknown) => boolean = () => true,
 ) {
   return async (podName: string, createdAt: string, namespace?: string) => {
     try {
       return await handler(podName, createdAt, namespace);
     } catch (err) {
-      if (fallback) {
+      if (fallback && canFallBack(err)) {
         return await fallback(podName, createdAt, namespace);
       }
-      console.warn(err);
       throw err;
     }
   };
@@ -116,7 +117,13 @@ export async function getPodLogsStreamFromK8s(
   containerName: string = 'main',
 ) {
   const stream = new PassThrough();
-  stream.end(await getPodLogs(podName, namespace, containerName));
+  try {
+    stream.end(await getPodLogs(podName, namespace, containerName));
+  } catch (error) {
+    const cause = error instanceof Error ? (error.cause ?? error) : error;
+    if (errorStatus(cause) === 404) throw new PodLogSourceUnavailable('Pod logs not found');
+    throw error;
+  }
   console.log(
     `Getting logs for pod, ${podName}, in namespace, ${namespace}, by calling the Kubernetes API.`,
   );
@@ -313,6 +320,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
   try {
     workflow = await getArgoWorkflow(workflowName, namespace);
   } catch (err) {
+    if (errorStatus(err) === 404) throw new PodLogSourceUnavailable('Workflow not found');
     throw new Error(`Unable to retrieve workflow status: ${err}.`, { cause: err });
   }
 
@@ -321,7 +329,9 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
   // the global field, which is documented here:
   // https://argo-workflows.readthedocs.io/en/release-3.4/fields/#workflow
   if (!workflow.status.artifactRepositoryRef?.artifactRepository?.archiveLogs) {
-    throw new Error('Unable to retrieve logs from artifact store; archiveLogs is disabled.');
+    throw new PodLogSourceUnavailable(
+      'Unable to retrieve logs from artifact store; archiveLogs is disabled.',
+    );
   }
 
   let artifacts: ArtifactRecord[] | undefined;
@@ -331,13 +341,13 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     artifacts = node?.outputs?.artifacts || undefined;
   }
   if (!artifacts) {
-    throw new Error('Unable to find corresponding log artifact in node.');
+    throw new PodLogSourceUnavailable('Unable to find corresponding log artifact in node.');
   }
 
   const logKey =
     artifacts.find((artifact: ArtifactRecord) => artifact.name === 'main-logs')?.s3.key || false;
   if (!logKey) {
-    throw new Error('No artifact named "main-logs" for node.');
+    throw new PodLogSourceUnavailable('No artifact named "main-logs" for node.');
   }
 
   const s3Artifact = workflow.status.artifactRepositoryRef.artifactRepository.s3 || false;
