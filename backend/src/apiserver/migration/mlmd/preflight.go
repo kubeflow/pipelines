@@ -159,6 +159,19 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 }
 
 func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+	// InnoDB's purge and statistics threads open tables under a brief shared
+	// lock that no client transaction owns, and the rename outwaits it within
+	// its bounded timeout. A client HANDLER holds the same lock type and
+	// duration, so tell them apart: MySQL by the data dictionary call site
+	// recorded in SOURCE, MariaDB by the owning thread.
+	currentThread := "PS_CURRENT_THREAD_ID()"
+	innodbLock := `LOCK_TYPE='SHARED' AND LOCK_DURATION='EXPLICIT'
+				AND SUBSTRING_INDEX(SOURCE, ':', 1) <=> 'dictionary_impl.cc'`
+	if dialect == mariaDBMigration {
+		currentThread = "(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())"
+		innodbLock = `EXISTS (SELECT 1 FROM performance_schema.threads
+				WHERE THREAD_ID=OWNER_THREAD_ID AND TYPE='BACKGROUND' AND NAME LIKE 'thread/innodb/%')`
+	}
 	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
 		SELECT 1 FROM performance_schema.setup_instruments
 		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
@@ -167,13 +180,10 @@ func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db
 		WHERE OBJECT_TYPE='TABLE' AND OBJECT_SCHEMA=DATABASE()
 			AND OBJECT_NAME IN ('tasks', 'tasks_migration_tmp', 'tasks_pre_migration', 'run_details')
 			AND LOCK_STATUS IN ('GRANTED', 'PENDING')
-			AND NOT (OWNER_THREAD_ID <=> PS_CURRENT_THREAD_ID())
+			AND NOT (OWNER_THREAD_ID <=> ` + currentThread + `)
+			AND NOT (` + innodbLock + `)
 		ORDER BY OBJECT_NAME LIMIT 1
 	)`
-	if dialect == mariaDBMigration {
-		query = strings.Replace(query, "PS_CURRENT_THREAD_ID()",
-			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
-	}
 	var enabled bool
 	var lockedTable sql.NullString
 	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &lockedTable); err != nil {
