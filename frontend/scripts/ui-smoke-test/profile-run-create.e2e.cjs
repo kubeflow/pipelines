@@ -25,8 +25,8 @@ async function uploadPipeline(page, namespace, name, file) {
   await page.goto('/#/pipeline_versions/new');
   // The page can mount before build info loads. Select Private explicitly so
   // the upload form receives the selected value even if the radio looks checked.
-  await page.locator('#createNewSharedPipelineBtn input').check();
-  await page.locator('#createNewPrivatePipelineBtn input').check();
+  await page.locator('input#createNewSharedPipelineBtn, #createNewSharedPipelineBtn input').check();
+  await page.locator('input#createNewPrivatePipelineBtn, #createNewPrivatePipelineBtn input').check();
   await page.getByRole('radio', { name: 'Upload a file', exact: true }).check();
   await page.locator('input[type="file"]').setInputFiles(file);
   await page.locator('#newPipelineName').fill(name);

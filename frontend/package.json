@@ -8,10 +8,6 @@
     "node": "26.14.0"
   },
   "dependencies": {
-    "@emotion/react": "^11.14.0",
-    "@emotion/styled": "^11.14.1",
-    "@mui/icons-material": "^9.6.0",
-    "@mui/material": "^9.6.0",
     "@tanstack/react-query": "^5.108.5",
     "@xyflow/react": "^13.0.3",
     "ace-builds": "^1.45.2",
@@ -36,8 +32,15 @@
     "recharts": "^3.11.3",
     "runtypes": "^7.0.5",
     "ts-proto": "^2.23.13",
-    "typestyle": "^2.4.0",
-    "url": "^0.11.4"
+    "url": "^0.11.4",
+    "@base-ui/react": "1.8.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@fontsource/public-sans": "5.3.0",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "cronstrue": "3.33.0",
+    "lucide-react": "1.48.0",
+    "tailwind-merge": "3.7.0"
   },
   "scripts": {
     "analyze-bundle": "vite build --mode analyze",
@@ -53,8 +56,7 @@
     "apis:v2:auth": "node scripts/generate_openapi_typescript_fetch.js v2:auth",
     "build:tailwind": "tailwindcss -i src/tailwind.css -o src/build/tailwind.output.css",
     "prestart": "npm run build:tailwind",
-    "prebuild": "npm run build:tailwind",
-    "build": "npm run lint && npm run typecheck && vite build",
+    "build": "npm run lint && npm run typecheck && npm run build:bundle",
     "prebuild:viewer": "npm run build:tailwind",
     "build:viewer": "vite build --config vite.viewer.config.mts",
     "test:viewer": "npm run build:viewer && node --test scripts/standalone-viewer.smoke.mjs",
@@ -84,8 +86,8 @@
     "pretest:ui:coverage": "npm run build:tailwind",
     "test": "LC_ALL=\"en_US.UTF-8\" vitest run",
     "test:ui": "vitest run",
-    "test:bundle:ci": "npm run build:tailwind && vite build && node --test scripts/production-bundle.smoke.mjs && node --test scripts/tailwind-compat.smoke.mjs",
-    "test:bundle": "npm run build && node --test scripts/production-bundle.smoke.mjs",
+    "test:bundle:ci": "npm run build:bundle && npm run test:bundle:built",
+    "test:bundle": "npm run build && npm run test:bundle:built",
     "test:ui:watch": "vitest",
     "test:ui:coverage": "vitest run --coverage",
     "test:ui:coverage:loop": "vitest run --coverage --maxWorkers 4",
@@ -100,7 +102,12 @@
     "test:ci": "export CI=true && npm run test:static && npm run test:coverage",
     "storybook": "storybook dev -p 6006",
     "build:storybook": "storybook build",
-    "test:tailwind": "npm run build:tailwind && node --test scripts/tailwind-compat.smoke.mjs"
+    "test:tailwind": "npm run build:tailwind && node --test scripts/tailwind-compat.smoke.mjs",
+    "build:bundle": "npm run build:tailwind && vite build",
+    "prestorybook": "npm run build:tailwind",
+    "prebuild:storybook": "npm run build:tailwind",
+    "test:bundle:built": "node scripts/run-browser-suite.mjs",
+    "test:browser-runner": "node --test scripts/run-browser-suite.check.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -170,7 +177,11 @@
   "homepage": "./",
   "browserslist": {
     "production": [
-      "supports es6-module"
+      "Chrome >= 111",
+      "Edge >= 111",
+      "Firefox >= 128",
+      "Safari >= 16.4",
+      "iOS >= 16.4"
     ],
     "development": [
       "last 1 chrome version",

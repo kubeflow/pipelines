@@ -18,7 +18,9 @@ import { NavigationProps } from 'src/lib/Navigation';
 import * as React from 'react';
 import { throwIfPaginationRestartRequired } from 'src/lib/Pagination';
 import CustomTable, { Column, Row } from '../components/CustomTable';
-import Toolbar, { ToolbarActionMap } from '../components/Toolbar';
+import type { ToolbarActionMap } from 'src/lib/PageChromeTypes';
+import { Toolbar } from '../components/shell/PageChrome';
+import { ResourceTable } from '../components/tables/ResourceTable';
 import { ListRequest } from '../lib/Apis';
 
 import { logger, errorToMessage, formatDateString } from '../lib/Utils';
@@ -48,6 +50,7 @@ export interface ResourceSelectorProps extends NavigationProps {
   selectionChanged: (selectedId: string, isCurrent?: () => boolean) => void;
   selectionCleared?: () => void;
   title?: string;
+  hideTitle?: boolean;
   toolbarActionMap?: ToolbarActionMap;
   updateDialog: (dialogProps: DialogProps) => void;
 }
@@ -61,6 +64,7 @@ interface ResourceSelectorState {
 
 class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSelectorState> {
   protected _isMounted = true;
+  private _loadGeneration = 0;
   private _selectionGeneration = 0;
 
   constructor(props: any) {
@@ -80,9 +84,27 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
 
     return (
       <React.Fragment>
-        {title && <Toolbar actions={toolbarActionMap} breadcrumbs={[]} pageTitle={title} />}
+        {title && (
+          <Toolbar
+            actions={toolbarActionMap}
+            breadcrumbs={[]}
+            pageTitle={this.props.hideTitle ? '' : title}
+            topLevelToolbar={false}
+          />
+        )}
 
         <CustomTable
+          renderTable={(table) => (
+            <ResourceTable
+              table={table}
+              label={title || 'Resource choices'}
+              singular='resource'
+              plural='resources'
+              getRowLabel={(row) =>
+                row.otherFields[0]?.display_name || row.otherFields[0]?.name || row.id
+              }
+            />
+          )}
           columns={columns}
           rows={rows}
           selectedIds={selectedIds}
@@ -103,6 +125,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
 
   public componentWillUnmount(): void {
     this._isMounted = false;
+    this._loadGeneration++;
   }
 
   protected setStateSafe(newState: Partial<ResourceSelectorState>, cb?: () => void): void {
@@ -130,6 +153,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
   }
 
   protected async _load(request: ListRequest): Promise<string> {
+    const generation = ++this._loadGeneration;
     let nextPageToken = '';
     try {
       const response = await this.props.listApi(
@@ -139,6 +163,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
         request.filter,
       );
 
+      if (!this._isMounted || generation !== this._loadGeneration) return '';
       if (request.isCurrent?.() === false) return '';
       this.setStateSafe({
         resources: response.resources,
@@ -152,6 +177,7 @@ class ResourceSelector extends React.Component<ResourceSelectorProps, ResourceSe
       request.onFailure?.();
       if (request.isCurrent?.() === false) return '';
       const errorMessage = await errorToMessage(err);
+      if (!this._isMounted || generation !== this._loadGeneration) return '';
       if (request.isCurrent?.() === false) return '';
       this.props.updateDialog({
         buttons: [{ text: 'Dismiss' }],

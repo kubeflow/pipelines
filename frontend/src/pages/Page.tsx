@@ -14,12 +14,10 @@
  * limitations under the License.
  */
 
+import type { ToolbarProps, BannerProps, SnackbarProps } from 'src/lib/PageChromeTypes';
 import { NavigationProps } from 'src/lib/Navigation';
 import * as React from 'react';
 
-import { ToolbarProps } from '../components/Toolbar';
-import { BannerProps } from '../components/Banner';
-import { SnackbarProps } from '@mui/material/Snackbar';
 import { DialogProps } from '../components/Router';
 import { errorToMessage } from '../lib/Utils';
 
@@ -40,6 +38,7 @@ export type PageErrorHandler = (
   error?: unknown,
   mode?: 'error' | 'warning',
   refresh?: () => Promise<void>,
+  isCurrent?: () => boolean,
 ) => Promise<void>;
 
 export abstract class Page<P, S> extends React.Component<P & PageProps, S> {
@@ -47,7 +46,7 @@ export abstract class Page<P, S> extends React.Component<P & PageProps, S> {
 
   constructor(props: any) {
     super(props);
-    this.props.updateToolbar(this.getInitialToolbarState());
+    this.props.updateToolbar({ titleAccessory: undefined, ...this.getInitialToolbarState() });
   }
 
   public abstract render(): React.JSX.Element;
@@ -73,9 +72,15 @@ export abstract class Page<P, S> extends React.Component<P & PageProps, S> {
     this.props.updateBanner({});
   }
 
-  public showPageError: PageErrorHandler = async (message, error, mode, refresh): Promise<void> => {
+  public showPageError: PageErrorHandler = async (
+    message,
+    error,
+    mode,
+    refresh,
+    isCurrent,
+  ): Promise<void> => {
     const errorMessage = await errorToMessage(error);
-    if (!this._isMounted) {
+    if (!this._isMounted || isCurrent?.() === false) {
       return;
     }
     this.props.updateBanner({

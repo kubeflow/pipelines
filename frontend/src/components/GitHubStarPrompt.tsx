@@ -15,12 +15,7 @@
  */
 
 import * as React from 'react';
-import CloseIcon from '@mui/icons-material/Close';
-import StarIcon from '@mui/icons-material/Star';
-import StarBorderIcon from '@mui/icons-material/StarBorder';
-import { Button, IconButton, Snackbar } from '@mui/material';
-import { classes, stylesheet } from 'typestyle';
-import { color, fontsize } from 'src/Css';
+import { Star, X } from 'lucide-react';
 import { LocalStorage } from 'src/lib/LocalStorage';
 import { ExternalLinks } from './Router';
 
@@ -28,74 +23,6 @@ import { ExternalLinks } from './Router';
 export const GITHUB_STAR_PROMPT_FIRST_VISIT = 3;
 /** UI loads to wait after "Later" before prompting again. */
 export const GITHUB_STAR_PROMPT_SNOOZE_VISITS = 10;
-
-const css = stylesheet({
-  card: {
-    background: color.background,
-    border: `1px solid ${color.divider}`,
-    borderRadius: 12,
-    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.16)',
-    boxSizing: 'border-box',
-    color: color.strong,
-    padding: 20,
-    position: 'relative',
-    width: 380,
-  },
-  close: {
-    $nest: {
-      '&:hover': { background: color.lightGrey },
-    },
-    background: color.background,
-    border: `1px solid ${color.divider}`,
-    height: 28,
-    position: 'absolute',
-    right: -12,
-    top: -12,
-    width: 28,
-  },
-  title: {
-    alignItems: 'center',
-    display: 'flex',
-    fontSize: fontsize.medium,
-    fontWeight: 500,
-    gap: 8,
-    margin: 0,
-  },
-  star: {
-    color: color.alert,
-  },
-  body: {
-    color: color.grey,
-    fontSize: fontsize.base,
-    lineHeight: 1.5,
-    margin: '12px 0 16px',
-  },
-  actions: {
-    display: 'flex',
-    gap: 12,
-  },
-  button: {
-    borderRadius: 8,
-    color: color.strong,
-    fontSize: fontsize.base,
-    padding: '8px 16px',
-    textTransform: 'none',
-  },
-  starButton: {
-    $nest: {
-      '&:hover': { background: '#fdefc3' },
-    },
-    background: '#fef7e0', // Google yellow 50
-    flexGrow: 1,
-  },
-  laterButton: {
-    $nest: {
-      '&:hover': { background: color.divider },
-    },
-    background: color.lightGrey,
-    minWidth: 120,
-  },
-});
 
 /**
  * Storage can be full or blocked (QuotaExceededError, SecurityError). The prompt is optional, so a
@@ -152,7 +79,7 @@ function snooze(): void {
  * Render it only when recordGitHubStarPromptLoad() reports the prompt is due. Starring or
  * closing hides it for good; "Later" snoozes it for a number of UI loads.
  */
-export function GitHubStarPrompt(): React.JSX.Element {
+export function GitHubStarPrompt(): React.JSX.Element | null {
   // Re-read the saved choice so a remount, such as error-boundary recovery, keeps it closed.
   const [open, setOpen] = React.useState(isGitHubStarPromptDue);
 
@@ -161,41 +88,47 @@ export function GitHubStarPrompt(): React.JSX.Element {
     setOpen(false);
   };
 
+  if (!open) return null;
   return (
-    <Snackbar open={open} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
-      <div className={css.card} role='dialog' aria-labelledby='github-star-prompt-title'>
-        <IconButton
-          className={css.close}
-          aria-label='Close'
-          size='small'
+    <div
+      role='dialog'
+      aria-labelledby='github-star-prompt-title'
+      className='fixed bottom-4 right-4 z-50 w-[min(380px,calc(100vw-2rem))] rounded-xl border bg-background p-5 text-foreground shadow-lg'
+    >
+      <button
+        type='button'
+        className='absolute top-1 right-1 rounded p-1 hover:bg-muted'
+        aria-label='Close'
+        onClick={() => hide(dismissForever)}
+      >
+        <X size={18} aria-hidden />
+      </button>
+      <h2 id='github-star-prompt-title' className='flex items-center gap-2 pr-4 font-medium'>
+        <Star size={18} aria-hidden />
+        Enjoying Kubeflow Pipelines?
+      </h2>
+      <p className='my-3 text-sm text-muted-foreground'>
+        Kubeflow Pipelines is open source. If it helped today, a GitHub star helps other developers
+        find it.
+      </p>
+      <div className='flex flex-wrap gap-3'>
+        <a
+          className='flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-primary-foreground'
+          href={ExternalLinks.GITHUB}
+          target='_blank'
+          rel='noopener'
           onClick={() => hide(dismissForever)}
         >
-          <CloseIcon fontSize='small' />
-        </IconButton>
-        <h2 id='github-star-prompt-title' className={css.title}>
-          <StarIcon className={css.star} />
-          Enjoying Kubeflow Pipelines?
-        </h2>
-        <p className={css.body}>
-          Kubeflow Pipelines is open source. If it helped today, a GitHub star helps other
-          developers find it.
-        </p>
-        <div className={css.actions}>
-          <Button
-            className={classes(css.button, css.starButton)}
-            href={ExternalLinks.GITHUB}
-            target='_blank'
-            rel='noopener'
-            startIcon={<StarBorderIcon />}
-            onClick={() => hide(dismissForever)}
-          >
-            Star on GitHub
-          </Button>
-          <Button className={classes(css.button, css.laterButton)} onClick={() => hide(snooze)}>
-            Later
-          </Button>
-        </div>
+          <Star size={16} aria-hidden /> Star on GitHub
+        </a>
+        <button
+          type='button'
+          className='rounded-lg bg-muted px-4 py-2'
+          onClick={() => hide(snooze)}
+        >
+          Later
+        </button>
       </div>
-    </Snackbar>
+    </div>
   );
 }
