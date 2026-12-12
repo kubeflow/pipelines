@@ -14,6 +14,7 @@
 # limitations under the License.
 import io
 import json
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -87,7 +88,11 @@ class CompatibilityTest(unittest.TestCase):
             patch.object(
                 compatibility,
                 'forward',
-                side_effect=lambda *args: nullcontext('http://localhost'),
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
             ),
             patch.object(compatibility, 'client') as client,
             patch.object(compatibility, 'verify_state'),
@@ -209,6 +214,9 @@ class CompatibilityTest(unittest.TestCase):
             }
         ]
         secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        webhook_secret = json.dumps(
+            {'data': {'token': 'dGVzdA==', 'ca.crt': 'Y2E='}}
+        )
         receipt = {'image': 'kfp-profile-controller:compat-source'}
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -228,11 +236,20 @@ class CompatibilityTest(unittest.TestCase):
             ) as run,
             patch.object(compatibility, 'apply'),
             patch.object(compatibility, 'wait_ready'),
-            patch.object(compatibility, 'kubectl') as kubectl,
+            patch.object(
+                compatibility, 'kubectl', return_value=webhook_secret
+            ) as kubectl,
+            patch.object(
+                compatibility.ssl, 'create_default_context'
+            ) as make_tls,
             patch.object(
                 compatibility,
                 'forward',
-                side_effect=lambda *args: nullcontext('http://localhost'),
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
             ),
             patch.object(
                 compatibility, 'sync_profile', return_value=secret
@@ -265,13 +282,30 @@ class CompatibilityTest(unittest.TestCase):
             ),
             [call.args for call in run.call_args_list],
         )
-        kubectl.assert_called_once_with(
+        kubectl.assert_any_call(
             'rollout',
             'restart',
             'deployment/kubeflow-pipelines-profile-controller',
         )
         rollback.assert_called_once_with(
-            receipt['image'], secret, ('admin', 'key'), Path(directory)
+            receipt['image'],
+            'test',
+            make_tls.return_value,
+            secret,
+            ('admin', 'key'),
+            Path(directory),
+        )
+        self.assertTrue(
+            all(
+                call.args[:4]
+                == (
+                    'https://localhost',
+                    'compat-user',
+                    'test',
+                    make_tls.return_value,
+                )
+                for call in sync.call_args_list
+            )
         )
         self.assertEqual(sync.call_count, 3)
         self.assertEqual(sync.call_args.args[-1], secret)
@@ -280,6 +314,7 @@ class CompatibilityTest(unittest.TestCase):
         self,
     ) -> None:
         secret = {'data': {'accesskey': 'dXNlcg==', 'secretkey': 'a2V5'}}
+        context = ssl.create_default_context()
         objects = {
             'private-artifacts/compat-user/after-upgrade': compatibility.PAYLOAD
         }
@@ -309,7 +344,11 @@ class CompatibilityTest(unittest.TestCase):
             patch.object(
                 compatibility,
                 'forward',
-                side_effect=lambda *args: nullcontext('http://localhost'),
+                side_effect=lambda *args, **kwargs: nullcontext(
+                    'https://localhost'
+                    if kwargs.get('tls_context')
+                    else 'http://localhost'
+                ),
             ),
             patch.object(
                 compatibility, 'sync_profile', return_value=secret
@@ -318,7 +357,12 @@ class CompatibilityTest(unittest.TestCase):
             patch.object(compatibility, 'verify_state'),
         ):
             compatibility.exercise_profile_rollback(
-                'candidate:tested', secret, ('admin', 'key'), Path(directory)
+                'candidate:tested',
+                'test',
+                context,
+                secret,
+                ('admin', 'key'),
+                Path(directory),
             )
             receipts = json.loads(
                 (Path(directory) / 'profile-rollback.json').read_text()
@@ -340,7 +384,11 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(user.close.call_count, 4)
         self.assertEqual(sync.call_count, 4)
         self.assertTrue(
-            all(call.args[-1] == secret for call in sync.call_args_list)
+            all(
+                call.args
+                == ('https://localhost', 'compat-user', 'test', context, secret)
+                for call in sync.call_args_list
+            )
         )
         self.assertEqual(
             [call.args[1:] for call in client.call_args_list],
@@ -393,7 +441,11 @@ class CompatibilityTest(unittest.TestCase):
                 patch.object(
                     compatibility,
                     'forward',
-                    side_effect=lambda *args: nullcontext('http://localhost'),
+                    side_effect=lambda *args, **kwargs: nullcontext(
+                        'https://localhost'
+                        if kwargs.get('tls_context')
+                        else 'http://localhost'
+                    ),
                 ),
                 patch.object(
                     compatibility, 'sync_profile', side_effect=responses
@@ -407,6 +459,8 @@ class CompatibilityTest(unittest.TestCase):
                 ):
                     compatibility.exercise_profile_rollback(
                         'candidate:tested',
+                        'test',
+                        ssl.create_default_context(),
                         secret,
                         ('admin', 'key'),
                         Path(directory),
@@ -437,7 +491,11 @@ class CompatibilityTest(unittest.TestCase):
                 patch.object(
                     compatibility,
                     'forward',
-                    side_effect=lambda *args: nullcontext('http://localhost'),
+                    side_effect=lambda *args, **kwargs: nullcontext(
+                        'https://localhost'
+                        if kwargs.get('tls_context')
+                        else 'http://localhost'
+                    ),
                 ),
                 patch.object(
                     compatibility, 'sync_profile', return_value=secret
@@ -452,6 +510,8 @@ class CompatibilityTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'smoke failed'):
                     compatibility.exercise_profile_rollback(
                         'candidate:tested',
+                        'test',
+                        ssl.create_default_context(),
                         secret,
                         ('admin', 'key'),
                         Path(directory),
@@ -581,7 +641,8 @@ class CompatibilityTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Lifecycle configuration'):
             compatibility.verify_state(s3)
 
-    def test_reconciliation_sends_existing_credentials(self):
+    def test_reconciliation_sends_existing_credentials(self) -> None:
+        context = ssl.create_default_context()
         secret = {
             'kind': 'Secret',
             'metadata': {'name': 'mlpipeline-minio-artifact'},
@@ -599,14 +660,36 @@ class CompatibilityTest(unittest.TestCase):
             compatibility.urllib.request, 'urlopen', return_value=response
         ) as request:
             self.assertEqual(
-                compatibility.sync_profile('http://localhost', 'user', secret),
+                compatibility.sync_profile(
+                    'https://localhost',
+                    'user',
+                    'test-webhook-token',
+                    context,
+                    secret,
+                ),
                 secret,
             )
+        self.assertIs(request.call_args.kwargs['context'], context)
         observed = json.loads(request.call_args.args[0].data)
         self.assertEqual(
             observed['attachments']['Secret.v1'],
             {'user/mlpipeline-minio-artifact': secret},
         )
+        self.assertEqual(
+            request.call_args.args[0].get_header('Authorization'),
+            'Bearer test-webhook-token',
+        )
+
+    def test_reconciliation_rejects_http_before_request(self) -> None:
+        with patch.object(compatibility.urllib.request, 'urlopen') as request:
+            with self.assertRaisesRegex(ValueError, 'requires HTTPS'):
+                compatibility.sync_profile(
+                    'http://localhost',
+                    'user',
+                    'test-token',
+                    ssl.create_default_context(),
+                )
+            request.assert_not_called()
 
     def test_reconciliation_rejects_missing_or_ambiguous_artifact_secret(self):
         secret = {
@@ -630,7 +713,12 @@ class CompatibilityTest(unittest.TestCase):
                     with self.assertRaisesRegex(
                         ValueError, 'Expected one artifact'
                     ):
-                        compatibility.sync_profile('http://localhost', 'user')
+                        compatibility.sync_profile(
+                            'https://localhost',
+                            'user',
+                            'test-webhook-token',
+                            object(),
+                        )
 
 
 if __name__ == '__main__':
