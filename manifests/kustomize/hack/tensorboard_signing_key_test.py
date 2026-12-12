@@ -123,7 +123,9 @@ class TensorboardSigningKeyTest(unittest.TestCase):
             if 'secrets' in rule['resources']:
                 self.assertTrue(set(rule['verbs']) <= {'get', 'list', 'watch'})
 
-    def test_multi_user_overlays_preserve_rolling_strategy_and_shared_key(self):
+    def test_multi_user_overlays_preserve_rolling_strategy_and_shared_key(
+        self,
+    ) -> None:
         for name in (
             'plain-multi-user',
             'platform-agnostic-multi-user',
