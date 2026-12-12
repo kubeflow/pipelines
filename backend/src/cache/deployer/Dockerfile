@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 RUN apk add --no-cache git
 WORKDIR /src
@@ -15,7 +15,7 @@ RUN kubernetes_version="${KUBERNETES_VERSION#v}" \
     && kubernetes_major="${kubernetes_version%%.*}" \
     && kubernetes_minor="${kubernetes_version#*.}" \
     && kubernetes_minor="${kubernetes_minor%%.*}" \
-    && go get golang.org/x/net@v0.62.0 golang.org/x/crypto@v0.59.0 golang.org/x/text@v0.44.0 \
+    && go get golang.org/x/net@v0.64.0 golang.org/x/crypto@v0.60.0 golang.org/x/text@v0.44.0 \
       go.opentelemetry.io/otel@v1.47.0 \
       go.opentelemetry.io/otel/trace@v1.47.0 \
       go.opentelemetry.io/otel/metric@v1.47.0 \
