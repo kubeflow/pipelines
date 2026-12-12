@@ -17,7 +17,7 @@
 // See README.md, "Dependency compatibility checks".
 
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -105,4 +105,29 @@ test("archive file patterns preserve exclusions with the patched glob", async ()
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test("the integration lockfile uses patched css-what releases", async () => {
+  const lock = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  const parsers = Object.entries(lock.packages).filter(([entry]) =>
+    entry.endsWith("/css-what"),
+  );
+  assert.ok(parsers.length > 0);
+  for (const [entry, { version }] of parsers) {
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    const [major, minor] = version.split(".").map(Number);
+    assert.ok(major > 8 || (major === 8 && minor >= 1), `${entry}@${version}`);
+  }
+});
+
+test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML", async () => {
+  const { load } = await import("cheerio");
+  const $ = load(
+    '<section data-wdio-shadow-id="abc"><span>keep</span><span hidden>omit</span></section>',
+  );
+  assert.equal($("[data-wdio-shadow-id]").length, 1);
+  $("section > span:not(:first-child)[hidden]").remove();
+  assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
 });

@@ -30,6 +30,9 @@
     "@puppeteer/browsers": "$@puppeteer/browsers",
     "glob@>=9 <14.0.2": "14.0.6",
     "minimatch@>=9 <11.0.1": "11.0.8",
-    "fast-xml-parser": "5.12.1"
+    "fast-xml-parser": "5.12.1",
+    "cheerio-select@2.1.0": {
+      "css-what": "8.1.0"
+    }
   }
 }

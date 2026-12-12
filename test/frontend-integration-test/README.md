@@ -112,3 +112,9 @@ Node.js version above, and it made `proxy-agent` optional, so `HTTPS_PROXY` is
 ignored on the browser download path. That path never runs here because the
 Selenium host is explicit. Remove the pin and the override when `@wdio/utils`
 accepts the 3.x major.
+
+WebdriverIO uses Cheerio for shadow DOM handling in `getHTML`. The
+`cheerio-select@2.1.0` override keeps both selector consumers on `css-what`
+8.1.0 because their declared 6.x ranges exclude the security fixes. Remove
+the override when both consumers resolve a patched version on their own.
+The dependency checks cover shadow host selection and element filtering.
