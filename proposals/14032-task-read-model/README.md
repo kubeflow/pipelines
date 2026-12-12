@@ -106,6 +106,19 @@ If a requirement is deferred, record its owner and the evidence that would
 reopen the decision. The remaining versioned API and storage sections describe
 a candidate for that review.
 
+**Execution identity review.** Before adopting persistent revisions, agree with the
+[control plane proposal](https://github.com/jeffspahr/jeffspahr-pipelines/pull/1)
+on how the backend authenticates the reporting target, matches the immutable run
+binding and rejects late observations from a previous execution or retry generation.
+Use the stable local binding for legacy runs. Preserve unknown identity for imports.
+A journal revision orders accepted changes. It cannot establish their origin or
+prove that an observation is current.
+
+Define how clients see the last accepted observation time and distinguish stale or
+unavailable observations from a terminal task result. Keep authorized history readable
+from durable state after target removal. These decisions gate the versioned design.
+Baseline measurements, graph experiments and terminal write fixes can proceed now.
+
 ### Risks and mitigations
 
 A busy run can serialize writers on its revision lock. Measure write latency and lock waits
@@ -480,6 +493,13 @@ tests apply only if that design proceeds. Aggregate coverage remains unmeasured.
 - Test capability detection, per-run bootstrap readiness, old/new UI/API/client
   combinations, bounded-polling fallback, and disabling optional adoption.
 
+Exercise a retry with delayed reports and two simulated targets with identical Pod names.
+Reject reports from the wrong target or generation without changing the task or advancing
+its journal. Disconnect the bound target during pagination. Verify that readers retain
+the last accepted state with a freshness indication and never infer completion from
+silence. Retire the target and repeat authorized and denied historical reads without
+contacting it.
+
 ### End-to-end and scale tests
 
 For each candidate, use a production UI build and SDK clients against the same
@@ -579,3 +599,4 @@ proposed solution.
 [#14668]: https://github.com/kubeflow/pipelines/issues/14668
 [#15516]: https://github.com/kubeflow/pipelines/issues/15516
 [#15522]: https://github.com/kubeflow/pipelines/issues/15522
+- 2026-12-11: Added execution identity and observation freshness to the versioning decision.
