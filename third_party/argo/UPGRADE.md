@@ -6,10 +6,9 @@ Use the complete update command for both Dependabot proposals and manual upgrade
 
 ## KFP 3.0 support boundary
 
-Master supports Argo Workflows 4.0.x and 4.1.x, with exact patch versions pinned in
-`COMPATIBILITY_VERSION` and `VERSION`. The default runtime uses 4.1.x; API and
-end-to-end CI also exercise the 4.0.x compatibility runtime. Keep each lane on its
-latest stable patch through coordinated upgrades, not floating image tags.
+The [compatibility matrix](../../README.md#dependencies-compatibility-matrix)
+lists the supported minor releases. API and end-to-end CI exercise the default
+runtime in `VERSION` and the older runtime in `COMPATIBILITY_VERSION`.
 
 [Upstream maintains the two most recent minor releases](https://argo-workflows.readthedocs.io/en/latest/releases/).
 As of October 2026 these are 4.0 and 4.1. Reassess the support floor when upstream
@@ -39,10 +38,15 @@ resolution leaves them unchanged. It uses the installed Go compiler and rejects
 an implicit compiler or Argo module-major change. Handle major migrations and
 compiler upgrades explicitly before using this command.
 
-The existing workflow also remains available: edit [VERSION](./VERSION), then run
-`make -C third_party/argo update`. To change the older supported release, edit
-[COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) before running the command. Keep
-it older than the current release. Both supported CI lanes remain enabled.
+For patch and minor updates, the command keeps the older minor release pinned
+in [COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) and prepares the README
+matrix in the same change. CI checks that the standalone API, Kubernetes-native
+API and end-to-end scenario jobs deploy both pins. Require passing runs on the
+candidate and retained versions before merging the proposed support matrix.
+A major upgrade requires a separate migration and explicit maintainer approval.
+
+To change the compatibility release deliberately, edit `COMPATIBILITY_VERSION`
+and run `make -C third_party/argo update`. It must remain on an older minor line.
 
 Dependabot deliberately proposes the Argo Go module separately from the generic
 Go minor/patch batch. Its module and image proposals still need this command to
@@ -53,11 +57,8 @@ remain enabled.
 
 ## Verify the upgrade
 
-1. Refresh the tested patch versions in the public [compatibility notice](../../README.md)
-   for every upgrade; this notice is checked by the consistency tests and is not
-   rewritten by the update command. Update the compatibility matrix when either
-   supported release line changes. Review upstream release notes and migration
-   requirements; pin synchronization does not establish compatibility.
+1. Review the proposed README matrix and upstream release notes for changes to
+   compatibility or migration requirements.
 2. Check the synchronized references and review the full diff:
 
    ```bash

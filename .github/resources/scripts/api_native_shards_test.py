@@ -45,7 +45,10 @@ class ApiNativeShardsTest(unittest.TestCase):
             product(
                 ['v1.36.1', 'v1.33.12'],
                 ['true', 'false'],
-                ['v4.0.13', 'v4.1.7'],
+                [
+                    (ROOT / 'third_party/argo' / name).read_text().strip()
+                    for name in ('COMPATIBILITY_VERSION', 'VERSION')
+                ],
             )
         )
         for event, shards in [
