@@ -128,7 +128,32 @@ def resolve_self_references_in_executor_input(
                     pipeline_task_id=pipeline_task_id,
                 )
             )
+        elif isinstance(v, (list, dict)):
+            _validate_authored_workspace_path(v)
     return executor_input_dict
+
+
+def _validate_authored_workspace_path(value: Any) -> None:
+    """Raise when an authored collection value uses the workspace path.
+
+    List and dict parameter values selected for execution must not carry the
+    workspace placeholder or mount path when no workspace is configured. The
+    upfront spec expansion leaves them unchanged in that case so overridden
+    defaults do not fail, so the check happens here, where the value is
+    actually about to be used. Runtime-provided collection values are not
+    authored in the spec and keep passing through untouched, because this
+    only runs on executor input assembled from the spec constants and
+    defaults for this task.
+    """
+    if isinstance(value, str):
+        if _replace_workspace_path(value, raise_if_not_configured=True) != value:
+            return
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_authored_workspace_path(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _validate_authored_workspace_path(item)
 
 
 def expand_authored_workspace_paths(

@@ -31,6 +31,26 @@ from kfp.dsl import (
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 
+def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
+    """Whether text holds prefix at a directory boundary.
+
+    The character after the prefix must be a path separator, the end of the
+    text, or a character that cannot be part of a path. A longer directory
+    name such as file:///kfp-workspace-backup/x does not count.
+    """
+    start = 0
+    while True:
+        found = text.find(prefix, start)
+        if found < 0:
+            return False
+        end = found + len(prefix)
+        if end == len(text) or text[end] == '/' or not (
+            text[end].isalnum() or text[end] in '-_.'
+        ):
+            return True
+        start = found + 1
+
+
 def _refers_to_workspace(value: Any, _is_top_level: bool = True) -> bool:
     """Reports whether a task input value refers to the workspace.
 
@@ -57,8 +77,8 @@ def _refers_to_workspace(value: Any, _is_top_level: bool = True) -> bool:
             return mount_path in value
         return (
             dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value) is not None
-            or 'file://' + mount_path in value
-            or '-o' + mount_path in value
+            or _has_workspace_path_boundary(value, 'file://' + mount_path)
+            or _has_workspace_path_boundary(value, '-o' + mount_path)
         )
     if isinstance(value, (list, tuple)):
         return any(

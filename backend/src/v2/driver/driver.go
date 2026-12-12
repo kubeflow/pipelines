@@ -556,8 +556,8 @@ func refersToWorkspace(value *structpb.Value) bool {
 	switch kind := value.GetKind().(type) {
 	case *structpb.Value_StringValue:
 		return mentionsWorkspacePath(kind.StringValue) ||
-			strings.Contains(kind.StringValue, "file://"+component.WorkspaceMountPath) ||
-			strings.Contains(kind.StringValue, "-o"+component.WorkspaceMountPath)
+			hasWorkspacePathBoundary(kind.StringValue, "file://"+component.WorkspaceMountPath) ||
+			hasWorkspacePathBoundary(kind.StringValue, "-o"+component.WorkspaceMountPath)
 	case *structpb.Value_ListValue:
 		for _, element := range kind.ListValue.GetValues() {
 			if refersToWorkspace(element) {
@@ -570,6 +570,26 @@ func refersToWorkspace(value *structpb.Value) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// hasWorkspacePathBoundary reports whether text holds prefix (a file URI or
+// compact flag spelling of the workspace mount path) at a directory
+// boundary: followed by "/", the end of text, or a character that cannot be
+// part of a path. A longer directory name such as
+// file:///kfp-workspace-backup/x does not count.
+func hasWorkspacePathBoundary(text string, prefix string) bool {
+	for offset := 0; offset < len(text); {
+		found := strings.Index(text[offset:], prefix)
+		if found < 0 {
+			return false
+		}
+		end := offset + found + len(prefix)
+		if end == len(text) || text[end] == '/' || !isPathCharacter(text[end]) {
+			return true
+		}
+		offset = offset + found + 1
 	}
 	return false
 }

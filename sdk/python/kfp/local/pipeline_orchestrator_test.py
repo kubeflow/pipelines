@@ -1129,6 +1129,11 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         ) -> str:
             return path
 
+        # A used list default with a workspace placeholder also requires a
+        # configured workspace.
+        with self.assertRaisesRegex(RuntimeError, r'Workspace not configured'):
+            first_path()
+
         workspace_config = dsl.PipelineConfig(
             workspace=dsl.WorkspaceConfig(size='1Gi')
         )

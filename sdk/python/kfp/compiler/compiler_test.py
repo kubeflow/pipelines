@@ -6784,6 +6784,8 @@ class TestPlatformConfig(unittest.TestCase):
                     name,
                     '/kfp-workspace-backup/x',
                     's3://bucket/kfp-workspace/x',
+                    'file:///kfp-workspace-backup/x',
+                    '-o/kfp-workspaces/x',
                 ]
             )
 
