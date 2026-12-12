@@ -42,6 +42,10 @@ Run Details to the returned bytes. Use the result to retire the UI log reader an
 repeat that process for other operations. Each migration includes its UI changes,
 compatibility tests and a record of privileges still needed by other consumers.
 
+The [control plane proposal][control] describes how runs can outlive their execution
+clusters. This KEP implements its proposed Phase 1 for core reads and goes on to remove
+the UI's remaining infrastructure access. Both steps can ship on a single cluster.
+
 ## Motivation
 
 The [UI server][routes] can use a Pod name, an artifact location or a viewer request
@@ -127,6 +131,27 @@ run, source and object membership from trusted evidence. Reject ambiguous owners
 In standalone mode bind the local principal to the configured installation. A caller
 cannot select this principal by sending a header.
 
+Resolve three facts independently on the backend.
+
+- **Ownership.** Authenticate the caller and check current tenant and resource permissions.
+- **Execution.** For live reads, resolve the run's immutable execution binding and verify
+  the task attempt and resource identity within that target. Existing local runs retain
+  their original installation. A missing or unreachable target never selects another
+  cluster. Target placement at submission conveys no read authority.
+- **Storage.** Resolve durable outputs through a separately authorized allocation.
+  Recheck current access even when the original execution infrastructure is gone.
+
+Prefer run, task and optional attempt IDs for new operations. For example,
+`GET /apis/v2/runs/{run_id}/tasks/{task_id}/logs` could expose task logs without
+requiring a Pod name. Retain the existing run/node route as a checked adapter. The
+backend resolves the source for both routes. A target outage alone cannot trigger
+fallback. The caller can still request an independently authorized archive directly.
+
+For retained diagnostics, expose task state, events and the last observation time.
+Distinguish a failed task from stale observations, an unreachable target and retired
+infrastructure. Keep Kubernetes details optional. Preserve existing warnings and
+apply the same checks to legacy routes. These rules require no new placement API.
+
 #### Caller permissions
 
 | Operation | Required check |
@@ -180,7 +205,7 @@ log artifact and driver logs after a failed Pod request.
    trusted live Pod identity. Bind archive keys to the operator-approved run scope.
    Imported history must never resolve a live Pod in the destination cluster. Exercise
    remapped IDs, reused names, missing Pods and custom archive layouts in two tenants.
-2. Treat the draft PR's archive-context response and Node reader as transitional.
+2. Treat the PR's archive-context response and Node reader as transitional.
    Have the backend serve bytes through the existing run/node route. Keep archive policy
    in one backend implementation. Test standalone and multi-user modes, configured
    container names, Workflow and configured archive fallback, and legacy URL prefixes.
@@ -206,7 +231,10 @@ to authorize the exact producer sidecar on the backend. Test both producer layou
 bounded decoding, fresh standalone and profile installs and a denied second tenant.
 Prove the UI can display it without storage credentials or Kubernetes access.
 
-A grant means an operator-authorized allocation. Its representation remains open.
+Prefer a durable allocation owned by the control plane. A grant records operator
+approval for that allocation. Its representation remains open. Kubernetes resources
+may supply configuration, but retiring an execution cluster must leave the evidence
+and access path available independently of its Secrets, namespace and API server.
 Compare protected configuration, a durable database reservation and a Kubernetes resource
 using the same preview tests. Evaluate concurrent allocation, overlap, revocation,
 recovery, auditability and standalone privileges. If using a CRD, compare an operator
@@ -222,6 +250,11 @@ namespace and cluster scope before adding permissions.
 - On namespace recreation allocate a disjoint prefix. Reconcile launcher and Argo writer
   paths, credentials and listing policies together. Revoke the previous grant, preserve
   old objects under retention and require separate authority for historical access.
+
+Qualify the design by archiving a log and artifact, removing access to the execution
+cluster and reading both through the backend. Preserve original allocation evidence
+and check current permissions. A new namespace with the same name inherits no access.
+Repeat after revocation. Use a simulated retirement in single-cluster tests.
 
 #### Serving behavior and proposed bounds
 
@@ -240,6 +273,10 @@ or profile change. Isolate viewer origins, cookies and WebSockets, protect mutat
 against CSRF, and close revoked sessions within a tested bound. Retain supported
 non-run contexts and customization through reviewed profiles.
 
+Check viewer support for the requested runtime and source before launch. Document
+legacy-only combinations and return an explicit unsupported result elsewhere.
+Never redirect a launch to the local cluster to compensate for missing support.
+
 [The rolling upgrade policy][rolling] requires existing installations to complete shared-key
 adoption through 2.18. Fresh installations are exempt. Preserve the Secret and verify
 rollback, rotation and mixed replicas. Move the signing-key Job and its scoped permissions
@@ -251,16 +288,29 @@ Replace optional cluster and project metadata with operator-supplied display val
 Omit unavailable values. Expose backend version, mode and only the capability information
 a client needs to choose a supported path. Scope hints to the caller and namespace.
 Enforce access at the operation. Keep process liveness separate from feature availability.
-An empty registry is unnecessary for the first log test.
+Allow configuration or an authenticated backend response to supply these values
+without cluster-local DNS, metadata services or Kubernetes discovery. The first log
+test needs no registry.
 
 ## Implementation ownership and dependencies
 
-1. [#15517] and [#15520] qualify [#15553] first. Begin the denied-access harness in [#15521].
-2. [#14031] proves registered preview and expands to existing reads. [#15518] can develop
-   in parallel and needs reviewed source authority for activation. [#15519] replaces
-   infrastructure discovery as its consumers migrate.
-3. [#15520] records the disposition of every route and consumer. [#15521] removes the
-   last shared dependencies and verifies the complete installation.
+**Milestone 1. Run-bound authorization.** Qualify [#15553] under [#15517] and [#15520].
+Begin the denied-access harness in [#15521].
+
+**Milestone 2. Core reads (control plane Phase 1).** Finish backend log delivery and
+browser cutover. Start [#14031] with a registered preview and expand to supported reads.
+Use [#15520] and [#15521] to demonstrate run details, logs, artifacts and retained
+diagnostics with direct UI Kubernetes and storage access denied for those flows.
+Record any isolated legacy paths. Passing this test leaves [#14668] open.
+
+**Milestone 3. Complete separation.** [#15518] can proceed in parallel once each viewer
+source has reviewed authority. [#15519] replaces infrastructure discovery as consumers
+migrate. [#15520] accounts for every route and consumer. [#15521] removes remaining
+shared dependencies and verifies the graduation criteria below.
+
+**Later multi-target qualification** belongs to Phase 3 of the [control plane proposal][control].
+Repeat reads with identical namespace, Workflow and Pod names on two targets. Disconnect
+one and verify no read crosses targets. This test does not gate single-cluster graduation.
 
 Blockers on GitHub govern completion. A team can ship each browser and server change
 with its backend operation. A feature still using the same credential must be recorded
@@ -347,6 +397,7 @@ and denied egress in both installation modes.
 - 2026-11-18: Separated [versioned task reads][tasks] and documented compatibility constraints.
 - 2026-12-11: Selected run-bound logs as the first milestone and narrowed the required work
   to existing operations, route disposition and privilege removal.
+- 2026-12-11: Distinguished core reads, complete separation and later target qualification.
 
 ## Drawbacks
 
@@ -367,6 +418,8 @@ migration lets each operation prove parity before its old path is removed.
 delivery schedules. The [November design notes][notes] retain candidate schemas and
 numerical defaults for comparison. The current issue for each operation owns its
 implementation decisions.
+
+[control]: https://github.com/jeffspahr/jeffspahr-pipelines/pull/1
 
 [routes]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/server/app.ts#L246-L407
 [reader]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/resource/resource_manager.go#L1709-L1778
