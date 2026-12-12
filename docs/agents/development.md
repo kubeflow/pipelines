@@ -181,12 +181,41 @@ WHERE index_namespace.nspname = 'public'
   AND index_class.relname IN ('idx_run_gc_lifecycle', 'idx_run_gc_archived');
 ```
 
+An invalid index can have the expected columns. For example, an interrupted
+build in a custom tablespace can leave an index that the preparer deliberately
+preserves. After stopping all preparers and coordinating with administrators
+as above, check for active builds and pending or granted maintenance locks:
+
+```sql
+SELECT pid, command, phase FROM pg_stat_progress_create_index
+WHERE datname = current_database() AND relid = 'public.run_details'::regclass;
+
+SELECT pid, mode, granted FROM pg_locks
+WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND relation IN ('public.run_details'::regclass,
+                   to_regclass('public.idx_run_gc_lifecycle'),
+                   to_regclass('public.idx_run_gc_archived'))
+  AND mode IN ('ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock',
+               'ExclusiveLock', 'AccessExclusiveLock');
+```
+
+If either query returns rows, wait and investigate. Confirm the original build
+has stopped and no other maintainer can start one. Recheck the definition and
+`indisvalid` immediately before repair. Keep valid compatible indexes. For an
+abandoned invalid retention index on `public.run_details` with no constraint
+dependency, drop only that index outside a transaction. For example, if the
+affected index is `idx_run_gc_lifecycle`, use
+`DROP INDEX CONCURRENTLY public.idx_run_gc_lifecycle`.
+
 If a row is missing, create that index outside a transaction:
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_run_gc_lifecycle ON public.run_details ("StorageState", "FinishedAtInSec");
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_run_gc_archived ON public.run_details ("StorageState", "ArchivedAtInSec");
 ```
+
+Repeat the PostgreSQL inspection before resuming retention. Both indexes must
+match the intended definitions and have `indisvalid` and `indisready` set.
 
 For MySQL, explicitly require online DDL so the command fails instead of falling
 back to a table-copying or write-blocking operation:
