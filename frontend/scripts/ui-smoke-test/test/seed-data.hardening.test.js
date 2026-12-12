@@ -429,85 +429,95 @@ test('falls back from an unsupported FULL query to the legacy detail response', 
 
 test('hydrates complete legacy GetRun projections with full MLMD lineage', async () => {
   const lineageSelections = [];
-  const response = await fetchRunBindingResponse(
-    'legacy-run',
-    async (_method, endpoint) => {
-      assert.equal(endpoint, '/apis/v2beta1/runs/legacy-run?view=FULL');
-      return {
-        run_details: {
-          pipeline_context_id: '1',
-          task_details: [
-            {
-              display_name: 'write-metrics',
-              execution_id: '73',
-              outputs: {
-                html_report: { artifact_ids: ['83'] },
-                markdown_report: { artifact_ids: ['84'] },
-                roc_curve: { artifact_ids: ['82'] },
-                scalar_metrics: { artifact_ids: ['81'] },
-              },
-            },
-          ],
-        },
-        run_id: 'legacy-run',
-      };
-    },
-    {
-      fetchLegacyLineage: async (selection) => {
-        lineageSelections.push(selection);
+  const hydrate = (aliases) =>
+    fetchRunBindingResponse(
+      'legacy-run',
+      async (_method, endpoint) => {
+        assert.equal(endpoint, '/apis/v2beta1/runs/legacy-run?view=FULL');
         return {
-          artifacts: [
-            { artifactId: '81', metadata: { accuracy: 0.92, loss: 0.08 } },
-            {
-              artifactId: '82',
-              metadata: structuredClone(
-                METRICS_EXECUTOR_OUTPUT.artifacts.roc_curve.artifacts[0].metadata,
-              ),
-            },
-            {
-              artifactId: '83',
-              metadata: { display_name: 'html_report' },
-              type: 'system.HTML',
-              uri: 's3://fixtures/report.html',
-            },
-            {
-              artifactId: '84',
-              metadata: { display_name: 'markdown_report' },
-              type: 'system.Markdown',
-              uri: 's3://fixtures/report.md',
-            },
-            {
-              artifactId: '85',
-              metadata: { display_name: 'executor-logs' },
-              type: 'system.Artifact',
-              uri: 's3://fixtures/executor-logs-0',
-            },
-          ],
-          events: [
-            ['81', 'scalar_metrics'],
-            ['82', 'roc_curve'],
-            ['83', 'html_report'],
-            ['84', 'markdown_report'],
-            ['85', 'executor-logs'],
-          ].map(([artifactId, key]) => ({
-            artifactId,
-            executionId: '73',
-            path: [{ key }],
-            type: 'OUTPUT',
-          })),
-          executions: [
-            {
-              executionId: '73',
-              metadata: { display_name: 'write-metrics' },
-              state: 'COMPLETE',
-            },
-          ],
+          run_details: {
+            pipeline_context_id: '1',
+            task_details: [
+              {
+                display_name: 'write-metrics',
+                execution_id: '73',
+                outputs: {
+                  html_report: { artifact_ids: ['83'] },
+                  markdown_report: { artifact_ids: ['84'] },
+                  roc_curve: { artifact_ids: ['82'] },
+                  ...aliases,
+                },
+              },
+            ],
+          },
+          run_id: 'legacy-run',
         };
       },
-    },
-  );
+      {
+        fetchLegacyLineage: async (selection) => {
+          lineageSelections.push(selection);
+          return {
+            artifacts: [
+              { artifactId: '81', metadata: { accuracy: 0.92, loss: 0.08 } },
+              {
+                artifactId: '82',
+                metadata: structuredClone(
+                  METRICS_EXECUTOR_OUTPUT.artifacts.roc_curve.artifacts[0].metadata,
+                ),
+              },
+              {
+                artifactId: '83',
+                metadata: { display_name: 'html_report' },
+                type: 'system.HTML',
+                uri: 's3://fixtures/report.html',
+              },
+              {
+                artifactId: '84',
+                metadata: { display_name: 'markdown_report' },
+                type: 'system.Markdown',
+                uri: 's3://fixtures/report.md',
+              },
+              {
+                artifactId: '85',
+                metadata: { display_name: 'executor-logs' },
+                type: 'system.Artifact',
+                uri: 's3://fixtures/executor-logs-0',
+              },
+            ],
+            events: [
+              ['81', 'scalar_metrics'],
+              ['82', 'roc_curve'],
+              ['83', 'html_report'],
+              ['84', 'markdown_report'],
+              ['85', 'executor-logs'],
+            ].map(([artifactId, key]) => ({
+              artifactId,
+              executionId: '73',
+              path: [{ key }],
+              type: 'OUTPUT',
+            })),
+            executions: [
+              {
+                executionId: '73',
+                metadata: { display_name: 'write-metrics' },
+                state: 'COMPLETE',
+              },
+            ],
+          };
+        },
+      },
+    );
 
+  const alias = { 'scalar-metrics': { artifact_ids: ['81'] } };
+  const response = await hydrate(alias);
+  assert.deepEqual(response.run_details.task_details[0].outputs.scalar_metrics, {
+    artifact_ids: ['81'],
+  });
   assert.deepEqual(lineageSelections, [{ expectedContextId: null, runId: 'legacy-run' }]);
+  await assert.rejects(
+    hydrate({ ...alias, scalar_metrics: { artifact_ids: ['82'] } }),
+    /Duplicate legacy artifact group/,
+  );
   assert.deepEqual(response.semanticArtifacts[0].metadata, { accuracy: 0.92, loss: 0.08 });
   assert.equal(response.semanticArtifacts[1].metadata.confidenceMetrics.length, 5);
   assert.deepEqual(response.semanticExecutions[0].executorLogs, [
@@ -1853,25 +1863,32 @@ test('fills each missing deterministic resource type instead of skipping on part
   const rejectedPath = `${manifestPath}.rejected`;
   const rejectedSemantic = structuredClone(manifest.semantic);
   rejectedSemantic.validation = { valid: false, errors: ['unexpected artifact binding'] };
-  const rejected = await seedData({
-    pipelines: 1,
-    experiments: 1,
-    runs: 1,
-    recurringRuns: 1,
-    request,
-    manifestPath: rejectedPath,
-    waitForRunsFn: async () => true,
-    waitForSemanticBindingsFn: async () => {
-      const error = new Error('unexpected artifact binding');
-      error.code = 'MISSING_FIXTURE';
-      error.semantic = rejectedSemantic;
-      throw error;
-    },
-  });
+  const rejectSeed = (manifestPath) =>
+    seedData({
+      pipelines: 1,
+      experiments: 1,
+      runs: 1,
+      recurringRuns: 1,
+      request,
+      manifestPath,
+      waitForRunsFn: async () => true,
+      waitForSemanticBindingsFn: async () => {
+        const error = new Error('unexpected artifact binding');
+        error.code = 'MISSING_FIXTURE';
+        error.semantic = rejectedSemantic;
+        throw error;
+      },
+    });
+  const rejected = await rejectSeed(rejectedPath);
   assert.equal(rejected.success, false);
   assert.equal(fs.existsSync(rejectedPath), false);
   const diagnostic = JSON.parse(fs.readFileSync(`${rejectedPath}.failed.json`, 'utf8'));
   assert.deepEqual(diagnostic.semantic, rejectedSemantic);
+  fs.mkdirSync(rejectedPath + '.blocked.failed.json');
+  const blocked = await rejectSeed(rejectedPath + '.blocked');
+  assert.equal(blocked.failureType, 'MISSING_FIXTURE');
+  assert.equal(blocked.error, rejected.error);
+  assert.match(blocked.diagnosticError, /failed.json/);
 });
 
 test('propagates partial creation failures and does not write a manifest', async (t) => {
@@ -1952,6 +1969,7 @@ test('requires every seeded detail route to load before reporting success', asyn
         recurring_runs: [
           {
             recurring_run_id: 'recurring-1',
+            mode: 'DISABLE',
             display_name: RESOURCE_DEFINITIONS.recurringRuns[0].displayName,
           },
         ],
@@ -1978,6 +1996,22 @@ test('requires every seeded detail route to load before reporting success', asyn
   });
   assert.equal(result.success, false);
   assert.match(result.error, /detail route validation failed.*run detail unavailable/);
+  const enabled = await seedData({
+    pipelines: 1,
+    experiments: 1,
+    runs: 1,
+    recurringRuns: 1,
+    manifestPath,
+    request: async (method, endpoint) => {
+      assert.equal(method, 'GET');
+      const data = await request(method, endpoint);
+      if (data.recurring_runs) data.recurring_runs[0].mode = 'ENABLE';
+      return data;
+    },
+    waitForRunsFn: async () => true,
+  });
+  assert.equal(enabled.success, false);
+  assert.match(enabled.failures[0].error, /must be disabled/);
   assert.equal(fs.existsSync(manifestPath), false);
 });
 
@@ -2269,6 +2303,32 @@ test('attributes semantic discovery timeouts to missing fixtures or API incompat
       /expected 1 task\.write-metrics instance/.test(error.message),
   );
 
+  let clock = 0;
+  await assert.rejects(
+    waitForSemanticBindings(
+      selections,
+      async (_method, endpoint) => {
+        if (clock && endpoint.includes('/tasks?')) throw new Error('latest task error');
+        return {
+          pipelineVersionReference: { pipelineId: 'pipeline-1', pipelineVersionId: 'version-1' },
+          runId: 'run-1',
+          taskCount: 0,
+          tasks: [],
+        };
+      },
+      {
+        timeout: 1,
+        now: () => clock,
+        sleep: async () => {
+          clock++;
+        },
+      },
+    ),
+    (error) =>
+      error.code === 'API_INCOMPATIBILITY' &&
+      /latest task error/.test(error.message) &&
+      error.semantic.validation.valid === false,
+  );
   await assert.rejects(
     waitForSemanticBindings(
       selections,
@@ -2359,4 +2419,47 @@ test('API request rejects a truncated response after headers', async (t) => {
     apiRequest('GET', '/test', null, { apiBase: 'http://127.0.0.1:' + server.address().port }),
     /aborted|closed before completion|socket hang up/,
   );
+});
+
+test('native FULL and detail must both identify the requested run before merging', async () => {
+  for (const [detail, full] of [
+    ['other', 'wanted'],
+    ['wanted', 'other'],
+    [undefined, 'wanted'],
+    ['wanted', undefined],
+  ]) {
+    await assert.rejects(
+      fetchRunBindingResponse('wanted', async (_method, endpoint) =>
+        endpoint.endsWith('?view=FULL')
+          ? { run_id: full, tasks: [{ task_id: 'task-1' }] }
+          : { run_id: detail },
+      ),
+      /requested run wanted/,
+    );
+  }
+  await assert.rejects(
+    fetchRunBindingResponse('wanted', async (_method, endpoint) => {
+      if (endpoint.endsWith('?view=FULL')) throw new Error('unavailable');
+      return null;
+    }),
+    /empty detail response.*FULL request failed: unavailable/,
+  );
+});
+
+test('HTML and Markdown reports identify the selected fixture run', (t) => {
+  const dir = path.dirname(temporaryManifest(t));
+  for (const definition of RESOURCE_DEFINITIONS.runs.slice(0, 2)) {
+    const source =
+      definition.fixtureProfile === 'metrics' ? MINIMAL_PIPELINE_YAML : RICH_PIPELINE_YAML;
+    const args =
+      parseDocument(source).toJS().deploymentSpec.executors['exec-write-metrics'].container.args;
+    const child = spawnSync(
+      '/bin/sh',
+      ['-ec', args[0], 'fixture', 'scalar', 'roc', 'html', 'markdown', definition.semanticKey],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    for (const file of ['html', 'markdown'])
+      assert.ok(fs.readFileSync(path.join(dir, file), 'utf8').includes(definition.displayName));
+  }
 });

@@ -111,8 +111,8 @@ function metricsExecutorOutputForRun(runKey) {
 const METRICS_OUTPUT_COMMAND = `case "$5" in
 ${SEMANTIC_RESOURCE_DEFINITIONS.runs
   .map(
-    ({ semanticKey }) =>
-      `              ${semanticKey}) printf '%s' '${JSON.stringify(metricsExecutorOutputForRun(semanticKey))}' > "$metadata_path" ;;`,
+    ({ semanticKey, displayName }) =>
+      `              ${semanticKey}) report_run='${displayName}'; printf '%s' '${JSON.stringify(metricsExecutorOutputForRun(semanticKey))}' > "$metadata_path" ;;`,
   )
   .join('\n')}
               *) echo 'Unknown fixture run' >&2; exit 1 ;;
@@ -216,9 +216,9 @@ deploymentSpec:
             mkdir -p "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" "$(dirname "$4")"
             : > "$1"
             : > "$2"
-            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' > "$3"
-            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' > "$4"
             ${METRICS_OUTPUT_COMMAND}
+            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' "<p>$report_run</p>" > "$3"
+            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' '' "$report_run" > "$4"
           - ui-smoke-metrics
           - "{{$.outputs.artifacts['scalar_metrics'].path}}"
           - "{{$.outputs.artifacts['roc_curve'].path}}"
@@ -462,9 +462,9 @@ deploymentSpec:
             mkdir -p "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" "$(dirname "$4")"
             : > "$1"
             : > "$2"
-            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' > "$3"
-            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' > "$4"
             ${METRICS_OUTPUT_COMMAND}
+            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' "<p>$report_run</p>" > "$3"
+            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' '' "$report_run" > "$4"
           - ui-smoke-metrics
           - "{{$.outputs.artifacts['scalar_metrics'].path}}"
           - "{{$.outputs.artifacts['roc_curve'].path}}"
@@ -1153,7 +1153,7 @@ function legacyRunContextId(response) {
   return String(details.pipeline_run_context_id || details.pipelineRunContextId || '');
 }
 
-function legacyRunId(response) {
+function responseRunIdentifier(response) {
   const run = legacyRunObject(response);
   return String(run.run_id || run.runId || run.id || '');
 }
@@ -1386,8 +1386,16 @@ function validateRawLegacyArtifactGroups(tasks, artifactIds) {
       const expectedKeys = new Set(
         expectedLegacyPortGroups(taskKey, direction).map((group) => group.normalizedKey),
       );
+      const observedKeys = new Set();
       for (const [groupKey, group] of Object.entries(groups)) {
-        if (!expectedKeys.has(normalizedFixtureName(groupKey))) {
+        const key = normalizedFixtureName(groupKey);
+        if (observedKeys.has(key)) {
+          throw new Error(
+            `Duplicate legacy artifact group for ${taskKey} ${direction}.${groupKey}.`,
+          );
+        }
+        observedKeys.add(key);
+        if (!expectedKeys.has(key)) {
           throw new Error(
             `Legacy task ${taskKey}[${taskIndex}] has unexpected ${direction} artifact group ${JSON.stringify(groupKey)}.`,
           );
@@ -1543,7 +1551,7 @@ function hydrateLegacyRunFromLineage(response, lineage) {
 async function hydrateLegacyRunArtifacts(response, request, options = {}) {
   const tasks = legacyTaskDetails(response);
   if (tasks.length === 0) return response;
-  const responseRunId = legacyRunId(response);
+  const responseRunId = responseRunIdentifier(response);
   const requestedRunId = String(options.requestedRunId || '');
   if (responseRunId && requestedRunId && responseRunId !== requestedRunId) {
     throw new Error(
@@ -1603,10 +1611,18 @@ async function fetchRunBindingResponse(runId, request = apiRequest, options = {}
   const runResponse = detailResponse || fullResponse;
   if (!runResponse) {
     const fullMessage = fullError ? `; FULL request failed: ${fullError.message}` : '';
-    throw new Error(`Run detail request failed: ${detailError.message}${fullMessage}`);
+    throw new Error(
+      `Run detail request failed: ${detailError?.message || 'empty detail response'}${fullMessage}`,
+    );
   }
 
-  if (Array.isArray(embeddedTasks) && embeddedTasks.length > 0) {
+  const useEmbeddedTasks = Array.isArray(embeddedTasks) && embeddedTasks.length > 0;
+  for (const response of new Set(useEmbeddedTasks ? [runResponse, fullResponse] : [runResponse])) {
+    if (responseRunIdentifier(response) !== String(runId)) {
+      throw new Error(`Native run response does not identify requested run ${runId}.`);
+    }
+  }
+  if (useEmbeddedTasks) {
     return withRunTasks(runResponse, embeddedTasks);
   }
 
@@ -1703,11 +1719,11 @@ async function waitForSemanticBindings(selections, request = apiRequest, options
   } while (now() <= deadline);
 
   const error = new Error(
-    lastSemantic
+    !lastApiError && lastSemantic
       ? `Timed out waiting for semantic fixtures: ${lastSemantic.validation.errors.join('; ')}`
       : `Timed out querying semantic fixture bindings: ${lastApiError?.message || 'no run details were returned'}`,
   );
-  error.code = lastSemantic ? 'MISSING_FIXTURE' : 'API_INCOMPATIBILITY';
+  error.code = lastApiError ? 'API_INCOMPATIBILITY' : 'MISSING_FIXTURE';
   error.semantic = lastSemantic;
   throw error;
 }
@@ -1993,6 +2009,18 @@ async function seedData(options = {}) {
 
   for (const definition of RESOURCE_DEFINITIONS.recurringRuns.slice(0, targets.recurringRuns)) {
     let resource = byDisplayName(inventory.recurringRuns, definition.displayName);
+    if (resource && resource.mode !== 'DISABLE') {
+      failures.push(
+        failureRecord(
+          'recurring-run',
+          definition.displayName,
+          new Error(
+            `Existing recurring run must be disabled (mode DISABLE), found ${resource.mode || 'unknown'}.`,
+          ),
+        ),
+      );
+      continue;
+    }
     if (!resource) {
       try {
         resource = await createRecurringRun(
@@ -2093,16 +2121,22 @@ async function seedData(options = {}) {
     });
   } catch (error) {
     // Keep rejected bindings for replay without publishing them as a valid seed.
+    let diagnosticError;
     if (error.semantic) {
-      writeSeedManifest(
-        buildSeedManifest(resources, { apiBase, semantic: error.semantic }),
-        `${manifestPath}.failed.json`,
-      );
+      try {
+        writeSeedManifest(
+          buildSeedManifest(resources, { apiBase, semantic: error.semantic }),
+          `${manifestPath}.failed.json`,
+        );
+      } catch (writeError) {
+        diagnosticError = writeError.message;
+      }
     }
     return {
       success: false,
       error: `Semantic binding discovery failed: ${error.message}`,
       failureType: error.code || 'SEMANTIC_DISCOVERY_FAILURE',
+      ...(diagnosticError ? { diagnosticError } : {}),
       failures,
       created,
       resources,

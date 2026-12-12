@@ -978,11 +978,23 @@ function addRelationship(relationships, kind, source, target, evidence = null) {
 }
 
 function buildTaskBindings(tasks, flavor, hydratedArtifacts = []) {
-  const allObservations = tasks.map((task) => ({
-    binding: normalizeTaskBinding(task, flavor, hydratedArtifacts),
-    semanticKey: taskSemanticKey(task),
-  }));
-  const observations = allObservations.filter((observation) => observation.semanticKey);
+  const observations = [];
+  for (const task of tasks) {
+    if (flavor === REVISION_FLAVORS.NATIVE && field(task, 'type') === 'ROOT') continue;
+    const semanticKey = taskSemanticKey(task);
+    if (!semanticKey) {
+      if (flavor === REVISION_FLAVORS.NATIVE) {
+        throw new Error(
+          `Unrecognized native fixture task ${field(task, 'name', 'task_id', 'taskId')}.`,
+        );
+      }
+      continue;
+    }
+    observations.push({
+      binding: normalizeTaskBinding(task, flavor, hydratedArtifacts),
+      semanticKey,
+    });
+  }
   const taskInstances = {};
   const semanticByIdentity = new Map();
 
@@ -1967,6 +1979,14 @@ function validateRunBinding(runKey, binding, profile, errors) {
 
   const nativeTaskIds = new Set();
   if (binding.revisionFlavor === REVISION_FLAVORS.NATIVE) {
+    if (binding.rootTask !== undefined) {
+      const rootId = canonicalIdentifier(binding.rootTask?.taskId);
+      if (!rootId || binding.rootTask.type !== 'ROOT' || binding.rootTask.parentTaskId) {
+        errors.push(`${runKey}: invalid native ROOT task`);
+      } else {
+        nativeTaskIds.add(rootId);
+      }
+    }
     for (const edge of profile.relationships || []) {
       if (edge.kind !== 'contains') continue;
       const parents = binding.taskInstances?.[edge.source];

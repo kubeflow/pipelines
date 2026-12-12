@@ -1945,3 +1945,26 @@ test('both stores require matching producer URIs and run-specific confusion matr
     }
   }
 });
+
+test('native fixtures reject extra workers and reserve the optional root ID', () => {
+  const response = nativeRichRun();
+  response.tasks.push({
+    type: 'RUNTIME',
+    name: 'extra-worker',
+    task_id: 'extra',
+    parent_task_id: 'nested-dag',
+  });
+  assert.throws(
+    () => extractRunBinding(response, 'run.rich'),
+    /Unrecognized native fixture task extra-worker/,
+  );
+  response.tasks.pop();
+  response.tasks.push({ type: 'ROOT', task_id: 'root' });
+  assert.equal(extractRunBinding(response, 'run.rich').rootTask.taskId, 'root');
+  const manifest = strictSemanticFixtureManifest();
+  const run = manifest.deployments.head.bindings.runs['run.training-1'];
+  run.rootTask = { type: 'ROOT', taskId: run.taskInstances['task.write-metrics'][0].taskId };
+  assert.throws(() => validateCombinedSemanticManifest(manifest), /duplicate native task ID/);
+  run.rootTask.taskId = ' ';
+  assert.throws(() => validateCombinedSemanticManifest(manifest), /invalid native ROOT task/);
+});
