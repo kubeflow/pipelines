@@ -448,7 +448,9 @@ class V2DeploymentContractTest(unittest.TestCase):
         self.assertNotIn('config.UseLegacyAPIPrefix', specs)
 
     @unittest.skipUnless(shutil.which('kubectl'), 'requires kubectl kustomize')
-    def test_url_fixture_setting_is_in_initial_api_deployment_only(self):
+    def test_url_fixture_setting_is_in_initial_api_deployment_only(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             overlay = root / '.github/resources/manifests/standalone/default'
