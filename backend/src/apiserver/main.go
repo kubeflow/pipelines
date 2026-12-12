@@ -26,6 +26,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,15 +67,18 @@ import (
 )
 
 const (
-	executionTypeEnv = "ExecutionType"
-	launcherEnv      = "Launcher"
-	workspaceConfig  = "workspace"
+	// runtimeGarbageCollectionPath is where the KFP runtime's on-demand
+	// garbage collection is served, under the API path.
+	runtimeGarbageCollectionPath = "/runtime/garbage-collection"
+	executionTypeEnv             = "ExecutionType"
+	launcherEnv                  = "Launcher"
+	workspaceConfig              = "workspace"
 )
 
 var (
 	logLevelFlag                  = flag.String("logLevel", "", "Defines the log level for the application.")
-	rpcPortFlag                   = flag.String("rpcPortFlag", ":8887", "RPC Port")
-	httpPortFlag                  = flag.String("httpPortFlag", ":8888", "Http Proxy Port")
+	rpcPortFlag                   = flag.String("rpcPortFlag", ":8887", "RPC listen address as [host]:port. Without a host the server listens on all interfaces")
+	httpPortFlag                  = flag.String("httpPortFlag", ":8888", "HTTP listen address as [host]:port. Without a host the server listens on all interfaces")
 	webhookPortFlag               = flag.String("webhookPortFlag", ":8443", "Https Proxy Port")
 	webhookTLSCertPath            = flag.String("webhookTLSCertPath", "", "Path to the webhook TLS certificate. Defaults to tlsCertPath value")
 	webhookTLSKeyPath             = flag.String("webhookTLSKeyPath", "", "Path to the webhook TLS private key. Defaults to tlsCertKeyPath value")
@@ -88,7 +92,15 @@ var (
 	usePipelinesKubernetesStorage = flag.Bool("pipelinesStoreKubernetes", false, "Store and run pipeline versions in Kubernetes")
 	disableWebhook                = flag.Bool("disableWebhook", false, "Set this if pipelinesStoreKubernetes is on but using a global webhook in a separate pod")
 	globalKubernetesWebhookMode   = flag.Bool("globalKubernetesWebhookMode", false, "Set this to run exclusively in Kubernetes Webhook mode")
+	runtimeWorkerOnly             = flag.Bool("runtimeWorkerOnly", false, "Run only the KFP runtime worker, for an API server started with Runtime.Worker=external. Needs Runtime.APIServerAddress")
 )
+
+// kfpRuntimeGarbageCollector is the embedded KFP runtime worker, or nil.
+var kfpRuntimeGarbageCollector garbageCollector
+
+// kfpRuntimeAllowedOrigins are the pages, besides the server's own, that may
+// call a server on the KFP runtime from a browser.
+var kfpRuntimeAllowedOrigins []string
 
 type RegisterHttpHandlerFromEndpoint func(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) error
 
@@ -103,6 +115,9 @@ type HTTPRouterDeps struct {
 	UploadPipelineVersion http.HandlerFunc
 	ReadRunLog            http.HandlerFunc
 	ReadArtifact          http.HandlerFunc
+	// CollectRuntimeGarbage is set only when the server uses the KFP
+	// runtime.
+	CollectRuntimeGarbage http.HandlerFunc
 }
 
 func parseTLSVersion(version string) (uint16, error) {
@@ -214,6 +229,9 @@ func main() {
 	if err := initConfig(); err != nil {
 		glog.Fatalf("Failed to initialize config: %v", err)
 	}
+	// Everything below is set up for one runtime. A configuration reloaded
+	// later must not make request handling follow another.
+	common.FixRuntimeExecutor()
 	if _, err := common.GetPipelineSizeLimits(); err != nil {
 		glog.Fatalf("Failed to initialize pipeline size limits: %v", err)
 	}
@@ -232,13 +250,19 @@ func main() {
 	defer backgroundCancel()
 	// Migration can outlast the normal API startup probe. Keep liveness separate
 	// from API readiness while the database is being converted.
-	liveServer := newLivenessServer()
-	go func() {
-		if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			glog.Fatalf("Failed to start liveness server: %v", err)
-		}
-	}()
-	defer liveServer.Shutdown(context.Background())
+	// It listens on every interface, on a fixed port, for a kubelet's probe.
+	// On the KFP runtime there is no kubelet, the server is reachable from
+	// this host only, and a second installation on the machine would find
+	// the port taken.
+	if !common.UsesKFPRuntime() {
+		liveServer := newLivenessServer()
+		go func() {
+			if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				glog.Fatalf("Failed to start liveness server: %v", err)
+			}
+		}()
+		defer liveServer.Shutdown(context.Background())
+	}
 
 	wg := sync.WaitGroup{}
 
@@ -272,6 +296,19 @@ func main() {
 	}
 
 	ctrllog.SetLogger(zap.New(zap.UseFlagOptions(&zap.Options{Level: zapLevel})))
+
+	// Both before the database is opened: see useKFPRuntimeDatabase and
+	// claimKFPRuntimeInstallation.
+	databaseUse, err := useKFPRuntimeDatabase()
+	if err != nil {
+		refuseToStart("Failed to open the database: %v", err)
+	}
+	// Held for as long as this process lives.
+	defer databaseUse.Release()
+	kfpRuntimeClaim, err := claimKFPRuntimeInstallation(*runtimeWorkerOnly)
+	if err != nil {
+		refuseToStart("Failed to configure the KFP runtime worker: %v", err)
+	}
 
 	clientManager, err := cm.NewClientManager(options)
 	if err != nil {
@@ -343,13 +380,31 @@ func main() {
 		}
 	}
 
-	wg.Add(1)
-	go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	if *runtimeWorkerOnly {
+		if err := runIndependentWorker(backgroundCtx, clientManager, tlsCfg, kfpRuntimeClaim); err != nil {
+			refuseToStart("The KFP runtime worker stopped: %v", err)
+		}
+		glog.Info("The KFP runtime worker stopped on a termination signal.")
+		glog.Flush()
+		return
+	}
+
+	gcConfigured := common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0
+	if common.UsesKFPRuntime() {
+		// There are no ScheduledWorkflow objects to reconcile, and the run GC
+		// elects its leader through a Kubernetes Lease.
+		if gcConfigured {
+			glog.Warning("Run GC is not available with the KFP runtime; the configured retention is ignored.")
+		}
+	} else {
+		wg.Add(1)
+		go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	}
 
 	// Prepare indexes in the elected background worker, independently of API
 	// readiness. Prepare-only allows staging indexes before enabling retention.
 	prepareOnly, _ := common.GetRunsGCIndexPrepareOnly() // validated above
-	if prepareOnly || common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
+	if (prepareOnly || gcConfigured) && !common.UsesKFPRuntime() {
 		runGC := gc.NewRunGarbageCollector(
 			clientManager.RunStore(),
 			clientManager.KubernetesCoreClient().GetClientSet(),
@@ -362,6 +417,56 @@ func main() {
 			defer wg.Done()
 			runGC.Start(backgroundCtx)
 		}()
+	}
+
+	if common.UsesKFPRuntime() {
+		for flagName, address := range map[string]string{"rpcPortFlag": *rpcPortFlag, "httpPortFlag": *httpPortFlag} {
+			if err := requireLoopbackListener(flagName, address); err != nil {
+				refuseToStart("%v", err)
+			}
+		}
+		layout, err := kfpRuntimeWorkerLayout()
+		if err != nil {
+			refuseToStart("%v", err)
+		}
+		kfpRuntimeAllowedOrigins, err = parseAllowedOrigins(common.GetStringConfigWithDefault(runtimeAllowedOrigins, ""))
+		if err != nil {
+			refuseToStart("%v", err)
+		}
+		workerStopped := make(chan struct{})
+		if layout == embeddedWorker {
+			endpoint, err := loopbackEndpoint(*rpcPortFlag)
+			if err != nil {
+				refuseToStart("%v", err)
+			}
+			worker, err := newKFPRuntimeWorker(clientManager, tlsCfg, endpoint, kfpRuntimeClaim)
+			if err != nil {
+				refuseToStart("Failed to configure the KFP runtime worker: %v", err)
+			}
+			// Asked here, before any server of this process is started:
+			// a refusal is then the last thing the process prints, which
+			// is what whoever started it shows of it.
+			if err := worker.CheckUnfinishedRuns(); err != nil {
+				refuseToStart("The KFP runtime worker cannot start: %v", err)
+			}
+			kfpRuntimeGarbageCollector = worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer close(workerStopped)
+				if err := worker.Run(backgroundCtx); err != nil {
+					refuseToStart("The KFP runtime worker stopped: %v", err)
+				}
+			}()
+		} else {
+			glog.Infof("%s=%s: runs are executed by an independent worker, not by this server", runtimeWorker, layout)
+			close(workerStopped)
+		}
+		go exitAfterTermination(backgroundCtx, workerStopped, func() {
+			glog.Info("Stopped on a termination signal.")
+			glog.Flush()
+			os.Exit(0)
+		})
 	}
 
 	go startRPCServer(resourceManager, tlsCfg)
@@ -464,6 +569,17 @@ func isPipelineUpdatePath(path string) bool {
 	return strings.HasPrefix(path, canonicalAPIPath+"/pipelines/")
 }
 
+// unaryInterceptors returns the gRPC interceptor chain, outermost first.
+func unaryInterceptors() []grpc.UnaryServerInterceptor {
+	interceptors := []grpc.UnaryServerInterceptor{grpc_prometheus.UnaryServerInterceptor}
+	if common.UsesKFPRuntime() {
+		// Ahead of apiServerInterceptor, which would report the rejection as
+		// an internal error.
+		interceptors = append(interceptors, kfpRuntimeInterceptor)
+	}
+	return append(interceptors, apiServerInterceptor)
+}
+
 func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Config) {
 	var s *grpc.Server
 
@@ -473,23 +589,18 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 		}),
 	)
 
+	interceptors := unaryInterceptors()
 	if tlsCfg != nil {
 		glog.Info("Starting RPC server (TLS enabled)")
 		tlsCredentials := credentials.NewTLS(tlsCfg)
 		s = grpc.NewServer(
 			grpc.Creds(tlsCredentials),
-			grpc.ChainUnaryInterceptor(
-				grpc_prometheus.UnaryServerInterceptor,
-				apiServerInterceptor,
-			),
+			grpc.ChainUnaryInterceptor(interceptors...),
 			grpc.MaxRecvMsgSize(math.MaxInt32),
 		)
 	} else {
 		glog.Info("Starting RPC server")
-		s = grpc.NewServer(grpc.ChainUnaryInterceptor(
-			grpc_prometheus.UnaryServerInterceptor,
-			apiServerInterceptor,
-		), grpc.MaxRecvMsgSize(math.MaxInt32))
+		s = grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...), grpc.MaxRecvMsgSize(math.MaxInt32))
 	}
 
 	listener, err := net.Listen("tcp", *rpcPortFlag)
@@ -546,11 +657,23 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 		ReadArtifact:          runArtifactServer.ReadArtifact,
 	}
 
+	if common.UsesKFPRuntime() {
+		handlerDeps.CollectRuntimeGarbage = collectGarbageHandler(kfpRuntimeGarbageCollector)
+		handlerDeps.ReadRunLog = kfpRuntimeUnsupportedRoute("Reading pod logs", notPortedYet)
+		// Transfers stage recurring runs as ScheduledWorkflow objects.
+		handlerDeps.ExportTransfer = kfpRuntimeUnsupportedRoute("Exporting pipeline data", notPortedYet)
+		handlerDeps.ImportTransfer = kfpRuntimeUnsupportedRoute("Importing pipeline data", notPortedYet)
+	}
+
 	topMux := buildHTTPRouter(handlerDeps, runtimeMux, pipelineStore)
 
+	var handler http.Handler = topMux
+	if common.UsesKFPRuntime() {
+		handler = loopbackRequestsOnly(handler, kfpRuntimeAllowedOrigins)
+	}
 	httpServer := &http.Server{
 		Addr:    *httpPortFlag,
-		Handler: topMux,
+		Handler: handler,
 	}
 	if tlsCfg != nil {
 		glog.Info("Starting Https Proxy")
@@ -595,6 +718,9 @@ type healthzResponse struct {
 	TagName       string `json:"tag_name"`
 	MultiUser     bool   `json:"multi_user"`
 	PipelineStore string `json:"pipeline_store,omitempty"`
+	// Capabilities is absent on older servers, which means support is not
+	// advertised, not that features are disabled.
+	Capabilities map[string]capability `json:"capabilities"`
 }
 
 func writeJSONResponse(w http.ResponseWriter, payload any) {
@@ -615,6 +741,7 @@ func newHealthzResponse(pipelineStore string) healthzResponse {
 		TagName:       common.GetStringConfigWithDefault("TAG_NAME", "unknown"),
 		MultiUser:     common.IsMultiUserMode(),
 		PipelineStore: pipelineStore,
+		Capabilities:  deploymentCapabilities(),
 	}
 }
 
@@ -637,6 +764,9 @@ func buildHTTPRouter(handlerDeps HTTPRouterDeps, grpcGatewayHandler http.Handler
 	// accept pipeline url for importing.
 	// https://github.com/grpc-ecosystem/grpc-gateway/issues/410
 	// API v2
+	if handlerDeps.CollectRuntimeGarbage != nil {
+		topMux.HandleFunc(canonicalAPIPath+runtimeGarbageCollectionPath, handlerDeps.CollectRuntimeGarbage)
+	}
 	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload", handlerDeps.UploadPipeline)
 	topMux.HandleFunc(canonicalAPIPath+"/pipelines/upload_version", handlerDeps.UploadPipelineVersion)
 	topMux.HandleFunc(canonicalAPIPath+"/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -741,7 +871,10 @@ func resolveWebhookTLSPaths(webhookCert, webhookKey, serverCert, serverKey strin
 }
 
 func registerHTTPHandlerFromEndpoint(ctx context.Context, handler RegisterHttpHandlerFromEndpoint, serviceName string, mux *runtime.ServeMux, tlsCfg *tls.Config) error {
-	endpoint := "localhost" + *rpcPortFlag
+	endpoint, err := loopbackEndpoint(*rpcPortFlag)
+	if err != nil {
+		return err
+	}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
@@ -756,6 +889,21 @@ func registerHTTPHandlerFromEndpoint(ctx context.Context, handler RegisterHttpHa
 		return fmt.Errorf("failed to register %v handler: %w", serviceName, err)
 	}
 	return nil
+}
+
+// loopbackEndpoint returns the address at which this process reaches a
+// listener it opened on listenAddress.
+func loopbackEndpoint(listenAddress string) (string, error) {
+	host, port, err := net.SplitHostPort(listenAddress)
+	if err != nil {
+		return "", fmt.Errorf("invalid listen address %q; use [host]:port: %w", listenAddress, err)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		// Listening on every interface includes loopback.
+		host = "localhost"
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 func initConfig() error {
@@ -788,6 +936,10 @@ func initConfig() error {
 	viper.OnConfigChange(func(e fsnotify.Event) {
 		if err := viper.ReadInConfig(); err != nil {
 			glog.Errorf("Failed to reload config: %v", err)
+		}
+		if configured, running := common.ConfiguredRuntimeExecutor(), common.GetRuntimeExecutor(); configured != running {
+			glog.Errorf("%s was changed from %q to %q. The server keeps running with %q: restart it for the change to take effect",
+				common.RuntimeExecutor, running, configured, running)
 		}
 		if err := common.InitializeWorkflowIdentityMode(); err != nil {
 			glog.Fatalf("Invalid workflow identity configuration: %v", err)

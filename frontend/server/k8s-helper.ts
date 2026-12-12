@@ -21,6 +21,7 @@ import {
 } from '@kubernetes/client-node';
 import { createHash } from 'node:crypto';
 import * as fs from 'fs';
+import { KubernetesDisabledError, kubernetesEnabled } from './helpers/kubernetes-mode.js';
 import { PartialArgoWorkflow } from './workflow-helper.js';
 import { findFileOnPodVolume, isAllowedResourceName } from './utils.js';
 
@@ -50,11 +51,39 @@ export const defaultPodTemplateSpec = {
 if (fs.existsSync(namespaceFilePath)) {
   serverNamespace = fs.readFileSync(namespaceFilePath, 'utf-8').trim();
 }
-const kc = new KubeConfig();
-// This loads kubectl config when not in cluster.
-kc.loadFromDefault();
-const k8sV1Client = kc.makeApiClient(CoreV1Api);
-const k8sV1CustomObjectClient = kc.makeApiClient(CustomObjectsApi);
+
+interface KubernetesClients {
+  core: CoreV1Api;
+  customObjects: CustomObjectsApi;
+}
+let kubernetesClients: KubernetesClients | undefined;
+
+/**
+ * The clients of the cluster that the kubeconfig selects, or that this server runs
+ * in. A server that runs without a cluster has none, and reads no kubeconfig:
+ * neither one that selects a cluster which is not its own, nor one that cannot be
+ * read. What asks for a client there is refused.
+ */
+function clients(): KubernetesClients {
+  if (!kubernetesEnabled()) {
+    throw new KubernetesDisabledError();
+  }
+  if (!kubernetesClients) {
+    const kc = new KubeConfig();
+    // This loads kubectl config when not in cluster.
+    kc.loadFromDefault();
+    kubernetesClients = {
+      core: kc.makeApiClient(CoreV1Api),
+      customObjects: kc.makeApiClient(CustomObjectsApi),
+    };
+  }
+  return kubernetesClients;
+}
+// A server with a cluster reads its kubeconfig as it starts: one that cannot be
+// read stops it then, not at the first request that needs the cluster.
+if (kubernetesEnabled()) {
+  clients();
+}
 
 function getConfiguredServerNamespace(): string | undefined {
   return serverNamespace || process.env.FRONTEND_SERVER_NAMESPACE?.trim() || undefined;
@@ -158,7 +187,7 @@ export async function newTensorboardInstance(
       type: 'tensorboard',
     },
   };
-  await k8sV1CustomObjectClient.createNamespacedCustomObject({
+  await clients().customObjects.createNamespacedCustomObject({
     group: viewerGroup,
     version: viewerVersion,
     namespace,
@@ -175,8 +204,8 @@ export async function getTensorboardInstance(
   logdir: string,
   namespace: string,
 ): Promise<{ viewerName: string; tfVersion: string; image: string }> {
-  return await k8sV1CustomObjectClient
-    .getNamespacedCustomObject({
+  return await clients()
+    .customObjects.getNamespacedCustomObject({
       group: viewerGroup,
       version: viewerVersion,
       namespace,
@@ -230,7 +259,7 @@ export async function deleteTensorboardInstance(logdir: string, namespace: strin
 
   const viewerName = getNameOfViewerResource(logdir);
 
-  await k8sV1CustomObjectClient.deleteNamespacedCustomObject({
+  await clients().customObjects.deleteNamespacedCustomObject({
     group: viewerGroup,
     version: viewerVersion,
     namespace,
@@ -286,8 +315,8 @@ export function getPodLogs(
       `podNamespace is not specified and cannot get namespace from ${namespaceFilePath}.`,
     );
   }
-  return k8sV1Client
-    .readNamespacedPodLog({ name: podName, namespace: podNamespace, container: containerName })
+  return clients()
+    .core.readNamespacedPodLog({ name: podName, namespace: podNamespace, container: containerName })
     .then(
       (response: string) => response || '',
       (error: any) => {
@@ -306,9 +335,12 @@ export async function getPod(
   podNamespace: string,
 ): Promise<[V1Pod, undefined] | [undefined, K8sError]> {
   try {
-    const pod = await k8sV1Client.readNamespacedPod({ name: podName, namespace: podNamespace });
+    const pod = await clients().core.readNamespacedPod({ name: podName, namespace: podNamespace });
     return [pod, undefined];
   } catch (error) {
+    if (error instanceof KubernetesDisabledError) {
+      return [undefined, { message: error.message }];
+    }
     let userMessage = `Could not get pod ${podName} in namespace ${podNamespace}`;
     if (!isAllowedResourceName(podName) || !isAllowedResourceName(podNamespace)) {
       userMessage = `Invalid resource name`;
@@ -327,12 +359,15 @@ export async function getConfigMap(
   configMapNamespace: string,
 ): Promise<[V1ConfigMap, undefined] | [undefined, K8sError]> {
   try {
-    const configMap = await k8sV1Client.readNamespacedConfigMap({
+    const configMap = await clients().core.readNamespacedConfigMap({
       name: configMapName,
       namespace: configMapNamespace,
     });
     return [configMap, undefined];
   } catch (error) {
+    if (error instanceof KubernetesDisabledError) {
+      return [undefined, { message: error.message }];
+    }
     let userMessage = `Could not get configMap ${configMapName} in namespace ${configMapNamespace}`;
     if (!isAllowedResourceName(configMapName) || !isAllowedResourceName(configMapNamespace)) {
       return [undefined, { message: 'Invalid resource name' }];
@@ -353,12 +388,15 @@ export async function getConfigMap(
 export type Result<T, E = K8sError> = [T, undefined] | [undefined, E];
 export async function listPodEvents(podName: string, podNamespace: string): Promise<Result<any>> {
   try {
-    const events = await k8sV1Client.listNamespacedEvent({
+    const events = await clients().core.listNamespacedEvent({
       namespace: podNamespace,
       fieldSelector: `involvedObject.namespace=${podNamespace},involvedObject.name=${podName},involvedObject.kind=Pod`,
     });
     return [events, undefined];
   } catch (error) {
+    if (error instanceof KubernetesDisabledError) {
+      return [undefined, { message: error.message }];
+    }
     let userMessage = `Error when listing pod events for pod ${podName} in namespace ${podNamespace}`;
     if (!isAllowedResourceName(podName) || !isAllowedResourceName(podNamespace)) {
       userMessage = `Invalid resource name`;
@@ -381,7 +419,7 @@ export async function getArgoWorkflow(
     throw new Error(`Cannot get namespace from ${namespaceFilePath}`);
   }
 
-  const res = await k8sV1CustomObjectClient.getNamespacedCustomObject({
+  const res = await clients().customObjects.getNamespacedCustomObject({
     group: workflowGroup,
     version: workflowVersion,
     namespace,
@@ -405,15 +443,19 @@ export async function getK8sSecret(name: string, key: string, providedNamespace?
     throw new Error(`Cannot get namespace from ${namespaceFilePath}`);
   }
 
-  const k8sSecret = await k8sV1Client.readNamespacedSecret({ name, namespace });
+  const k8sSecret = await clients().core.readNamespacedSecret({ name, namespace });
   const secretb64 = k8sSecret.data?.[key] || '';
   const buff = Buffer.from(secretb64, 'base64');
   return buff.toString('ascii');
 }
 
 export const TEST_ONLY = {
-  k8sV1Client,
-  k8sV1CustomObjectClient,
+  get k8sV1Client(): CoreV1Api {
+    return clients().core;
+  },
+  get k8sV1CustomObjectClient(): CustomObjectsApi {
+    return clients().customObjects;
+  },
   parseTensorboardLogDir,
   resolveNamespace,
 };

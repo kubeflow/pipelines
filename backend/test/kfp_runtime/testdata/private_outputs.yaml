@@ -1,0 +1,59 @@
+# A two-task pipeline for the KFP runtime end-to-end tests. "train" writes
+# its outputs, a model directory and an integer parameter, with a umask of
+# 077: readable by the user the container runs as, root, and by nobody else.
+# "evaluate" checks one output against the other.
+# It is written by hand rather than compiled so that it needs no image but
+# busybox and no package installation.
+components:
+  comp-evaluate:
+    executorLabel: exec-evaluate
+    inputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+      parameters:
+        size: {parameterType: NUMBER_INTEGER}
+  comp-train:
+    executorLabel: exec-train
+    outputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+      parameters:
+        size: {parameterType: NUMBER_INTEGER}
+deploymentSpec:
+  executors:
+    exec-evaluate:
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args:
+        - 'echo "weights: $(cat "$0/nested/weights") size: $1"; test "$(wc -c < "$0/nested/weights" | tr -d " ")" = "$1"'
+        - "{{$.inputs.artifacts['model'].path}}"
+        - "{{$.inputs.parameters['size']}}"
+    exec-train:
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args:
+        - 'umask 077; echo "training as $(id -un)"; mkdir -p "$0/nested"; printf "private weights" > "$0/nested/weights"; printf "%s" "$(wc -c < "$0/nested/weights" | tr -d " ")" > "$1"; ls -ld "$0" "$0/nested/weights" "$1"'
+        - "{{$.outputs.artifacts['model'].path}}"
+        - "{{$.outputs.parameters['size'].output_file}}"
+pipelineInfo: {name: private-outputs}
+root:
+  dag:
+    tasks:
+      evaluate:
+        cachingOptions: {}
+        componentRef: {name: comp-evaluate}
+        dependentTasks: [train]
+        inputs:
+          artifacts:
+            model: {taskOutputArtifact: {outputArtifactKey: model, producerTask: train}}
+          parameters:
+            size: {taskOutputParameter: {outputParameterKey: size, producerTask: train}}
+        taskInfo: {name: evaluate}
+      train:
+        cachingOptions: {}
+        componentRef: {name: comp-train}
+        taskInfo: {name: train}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6

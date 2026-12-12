@@ -15,6 +15,7 @@ import { randomBytes } from 'crypto';
 import * as path from 'path';
 import { getArtifactStoreOrigin, parseArtifactStoreEndpoint } from './artifact-store.js';
 import { loadJSON } from './utils.js';
+import { isLoopbackHost } from './helpers/loopback.js';
 import { loadArtifactsProxyConfig, ArtifactsProxyConfig } from './handlers/artifacts.js';
 export const BASEPATH = '/pipeline';
 export const apiVersion2 = 'v2';
@@ -171,6 +172,34 @@ function parseArgs(argv: string[]) {
 
 export type ProcessEnv = NodeJS.ProcessEnv | { [key: string]: string };
 
+function parseLocalRoot(value: string): string | undefined {
+  const root = value.trim();
+  if (!root) {
+    return undefined;
+  }
+  if (!path.isAbsolute(root)) {
+    throw new Error(
+      `ARTIFACTS_LOCAL_ROOT must be an absolute directory, but is ${JSON.stringify(root)}.`,
+    );
+  }
+  return path.resolve(root);
+}
+
+/**
+ * A server that has no cluster proxies an API server which runs what it is sent as
+ * the local user, and one that is given a local root serves files of this machine.
+ * Neither has authentication, so both listen on this machine only.
+ */
+function requireLoopbackListenHost(listenHost: string | undefined, setting: string): void {
+  if (!isLoopbackHost(listenHost)) {
+    throw new Error(
+      `${setting} needs a server that only this machine can reach, and it would listen on ` +
+        `${listenHost ? JSON.stringify(listenHost) : 'every interface'}. ` +
+        'Set FRONTEND_SERVER_LISTEN_HOST=127.0.0.1.',
+    );
+  }
+}
+
 export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
   const { staticDir, port } = parseArgs(argv);
   /** All configurable environment variables can be found here. */
@@ -204,6 +233,16 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * artifact servers, which receive requests the shared UI server already limited per user.
      */
     ARTIFACTS_RATE_LIMIT_DISABLED = 'false',
+    /**
+     * Absolute directory that holds file:// artifacts, as written by a KFP
+     * installation without an object store. Unset, file:// artifacts are not served.
+     */
+    ARTIFACTS_LOCAL_ROOT = '',
+    /**
+     * Address to listen on. Unset, the server listens on every interface. A loopback
+     * address also makes the server refuse requests addressed to any other host.
+     */
+    FRONTEND_SERVER_LISTEN_HOST = '',
     /** http/https fetch with this authorization header key (for example: 'Authorization') */
     HTTP_AUTHORIZATION_KEY = '',
     /** http/https fetch with this authorization header value by default when absent in client request at above key */
@@ -244,6 +283,12 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     POD_LOG_CONTAINER_NAME = 'main',
     /** Disables GKE metadata endpoint. */
     DISABLE_GKE_METADATA = 'true',
+    /**
+     * Set to true for a server that has no cluster, as "kfp local ui" starts it. It
+     * reads no kubeconfig and asks no cluster for anything; the routes for pods and
+     * TensorBoard answer that they need one.
+     */
+    DISABLE_KUBERNETES = 'false',
     /** Enable authorization checks for multi user mode. */
     ENABLE_AUTHZ = 'false',
     /** Deployment type. */
@@ -297,6 +342,15 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     useSSL: asBool(MINIO_SSL),
   };
 
+  const listenHost = FRONTEND_SERVER_LISTEN_HOST.trim() || undefined;
+  const localRoot = parseLocalRoot(ARTIFACTS_LOCAL_ROOT);
+  if (localRoot) {
+    requireLoopbackListenHost(listenHost, 'ARTIFACTS_LOCAL_ROOT');
+  }
+  if (asBool(DISABLE_KUBERNETES)) {
+    requireLoopbackListenHost(listenHost, 'DISABLE_KUBERNETES=true');
+  }
+
   return {
     argo: {
       archiveArtifactory: ARGO_ARCHIVE_ARTIFACTORY,
@@ -347,6 +401,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         .map((domain) => domain.trim().toLowerCase())
         .filter(Boolean),
       rateLimitDisabled: asBool(ARTIFACTS_RATE_LIMIT_DISABLED),
+      localRoot,
     },
     pipeline: {
       host: ML_PIPELINE_SERVICE_HOST,
@@ -354,6 +409,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       schema: ML_PIPELINE_SERVICE_SCHEME,
     },
     server: {
+      listenHost,
       apiVersion2Prefix,
       basePath: BASEPATH,
       deployment:
@@ -384,6 +440,9 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     },
     gkeMetadata: {
       disabled: asBool(DISABLE_GKE_METADATA),
+    },
+    kubernetes: {
+      disabled: asBool(DISABLE_KUBERNETES),
     },
     auth: {
       enabled: asBool(ENABLE_AUTHZ),
@@ -453,6 +512,8 @@ export interface ArgoConfigs {
   artifactRepositoryEndpoints?: string[];
 }
 export interface ServerConfigs {
+  /** Address to listen on; every interface when undefined. */
+  listenHost?: string;
   basePath: string;
   port: string | number;
   staticDir: string;
@@ -464,6 +525,10 @@ export interface ServerConfigs {
   serverNamespace: string;
 }
 export interface GkeMetadataConfigs {
+  disabled: boolean;
+}
+export interface KubernetesConfigs {
+  /** The server has no cluster: it reads no kubeconfig and asks no cluster for anything. */
   disabled: boolean;
 }
 export interface AuthConfigs {
@@ -485,6 +550,8 @@ export interface UIConfigs {
     allowedRedirectOrigins: string[];
     allowedGcsUniverseDomains: string[];
     rateLimitDisabled: boolean;
+    /** Directory that holds file:// artifacts; they are not served when undefined. */
+    localRoot?: string;
   };
   pod: {
     logContainerName: string;
@@ -493,5 +560,7 @@ export interface UIConfigs {
   viewer: ViewerConfigs;
   pipeline: PipelineConfigs;
   gkeMetadata: GkeMetadataConfigs;
+  /** Absent, the server has a cluster. */
+  kubernetes?: KubernetesConfigs;
   auth: AuthConfigs;
 }

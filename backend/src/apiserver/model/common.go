@@ -95,5 +95,7 @@ func AllModels() []any {
 		&TransferIdentity{},
 		&TransferReceipt{},
 		&ArtifactWriteIdentity{},
+		&RuntimeRun{},
+		&RuntimeTask{},
 	}
 }

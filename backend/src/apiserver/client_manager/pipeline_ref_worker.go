@@ -53,6 +53,11 @@ func runPipelineRefBackfillAttempt(ctx context.Context, db *gorm.DB, dialect sql
 
 	var lockSQL string
 	switch dialect.Name() {
+	case sqliteDriverName:
+		// A SQLite database is created by a release that already writes
+		// pipeline references, so it has no rows to backfill.
+		_, err := claimMigration(db, backfillPipelineRefsMigration)
+		return err == nil, err
 	case "mysql":
 		lockSQL = "SELECT GET_LOCK(CONCAT('kfp:pipeline-refs:', LEFT(SHA2(DATABASE(), 256), 40)), 0), CONNECTION_ID()"
 	case "pgx":

@@ -31,7 +31,8 @@ import {
 import { V2Experiment, V2ExperimentStorageState } from 'src/apisv2/experiment';
 import { RoutePage, RouteParams } from 'src/components/Router';
 import { PipelineSpec } from 'src/generated/pipeline_spec';
-import { Apis } from 'src/lib/Apis';
+import { Apis, BuildInfo } from 'src/lib/Apis';
+import { BuildInfoContext } from 'src/lib/BuildInfo';
 import { NamespaceContext } from 'src/lib/KubeflowClient';
 import { mockResizeObserver, testBestPractices } from 'src/TestUtils';
 import { CommonTestWrapper } from 'src/TestWrapper';
@@ -1014,6 +1015,47 @@ describe('RunDetailsV2', () => {
       </CommonTestWrapper>,
     );
     await waitFor(() => expect(getLatestTerminateDisabled()).toBe(false));
+  });
+
+  // A deployment that cannot retry a run, as the API server reports in its capabilities,
+  // offers no retry of a failed run and says why. The reason stays the server's.
+  it('disables retry with the reason of a deployment that cannot retry a run', async () => {
+    const getRetry = () => {
+      const actionUpdates = updateToolbarSpy.mock.calls.filter(([update]: any[]) => update.actions);
+      return actionUpdates.at(-1)?.[0].actions.retry;
+    };
+    const failedRun = { ...TEST_RUN, state: V2RuntimeState.FAILED };
+    const renderWith = (buildInfo: BuildInfo | undefined) =>
+      render(
+        <CommonTestWrapper>
+          <BuildInfoContext.Provider value={buildInfo}>
+            <RunDetailsV2
+              pipeline_job={v2YamlTemplateString}
+              run={failedRun}
+              {...generateProps()}
+            />
+          </BuildInfoContext.Provider>
+        </CommonTestWrapper>,
+      );
+
+    // A server that reports nothing, as an older one does, disables nothing.
+    const supported = renderWith({});
+    await waitFor(() => expect(getRetry()).toMatchObject({ disabled: false }));
+    supported.unmount();
+    updateToolbarSpy.mockClear();
+
+    renderWith({
+      capabilities: {
+        run_retry: { supported: false, reason: 'Create a new run instead.' },
+      },
+    });
+    await waitFor(() =>
+      expect(getRetry()).toMatchObject({
+        disabled: true,
+        disabledTitle:
+          'Retrying a run is not available on this deployment. Create a new run instead.',
+      }),
+    );
   });
 
   it('reconciles tasks only after the polling owner discovers the retried run', async () => {

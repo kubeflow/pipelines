@@ -35,6 +35,17 @@ on:
       - 'go.sum'
       - 'backend/**'
       - 'test/presubmit-backend-test.sh'
+      # Run by the KFP runtime job on both of its executors.
+      - 'test_data/sdk_compiled_pipelines/valid/**'
+      # Installed from the checked-out commit by the KFP runtime job, which
+      # runs components through the SDK's executor. Its packaging decides
+      # what is installed, so all of it counts.
+      - 'sdk/python/**'
+      # The launcher of "kfp local", which the smoke test job builds into a
+      # wheel with the API server and the UI and then runs. A change to the
+      # UI alone does not start this workflow for a pull request; the merge
+      # queue and pushes run it whatever changed.
+      - 'local/**'
 
 
 concurrency:
@@ -152,3 +163,96 @@ jobs:
         KFP_MLMD_MARIADB_SMALL_PAGES_TEST_DSN="root:kfp_test@tcp(${mariadb_addr})/?parseTime=true" \
           go test ./backend/src/apiserver/migration/mlmd \
           -run '^TestMariaDBMigrationPreflightWithSmallPagesAndSharedSpace$' -count=1 -v
+
+  kfp-runtime-tests:
+    name: KFP runtime without Kubernetes
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    # The subprocess executor runs a component with the Python on PATH, in
+    # place of the component's image. The compiled test pipelines are written
+    # for python:3.11 images and pin packages, such as pandas 2.2.0, that do
+    # not install on the newest Python a runner may come with.
+    - name: Set up the Python the test pipelines are written for
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
+    # Runs pipelines on the KFP runtime (KEP-15214): the API server on SQLite
+    # and a local artifact root, with the Docker and subprocess executors and
+    # no cluster.
+    - name: Run the KFP runtime against Docker and as host processes
+      env:
+        # A missing Docker daemon or Python must fail these tests, not skip
+        # them.
+        KFP_REQUIRE_DOCKER: 'true'
+        KFP_REQUIRE_PYTHON: 'true'
+        KFP_RUNTIME_E2E: '1'
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        # The compiled test pipelines install the SDK of the change under
+        # test in their Python components, as the cluster suite's do. It is
+        # named by the commit that is checked out, for every kind of run: a
+        # pull request, the merge queue, a push. A released SDK would let a
+        # regression of the SDK through, and a branch or pull reference can
+        # move on to another commit while the suite runs.
+        checked_out="$(git rev-parse HEAD)"
+        export KFP_RUNTIME_E2E_SDK="git+https://github.com/${GITHUB_REPOSITORY}.git@${checked_out}#subdirectory=sdk/python"
+        go test -v -count=1 -timeout 60m \
+          ./backend/src/v2/runtime/... \
+          ./backend/src/apiserver/kfpruntime/... \
+          ./backend/test/kfp_runtime/...
+
+  kfp-local-smoke-test:
+    name: kfp local from its wheel
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
+    - name: Download Go modules
+      run: bash .github/resources/scripts/download-go-modules.sh
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version-file: frontend/.nvmrc
+        cache: npm
+        cache-dependency-path: |
+          frontend/package-lock.json
+          frontend/server/package-lock.json
+
+    # Also the Python that the pipeline's components run with: the
+    # subprocess executor takes the one on PATH.
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.11'
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    # The launcher's tests start stand-in servers, and the runtime's tests
+    # start the API server without the launcher. This is the one place where
+    # the three real parts run together, as a user gets them: the wheel is
+    # built and installed with the SDK of this commit, "kfp local ui" starts
+    # the API server and the UI server, a pipeline runs, and all of it stops.
+    - name: Build the wheel, start kfp local ui and run a pipeline
+      run: |
+        export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+        python3 local/smoke.py

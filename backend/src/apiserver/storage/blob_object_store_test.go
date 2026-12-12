@@ -18,18 +18,38 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/stretchr/testify/require"
+	"gocloud.dev/blob/fileblob"
 	"gocloud.dev/blob/memblob"
 )
 
 func TestBlobObjectStoreDoesNotExposeUnboundedGetFile(t *testing.T) {
 	_, ok := reflect.TypeOf((*BlobObjectStore)(nil)).MethodByName("GetFile")
 	require.False(t, ok)
+}
+
+// A store on a directory, as the KFP runtime uses, writes to a temporary file
+// and moves it into place when the writer is closed. A file that could not be
+// moved into place was not stored.
+func TestBlobObjectStore_AddFileReportsAnObjectThatCouldNotBeStored(t *testing.T) {
+	root := t.TempDir()
+	bucket, err := fileblob.OpenBucket(root, nil)
+	require.NoError(t, err)
+	defer bucket.Close()
+	// A directory with something in it has the object's name.
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pipelines", "taken", "inside"), 0o700))
+
+	store := NewBlobObjectStore(bucket, "pipelines")
+	err = store.AddFile(context.Background(), []byte("content"), "pipelines/taken")
+	require.Error(t, err, "the file was reported as stored although it was not")
+	require.Contains(t, err.Error(), "Failed to store file")
 }
 
 func TestBlobObjectStore_AddFile(t *testing.T) {

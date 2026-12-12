@@ -31,6 +31,7 @@ import (
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	k8score "k8s.io/api/core/v1"
 	k8sres "k8s.io/apimachinery/pkg/api/resource"
@@ -456,7 +457,7 @@ func initPodSpecPatch(
 	}
 	addModelcarsToPodSpec(executorInput.GetInputs().GetArtifacts(), modelcarEnvVar, podSpec)
 
-	if needsWorkspaceMount(executorInput) {
+	if NeedsWorkspaceMount(executorInput) {
 		// Validate that no user volume mounts conflict with the workspace
 		if err := validateVolumeMounts(podSpec); err != nil {
 			return nil, fmt.Errorf("failed to validate volume mounts: %w", err)
@@ -484,32 +485,75 @@ func initPodSpecPatch(
 	return podSpec, nil
 }
 
+// ResolveContainer returns a copy of the container with its image, command
+// and arguments resolved against the task's executor input, as they are when
+// the driver builds a pod for it:
+//
+//   - an image given as a pipeline parameter, as set_container_image() with a
+//     parameter compiles it, becomes the parameter's value;
+//   - structured arguments, {"Concat": ...} and {"IfPresent": ...}, are
+//     evaluated;
+//   - placeholders of input parameters are substituted, with the component's
+//     defaults.
+//
+// Placeholders of outputs are left for whoever knows where the workload's
+// outputs are, as they are for the launcher. A runtime that executes the
+// container itself (KEP-15214) calls this in place of building a pod.
+func ResolveContainer(
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	componentSpec *pipelinespec.ComponentSpec,
+	executorInput *pipelinespec.ExecutorInput,
+) (*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec, error) {
+	image, err := resolver.ResolveParameterOrPipelineChannel(container.GetImage(), executorInput)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve the container image: %w", err)
+	}
+	command, args, err := resolveCommandAndArgs(container, componentSpec, executorInput)
+	if err != nil {
+		return nil, err
+	}
+	resolved := proto.Clone(container).(*pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec)
+	resolved.Image, resolved.Command, resolved.Args = image, command, args
+	return resolved, nil
+}
+
 func resolveContainerCommandAndArgs(
 	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
 	componentSpec *pipelinespec.ComponentSpec,
 	executorInput *pipelinespec.ExecutorInput,
 ) ([]string, error) {
-	executorInputWithDefaults, err := component.AddDefaultParams(executorInput, componentSpec)
+	command, args, err := resolveCommandAndArgs(container, componentSpec, executorInput)
 	if err != nil {
-		return nil, fmt.Errorf("failed to apply component parameter defaults: %w", err)
+		return nil, err
 	}
-
-	userCmdArgs := make([]string, 0, len(container.Command)+len(container.Args))
-	resolvedCommand, err := resolveContainerArgs(container.Command, executorInputWithDefaults)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container command: %w", err)
-	}
-	userCmdArgs = append(userCmdArgs, resolvedCommand...)
-
-	resolvedArgs, err := resolveContainerArgs(container.Args, executorInputWithDefaults)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve container args: %w", err)
-	}
-	return append(userCmdArgs, resolvedArgs...), nil
+	return append(command, args...), nil
 }
 
-// needsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
-func needsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
+// resolveCommandAndArgs resolves a container's command and arguments against
+// the executor input with the component's parameter defaults applied.
+func resolveCommandAndArgs(
+	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
+	componentSpec *pipelinespec.ComponentSpec,
+	executorInput *pipelinespec.ExecutorInput,
+) (command, args []string, err error) {
+	executorInputWithDefaults, err := component.AddDefaultParams(executorInput, componentSpec)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to apply component parameter defaults: %w", err)
+	}
+	command, err = resolveContainerArgs(container.GetCommand(), executorInputWithDefaults)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve container command: %w", err)
+	}
+	args, err = resolveContainerArgs(container.GetArgs(), executorInputWithDefaults)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve container args: %w", err)
+	}
+	return command, args, nil
+}
+
+// NeedsWorkspaceMount checks if the component needs workspace mounting based on input parameters and artifacts.
+// A runtime that executes the task itself must then make the workspace available to it.
+func NeedsWorkspaceMount(executorInput *pipelinespec.ExecutorInput) bool {
 	// Check if any input parameter, or element of a list parameter, refers to the workspace
 	for _, param := range executorInput.GetInputs().GetParameterValues() {
 		if strings.Contains(param.GetStringValue(), component.WorkspacePathPlaceholder) || refersToWorkspace(param) {

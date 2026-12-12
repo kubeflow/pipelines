@@ -101,18 +101,7 @@ func Compile(jobArg *pipelinespec.PipelineJob, kubernetesSpecArg *pipelinespec.S
 	if err != nil {
 		return nil, err
 	}
-	// fill root component default parameters to PipelineJob
-	specParams := spec.GetRoot().GetInputDefinitions().GetParameters()
-	for name, param := range specParams {
-		_, ok := job.RuntimeConfig.ParameterValues[name]
-		if !ok {
-			if param.GetDefaultValue() != nil {
-				job.RuntimeConfig.ParameterValues[name] = param.GetDefaultValue()
-			} else if param.IsOptional {
-				job.RuntimeConfig.ParameterValues[name] = structpb.NewNullValue()
-			}
-		}
-	}
+	compiler.FillRootParameterDefaults(job, spec)
 
 	var kubernetesSpec *pipelinespec.SinglePlatformSpec
 	if kubernetesSpecArg != nil {

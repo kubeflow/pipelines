@@ -95,7 +95,7 @@ type DBDialect interface {
 }
 
 // NewDBDialect constructs a DBDialect for the given backend name.
-// Supported names: "mysql", "pgx", "sqlite" (sqlite is for tests).
+// Supported names: "mysql", "pgx", "sqlite" (single-host installations and tests).
 func NewDBDialect(name string) DBDialect {
 	switch name {
 	case "mysql":

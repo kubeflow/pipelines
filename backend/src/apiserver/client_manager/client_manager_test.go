@@ -1140,11 +1140,19 @@ func TestExpressionIndexStatements_UseConcurrently(t *testing.T) {
 	}
 }
 
-func TestCreateExpressionIndexes_NonPostgresNoop(t *testing.T) {
+func TestCreateExpressionIndexes_MySQLNoop(t *testing.T) {
+	// The handle has no tables: any statement would fail.
 	db := getTestSQLite(t)
 	assert.NotPanics(t, func() {
-		createExpressionIndexes(db, dialect.NewDBDialect("sqlite"))
+		createExpressionIndexes(db, dialect.NewDBDialect("mysql"))
 	})
+}
+
+func TestExpressionIndexCreateStmt_SQLiteOmitsConcurrently(t *testing.T) {
+	d := dialect.NewDBDialect("sqlite")
+	assert.Equal(t,
+		`CREATE UNIQUE INDEX IF NOT EXISTS "idx_experiments_lower_name_namespace_uniq" ON "experiments" (LOWER("Name"), "Namespace")`,
+		expressionIndexCreateStmt(d, expressionIndexes[3]))
 }
 
 func TestBackfillPipelineRefs_RestartsAfterPartialCommit(t *testing.T) {

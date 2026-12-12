@@ -882,13 +882,14 @@
     {
       "path": ".github/workflows/kfp-sdk-unit-tests.yml",
       "name": "KFP SDK Unit Tests",
-      "header_sha256": "4f3dd6a7a80f0c4018157e5b688002f0c6858210a16b144cda28a09abe23cff5",
+      "header_sha256": "140f13f3ae7b12e86923348365796627ac51901224146c5eca000f222a973b93",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
           "uv.lock",
           "api/**",
           "sdk/**",
+          "local/**",
           "kubernetes_platform/**",
           "backend/api/**",
           ".github/actions/protobuf/**",
@@ -1073,7 +1074,7 @@
     {
       "path": ".github/workflows/presubmit-backend.yml",
       "name": "KFP Backend Tests",
-      "header_sha256": "f29f63280eba4c8cd1adfbf241514d8eade2aaf843dfb629e7176660800acaa5",
+      "header_sha256": "65000543449387607b39d6e539b90bd4102e480efa9ab37716aec0540786ccd5",
       "pull_request": {
         "paths": [
           ".github/workflows/presubmit-backend.yml",
@@ -1083,7 +1084,10 @@
           "go.mod",
           "go.sum",
           "backend/**",
-          "test/presubmit-backend-test.sh"
+          "test/presubmit-backend-test.sh",
+          "test_data/sdk_compiled_pipelines/valid/**",
+          "sdk/python/**",
+          "local/**"
         ]
       },
       "merge_group": {

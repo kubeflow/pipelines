@@ -17,6 +17,8 @@ package component
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/v2/common/plugins"
 	_ "github.com/kubeflow/pipelines/backend/src/v2/common/plugins/all"
 	"github.com/kubeflow/pipelines/backend/src/v2/config"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"gocloud.dev/blob"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -64,10 +67,30 @@ type LauncherV2Options struct {
 	Run               *apiV2.Run
 	ParentTask        *apiV2.PipelineTask
 	Task              *apiV2.PipelineTask
+	// LauncherConfig resolves the kfp-launcher config; nil reads the cluster.
+	// A deployment without Kubernetes supplies its own.
+	LauncherConfig config.LauncherConfigLoader
 	// PluginDispatcher is optional; when nil, Execute falls back to the
 	// globally registered plugin dispatcher. Tests inject a recorder here to
 	// assert the driver→launcher OnTaskEnd ownership handoff.
 	PluginDispatcher plugins.TaskPluginDispatcher
+	// LeaveTaskWhenContextEnds is for a caller that records the task again
+	// when a record is cut short, as the KFP runtime's coordinator does
+	// (KEP-15214). When it is set, a finalization step that fails once ctx
+	// has ended does not store the task as failed on a context of its own:
+	// the task is left as it is stored, and the error includes
+	// ErrTaskNotRecorded, also when only the statuses above the task were not
+	// written. The write that stores the task as failed after a step that
+	// failed for another reason is bounded by ctx as well. The zero value
+	// stores the task as failed, as in a pod.
+	LeaveTaskWhenContextEnds bool
+	// ArtifactOperationIDPrefix, when set, gives each artifact the launcher
+	// creates an operation ID made from it and from what tells the artifact
+	// apart among the task's, so that recording the same outputs again gets
+	// back the artifacts the first record created instead of new ones. The
+	// KFP runtime's coordinator, which can record a task more than once, sets
+	// it to the attempt's ID. Empty, as in a pod, sends no operation ID.
+	ArtifactOperationIDPrefix string
 	// Set to true if apiserver is serving over TLS
 	MLPipelineTLSEnabled bool
 	MLPipelineServerAddress,
@@ -409,6 +432,11 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 	executionErr error,
 	finalizationErr error,
 ) error {
+	if l.options.LeaveTaskWhenContextEnds && ctx.Err() != nil {
+		// The step failed because the caller's time for the record is over,
+		// not because of the task, which the caller records again.
+		return errors.Join(executionErr, finalizationErr, ErrTaskNotRecorded)
+	}
 	l.options.Task.State = apiV2.PipelineTask_FAILED
 	executionErr = errors.Join(executionErr, finalizationErr)
 	if l.options.Task.StatusMetadata == nil {
@@ -418,7 +446,13 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 	// A fresh, detached timeout: ctx may already be at or near its deadline after the
 	// finalization step that just failed, and FAILED state persisting is the one thing
 	// this fallback exists to do, so it gets its own budget rather than whatever is left.
-	fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	parent := context.WithoutCancel(ctx)
+	if l.options.LeaveTaskWhenContextEnds {
+		// The caller's context bounds the whole record, this write included:
+		// what it cuts short, the caller records again.
+		parent = ctx
+	}
+	fallbackCtx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	_, updateTaskErr := l.clientManager.KFPAPIClient().UpdateTask(fallbackCtx, &apiV2.UpdateTaskRequest{
 		TaskId: l.options.Task.GetTaskId(),
@@ -426,10 +460,17 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 		RunId:  l.options.Task.GetRunId(),
 	})
 	if updateTaskErr != nil {
-		return errors.Join(executionErr, fmt.Errorf("failed to persist task after finalization failure: %w", updateTaskErr))
+		return errors.Join(executionErr, fmt.Errorf("failed to persist task after finalization failure: %w", updateTaskErr), ErrTaskNotRecorded)
 	}
 	return executionErr
 }
+
+// ErrTaskNotRecorded is in the error RecordExecution and Execute return when
+// the task's final state could not be written at all: the stored task is
+// still as it was before, typically running. Any other error they return
+// comes with a stored final state, including the component's own failure,
+// which is returned as it was given.
+var ErrTaskNotRecorded = errors.New("the task's final state was not recorded")
 
 func (l *LauncherV2) Info() string {
 	content, err := protojson.Marshal(l.executorInput)
@@ -486,7 +527,7 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	}
 
 	// Fill in placeholders with runtime values.
-	compiledCmd, compiledArgs, err := compileCmdAndArgs(executorInputWithDefault, l.command, l.args)
+	compiledCmd, compiledArgs, err := CompileCmdAndArgs(executorInputWithDefault, l.command, l.args)
 	if err != nil {
 		return nil, err
 	}
@@ -536,10 +577,20 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		return nil, err
 	}
 
-	// Upload artifacts from local disk to remote store.
-	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
-	if err != nil {
+	if err = l.publishOutputs(ctx, executorOutput); err != nil {
 		return nil, err
+	}
+
+	return executorOutput, nil
+}
+
+// publishOutputs uploads the declared output artifacts, records them and the
+// output parameters on the task, and propagates both up the DAG.
+func (l *LauncherV2) publishOutputs(ctx context.Context, executorOutput *pipelinespec.ExecutorOutput) error {
+	// Upload artifacts from local disk to remote store.
+	err := l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
+	if err != nil {
+		return err
 	}
 
 	// Update task outputs for parameters before propagation
@@ -570,13 +621,13 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	// This ensures that when propagateOutputsUpDAG refreshes the task,
 	// the artifacts will exist in the API and can be propagated up the DAG
 	if err = l.batchUpdater.Flush(ctx, l.clientManager.KFPAPIClient()); err != nil {
-		return nil, fmt.Errorf("failed to flush artifacts before propagation: %w", err)
+		return fmt.Errorf("failed to flush artifacts before propagation: %w", err)
 	}
 
 	// Propagate outputs up the DAG hierarchy for parents that declare these outputs
 	err = l.propagateOutputsUpDAG(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// Flush propagation updates (artifact-tasks and parent task parameter updates)
@@ -587,10 +638,38 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		l.clientManager.KFPAPIClient(),
 		l.batchUpdater,
 	); err != nil {
-		return nil, err
+		return err
 	}
 
-	return executorOutput, nil
+	return nil
+}
+
+// RecordExecution records the outcome of this task's component when it ran
+// outside this process, as it does under an executor plugin of the KFP
+// runtime (KEP-15214). executorOutput carries the produced parameter values
+// and artifacts; executionErr is the component's failure, if any.
+//
+// It performs what Execute does once the component has exited, so a task is
+// recorded identically whichever engine ran it. Use WithObjectStore when the
+// caller has already published the artifacts.
+//
+// The returned error is the component's failure when it has one, also when
+// that failure was recorded. Whether the task's final state is stored is a
+// separate question, answered by errors.Is(err, ErrTaskNotRecorded).
+func (l *LauncherV2) RecordExecution(ctx context.Context, executorOutput *pipelinespec.ExecutorOutput, executionErr error) error {
+	if executionErr == nil {
+		if executorOutput == nil {
+			executorOutput = &pipelinespec.ExecutorOutput{}
+		}
+		executionErr = l.publishOutputs(ctx, executorOutput)
+	} else if uploadErr := l.uploadExecutorLogsArtifact(ctx); uploadErr != nil {
+		// As in Execute, a failed component still gets its log recorded.
+		executionErr = fmt.Errorf("%w (executor log upload failed: %v)", executionErr, uploadErr)
+	}
+	if executionErr == nil {
+		l.options.Task.State = apiV2.PipelineTask_SUCCEEDED
+	}
+	return l.finalizeExecution(ctx, executionErr)
 }
 
 // collectOutputParameters collect output parameters from local disk and add them
@@ -619,7 +698,7 @@ func (l *LauncherV2) collectOutputParameters(executorOutput *pipelinespec.Execut
 		if err != nil {
 			return msg(err)
 		}
-		value, err := textToPbValue(string(b), paramSpec.GetParameterType())
+		value, err := TextToPbValue(string(b), paramSpec.GetParameterType())
 		if err != nil {
 			return msg(err)
 		}
@@ -1017,6 +1096,8 @@ func (l *LauncherV2) uploadOutputArtifacts(
 	// After successful execution and uploads, record outputs in KFP API
 	// Create artifactsMap for each output port
 	artifactsMap := map[string][]*apiV2.Artifact{}
+	// Each artifact's operation ID, if it is given one.
+	operationIDs := map[*apiV2.Artifact]string{}
 	for artifactKey, artifactList := range l.executorInput.GetOutputs().GetArtifacts() {
 		artifactsMap[artifactKey] = []*apiV2.Artifact{}
 		for index, outputArtifact := range artifactList.Artifacts {
@@ -1026,7 +1107,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 			if artifactKey != "executor-logs" {
 				// Merge executor output artifact info with executor input.
 				if list, ok := executorOutput.Artifacts[artifactKey]; ok && len(list.Artifacts) > index {
-					mergeRuntimeArtifacts(list.Artifacts[index], outputArtifact)
+					MergeRuntimeArtifacts(list.Artifacts[index], outputArtifact)
 				}
 			}
 
@@ -1056,6 +1137,8 @@ func (l *LauncherV2) uploadOutputArtifacts(
 						Namespace: l.options.Namespace,
 					}
 					artifact.Metadata = preserveArtifactSchema(artifact.Metadata, schemaTitleForMetadata, outputArtifact.GetType().GetSchemaVersion())
+					// By the metric's name: the metadata comes in no order.
+					operationIDs[artifact] = l.artifactOperationID("output", artifactKey, strconv.Itoa(index), key)
 					artifactsMap[artifactKey] = append(artifactsMap[artifactKey], artifact)
 				}
 			} else {
@@ -1102,6 +1185,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 					artifact.Uri = util.StringPointer(outputArtifact.Uri)
 				}
 
+				operationIDs[artifact] = l.artifactOperationID("output", artifactKey, strconv.Itoa(index))
 				artifactsMap[artifactKey] = append(artifactsMap[artifactKey], artifact)
 			}
 		}
@@ -1115,6 +1199,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 				TaskId:      l.options.Task.GetTaskId(),
 				ProducerKey: artifactKey,
 				Artifact:    artifact,
+				OperationId: operationIDs[artifact],
 			}
 			if l.options.IterationIndex != nil {
 				request.IterationIndex = l.options.IterationIndex
@@ -1123,6 +1208,25 @@ func (l *LauncherV2) uploadOutputArtifacts(
 		}
 	}
 	return nil
+}
+
+// artifactOperationID returns the operation ID of an artifact the launcher
+// creates, or "" without ArtifactOperationIDPrefix. parts tell the artifact
+// apart among the task's. The server tells writes apart by their namespace,
+// run, task and operation ID, so a repeated record of the same attempt gets
+// back the artifacts it created. The ID is a SHA-256 digest in hex: 64 bytes,
+// within the server's limit of 191 whatever an output's key or a metric's
+// name.
+func (l *LauncherV2) artifactOperationID(parts ...string) string {
+	if l.options.ArtifactOperationIDPrefix == "" {
+		return ""
+	}
+	digest := sha256.New()
+	for _, part := range append([]string{l.options.ArtifactOperationIDPrefix}, parts...) {
+		// Each part with its length, so that no two lists read alike.
+		fmt.Fprintf(digest, "%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(
@@ -1235,6 +1339,9 @@ func (l *LauncherV2) uploadExecutorLogsArtifact(ctx context.Context) error {
 		TaskId:      l.options.Task.GetTaskId(),
 		ProducerKey: "executor-logs",
 		Artifact:    artifact,
+		// Not the ID of the log a success records, whose payload differs: an
+		// attempt whose failure was not stored can be recorded as a success.
+		OperationId: l.artifactOperationID("failure", "executor-logs"),
 	}
 	if l.options.IterationIndex != nil {
 		request.IterationIndex = l.options.IterationIndex
@@ -1866,7 +1973,9 @@ func (l *LauncherV2) downloadArtifacts(ctx context.Context) error {
 	return nil
 }
 
-func compileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, cmd string, args []string) (string, []string, error) {
+// CompileCmdAndArgs resolves the executor input placeholders in a component's
+// command and arguments.
+func CompileCmdAndArgs(executorInput *pipelinespec.ExecutorInput, cmd string, args []string) (string, []string, error) {
 	placeholders, err := getPlaceholders(executorInput)
 	if err != nil {
 		return "", nil, err
@@ -2020,7 +2129,9 @@ func getArtifactSchemaType(schema *pipelinespec.ArtifactTypeSchema) (string, err
 	}
 }
 
-func mergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
+// MergeRuntimeArtifacts applies the URI, metadata and custom path that an
+// executor reported in src to the declared output artifact dst.
+func MergeRuntimeArtifacts(src, dst *pipelinespec.RuntimeArtifact) {
 	if len(src.Uri) > 0 {
 		dst.Uri = src.Uri
 	}
@@ -2087,19 +2198,29 @@ func LocalPathForURI(uri string) (string, error) {
 	if strings.HasPrefix(uri, "oci://") {
 		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
 	}
+	// A local artifact root is stored and mounted at the path its URI names.
+	// Only a process that has one maps a file URI: in a pod such a URI names
+	// a path the component reads by itself, as data on a mounted volume, and
+	// nothing is downloaded for it.
+	if localPath, isFile := strings.CutPrefix(uri, "file://"); isFile && strings.HasPrefix(localPath, "/") && objectstore.LocalRootEnabled() {
+		return rootPath + localPath, nil
+	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
 }
 
+// What the SDK and whoever publishes an output artifact agree on about its
+// preview: the metadata that announces one, the name it has beside the
+// artifact, and the largest one that is published.
 const (
-	artifactPreviewMetadataKey   = "_kfp_preview"
-	artifactPreviewSiblingSuffix = ".kfp-preview.json"
-	artifactPreviewMaxBytes      = 64 * 1024
+	ArtifactPreviewMetadataKey   = "_kfp_preview"
+	ArtifactPreviewSiblingSuffix = ".kfp-preview.json"
+	ArtifactPreviewMaxBytes      = 64 * 1024
 )
 
-// isSiblingArtifactPreview reports whether metadata advertises an SDK preview
+// IsSiblingArtifactPreview reports whether metadata advertises an SDK preview
 // stored beside, rather than inside, the artifact directory.
-func isSiblingArtifactPreview(metadata map[string]*structpb.Value) bool {
-	fields := metadata[artifactPreviewMetadataKey].GetStructValue().GetFields()
+func IsSiblingArtifactPreview(metadata map[string]*structpb.Value) bool {
+	fields := metadata[ArtifactPreviewMetadataKey].GetStructValue().GetFields()
 	return fields["version"].GetNumberValue() == 2 && fields["storage"].GetStringValue() == "sibling"
 }
 
@@ -2115,12 +2236,12 @@ func (l *LauncherV2) uploadArtifactPreviewSibling(
 	artifactKey, localPath, uri string,
 	metadata map[string]*structpb.Value,
 ) {
-	if !isSiblingArtifactPreview(metadata) {
+	if !IsSiblingArtifactPreview(metadata) {
 		return
 	}
 	localPath = strings.TrimRight(localPath, "/")
 	uri = strings.TrimRight(uri, "/")
-	previewPath := localPath + artifactPreviewSiblingSuffix
+	previewPath := localPath + ArtifactPreviewSiblingSuffix
 	stat := os.Stat
 	if l.fileSystem != nil {
 		stat = l.fileSystem.Stat
@@ -2132,17 +2253,17 @@ func (l *LauncherV2) uploadArtifactPreviewSibling(
 		err = statErr
 	case !info.Mode().IsRegular():
 		err = fmt.Errorf("%q is not a regular file", previewPath)
-	case info.Size() > artifactPreviewMaxBytes:
+	case info.Size() > ArtifactPreviewMaxBytes:
 		err = fmt.Errorf("%q exceeds 64 KiB", previewPath)
 	default:
-		if uploadErr := l.objectStore.UploadArtifact(ctx, previewPath, uri+artifactPreviewSiblingSuffix, artifactKey); uploadErr != nil {
+		if uploadErr := l.objectStore.UploadArtifact(ctx, previewPath, uri+ArtifactPreviewSiblingSuffix, artifactKey); uploadErr != nil {
 			// Object store errors can carry credential details, so log only that the upload failed.
 			err = errors.New("the object store upload failed")
 		}
 	}
 	if err != nil {
 		glog.Warningf("Skipping the optional preview for output artifact %q; the artifact is unchanged: %v", artifactKey, err)
-		delete(metadata, artifactPreviewMetadataKey)
+		delete(metadata, ArtifactPreviewMetadataKey)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/v2/cacheutils"
 	"github.com/kubeflow/pipelines/backend/src/v2/driver/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -202,6 +203,51 @@ func TestGetFingerPrintIncludesPipelineName(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.NotEqual(t, fingerprintA, fingerprintB)
+}
+
+// What a task computes depends on where it runs as well as on what it
+// declares: an engine that runs a component as a process on the host, in
+// place of the component's image, gives it the host's Python. Such an
+// engine names its execution environment, and a result is only reused in
+// the same one. Without a name the fingerprint is what it always was.
+func TestGetFingerPrintIncludesTheExecutionEnvironment(t *testing.T) {
+	baseOpts := common.Options{
+		PipelineName: "pipeline",
+		Component:    &pipelinespec.ComponentSpec{},
+		Container: &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+			Image:   "python:3.11",
+			Command: []string{"python", "-c", "import sys; print(sys.version)"},
+		},
+	}
+	executorInput := &pipelinespec.ExecutorInput{}
+	fingerprint := func(environment string) string {
+		opts := baseOpts
+		opts.ExecutionEnvironment = environment
+		value, err := getFingerPrint(opts, executorInput, nil)
+		require.NoError(t, err)
+		return value
+	}
+
+	unnamed, err := cacheutils.AutomaticFingerprint(executorInput, nil, baseOpts.Container, nil, &baseOpts.PipelineName)
+	require.NoError(t, err)
+	assert.Equal(t, unnamed, fingerprint(""), "the fingerprint of a deployment that names no environment changed")
+	assert.NotEqual(t, fingerprint("docker"), fingerprint("subprocess"), "a result computed on the host is reused for a container")
+	assert.NotEqual(t, unnamed, fingerprint("docker"))
+	assert.Equal(t, fingerprint("subprocess"), fingerprint("subprocess"))
+
+	// A cache key the pipeline's author chose says what counts as the same
+	// computation, and stays as it is.
+	keyed := baseOpts
+	keyed.Task = &pipelinespec.PipelineTaskSpec{
+		ComponentRef:   &pipelinespec.ComponentRef{Name: "comp"},
+		CachingOptions: &pipelinespec.PipelineTaskSpec_CachingOptions{EnableCache: true, CacheKey: "mine"},
+	}
+	withoutEnvironment, err := getFingerPrint(keyed, executorInput, nil)
+	require.NoError(t, err)
+	keyed.ExecutionEnvironment = "subprocess"
+	withEnvironment, err := getFingerPrint(keyed, executorInput, nil)
+	require.NoError(t, err)
+	assert.Equal(t, withoutEnvironment, withEnvironment)
 }
 
 // Tasks differing only in container env used to hash the same, so the second

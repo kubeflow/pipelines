@@ -17,6 +17,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
@@ -180,6 +181,13 @@ type RunStoreInterface interface {
 	// CreateRun creates a run entry. Does not create children tasks.
 	CreateRun(run *model.Run) (*model.Run, error)
 
+	// Creates a run of the KFP runtime and its runtime record together.
+	CreateRuntimeRun(run *model.Run, workspaceProvisioner string) (*model.Run, error)
+
+	// Returns the runs of an experiment that the KFP runtime has not
+	// finished, as tx sees them.
+	UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID string) ([]string, error)
+
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task count is populated (lightweight operation).
@@ -229,6 +237,9 @@ type RunStoreInterface interface {
 
 	// DeleteRun deletes a run.
 	DeleteRun(runId string) error
+
+	// Deletes a run of the KFP runtime and its runtime record together.
+	DeleteRuntimeRun(runID string) error
 
 	// TerminateRun terminates a run.
 	TerminateRun(runId string) error
@@ -877,6 +888,145 @@ func parseResourceReferences(resourceRefString sql.NullString) ([]*model.Resourc
 }
 
 func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
+	return s.createRun(r, nil)
+}
+
+// CreateRuntimeRun stores a run of the KFP runtime (KEP-15214) together with
+// the record that makes it the runtime's, in one transaction. The record is
+// what the runtime's worker selects runs by, and what stopping and deleting
+// a run are routed by: a run without it is taken for one that Argo Workflows
+// executes. Neither may exist without the other.
+//
+// workspaceProvisioner names the provisioner the run's pipeline asks a
+// workspace from, or is "" when it asks for none.
+func (s *RunStore) CreateRuntimeRun(r *model.Run, workspaceProvisioner string) (*model.Run, error) {
+	return s.createRun(r, func(tx *sql.Tx) error {
+		return s.registerRuntimeRun(tx, r, workspaceProvisioner)
+	})
+}
+
+// registerRuntimeRun writes the runtime's record of a run that is being
+// created in tx, once it holds the run's experiment.
+//
+// The runtime's worker records the run's tasks under its experiment, so the
+// run must not be created for an experiment that is being deleted. The
+// experiment's row is locked until tx ends. A deletion that is under way
+// holds that row (ExperimentStore.DeleteExperimentUnless): this waits for
+// it, and then finds the experiment gone or still there. A deletion that
+// comes after waits for tx, and then sees the run.
+func (s *RunStore) registerRuntimeRun(tx *sql.Tx, r *model.Run, workspaceProvisioner string) error {
+	q := s.dbDialect.QuoteIdentifier
+	if r.ExperimentId != "" {
+		lockSQL, lockArgs, err := s.dbDialect.QueryBuilder().
+			Select(q("UUID")).From(q("experiments")).Where(sq.Eq{q("UUID"): r.ExperimentId}).ToSql()
+		if err != nil {
+			return err
+		}
+		var held string
+		err = tx.QueryRow(s.dbDialect.SelectForUpdate(lockSQL), lockArgs...).Scan(&held)
+		if errors.Is(err, sql.ErrNoRows) {
+			return util.NewResourceNotFoundError("Experiment", r.ExperimentId)
+		}
+		if err != nil {
+			return fmt.Errorf("hold experiment %s for run %s: %w", r.ExperimentId, r.UUID, err)
+		}
+	}
+	var provisioner any
+	if workspaceProvisioner != "" {
+		provisioner = workspaceProvisioner
+	}
+	registerSQL, registerArgs, err := s.dbDialect.QueryBuilder().
+		Insert(q("runtime_runs")).
+		SetMap(sq.Eq{q("RunUUID"): r.UUID, q("ExecutorType"): "", q("WorkspaceProvisioner"): provisioner}).
+		ToSql()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(registerSQL, registerArgs...)
+	return err
+}
+
+// rowQueryer is the reading side that a database and a transaction share.
+type rowQueryer interface {
+	Query(query string, args ...interface{}) (*sql.Rows, error)
+}
+
+// queryIDs returns the values of the one string column a query selects.
+func queryIDs(from rowQueryer, builder sq.SelectBuilder) ([]string, error) {
+	query, args, err := builder.ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := from.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// inChunksOfRunIDs calls each with the IDs, runIDsPerQuery at a time, for a
+// query that names them as its parameters.
+func inChunksOfRunIDs(ids []string, each func(chunk []string) error) error {
+	for start := 0; start < len(ids); start += runIDsPerQuery {
+		if err := each(ids[start:min(start+runIDsPerQuery, len(ids))]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UnfinishedRuntimeRunsOfExperiment returns the runs of the experiment that
+// the KFP runtime has still to execute, is executing or is stopping, oldest
+// first, as tx sees them. Only those runs are read, and only their IDs.
+//
+// The two tables are asked one after the other: see
+// RuntimeStore.ListRunIDsInState for why no query compares their columns.
+func (s *RunStore) UnfinishedRuntimeRunsOfExperiment(tx *sql.Tx, experimentID string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	unfinished, err := queryIDs(tx, qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+		sq.Eq{q("ExperimentUUID"): experimentID},
+		sq.Eq{q("State"): []string{
+			model.RuntimeStatePending.ToString(),
+			model.RuntimeStateRunning.ToString(),
+			model.RuntimeStateCancelling.ToString(),
+		}},
+	}).OrderBy(q("CreatedAtInSec"), q("UUID")))
+	if err != nil {
+		return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
+	}
+	owned := map[string]bool{}
+	err = inChunksOfRunIDs(unfinished, func(chunk []string) error {
+		registered, err := queryIDs(tx, qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): chunk}))
+		for _, id := range registered {
+			owned[id] = true
+		}
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the unfinished runs of experiment %s: %w", experimentID, err)
+	}
+	var runtimes []string
+	for _, id := range unfinished {
+		if owned[id] {
+			runtimes = append(runtimes, id)
+		}
+	}
+	return runtimes, nil
+}
+
+// createRun stores a run. alongside, when set, runs in the same transaction
+// before the run is inserted, and its failure stores nothing.
+func (s *RunStore) createRun(r *model.Run, alongside func(tx *sql.Tx) error) (*model.Run, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
@@ -947,6 +1097,17 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 		return nil, util.NewInternalServerError(err, "Failed to store run: could not create a transaction")
 	}
 	defer tx.Rollback()
+	if alongside != nil {
+		if err := alongside(tx); err != nil {
+			// A reason for the caller of the API, such as an experiment
+			// that is gone, stays one.
+			var userError *util.UserError
+			if errors.As(err, &userError) {
+				return nil, util.Wrapf(err, "Failed to store run %v", r.DisplayName)
+			}
+			return nil, util.NewInternalServerError(err, "Failed to store what belongs to run %v", r.DisplayName)
+		}
+	}
 	_, err = tx.Exec(runSQL, runArgs...)
 	if err != nil {
 		// A concurrent recurring-run trigger may have already created this run. Such runs
@@ -1363,6 +1524,28 @@ func (s *RunStore) UnarchiveRun(runId string) error {
 }
 
 func (s *RunStore) DeleteRun(id string) error {
+	return s.deleteRun(id, nil)
+}
+
+// DeleteRuntimeRun deletes a run of the KFP runtime together with the record
+// that makes it the runtime's, in one transaction. If the record went and
+// the run stayed, the run would be taken for one of Argo Workflows from then
+// on, and no server would delete it.
+func (s *RunStore) DeleteRuntimeRun(id string) error {
+	return s.deleteRun(id, func(tx *sql.Tx) error {
+		q := s.dbDialect.QuoteIdentifier
+		recordSQL, recordArgs, err := s.dbDialect.QueryBuilder().Delete(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): id}).ToSql()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(recordSQL, recordArgs...)
+		return err
+	})
+}
+
+// deleteRun deletes a run. alongside, when set, runs in the same transaction
+// before the run's own row is deleted.
+func (s *RunStore) deleteRun(id string, alongside func(tx *sql.Tx) error) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
@@ -1407,6 +1590,13 @@ func (s *RunStore) DeleteRun(id string) error {
 	if err != nil {
 		tx.Rollback()
 		return util.NewInternalServerError(err, "Failed to delete resource references for run %s", id)
+	}
+
+	if alongside != nil {
+		if err := alongside(tx); err != nil {
+			tx.Rollback()
+			return util.NewInternalServerError(err, "Failed to delete what belongs to run %s", id)
+		}
 	}
 
 	runSQL, runArgs, err := qb.Delete(q("run_details")).Where(sq.Eq{q("UUID"): id}).ToSql()
@@ -1670,6 +1860,123 @@ func (s *RunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (
 	return affected, nil
 }
 
+// releaseRuntimeRuns prepares the runs of the KFP runtime among uuids for
+// deletion in tx, and returns the runs that may be deleted.
+//
+// A run the runtime still holds something for, an attempt whose workload was
+// not stopped or cleaned up or a workspace that was not deleted, is left out:
+// deleting it would leave that behind with nothing that leads to it. The
+// runtime record of every other run of the runtime is deleted, as
+// DeleteRuntimeRun does. Runs that are not the runtime's are returned as they
+// are; in a database without any, this is one lookup by primary key.
+func (s *RunStore) releaseRuntimeRuns(tx *sql.Tx, uuids []string) ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	collect := func(builder sq.SelectBuilder) (map[string]bool, error) {
+		ids, err := queryIDs(tx, builder)
+		found := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			found[id] = true
+		}
+		return found, err
+	}
+	owned, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): uuids}))
+	if err != nil {
+		return nil, err
+	}
+	if len(owned) == 0 {
+		return uuids, nil
+	}
+	withWorkspace, err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.And{
+		sq.Eq{q("RunUUID"): uuids},
+		sq.NotEq{q("WorkspaceReference"): nil},
+		sq.NotEq{q("WorkspaceReference"): ""},
+	}))
+	if err != nil {
+		return nil, err
+	}
+	withAttempts, err := collect(qb.Select(q("RunUUID")).From(q("runtime_tasks")).Where(sq.Eq{q("RunUUID"): uuids}))
+	if err != nil {
+		return nil, err
+	}
+	var deletable, released []string
+	for _, uuid := range uuids {
+		switch {
+		case withWorkspace[uuid] || withAttempts[uuid]:
+			// Kept until the runtime has released what it holds.
+		case owned[uuid]:
+			released = append(released, uuid)
+			deletable = append(deletable, uuid)
+		default:
+			deletable = append(deletable, uuid)
+		}
+	}
+	if len(released) > 0 {
+		query, args, err := qb.Delete(q("runtime_runs")).Where(sq.Eq{q("RunUUID"): released}).ToSql()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(query, args...); err != nil {
+			return nil, err
+		}
+	}
+	return deletable, nil
+}
+
+// archivedRunsHeldByRuntime returns the archived runs the KFP runtime still
+// holds a workload or a workspace for. Each table is read by itself: see
+// DeleteExpiredArchivedRuns for why no query spans the runtime's tables and
+// run_details.
+func (s *RunStore) archivedRunsHeldByRuntime() ([]string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	qb := s.dbDialect.QueryBuilder()
+	collect := func(builder sq.SelectBuilder, into map[string]bool) error {
+		ids, err := queryIDs(s.db, builder)
+		for _, id := range ids {
+			into[id] = true
+		}
+		return err
+	}
+	holding := map[string]bool{}
+	if err := collect(qb.Select(q("RunUUID")).Distinct().From(q("runtime_tasks")), holding); err != nil {
+		return nil, err
+	}
+	if err := collect(qb.Select(q("RunUUID")).From(q("runtime_runs")).Where(sq.And{
+		sq.NotEq{q("WorkspaceReference"): nil},
+		sq.NotEq{q("WorkspaceReference"): ""},
+	}), holding); err != nil {
+		return nil, err
+	}
+	if len(holding) == 0 {
+		return nil, nil
+	}
+	// Most of what the runtime holds belongs to runs that are executing,
+	// which are no candidates. Only the archived ones are named in the
+	// candidate queries.
+	uuids := make([]string, 0, len(holding))
+	for uuid := range holding {
+		uuids = append(uuids, uuid)
+	}
+	sort.Strings(uuids)
+	archived := map[string]bool{}
+	err := inChunksOfRunIDs(uuids, func(chunk []string) error {
+		return collect(qb.Select(q("UUID")).From(q("run_details")).Where(sq.And{
+			sq.Eq{q("UUID"): chunk},
+			sq.Eq{q("StorageState"): archivedStorageStateStrings},
+		}), archived)
+	})
+	if err != nil {
+		return nil, err
+	}
+	held := make([]string, 0, len(archived))
+	for _, uuid := range uuids {
+		if archived[uuid] {
+			held = append(held, uuid)
+		}
+	}
+	return held, nil
+}
+
 func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize int) (int64, error) {
 	if batchSize <= 0 {
 		batchSize = 100
@@ -1688,10 +1995,31 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
+	// Runs the KFP runtime (KEP-15214) still holds a workload or a workspace
+	// for are kept, see releaseRuntimeRuns. They are left out before the
+	// batch is cut: a kept run would take its place in every batch, and a
+	// batch's worth of them would stop everything behind them.
+	//
+	// They are read first and left out by ID. MySQL refuses a subquery that
+	// compares a column of the runtime's tables with one of run_details
+	// where the tables have different collations. Where the runtime holds
+	// nothing, as on a cluster that runs on Argo Workflows, the candidate
+	// queries carry no such condition.
+	held, err := s.archivedRunsHeldByRuntime()
+	if err != nil {
+		return 0, util.NewInternalServerError(err, "Failed to read the runs the KFP runtime still holds")
+	}
+	candidates := func(conditions sq.And) sq.And {
+		if len(held) > 0 {
+			conditions = append(conditions, sq.NotEq{q("UUID"): held})
+		}
+		return conditions
+	}
+
 	currentSQL, currentArgs, err := qb.
 		Select(q("UUID")).
 		From(q("run_details")).
-		Where(sq.And{
+		Where(candidates(sq.And{
 			sq.Eq{q("StorageState"): archivedStorageStateStrings},
 			// Observation window measured from archival time.
 			sq.Gt{q("ArchivedAtInSec"): 0},
@@ -1701,7 +2029,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 			// while still running). Filter only; ArchivedAtInSec drives.
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
-		}).
+		})).
 		OrderBy(q("ArchivedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
 		ToSql()
@@ -1711,14 +2039,14 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	legacySQL, legacyArgs, err := qb.
 		Select(q("UUID")).
 		From(q("run_details")).
-		Where(sq.And{
+		Where(candidates(sq.And{
 			sq.Eq{q("StorageState"): archivedStorageStateStrings},
 			// Rows archived before ArchivedAtInSec existed carry 0 and fall
 			// back to the finish-time bound.
 			sq.Eq{q("ArchivedAtInSec"): 0},
 			sq.Lt{q("FinishedAtInSec"): deleteCutoffEpoch},
 			sq.Gt{q("FinishedAtInSec"): 0},
-		}).
+		})).
 		OrderBy(q("FinishedAtInSec") + " ASC").
 		Limit(uint64(batchSize)).
 		ToSql()
@@ -1822,6 +2150,23 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 		return 0, nil
 	}
 	uuids = verifiedUUIDs
+
+	// Runs of the KFP runtime (KEP-15214) are deleted with their runtime
+	// record, and not while the runtime still holds something for them: see
+	// DeleteRuntimeRun and its guards in the resource manager. This path
+	// would otherwise delete such a run past both, when retention is on in
+	// a server that was since configured for Argo Workflows.
+	uuids, err = s.releaseRuntimeRuns(tx, uuids)
+	if err != nil {
+		tx.Rollback()
+		return 0, util.NewInternalServerError(err, "Failed to check expired archived runs of the KFP runtime")
+	}
+	if len(uuids) == 0 {
+		if err := tx.Commit(); err != nil {
+			return 0, util.NewInternalServerError(err, "Failed to commit transaction after keeping runs the KFP runtime still holds")
+		}
+		return 0, nil
+	}
 
 	// Delete from dependent tables in child-first order.
 	deleteMetricsSQL, deleteMetricsArgs, err := qb.Delete(q("run_metrics")).Where(sq.Eq{q("RunUUID"): uuids}).ToSql()

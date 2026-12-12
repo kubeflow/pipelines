@@ -281,6 +281,214 @@ func recurringConcurrent(n int, fn func(int) error) []error {
 	return errs
 }
 
+// The tables of the KFP runtime are created by the release that introduces
+// them, with the collation the database has by then. run_details may be
+// years older and have another: on MySQL, comparing a column of the one with
+// a column of the other is then refused ("Illegal mix of collations").
+//
+// mixedCollationRuns returns such a database with four archived runs that
+// finished long ago: "argo-run", which Argo Workflows executed, and three of
+// the KFP runtime, of which "has-attempt" and "has-workspace" still hold
+// something and "settled" does not.
+func mixedCollationRuns(t *testing.T) (*sql.DB, dialect.DBDialect, *RunStore) {
+	t.Helper()
+	dbs, d := recurringIntegrationDatabases(t, "mysql")
+	db := dbs[0]
+	// Which of the two has which collation makes no difference to MySQL,
+	// and run_details cannot be converted under its foreign keys.
+	for _, table := range []string{"runtime_runs", "runtime_tasks"} {
+		_, err := db.Exec("ALTER TABLE " + table + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
+		require.NoError(t, err)
+	}
+	var collation string
+	require.NoError(t, db.QueryRow("SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'run_details' AND COLUMN_NAME = 'UUID'").Scan(&collation))
+	require.NotEqual(t, "utf8mb4_general_ci", collation, "the tables have one collation, and the test shows nothing")
+	clock := util.NewFakeTimeForEpoch()
+	experiments, err := NewExperimentStore(db, clock, util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), d)
+	require.NoError(t, err)
+	_, err = experiments.CreateExperiment(&model.Experiment{Name: "exp1", Namespace: "ns1"})
+	require.NoError(t, err)
+	runs := NewRunStore(db, clock, d)
+	archived := func(uuid string) *model.Run {
+		return &model.Run{
+			UUID: uuid, ExperimentId: defaultFakeExpId, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+			StorageState: model.StorageStateArchived,
+			RunDetails:   model.RunDetails{CreatedAtInSec: 1, FinishedAtInSec: 100, State: model.RuntimeStateSucceeded, Conditions: "Succeeded"},
+		}
+	}
+	_, err = runs.CreateRun(archived("argo-run"))
+	require.NoError(t, err)
+	for _, uuid := range []string{"settled", "has-attempt", "has-workspace"} {
+		_, err = runs.CreateRuntimeRun(archived(uuid), "")
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("INSERT INTO runtime_tasks (TaskUUID, RunUUID, State, RetryCount) VALUES (?, ?, ?, ?)", "task-1", "has-attempt", "Running", 0)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE runtime_runs SET WorkspaceReference = ? WHERE RunUUID = ?", `{"hostPath":"/w"}`, "has-workspace")
+	require.NoError(t, err)
+	return db, d, runs
+}
+
+// Deleting expired archived runs must work on such a database, which is every
+// long-lived cluster, whether or not it uses the KFP runtime.
+func TestDeleteExpiredArchivedRuns_OnTablesWithDifferentCollations(t *testing.T) {
+	db, _, runs := mixedCollationRuns(t)
+
+	// One at a time, so that a kept run would have to be passed over.
+	for range 2 {
+		deleted, err := runs.DeleteExpiredArchivedRuns(200, 1)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), deleted)
+	}
+	deleted, err := runs.DeleteExpiredArchivedRuns(200, 100)
+	require.NoError(t, err)
+	require.Zero(t, deleted, "what the runtime still holds is kept")
+	var kept int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM run_details WHERE UUID IN ('has-attempt', 'has-workspace')").Scan(&kept))
+	require.Equal(t, 2, kept)
+}
+
+// The worker asks which runs are its own to execute when it starts and on
+// every poll after. On such a database it must get an answer: it stops
+// before it has executed a run otherwise.
+func TestRuntimeStore_ListRunIDsInState_OnTablesWithDifferentCollations(t *testing.T) {
+	db, _, _ := mixedCollationRuns(t)
+	orm, err := gorm.Open(mysql.New(mysql.Config{Conn: db}), &gorm.Config{})
+	require.NoError(t, err)
+	store := NewRuntimeStore(orm)
+
+	finished, err := store.ListRunIDsInState(model.RuntimeStateSucceeded)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"settled", "has-attempt", "has-workspace"}, finished, "the runs of the runtime, and not the one Argo Workflows executes")
+	// What the worker asks at its start, and on each poll.
+	interrupted, err := store.ListRunIDsInState(model.RuntimeStateRunning, model.RuntimeStateCancelling)
+	require.NoError(t, err)
+	require.Empty(t, interrupted)
+	pending, err := store.ListRunIDsInState(model.RuntimeStatePending)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+}
+
+// Deleting an experiment and submitting a run of the KFP runtime to it lock
+// the experiment's row, on database servers where each has a connection of
+// its own. Whichever comes second waits for the first at that row, and then
+// sees what the first did.
+func TestExperimentDeletionAndRuntimeRunSubmissionWaitForEachOther(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			clock := util.NewFakeTimeForEpoch()
+			sessionQuery := "SELECT CONNECTION_ID()"
+			if driver == "pgx" {
+				sessionQuery = "SELECT pg_backend_pid()"
+			}
+			session := func(db *sql.DB) int64 {
+				var id int64
+				require.NoError(t, db.QueryRow(sessionQuery).Scan(&id))
+				return id
+			}
+			// One connection deletes and one submits; a third watches.
+			deleting, err := NewExperimentStore(dbs[0], clock, util.NewFakeUUIDGeneratorOrFatal(defaultFakeExpId, nil), d)
+			require.NoError(t, err)
+			checking := NewRunStore(dbs[0], clock, d)
+			submitting := NewRunStore(dbs[1], clock, d)
+			pending := func(uuid, experiment string) *model.Run {
+				return &model.Run{
+					UUID: uuid, ExperimentId: experiment, K8SName: uuid, DisplayName: uuid, Namespace: "ns1",
+					StorageState: model.StorageStateAvailable,
+					RunDetails:   model.RunDetails{CreatedAtInSec: 1, State: model.RuntimeStatePending},
+				}
+			}
+			unlessUnfinished := func(experiment string) func(*sql.Tx) error {
+				return func(tx *sql.Tx) error {
+					unfinished, err := checking.UnfinishedRuntimeRunsOfExperiment(tx, experiment)
+					if err != nil {
+						return err
+					}
+					if len(unfinished) > 0 {
+						return fmt.Errorf("unfinished runs: %v", unfinished)
+					}
+					return nil
+				}
+			}
+			experiment := func(name string) string {
+				store, err := NewExperimentStore(dbs[2], clock, util.NewUUIDGenerator(), d)
+				require.NoError(t, err)
+				created, err := store.CreateExperiment(&model.Experiment{Name: name, Namespace: "ns1"})
+				require.NoError(t, err)
+				return created.UUID
+			}
+			count := func(query string, arguments ...any) int {
+				var found int
+				require.NoError(t, dbs[2].QueryRow(query, arguments...).Scan(&found))
+				return found
+			}
+
+			t.Run("a submission waits for a deletion, and finds the experiment gone", func(t *testing.T) {
+				id := experiment("deleted-first")
+				paused, resume := make(chan struct{}), make(chan struct{})
+				// Also when the test fails before it gets there: a
+				// transaction that is never let go keeps its connection.
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				deleted := make(chan error, 1)
+				go func() {
+					deleted <- deleting.DeleteExperimentUnless(id, func(tx *sql.Tx) error {
+						if err := unlessUnfinished(id)(tx); err != nil {
+							return err
+						}
+						close(paused)
+						<-resume
+						return nil
+					})
+				}()
+				<-paused
+				submitted := make(chan error, 1)
+				go func() { _, err := submitting.CreateRuntimeRun(pending("late-run", id), ""); submitted <- err }()
+				// An actual wait at the row, not time that passed.
+				recurringWaitForLock(t, dbs[2], driver, session(dbs[1]))
+				release()
+				require.NoError(t, <-deleted)
+				err := <-submitted
+				require.Error(t, err, "a run was accepted for an experiment that was deleted while it was submitted")
+				require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), err)
+				require.Zero(t, count("SELECT COUNT(*) FROM run_details WHERE "+d.QuoteIdentifier("ExperimentUUID")+" = '"+id+"'"))
+				require.Zero(t, count("SELECT COUNT(*) FROM runtime_runs WHERE "+d.QuoteIdentifier("RunUUID")+" = 'late-run'"))
+			})
+
+			t.Run("a deletion waits for a submission, and sees its run", func(t *testing.T) {
+				id := experiment("submitted-first")
+				run := pending("early-run", id)
+				paused, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				submitted := make(chan error, 1)
+				go func() {
+					// What CreateRuntimeRun does, held before it commits.
+					_, err := submitting.createRun(run, func(tx *sql.Tx) error {
+						if err := submitting.registerRuntimeRun(tx, run, ""); err != nil {
+							return err
+						}
+						close(paused)
+						<-resume
+						return nil
+					})
+					submitted <- err
+				}()
+				<-paused
+				deleted := make(chan error, 1)
+				go func() { deleted <- deleting.DeleteExperimentUnless(id, unlessUnfinished(id)) }()
+				recurringWaitForLock(t, dbs[2], driver, session(dbs[0]))
+				release()
+				require.NoError(t, <-submitted)
+				err := <-deleted
+				require.ErrorContains(t, err, "unfinished runs: [early-run]", "the experiment of a run that was being submitted was deleted")
+				require.Equal(t, 1, count("SELECT COUNT(*) FROM experiments WHERE "+d.QuoteIdentifier("UUID")+" = '"+id+"'"))
+			})
+		})
+	}
+}
+
 func recurringIntegrationDatabases(t *testing.T, driver string) ([]*sql.DB, dialect.DBDialect) {
 	t.Helper()
 	env := "KFP_RECURRING_MYSQL_TEST_DSN"

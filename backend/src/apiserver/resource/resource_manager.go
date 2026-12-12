@@ -18,6 +18,7 @@ import (
 	containerlist "container/list"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -119,6 +120,9 @@ var (
 )
 
 type ClientManagerInterface interface {
+	// RuntimeStore is the coordination state of the KFP runtime, or nil
+	// where the database has none.
+	RuntimeStore() *storage.RuntimeStore
 	ExperimentStore() storage.ExperimentStoreInterface
 	PipelineStore() storage.PipelineStoreInterface
 	JobStore() storage.JobStoreInterface
@@ -154,10 +158,12 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
-	experimentStore           storage.ExperimentStoreInterface
-	pipelineStore             storage.PipelineStoreInterface
-	jobStore                  storage.JobStoreInterface
-	runStore                  storage.RunStoreInterface
+	experimentStore storage.ExperimentStoreInterface
+	pipelineStore   storage.PipelineStoreInterface
+	jobStore        storage.JobStoreInterface
+	runStore        storage.RunStoreInterface
+	// runtimeStore is the coordination state of the KFP runtime.
+	runtimeStore              *storage.RuntimeStore
 	taskStore                 storage.TaskStoreInterface
 	artifactStore             storage.ArtifactStoreInterface
 	artifactTaskStore         storage.ArtifactTaskStoreInterface
@@ -331,6 +337,7 @@ func NewResourceManager(clientManager ClientManagerInterface, options *ResourceM
 		glog.Errorf("failed to create plugin dispatcher: %s", err)
 	}
 	rm.pluginDispatcher = dispatcher
+	rm.runtimeStore = clientManager.RuntimeStore()
 	return rm
 }
 
@@ -374,7 +381,45 @@ func (r *ResourceManager) DeleteExperiment(experimentId string) error {
 	if _, err := r.experimentStore.GetExperiment(experimentId); err != nil {
 		return util.Wrapf(err, "Failed to delete experiment %v due to error fetching it", experimentId)
 	}
+	if r.runtimeStore != nil {
+		// Whatever this server runs pipelines on: a database can be served
+		// by a server on the KFP runtime as well, and a run that one
+		// accepted needs its experiment. On Argo Workflows alone this
+		// costs one query by experiment and state.
+		//
+		// Decided in the deleting transaction, on the experiment's row,
+		// which a run that is being submitted locks as well.
+		return r.experimentStore.DeleteExperimentUnless(experimentId, func(tx *sql.Tx) error {
+			return r.unfinishedKFPRuntimeRuns(tx, experimentId)
+		})
+	}
 	return r.experimentStore.DeleteExperiment(experimentId)
+}
+
+// unfinishedKFPRuntimeRuns refuses the deletion of an experiment that has
+// runs the KFP runtime is still to execute, is executing or is stopping, as
+// the deleting transaction tx sees them.
+//
+// The runtime's worker records a run's tasks through this server as the run
+// executes, and those writes need the run's experiment. Without it every one
+// of them fails, for good: the run could neither go on nor be recorded as
+// over, and was taken up again and again until somebody terminated it.
+func (r *ResourceManager) unfinishedKFPRuntimeRuns(tx *sql.Tx, experimentID string) error {
+	unfinished, err := r.runStore.UnfinishedRuntimeRunsOfExperiment(tx, experimentID)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to delete experiment %v: its unfinished runs could not be listed", experimentID)
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(unfinished) == 1 {
+		are = "is"
+	}
+	return util.NewFailedPreconditionError(
+		fmt.Errorf("experiment %s has unfinished runs", experimentID),
+		"Failed to delete experiment %v: %d of its runs on the KFP runtime %s not finished (%s). Such a run records its tasks under its experiment as it executes. Wait for them to finish or terminate them, then delete the experiment",
+		experimentID, len(unfinished), are, strings.Join(unfinished, ", "))
 }
 
 // Archives the experiment with the given id.
@@ -389,6 +434,16 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 		if err != nil {
 			return util.NewInternalServerError(err,
 				"Failed to list jobs of to-be-archived experiment %v", experimentId)
+		}
+		if len(jobs) > 0 && common.UsesKFPRuntime() {
+			// The recurring runs are from when Argo Workflows executed this
+			// database's pipelines. They are disabled through their
+			// ScheduledWorkflow objects, and a server on the KFP runtime
+			// has no cluster to reach those in.
+			return util.NewFailedPreconditionError(
+				fmt.Errorf("experiment %s has recurring runs", experimentId),
+				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
+				experimentId, jobs[0].UUID, common.RuntimeExecutor, common.GetRuntimeExecutor())
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace
@@ -723,6 +778,11 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 			}
 		}
 	}
+	if common.UsesKFPRuntime() && run.RecurringRunId != "" {
+		return nil, util.NewFailedPreconditionError(
+			errors.New("recurring runs are not supported by the KFP runtime"),
+			"Failed to create a run for recurring run %s: the KFP runtime does not support recurring runs. Create a one-off run instead", run.RecurringRunId)
+	}
 	if !common.IsMultiUserMode() && run.RecurringRunId != "" && run.DisplayName != "" {
 		existingRunID, err := r.runStore.GetRunByRecurringRunIDAndDisplayName(run.RecurringRunId, run.DisplayName)
 		if err != nil {
@@ -820,6 +880,9 @@ func (r *ResourceManager) CreateRun(ctx context.Context, run *model.Run) (*model
 		return nil, util.NewInternalServerError(err, "Failed to create a run due to error fetching manifest")
 	}
 
+	if common.UsesKFPRuntime() {
+		return r.createKFPRuntimeRun(run, tmpl, runWorkflowOptions)
+	}
 	executionSpec, err := tmpl.RunWorkflow(run, runWorkflowOptions)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to generate the ExecutionSpec")
@@ -1176,6 +1239,13 @@ func (r *ResourceManager) DeleteRun(ctx context.Context, runId string) error {
 		r.storedWorkflowIdentities.delete(runId)
 		return nil
 	}
+	onKFPRuntime, err := r.runEngine(run, "delete")
+	if err != nil {
+		return err
+	}
+	if onKFPRuntime {
+		return r.deleteKFPRuntimeRun(run)
+	}
 	if run.Namespace == "" {
 		namespace, err := r.GetNamespaceFromExperimentId(run.ExperimentId)
 		if err != nil {
@@ -1347,9 +1417,20 @@ func (r *ResourceManager) TerminateRun(ctx context.Context, runId string) error 
 		return util.Wrapf(err, "Failed to terminate run %s due to error fetching its namespace", runId)
 	}
 
+	// Decided before the request is recorded: a server of the other engine
+	// would record a request that nothing acts on.
+	onKFPRuntime, err := r.runEngine(run, "terminate")
+	if err != nil {
+		return err
+	}
 	err = r.runStore.TerminateRun(runId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to terminate run %s", runId)
+	}
+	if onKFPRuntime {
+		// There is no workflow to stop. The runtime worker sees the
+		// recorded request and stops the run's workloads.
+		return nil
 	}
 
 	if namespace == "" {

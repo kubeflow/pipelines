@@ -82,7 +82,10 @@ stable_fixture_schema() {
 
 verify_fixture_startup_schema() {
   local evidence="$1" table before_id ready_id added_pattern cutover_tables
-  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states)
+  # runtime_runs and runtime_tasks belong to the KFP runtime (KEP-15214). They
+  # are created empty with the other models and stay empty on a cluster.
+  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states
+    runtime_runs runtime_tasks)
   added_pattern=$(IFS='|'; printf '%s' "${added_tables[*]}")
   cutover_tables="(tasks|transfer_identities|$added_pattern)"
   # Migration replaces tasks and transfer_identities. Other released tables

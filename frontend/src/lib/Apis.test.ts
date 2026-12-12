@@ -334,6 +334,14 @@ describe('Apis', () => {
         source: StorageService.GCS,
       }),
     ).toEqual('gs://testbucket/testkey');
+    // A local file has no bucket; the placeholder one must not appear in its URI.
+    expect(
+      Apis.buildArtifactLinkText({
+        bucket: 'local',
+        key: 'data/artifacts/run/task/model',
+        source: StorageService.FILE,
+      }),
+    ).toEqual('file:///data/artifacts/run/task/model');
   });
 
   it('getTensorboardApp', async () => {

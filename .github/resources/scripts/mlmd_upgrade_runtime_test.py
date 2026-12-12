@@ -454,11 +454,15 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             'mlmd_migration_complete': 1138,
             'artifact_write_identities': 1139,
             'recurring_run_report_states': 1140,
+            'runtime_runs': 1150,
+            'runtime_tasks': 1151,
         }
         missing_identity = ready.copy()
         del missing_identity['artifact_write_identities']
         missing_fence = ready.copy()
         del missing_fence['recurring_run_report_states']
+        missing_runtime = ready.copy()
+        del missing_runtime['runtime_tasks']
         for case, ready_ids, restarted_ids, expected_failure in (
             ('expected cutover', ready, ready, None),
             (
@@ -478,6 +482,12 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
                 missing_identity,
                 missing_identity,
                 'Missing expected native table artifact_write_identities',
+            ),
+            (
+                'missing KFP runtime table',
+                missing_runtime,
+                missing_runtime,
+                'Missing expected native table runtime_tasks',
             ),
             (
                 'unexpected native table',
