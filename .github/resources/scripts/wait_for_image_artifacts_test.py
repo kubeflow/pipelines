@@ -31,6 +31,7 @@ ARTIFACTS = (
     'frontend',
     'metadata-writer',
     'viewer-crd-controller',
+    'profile-controller',
     'visualization-server',
     'tensorboard',
     'cache-deployer',
@@ -48,6 +49,8 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         self,
         *,
         ready_after: int,
+        interval: int = 0,
+        ready_time: int = 0,
         load_tensorboard: bool = False,
         attempts: Optional[int] = 2,
         producer_jobs: tuple[tuple[str, str, str], ...] = (),
@@ -60,6 +63,7 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         failure_headers: tuple[str, ...] = (),
         artifact_api_timeout: int = 1200,
         accounting_fails: bool = False,
+        artifact_rows=None,
     ) -> tuple[subprocess.CompletedProcess[str], int]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -113,7 +117,12 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                     if [[ "$*" == *"--include"* ]]; then
                       printf 'HTTP/2.0 200\\nETag: "inventory-%s"\\n\\n' "$count"
                     fi
-                    if (( count >= READY_AFTER )); then
+                    if [[ -n "${ARTIFACT_FIXTURE:-}" ]]; then
+                      while [[ "$1" != "--jq" ]]; do shift; done
+                      jq -cr "$2" "$ARTIFACT_FIXTURE"
+                      exit $?
+                    fi
+                    if (( count >= READY_AFTER || (READY_TIME > 0 && $(cat "$FAKE_CLOCK") >= READY_TIME) )); then
                       printf '%s\n' $ARTIFACT_NAMES
                     else
                       for artifact in $ARTIFACT_NAMES; do
@@ -161,11 +170,25 @@ class WaitForImageArtifactsTest(unittest.TestCase):
                 'PRODUCER_JOBS':
                     '\n'.join('\t'.join(producer_job)
                               for producer_job in producer_jobs),
+                'READY_TIME':
+                    str(ready_time),
                 'READY_AFTER':
                     str(ready_after),
                 'WAIT_INTERVAL_SECONDS':
-                    '0',
+                    str(interval),
             })
+            if artifact_rows is not None:
+                payload = root / 'artifact-inventory.json'
+                payload.write_text(
+                    json.dumps({
+                        'total_count': len(artifact_rows),
+                        'artifacts': artifact_rows,
+                    }))
+                environment.update(
+                    ARTIFACT_FIXTURE=str(payload),
+                    RECORD_IMAGE_ARTIFACT_RECEIPT='true',
+                    GITHUB_OUTPUT=str(root / 'outputs'),
+                    GITHUB_RUN_ATTEMPT='2')
             if attempts is not None:
                 environment['WAIT_ATTEMPTS'] = str(attempts)
             if publication_grace_attempts is not None:
@@ -188,13 +211,67 @@ class WaitForImageArtifactsTest(unittest.TestCase):
             ]
             return result, int(counter.read_text(encoding='utf-8'))
 
+    def test_readiness_rejects_listed_but_expired_driver_on_retry(self):
+        rows = [
+            dict(
+                name=name,
+                id=index,
+                expired=name == 'driver',
+                created_at='2026-12-01T12:00:00Z',
+                expires_at='2026-12-02T12:00:00Z')
+            for index, name in enumerate(ARTIFACTS, 1)
+        ]
+        result, _ = self._run(
+            ready_after=1,
+            attempts=1,
+            artifact_rows=rows,
+            producer_jobs=(
+                ('build / image-build (driver, backend/Dockerfile.driver, .)',
+                 'completed', 'success'),),
+            publication_grace_attempts=1)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('KFP run-local image artifact unavailable', result.stdout)
+        self.assertIn('"reason":"expired"', result.stdout)
+        self.assertIn('"artifact_name":"driver"', result.stdout)
+
+    def test_readiness_quota_failure_is_never_recoverable_artifact_loss(self):
+        for status in (403, 429):
+            with self.subTest(status=status):
+                result, _ = self._run(
+                    ready_after=1,
+                    attempts=1,
+                    artifact_rows=[],
+                    artifact_api_failures=(1,),
+                    failure_status=status,
+                    failure_headers=('X-RateLimit-Remaining: 0',),
+                    artifact_api_timeout=1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('API wait budget', result.stderr)
+                self.assertNotIn('KFP run-local image artifact unavailable',
+                                 result.stdout + result.stderr)
+
     def test_succeeds_when_all_artifacts_are_available(self):
         result, attempts = self._run(ready_after=1)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('All 13 branch image artifacts are available',
-                      result.stdout)
+        self.assertIn(
+            f'All {len(ARTIFACTS) - 1} branch image artifacts are available',
+            result.stdout)
         self.assertEqual(attempts, 1)
+
+    def test_unchanged_inventory_skips_polls_within_the_same_wait_window(self):
+        result, calls = self._run(
+            ready_after=99, ready_time=1050, interval=10, attempts=6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sleep_delays, [10, 20, 20])
+        self.assertEqual(calls, 4)
+
+    def test_publication_grace_keeps_its_last_check_at_the_deadline(self):
+        result, calls = self._run(
+            ready_after=99, ready_time=1030, interval=10, attempts=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sleep_delays, [10, 20])
+        self.assertEqual(calls, 3)
 
     def test_accounting_failure_preserves_wait_result(self):
         ready, _ = self._run(ready_after=1, accounting_fails=True)
@@ -264,8 +341,9 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(attempts, 4)
         self.assertIn('Extending image artifact wait', result.stdout)
-        self.assertIn('All 14 branch image artifacts are available',
-                      result.stdout)
+        self.assertIn(
+            f'All {len(ARTIFACTS)} branch image artifacts are available',
+            result.stdout)
 
     def test_rejects_invalid_publication_grace(self):
         result, attempts = self._run(
@@ -366,7 +444,7 @@ class WaitForImageArtifactsTest(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Allowing 3 publication grace attempts', result.stdout)
+        self.assertIn('Allowing 3 publication grace intervals', result.stdout)
         self.assertEqual(attempts, 4)
 
     def test_matches_runtime_base_image_producer(self):

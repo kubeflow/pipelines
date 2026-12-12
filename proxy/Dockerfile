@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the upstream agent from immutable source with patched, locked dependencies.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 ARG AGENT_COMMIT=6264998ae706281fd068e8f3eeb3cbd42046c5b6
 WORKDIR /src
 RUN git clone https://github.com/google/inverting-proxy.git . \
@@ -40,18 +40,19 @@ RUN git clone --depth=1 --branch "${KUBECTL_VERSION}" https://github.com/kuberne
     && rm -rf vendor \
     && GOFLAGS=-mod=mod go get golang.org/x/net@v0.62.0 \
       golang.org/x/crypto@v0.59.0 golang.org/x/sys@v0.50.0 golang.org/x/text@v0.44.0 \
-      go.opentelemetry.io/otel@v1.44.0 \
-      go.opentelemetry.io/otel/trace@v1.44.0 \
-      go.opentelemetry.io/otel/metric@v1.44.0 \
-      go.opentelemetry.io/otel/sdk@v1.44.0 \
-      go.opentelemetry.io/otel/sdk/metric@v1.44.0 \
-      go.opentelemetry.io/otel/exporters/stdout/stdouttrace@v1.44.0 \
-      go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.44.0 \
-      go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.44.0 \
+      go.opentelemetry.io/otel@v1.47.0 \
+      go.opentelemetry.io/otel/trace@v1.47.0 \
+      go.opentelemetry.io/otel/metric@v1.47.0 \
+      go.opentelemetry.io/otel/log@v1.47.0 \
+      go.opentelemetry.io/otel/sdk@v1.47.0 \
+      go.opentelemetry.io/otel/sdk/metric@v1.47.0 \
+      go.opentelemetry.io/otel/exporters/stdout/stdouttrace@v1.47.0 \
+      go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0 \
+      go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0 \
     && go list -mod=mod -m all > /out-modules.txt \
-    && awk '$1 == "go.opentelemetry.io/otel/metric/x" { experimental++; if ($2 != "v0.66.0") bad = 1; next } \
-      $1 ~ /^go.opentelemetry.io\/otel(\/|$)/ { stable++; if ($2 != "v1.44.0") bad = 1 } \
-      END { exit (bad || stable != 8 || experimental != 1) }' /out-modules.txt \
+    && awk '$1 == "go.opentelemetry.io/otel/metric/x" { experimental++; if ($2 != "v0.69.0") bad = 1; next } \
+      $1 ~ /^go.opentelemetry.io\/otel(\/|$)/ { stable++; if ($2 != "v1.47.0") bad = 1 } \
+      END { exit (bad || stable != 9 || experimental != 1) }' /out-modules.txt \
       || { cat /out-modules.txt; exit 1; }
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -p 1 -mod=mod -buildvcs=true \
       -ldflags="-X k8s.io/component-base/version.gitVersion=${KUBECTL_VERSION}" \
@@ -64,7 +65,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -p 1 -mod=mod -buildv
        END { exit !(version == expected && revision) }' /out/kubectl.buildinfo
 
 # Keep only the runtime tools needed by registration and the Cloud SDK.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends bash ca-certificates curl jq python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*

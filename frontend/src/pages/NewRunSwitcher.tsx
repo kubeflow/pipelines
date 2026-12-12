@@ -27,13 +27,22 @@ function NewRunSwitcher(props: PageProps) {
   const originalRunId = urlParser.get(QUERY_PARAMS.cloneFromRun);
   const embeddedRunId = urlParser.get(QUERY_PARAMS.fromRunId);
   const originalRecurringRunId = urlParser.get(QUERY_PARAMS.cloneFromRecurringRun);
-  const [pipelineIdFromPipeline, setPipelineIdFromPipeline] = useState(
-    urlParser.get(QUERY_PARAMS.pipelineId),
-  );
+  const urlPipelineId = urlParser.get(QUERY_PARAMS.pipelineId);
+  const urlPipelineVersionId = urlParser.get(QUERY_PARAMS.pipelineVersionId);
+  const [pipelineIdFromPipeline, setPipelineIdFromPipeline] = useState(urlPipelineId);
   const experimentId = urlParser.get(QUERY_PARAMS.experimentId);
-  const [pipelineVersionIdParam, setPipelineVersionIdParam] = useState(
-    urlParser.get(QUERY_PARAMS.pipelineVersionId),
-  );
+  const [pipelineVersionIdParam, setPipelineVersionIdParam] = useState(urlPipelineVersionId);
+  // This page stays mounted when only the query changes, so a navigation that
+  // selects another pipeline or version must replace the selection made on mount.
+  const [urlSelection, setUrlSelection] = useState({ urlPipelineId, urlPipelineVersionId });
+  if (
+    urlSelection.urlPipelineId !== urlPipelineId ||
+    urlSelection.urlPipelineVersionId !== urlPipelineVersionId
+  ) {
+    setUrlSelection({ urlPipelineId, urlPipelineVersionId });
+    setPipelineIdFromPipeline(urlPipelineId);
+    setPipelineVersionIdParam(urlPipelineVersionId);
+  }
   const existingRunId = originalRunId ? originalRunId : embeddedRunId;
   const hasConflictingCloneSources = !!(originalRunId || embeddedRunId) && !!originalRecurringRunId;
   let pipelineIdFromRunOrRecurringRun;
@@ -207,14 +216,16 @@ function NewRunSwitcher(props: PageProps) {
   // 2. templateStrFromSpec: pipeline_spec stored in pipeline_version
   // 3. v1TemplateStr: pipelines created by v1 API (no pipeline_spec field)
   const templateString = pipelineManifest ?? (templateStrFromSpec || v1TemplateStr);
+  const isV2Template = isTemplateV2(templateString);
+  const isLegacyRun = !!templateString && !isV2Template;
 
   if (
     v2RunIsFetching ||
     recurringRunIsFetching ||
     pipelineIsFetching ||
     pipelineVersionIsFetching ||
-    (!isTemplateV2(templateString) && v1TemplateStrIsFetching) ||
-    experimentIsFetching
+    (!isV2Template && v1TemplateStrIsFetching) ||
+    (isLegacyRun && experimentIsFetching)
   ) {
     return (
       <div style={{ textAlign: 'center', paddingTop: 40 }}>
@@ -224,7 +235,7 @@ function NewRunSwitcher(props: PageProps) {
     );
   }
 
-  if (templateString && !isTemplateV2(templateString)) {
+  if (isLegacyRun) {
     return (
       <NewRun
         {...props}
@@ -238,20 +249,26 @@ function NewRunSwitcher(props: PageProps) {
   }
 
   return (
-    <NewRunV2
-      {...props}
-      namespace={namespace}
-      existingRunId={existingRunId}
-      existingRun={v2Run}
-      existingRecurringRunId={originalRecurringRunId}
-      existingRecurringRun={recurringRun}
-      existingPipeline={pipeline}
-      handlePipelineIdChange={setPipelineIdFromPipeline}
-      existingPipelineVersion={pipelineVersion}
-      handlePipelineVersionIdChange={setPipelineVersionIdParam}
-      templateString={templateString}
-      chosenExperiment={experiment}
-    />
+    <>
+      {experimentIsFetching && !experiment && (
+        <div role='status'>Loading experiment information</div>
+      )}
+      <NewRunV2
+        {...props}
+        namespace={namespace}
+        existingRunId={existingRunId}
+        existingRun={v2Run}
+        existingRecurringRunId={originalRecurringRunId}
+        existingRecurringRun={recurringRun}
+        existingPipeline={pipeline}
+        handlePipelineIdChange={setPipelineIdFromPipeline}
+        existingPipelineVersion={pipelineVersion}
+        handlePipelineVersionIdChange={setPipelineVersionIdParam}
+        templateString={templateString}
+        chosenExperiment={experiment}
+        isExperimentResolved={!experimentId || experiment?.experiment_id === experimentId}
+      />
+    </>
   );
 }
 

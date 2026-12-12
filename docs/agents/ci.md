@@ -3,10 +3,12 @@
 GitHub Actions workflows are in `.github/workflows/`; reusable composite actions are in `.github/actions/`.
 
 - Update this guide when changing workflows, CI matrices, commands, generated outputs, or common failure handling.
+- The standalone 2.17.2 upgrade job checks MySQL over TCP before waiting for all pods. If the job fails after cluster creation, inspect the `upgrade-mysql-*` artifact for container status, image IDs and the current and previous MySQL logs.
 - `presubmit-backend.yml` exercises the self-service namespace transfer engine against disposable MySQL and MLMD services, using `KFP_TRANSFER_MYSQL_DSN` and `KFP_TRANSFER_MLMD_ADDRESS`. `KFP_TRANSFER_REQUIRE_INTEGRATION=1` prevents silent skips. SQL tests create/drop isolated databases; MLMD fixtures use unique resource names. The MLMD image matches the release deployment manifest. HTTP/authorization and frontend tests cover the end-user transfer boundary; no Python operator tool is required.
-- `presubmit-backend.yml` runs recurring-run transaction concurrency tests against disposable MySQL 8.0 and PostgreSQL 16 services using `KFP_RECURRING_MYSQL_TEST_DSN` and `KFP_RECURRING_POSTGRES_TEST_DSN`. Tests allocate isolated databases/schemas and independent connections; the configured test roles need permission to create and drop their test database/schema and observe session lock metadata. These checks cover storage transaction behavior, not a live KFP upgrade.
+- `presubmit-backend.yml` runs recurring-run transaction concurrency tests against disposable MySQL 8.0 and PostgreSQL 16 services using `KFP_RECURRING_MYSQL_TEST_DSN` and `KFP_RECURRING_POSTGRES_TEST_DSN`. Tests allocate isolated databases/schemas and independent connections; the configured test roles need permission to create and drop their test database/schema and observe session lock metadata. The pipeline reference backfill tests reuse these fixtures to exercise foreground writes while a repair holds locks, replica contention, and cancellation. The default 2.17.2 upgrade lane also pauses a real repair in MySQL, checks candidate readiness and old-replica run creation and reporting, then verifies the completion marker after releasing the batch.
 - Release 2.18 supports Python 3.9+ for the KFP SDK and Kubernetes SDK plugin. SDK unit and integration lanes exercise 3.9, 3.10 and 3.13 on Ubuntu 24.04. The unit lane runs `sdk-installed-smoke.py` after installing local companion packages to verify installed package versions, pipeline compilation with Kubernetes configuration and CLI imports. Interpreter markers retain compatible Requests/urllib3 on 3.9 and patched releases on newer interpreters; 3.9 security findings require explicit release disposition. The syntax-only lane also retains Python 3.9 grammar checks.
-- The shared `test-and-report` action exports `KFP_TEST_SOURCE_SHA` from the actual checkout. Go E2E component SDK URLs and SDK presubmit scripts prefer this immutable commit over PR merge refs and local branch defaults, so merging a PR cannot invalidate ongoing SDK installs and manual release runs test their own SDK. Without CI source metadata, manual Go tests and SDK scripts default to `release-2.18`; explicit Go branch overrides remain supported. Runtime base-image artifact selection receives the upstream default branch from event metadata, while merge queues still require matching release-queue provenance.
+- The shared `test-and-report` action exports `KFP_TEST_SOURCE_SHA` from the actual checkout. Go E2E component SDK URLs and the SDK unit presubmit script prefer this immutable commit over PR merge refs and local branch defaults, so merging a PR cannot invalidate ongoing SDK installs and manual release runs test their own SDK. Without CI source metadata, manual Go tests and the SDK unit script default to `release-2.18`; explicit Go branch overrides remain supported. Runtime base-image artifact selection receives the upstream default branch from event metadata, while merge queues still require matching release-queue provenance.
+- SDK regression tests build one fresh SDK wheel from the checkout and install that same wheel into each component environment; Docker tests mount the wheel read-only. This removes repeated Git clones/builds while retaining installation and isolation behavior. Unit installation/serialization tests, regression selection, and worker counts remain unchanged. Timing artifacts retain per-test JUnit data and the slowest pytest phases for comparisons.
 - CI covers supported Kubernetes and Argo versions, database and Kubernetes pipeline stores, proxy/cache variants, GPU scheduling, and DRA (Dynamic Resource Allocation). Preserve the relevant matrix coverage when changing a lane. Release-2.18 retains the Argo 3.7.x compatibility lane alongside the default 4.1.x runtime; exact patches come from `third_party/argo/COMPATIBILITY_VERSION` and `VERSION`. The master branch's 4.0.x floor must not be backported to this release branch.
 - The `dra-check` E2E lane runs on a Kind cluster with Kubernetes 1.34 (DRA GA minimum). It generates both Python and Go pipeline-spec bindings, then uses `kfp component build` with the checked-out SDK, Kubernetes plugin, server API client, and generated pipeline-spec packages to create the `kfp-dra-sdk:test` component image, then loads that image into Kind. `.github/actions/install-dra-driver` installs dra-example-driver via Helm, runs a smoke test that verifies a pod can schedule with a DRA ResourceClaim, then the E2E suite uploads DRA pipelines and validates pod-level `resourceClaimStatuses`. The driver version is pinned in `action.yml`; v0.2.1 targets K8s 1.34, while v0.4.0+ requires K8s 1.36.
 - Use `.github/actions/setup-python-pip-cache` for pip caching. Give each dependency set a distinct `cache-scope` and hash every installed requirements file; do not use `setup-python`'s built-in pip cache.
@@ -24,7 +26,9 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 - `docs.yml` builds the Sphinx documentation site with warnings treated as errors and runs a non-blocking external link check; Read the Docs (`.readthedocs.yml`) handles publishing, not this workflow. Before installing `docs/requirements.txt` through `setup-python-pip-cache` under the `docs` cache scope, both jobs generate the Python API protobuf bindings and install the source-built `kfp-pipeline-spec` package through `.github/actions/protobuf`. They explicitly install the checked-out SDK and server API client alongside the documentation requirements (which contain only external dependencies so Dependabot can evaluate them in isolation) so an unpublished release version does not require its companion wheel on PyPI. The SDK client lane likewise installs the local server API before resolving SDK requirements. DRA includes all four local KFP packages in both its host environment and component image; preserve both paths when changing version pins.
 - `osv-scanner.yml` runs on every push to master, weekly, and on manual dispatch. It scans supported dependency manifests and lockfiles and separately scans the container images rendered by the standard standalone and multi-user Kustomize overlays, removing structurally identical SARIF results before uploading both result sets to code scanning. Compiled Python requirements are scanned without dependency re-resolution; generated API-client constraint directories are excluded because they specify compatibility minimums rather than installed versions. Dependabot remains responsible for remediation PRs.
 - `ai-analyzer.md` is the source for the AI issue quality analyzer; `ai-analyzer.lock.yml` is generated by GitHub Agentic Workflows. The analyzer runs when an issue is opened. Invalid-title runs post guidance and attempt to self-cancel so a correction stays quota-free. A title edit retries analysis only while the current title is valid and no prior quality verdict exists; other title edits also attempt to self-cancel before inference, and successful cancellations do not count toward the user rate limit. Body-only edits use isolated concurrency groups and skip without provisioning a runner, while analyzed per-issue runs use a full queue so later edits cannot evict a pending title correction. After editing the source, run `gh aw compile .github/workflows/ai-analyzer.md` and commit both files.
-- Workflows that deploy CI-built images depend on the shared image-build workflow, which checks artifact readiness once after both image producers succeed. Its readiness output lets dependent deployment lanes skip duplicate polling; standalone deploy callers retain the default wait. Viewer workflows explicitly include TensorBoard in the shared check. Kind setup now starts after the image build and readiness barrier; failed or skipped producers prevent deployment jobs from starting. Completed uploads receive a short publication grace, and each lane still downloads and loads its own image archives. Artifact polling revalidates each page with its ETag so unchanged inventories do not consume the primary GitHub API quota. API failures never count as missing artifacts or consume publication grace: throttled reads honor GitHub retry headers, other transient failures back off, and an exhausted outage budget fails with an actionable error. Cached inventories are accepted only after successful revalidation.
+- Workflows that deploy CI-built images depend on the shared image-build workflow, which checks artifact readiness once after both image producers succeed. Its readiness output lets dependent deployment lanes skip duplicate polling; standalone deploy callers retain the default wait. Viewer workflows explicitly include TensorBoard in the shared check. Kind setup now starts after the image build and readiness barrier; failed or skipped producers prevent deployment jobs from starting. Completed uploads receive a short publication grace, and each lane still downloads and loads its own image archives. When successive inventories are missing the same required images, the waiter can skip one intermediate poll. It checks at the original producer and publication deadlines and resumes the initial cadence when an artifact appears. Artifact polling revalidates each page with its ETag so unchanged inventories do not consume the primary GitHub API quota. API failures never count as missing artifacts or consume publication grace: throttled reads honor GitHub retry headers, other transient failures back off, and an exhausted outage budget fails with an actionable error. Cached inventories are accepted only after successful revalidation.
+- On release-2.18 the image producer and its consumers belong to the same workflow run. The readiness job records the oldest creation time and earliest expiry among required live archives. A deployment retry can reuse that result while it is fresh. An expired receipt or a missing archive after download triggers a run-local inventory check. Only a complete inventory that confirms loss supplies the default-branch recovery controller with a reason to rebuild. Check the producer run and attempt in the recovery log when diagnosing a retry. A full workflow rerun builds the images and reruns readiness before starting its dependent tests.
+
 - CI Docker-sensitive paths use retry wrappers for image builds, BuildKit bootstrap, and runtime-image pulls. GitHub-hosted Docker jobs configure `mirror.gcr.io` as a Docker Hub pull-through cache, docker-container builders use the same mirror through `buildkitd.toml`, and uncached images still fall back to Docker Hub. Build jobs explicitly try and locally tag the mirrored BuildKit bootstrap image before falling back to Docker Hub within the shared retry budget.
 - `runtime-base-images.yml` refreshes the shared runtime-image artifact. `image-builds.yml` prefers a matching current-source or trusted-master artifact, but rebuilds locally after a bounded lookup miss or failed download. Both workflows use `build-runtime-base-images.sh` to archive test-task, MySQL, and supported Argo images plus the Modelcar fixture. This keeps release branches and older PR snapshots working after shared artifacts expire without permanent release-specific producer lanes. Generation failures stop the job before upload; opted-in E2E lanes still require the Modelcar archive during deployment.
 - Runtime base-image pulls and exports select the Docker server's platform in producers. The Kind fallback selects the actual node image platform and imports a temporary platform-scoped archive; its temporary file is removed on success or failure. This avoids incomplete multi-platform indexes that Kind imports with `--all-platforms`. Shared producers and consumers run on the same platform; heterogeneous Kind nodes are rejected. The generation fingerprint includes `helper-functions.sh`, so changes to this export logic invalidate old artifacts and caches.
@@ -67,10 +71,16 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 - Frontend and pre-commit workflows accept pushes and PRs targeting `release-2.18`. Backend and E2E PR workflows already accept this target subject to their path filters; their push triggers remain scoped to master.
 - Require the unconditional pre-commit check and DCO on release PRs. Path-filtered jobs must pass when applicable but should not be required unconditionally, because GitHub would wait for checks that do not run.
 - Tool-image builds publish `kfp-api-generator:release-2.18` and `kfp-release:release-2.18` on release-branch pushes. This branch uses those images for generation/release work to avoid consuming post-MLMD master tools.
-- The manual image-release workflow grants its reusable build caller `contents: read`, `packages: write`, `attestations: write`, and `id-token: write`; manifest promotion needs only `contents: read` and `packages: write`. The callees use the automatic `GITHUB_TOKEN`, not inherited repository secrets. Manifest digest references must stay separate `imagetools` arguments; keep them in a Bash array rather than a space-delimited string. Preserve the legacy image matrix and dry-run behavior. Do not lower the repository token default until this caller contract is merged on every supported release branch and representative CI and release dry runs pass.
+- The manual image-release workflow sets workflow-level `cache-mode: none` so jobs running the selected source cannot read or write repository Actions caches. It grants its reusable build caller `contents: read`, `packages: write`, `attestations: write`, and `id-token: write`; manifest promotion needs only `contents: read` and `packages: write`. The callees use the automatic `GITHUB_TOKEN`, not inherited repository secrets. Manifest digest references must stay separate `imagetools` arguments; keep them in a Bash array rather than a space-delimited string. Preserve the legacy image matrix and dry-run behavior. Do not lower the repository token default until this caller contract is merged on every supported release branch and representative CI and release dry runs pass.
 - A branch cut is not a release. Do not publish `2.18.0`, move `latest`, update documentation defaults, or sync the 2.18 version back to a divergent master as part of stabilization.
 
 - Release merge-group runtime-image consumers retain exact queue SHA, branch, upstream repository, and successful producer-workflow validation. After three unsuccessful lookups or a failed download, they use the shared archive builder on the queued checkout. Queue and regular producers fingerprint the same generation inputs, including that builder; queue jobs remain read-only and do not publish images or prune caches.
+
+- In the default MySQL upgrade lane, a fixture trigger pauses the candidate's
+  repair of one legacy run. The candidate must become Ready and the retained
+  2.17.2 replica must commit a run creation and a workflow report within five
+  seconds each while that update remains open. The test releases the update
+  and checks both the repaired reference and the final migration marker.
 
 - The release-2.18 upgrade workflow always upgrades from 2.17.2, including merge-group runs, and fails before target deployment if source preparation fails. The independent readiness schedule lane is off by default. After candidate policy review, activate it with repository variable `KFP_218_READINESS_SCHEDULES=enabled` or the manual `run_readiness_schedules=true` dispatch input, then record live acceptance in #14421. Its preflight rejects missing prerequisites. The isolated fixture verifies source reporting permissions, correlates 2.17.2 runs with their Workflows, verifies automatic adoption of the original legacy schedule IDs before policy observation, and checks successful enforce/audit runs plus scoped audit emission. It then verifies return to enforcement, named controller-grant revocation and restoration, and V1 jobs submitted through the retained V1 API. Each phase uses fresh identity-correlated evidence and a working default-account control; prior runs do not satisfy a later phase. The opt-in lane has a 90-minute ceiling to accommodate controller retry backoff and the additional bounded observation windows. It does not introduce master MLMD-to-native migration.
 - `upgrade-readiness.yml` runs standalone preview tests and conformance against the explicitly pinned proposed scheduling policy; neither substitutes for a populated candidate upgrade run. Python 3.11 and 3.13 tests use synthetic inventories, subprocesses and loopback HTTP servers, never cluster credentials. Slow-header/chunk-framing probes enforce the response deadline, and fake-clock observations cover the final collection interval.
@@ -135,6 +145,21 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   snapshot was captured. The lane must restore injected permissions on failure,
   upload only explicit sanitized report files, and delete its isolated cluster.
   Raw manifests, token files and restoration inputs are not acceptance artifacts.
+
+- `upgrade-test.yml` runs the two-profile upgrade job for changes to the UI,
+  API, deployment manifests, and acceptance tests. Chromium signs in through a
+  disposable loopback authentication gateway and uploads and runs the fixture
+  pipeline in each profile. The source is the latest published stable 2.18 patch.
+  The job applies the candidate in place, checks
+  historical data and authorization through the Run API and browser, and starts
+  new browser runs. The release workflow uses the same harness with its AMD64
+  release digests. When replaying a versioned release, it selects the highest
+  published patch below the target. Known cross-profile MLMD visibility is
+  reported while shared routes are enabled. Owner checks, normal Run API
+  denials, and unexpected errors always block. Set `enforce_profile_isolation`
+  on either workflow dispatch to exercise strict isolation. Once the isolation
+  fix ships, set the repository variable `KFP_ENFORCE_PROFILE_ISOLATION=true`
+  to require it in PR, queue, and release qualification.
 
 - `upgrade-test.yml` has a manual, default-off `run_custom_roles` input. Its
   isolated `kind-kfp-custom-roles` cluster runs candidate API/UI images against
@@ -295,6 +320,10 @@ by its reusable `image-builds.yml` job, which contains the Go credential migrato
 It loads that archive into Kind instead of substituting a released API image that
 lacks the new binary. Go migration tests and rendered deployment contracts run
 before the fresh-install and drain compatibility checks.
+Kind CI preloads the API image. Its standalone, multi-user and Kubernetes-native
+overlays set `IfNotPresent` on `prepare-storage-credentials` so the kubelet
+can use that image without contacting the registry. The shipped bootstrap
+keeps `Always`. The rendered manifest tests check both policies.
 The Kind component check preserves seeded S3 objects, admin access and lifecycle
 rules on the same PVC across a SeaweedFS upgrade and restart. It issues reusable
 profile IAM credentials on the candidate and verifies them after restart. It invokes
@@ -355,7 +384,8 @@ and local development tooling, not the package's supported Python range.
 
 The backend, metadata writer and visualization projects select Python 3.11,
 matching their runtime images. SDK and Kubernetes platform development tooling
-also select 3.11: the pinned docformatter 1.4 metadata build fails on Python 3.14.
+also select 3.11. Their dev requirements pin docformatter 1.7.7 to match the
+repository hook and support the SDK formatting lane on Python 3.9.
 The PostgreSQL retained-data harness selects 3.10 for frozen MLMD 1.14. SDK and
 platform package metadata, universal requirements markers and CI retain Python
 3.9 support. MLMD updates remain ignored; package pins are unchanged.
@@ -421,7 +451,7 @@ handling against Dependabot's preparer rather than requiring a full checkout
 for every isolated project. Keep the hosted post-merge check separate from these
 local resolver checks.
 
-- Regenerate `ai-analyzer.lock.yml` with gh-aw v1.2.1 (`gh aw compile ai-analyzer`) and commit `.github/aw/actions-lock.json`. Setup action and compiler versions must match. Actionlint v1.7.12 lacks the generated `concurrency.queue`, `copilot-requests`, `job.workflow_ref`, and job `cache-mode` fields; `.github/actionlint.yaml` limits exact diagnostic exceptions to this generated workflow. The analyzer version, telemetry isolation, and actionlint compatibility tests guard these contracts.
+- Regenerate `ai-analyzer.lock.yml` with gh-aw v1.4.8 (`gh aw compile ai-analyzer`) and commit `.github/aw/actions-lock.json`. Setup action and compiler versions must match. The generated activation and conclusion jobs reserve OIDC token issuance for the compiler’s admission protocol, even when admission is disabled. Actionlint v1.7.12 lacks the generated `concurrency.queue`, `copilot-requests`, `job.workflow_ref`, `job.workflow_sha`, and job `cache-mode` fields; `.github/actionlint.yaml` limits exact diagnostic exceptions to this generated workflow. The analyzer version, telemetry isolation, and actionlint compatibility tests guard these contracts.
 
 - Release image readiness emits one `github_request_accounting` summary on exit. It counts GitHub CLI invocations and observed artifact/producer response headers separately, including producer pagination, and reports status/exit counts plus numeric quota snapshots. Its temporary journal survives command substitutions; accounting errors do not change readiness success or failure. Bodies, URLs, ETags, tokens and arbitrary header values are excluded. Opaque CLI transport retries/redirects are outside this measurement. This instrumentation adds no API requests and preserves the combined same-workflow image download; release does not use master's cross-workflow shared image publisher.
 
@@ -448,6 +478,19 @@ schedule or rebase strategy changes are needed for this instrumentation.
 
 ### Release merge queue dispatch
 
+Queue discovery for `release-2.18` runs on the default branch. To inspect its
+GitHub API usage, search the job logs for `github_request_accounting`:
+
+- In [CI Check](https://github.com/kubeflow/pipelines/actions/workflows/ci-checks.yml),
+  `recovery_candidates` reports discovery of PRs needing CI reconciliation.
+- In [Merge Queue Recovery](https://github.com/kubeflow/pipelines/actions/workflows/merge-queue-recovery.yml),
+  `queue_recovery` reports queue admission and workflow dispatch work.
+
+Scheduled discovery can reuse repository metadata and each base branch's queue
+rule during a single job. The accounting covers all branches that job inspected.
+Admission, workflow dispatch, and final status publication each verify live queue
+policy before acting.
+
 The release-2.18 queue lanes accept explicit dispatch from the trusted default-
 branch controller using `queue_head_sha`, `queue_base_ref`, and `queue_base_sha`.
 The queue ref selects automatic coverage even for manually dispatchable API/E2E
@@ -466,3 +509,39 @@ This preparation does not enable queue policy or change GitHub/Tide settings.
 Run `release_queue_dispatch_test`, `release_merge_group_workflows_test`,
 `runtime_base_image_artifacts_test`, and `pre_commit_workflow_test` when modifying
 this boundary.
+
+### Istio prerequisite patch coverage
+
+The release deployment script can select the local
+`manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
+1.31 image patches without upgrading the prerequisite manifest API surface. Its
+three runtime images, CNI version setting, and injected-sidecar version must
+match. The release inventory retains and hashes the overlay and injector values,
+renders the same local target, and rejects missing inputs or mismatched rendered
+images/injection settings. Existing candidates using the pinned remote base
+remain supported. See the overlay README for the injection-settings refresh
+procedure.
+
+- CI imports the profile-controller runtime through `RUNTIME_IMAGE_ARTIFACTS`, retagging the built image to `:ci` before loading Kind, matching all multi-user overlay references. Keep this loader/manifest contract covered by `ci_image_artifacts_test.py`.
+
+### SDK nested subprocess dependencies
+
+The SDK unit runner builds local `kfp-pipeline-spec` and `kfp-server-api` wheels
+before pytest and exposes them through `PIP_FIND_LINKS`. Notebook and component
+subprocesses create fresh environments, so packages installed in the parent
+alone cannot satisfy versions that have not yet been published. The temporary
+wheel directory remains available for the whole test run and is removed on
+success or failure. Existing pip search locations and exact-checkout SDK source
+selection remain intact; dependencies are still resolved and installed normally.
+With `SETUP_ENV=true`, generate the pipeline spec and prepare these wheels before
+installing SDK requirements. Run `sdk_nested_dependencies_test.py`,
+`sdk_timing_reports_test.py`, and `release_merge_group_workflows_test.py` when
+changing this boundary.
+
+The release profile-controller image uses a Python 3.15 runtime and upgrades
+only the installed Debian glibc (`libc6`, `libc-bin`) and zlib packages from its
+existing Debian 13 repositories. Both glibc runtime packages must be at least
+`2.41-12+deb13u5`; the image build fails if that floor cannot be installed.
+Keep the hashed Python lock and existing native AMD64/ARM64 qualification lanes.
+Run `profile_controller_runtime_test.py` and the controller's HTTP tests after
+changing this recipe, then verify the exact candidate image's OSV evidence.

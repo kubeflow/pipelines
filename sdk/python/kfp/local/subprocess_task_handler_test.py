@@ -13,9 +13,9 @@
 # limitations under the License.
 """Tests for subprocess_local_task_handler.py."""
 import contextlib
-import functools
 import io
-import os
+import pathlib
+import tempfile
 from typing import NamedTuple, Optional
 import unittest
 from unittest import mock
@@ -28,7 +28,6 @@ from kfp.dsl import Dataset
 from kfp.dsl import Output
 from kfp.local import subprocess_task_handler
 from kfp.local import testing_utilities
-import pytest
 
 # NOTE: When testing SubprocessRunner, use_venv=True throughout to avoid
 # modifying current code under test.
@@ -37,28 +36,8 @@ import pytest
 # impact of such an error we should not install into the main test process'
 # environment.
 
-root_dir = os.path.dirname(
-    os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.dirname(__file__)))))
-kfp_pipeline_spec_path = os.path.join(root_dir, 'api', 'v2alpha1', 'python')
 
-
-@pytest.fixture(autouse=True)
-def set_packages_for_test_classes(monkeypatch, request):
-    if request.cls.__name__ in {
-            'TestSubprocessRunner', 'TestRunLocalSubproces',
-            'TestUseCurrentPythonExecutable', 'TestUseVenv',
-            'TestLightweightPythonComponentLogic'
-    }:
-        original_dsl_component = dsl.component
-        monkeypatch.setattr(
-            dsl, 'component',
-            functools.partial(
-                original_dsl_component,
-                packages_to_install=[kfp_pipeline_spec_path]))
-
-
-class TestSubprocessRunner(testing_utilities.LocalRunnerEnvironmentTestCase):
+class TestSubprocessRunner(testing_utilities.LocalPipelineSpecTestCase):
 
     @mock.patch('sys.stdout', new_callable=io.StringIO)
     def test_basic(self, mock_stdout):
@@ -135,8 +114,8 @@ class TestRunLocalSubproces(unittest.TestCase):
         self.assertEqual(output, 'foo!')
 
 
-class TestUseCurrentPythonExecutable(
-        testing_utilities.LocalRunnerEnvironmentTestCase):
+class TestUseCurrentPythonExecutable(testing_utilities.LocalPipelineSpecTestCase
+                                    ):
 
     def test(self):
         full_command = ['python3 -c "from kfp import dsl"']
@@ -148,7 +127,7 @@ class TestUseCurrentPythonExecutable(
         self.assertEqual(actual, expected)
 
 
-class TestUseVenv(testing_utilities.LocalRunnerEnvironmentTestCase):
+class TestUseVenv(testing_utilities.LocalPipelineSpecTestCase):
 
     @parameterized.parameters([
         ({
@@ -162,7 +141,7 @@ class TestUseVenv(testing_utilities.LocalRunnerEnvironmentTestCase):
         local.init(**kwargs)
 
         @dsl.component(
-            packages_to_install=[kfp_pipeline_spec_path, 'cloudpickle'])
+            packages_to_install=[self.pipeline_spec_path, 'cloudpickle'])
         def installer_component():
             import cloudpickle
             print('Cloudpickle is installed:', cloudpickle)
@@ -176,7 +155,15 @@ class TestUseVenv(testing_utilities.LocalRunnerEnvironmentTestCase):
 
 
 class TestLightweightPythonComponentLogic(
-        testing_utilities.LocalRunnerEnvironmentTestCase):
+        testing_utilities.LocalPipelineSpecTestCase):
+
+    def test_pipeline_spec_build_files_do_not_reach_checkout(self):
+        source = pathlib.Path(
+            __file__).resolve().parents[4] / 'api/v2alpha1/python'
+        package_path, = dsl.component.keywords['packages_to_install']
+        with tempfile.NamedTemporaryFile(dir=package_path) as build_file:
+            self.assertFalse(
+                (source / pathlib.Path(build_file.name).name).exists())
 
     def test_single_output_simple_case(self):
         local.init(runner=local.SubprocessRunner(use_venv=True))

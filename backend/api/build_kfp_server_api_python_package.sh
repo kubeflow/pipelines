@@ -35,11 +35,16 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
-codegen_file=/tmp/openapi-generator-cli.jar
-# Browse all versions in: https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/
-codegen_uri="https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/4.3.1/openapi-generator-cli-4.3.1.jar"
-if ! [ -f "$codegen_file" ]; then
-    curl -L "$codegen_uri" -o "$codegen_file"
+codegen_file="${KFP_OPENAPI_GENERATOR_JAR:-/usr/local/share/openapi-generator-cli-4.3.1.jar}"
+if [[ ! -s "$codegen_file" ]]; then
+    # Direct host runs and previously published tool images use the local cache.
+    codegen_file="${TMPDIR:-/tmp}/openapi-generator-cli.jar"
+    bash "$DIR/download_openapi_generator.sh" "$codegen_file"
+fi
+
+# Java runs after changing directories, but the caller selects the JAR.
+if [[ "$codegen_file" != /* ]]; then
+    codegen_file="$PWD/$codegen_file"
 fi
 
 pushd "$(dirname "$0")"
@@ -47,6 +52,15 @@ pushd "$(dirname "$0")"
 CURRENT_DIR="$(pwd)"
 DIR="$CURRENT_DIR/$API_VERSION/python_http_client"
 swagger_file="$CURRENT_DIR/$API_VERSION/swagger/kfp_api_single_file.swagger.json"
+
+if [[ "$API_VERSION" == "v2beta1" ]]; then
+    # Annotate the Python generator input without changing the public schema.
+    swagger_tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$swagger_tmp_dir"' EXIT
+    jq '.definitions.v2beta1PipelineVersionReference["x-kfp-legacy-positional-configuration"] = true' \
+        "$swagger_file" > "$swagger_tmp_dir/swagger.json"
+    swagger_file="$swagger_tmp_dir/swagger.json"
+fi
 
 echo "Removing old content in DIR first."
 rm -rf "$DIR"

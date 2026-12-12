@@ -53,10 +53,84 @@ const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
   next();
 };
 
+/**
+ * Rejects the Report APIs, which are only for in-cluster components. Express matches routes on
+ * the encoded path, so this decodes the path before checking it. Internal routes are matched on
+ * each decoded segment, and also on the fully decoded path, because the API server decodes the
+ * whole path before routing and an encoded slash becomes a separator there.
+ */
+function getInternalApiGuard(
+  basePath: string,
+  apiVersion1Prefix: string,
+  apiVersion2Prefix: string,
+): express.Handler {
+  const v1Segments = apiVersion1Prefix.toLowerCase().split('/');
+  const v2Segments = apiVersion2Prefix.toLowerCase().split('/');
+  const internalRoutes = [v1Segments, v2Segments].flatMap((prefix) =>
+    ['workflows', 'scheduledworkflows'].map((name) => [...prefix, name]),
+  );
+  const startsWith = (segments: string[], prefix: string[]) =>
+    prefix.every((segment, i) => segments[i] === segment);
+
+  const isInternal = (method: string, segments: string[]) => {
+    const lower = segments.map((segment) => segment.toLowerCase());
+    if (internalRoutes.some((route) => startsWith(lower, route))) {
+      return true;
+    }
+    // POST /apis/v1beta1/runs/{run_id}:reportMetrics, with one run ID segment.
+    const runsPrefix = [...v1Segments, 'runs'];
+    const rest = lower.slice(runsPrefix.length);
+    return (
+      method === 'POST' &&
+      startsWith(lower, runsPrefix) &&
+      (rest[0] ?? '').endsWith(':reportmetrics') &&
+      (rest.length === 1 || (rest.length === 2 && rest[1] === ''))
+    );
+  };
+
+  return (req, res, next) => {
+    let rawPath = req.path;
+    if (basePath && rawPath.toLowerCase().startsWith(`${basePath.toLowerCase()}/`)) {
+      rawPath = rawPath.slice(basePath.length);
+    }
+    if (!rawPath.toLowerCase().startsWith('/apis/')) {
+      next();
+      return;
+    }
+
+    let segments: string[];
+    try {
+      segments = rawPath
+        .split('/')
+        .slice(1)
+        .map((segment) => decodeURIComponent(segment));
+    } catch {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+    const routedSegments = segments.join('/').split('/');
+    // The API server's router rewrites these paths before dispatch, so no handler sees them as sent.
+    const isAmbiguous = routedSegments.some(
+      (segment, i) =>
+        segment === '.' || segment === '..' || (segment === '' && i < routedSegments.length - 1),
+    );
+    if (isAmbiguous) {
+      res.status(400).send('Invalid API path.');
+      return;
+    }
+
+    if (isInternal(req.method, segments) || isInternal(req.method, routedSegments)) {
+      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      return;
+    }
+    next();
+  };
+}
+
 function getRegisterHandler(app: Application, basePath: string) {
   return (
     func: (name: string | string[], handler: express.Handler) => express.Application,
-    route: string | string[],
+    route: string,
     handler: express.Handler,
   ) => {
     func.call(app, route, handler);
@@ -287,8 +361,24 @@ function createUIServer(options: UIConfigs) {
   /** Pod logs - conditionally stream through API server, otherwise directly from k8s and archive */
   if (options.artifacts.streamLogsFromServerApi) {
     app.all(
-      '/k8s/pod/logs',
+      ['/k8s/pod/logs', `${basePath}/k8s/pod/logs`],
       hardenPodLogsProxyRequest,
+      (req, res, next) => {
+        for (const key of ['runid', 'podname']) {
+          const value = req.query[key];
+          if (
+            typeof value !== 'string' ||
+            !value ||
+            value === '.' ||
+            value === '..' ||
+            value.includes('/')
+          ) {
+            res.status(400).send(`${key} must be a non-empty path segment`);
+            return;
+          }
+        }
+        next();
+      },
       createProxyMiddleware({
         changeOrigin: true,
         on: {
@@ -300,45 +390,9 @@ function createUIServer(options: UIConfigs) {
         headers: HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS,
         pathRewrite: (pathStr: string, req: any) => {
           /** Argo nodeId is just POD name */
-          const nodeId = req.query.podname;
-          const runId = req.query.runid;
+          const nodeId = encodeURIComponent(req.query.podname as string);
+          const runId = encodeURIComponent(req.query.runid as string);
           return `/${apiVersion1Prefix}/runs/${runId}/nodes/${nodeId}/log`;
-        },
-        target: apiServerAddress,
-      }),
-    );
-  } else {
-    registerHandler(
-      app.get,
-      '/k8s/pod/logs',
-      getPodLogsHandler(
-        options.argo,
-        options.artifacts,
-        options.pod.logContainerName,
-        authorizeFn,
-        options.auth.enabled,
-      ),
-    );
-  }
-
-  if (options.artifacts.streamLogsFromServerApi) {
-    app.all(
-      '/k8s/pod/logs',
-      hardenPodLogsProxyRequest,
-      createProxyMiddleware({
-        changeOrigin: true,
-        on: {
-          proxyReq: (proxyReq) => {
-            console.log('Proxied log request: ', proxyReq.path);
-          },
-          proxyRes: hardenPodLogsProxyResponse,
-        },
-        headers: HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS,
-        pathRewrite: (pathStr: string, req: any) => {
-          /** Argo nodeId is just POD name */
-          const nodeId = req.query.podname;
-          const runId = req.query.runid;
-          return `/${apiVersion2Prefix}/runs/${runId}/nodes/${nodeId}/log`;
         },
         target: apiServerAddress,
       }),
@@ -373,40 +427,19 @@ function createUIServer(options: UIConfigs) {
     getAllowCustomVisualizationsHandler(options.visualizations.allowCustomVisualizations),
   );
 
-  /** Shared MLMD has no tenant-aware authorization for browser requests. */
-  if (options.auth.enabled) {
-    app.all('/ml_metadata.*', (_req, res) => {
-      res.status(403).send('Direct ML Metadata access is disabled in multi-user mode.');
-    });
-  } else {
-    app.all(
-      '/ml_metadata.*',
-      createProxyMiddleware({
-        changeOrigin: true,
-        on: {
-          proxyReq: (proxyReq) => {
-            console.log('Metadata proxied request: ', (proxyReq as any).path);
-          },
+  /** Proxy metadata requests to the Envoy instance which will handle routing to the metadata gRPC server */
+  app.all(
+    '/ml_metadata.*',
+    createProxyMiddleware({
+      changeOrigin: true,
+      on: {
+        proxyReq: (proxyReq) => {
+          console.log('Metadata proxied request: ', (proxyReq as any).path);
         },
-        headers: HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS,
-        target: envoyServiceAddress,
-      }),
-    );
-  }
-
-  registerHandler(
-    app.use,
-    [
-      // Original API endpoint is /runs/{run_id}:reportMetrics, but ':reportMetrics' means a url parameter, so we don't use : here.
-      `/${apiVersion1Prefix}/runs/*reportMetrics`,
-      `/${apiVersion1Prefix}/workflows`,
-      `/${apiVersion1Prefix}/scheduledworkflows`,
-      `/${apiVersion2Prefix}/workflows`,
-      `/${apiVersion2Prefix}/scheduledworkflows`,
-    ],
-    (req, res) => {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
-    },
+      },
+      headers: HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS,
+      target: envoyServiceAddress,
+    }),
   );
 
   const deprecatedProxyRoutes = [
@@ -419,6 +452,8 @@ function createUIServer(options: UIConfigs) {
   app.all(deprecatedProxyRoutes, (_req, res) => {
     res.status(410).send('The generic /_proxy/ endpoint is deprecated and no longer supported.');
   });
+
+  app.use(getInternalApiGuard(basePath, apiVersion1Prefix, apiVersion2Prefix));
 
   /** Proxy to ml-pipeline api server */
   app.all(

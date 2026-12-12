@@ -11,6 +11,9 @@ on:
       IMAGE_ARTIFACTS_READY:
         description: 'Required branch image artifacts are published for this run.'
         value: ${{ jobs.image-artifacts-ready.outputs.ready }}
+      IMAGE_ARTIFACT_RECEIPT:
+        description: 'Verified run-local image creation and expiration times for retry preflight.'
+        value: ${{ jobs.image-artifacts-ready.outputs.receipt }}
       IMAGE_PATH:
         description: 'A description of my output'
         value: ${{ jobs.image-build.outputs.image_path }}
@@ -38,6 +41,7 @@ jobs:
       contents: read
     outputs:
       ready: ${{ steps.ready.outputs.ready }}
+      receipt: ${{ steps.ready.outputs.receipt }}
     steps:
       - uses: actions/checkout@v7
       - name: Ensure GitHub CLI is available
@@ -48,6 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LOAD_TENSORBOARD_IMAGE: ${{ inputs.load_tensorboard_image }}
+          RECORD_IMAGE_ARTIFACT_RECEIPT: 'true'
           # Producer uploads completed; allow only their publication grace.
           WAIT_ATTEMPTS: '1'
           WAIT_INTERVAL_SECONDS: '10'
@@ -171,6 +176,7 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.ARTIFACTS_PATH }}
           if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
           retention-days: 1
 
   image-build:
@@ -209,6 +215,9 @@ jobs:
           - image: metadata-writer
             dockerfile: backend/metadata_writer/Dockerfile
             context: .
+          - image: profile-controller
+            dockerfile: manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/Dockerfile
+            context: manifests/kustomize/base/installs/multi-user/pipelines-profile-controller
           - image: viewer-crd-controller
             dockerfile: backend/Dockerfile.viewercontroller
             context: .
@@ -335,4 +344,6 @@ jobs:
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.tar
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
           retention-days: 1

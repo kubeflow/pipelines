@@ -32,6 +32,16 @@ on:
         required: false
         type: string
         default: ''
+      profile_upgrade_only:
+        description: Run only the two-profile upgrade acceptance job
+        type: boolean
+        required: false
+        default: false
+      enforce_profile_isolation:
+        description: Require metadata isolation as well as owner compatibility
+        type: boolean
+        required: false
+        default: false
       run_readiness_reporting:
         description: 'Run isolated populated workflow-report recovery acceptance'
         type: boolean
@@ -59,6 +69,9 @@ on:
       - '.github/workflows/image-builds.yml'
       - '.github/actions/create-cluster/**'
       - '.github/actions/deploy/**'
+      - '.github/actions/profile-upgrade/**'
+      - 'frontend/**'
+      - 'test/frontend-integration-test/**'
       - '.github/actions/test-and-report/**'
       - '.github/resources/**'
       - 'tools/upgrade-readiness/**'
@@ -96,7 +109,24 @@ jobs:
       contents: read
     uses: ./.github/workflows/image-builds.yml
 
+  profile-upgrade:
+    name: Two-profile upgrade acceptance
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/profile-upgrade
+        with:
+          image-artifacts-ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image-artifact-receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
+          metadata-isolation: ${{ (inputs.enforce_profile_isolation || vars.KFP_ENFORCE_PROFILE_ISOLATION == 'true') && 'enforce' || 'report' }}
+
   upgrade-test:
+    if: ${{ !inputs.profile_upgrade_only }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -136,6 +166,17 @@ jobs:
         run: |
           kubectl apply -k https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=${{ steps.get-tag.outputs.lastRelease }}
           kubectl apply -k https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=${{ steps.get-tag.outputs.lastRelease }}
+          # The 2.17.2 MySQL deployment has no readiness probe.
+          deadline=$((SECONDS + 240))
+          until result=$(timeout -k 2s 8s kubectl -n kubeflow exec deployment/mysql -c mysql -- \
+            mysql --no-defaults --protocol=TCP -h 127.0.0.1 -uroot --connect-timeout=3 -N -e 'SELECT 1') &&
+            [[ "$result" == 1 ]]; do
+            if (( SECONDS >= deadline )); then
+              echo 'MySQL did not answer the TCP readiness query. Check the upgrade MySQL diagnostics.' >&2
+              exit 1
+            fi
+            sleep 2
+          done
           source "./.github/resources/scripts/helper-functions.sh"
           EXIT_CODE=0
           wait_for_pods || EXIT_CODE=$?
@@ -175,6 +216,10 @@ jobs:
           ' | kubectl apply -f -
           kubectl -n kubeflow rollout status deployment/pagination-source --timeout=180s
 
+      - name: Prepare legacy pipeline reference and batch barrier
+        id: prepare-backfill
+        run: bash .github/resources/scripts/upgrade-backfill.sh source
+
       - name: Stop port forwarding
         run: |
           pkill -f "port-forward"
@@ -186,12 +231,13 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
           forward_port: 'true'
 
-      - name: Verify upgraded and mixed-version filtered pagination
+      - name: Verify old-replica writes during backfill and mixed-version pagination
         shell: bash
         run: |
           kubectl -n kubeflow port-forward --address=127.0.0.1 deployment/pagination-source 8889:8888 > "$RUNNER_TEMP/pagination-forward.log" 2>&1 &
@@ -209,7 +255,12 @@ jobs:
           grep -Fq 'Forwarding from 127.0.0.1:8889' "$RUNNER_TEMP/pagination-forward.log"
           curl --max-time 2 --fail --silent http://127.0.0.1:8889/apis/v2beta1/healthz > /dev/null
           kill -0 "$OLD_API_FORWARD_PID"
+          bash .github/resources/scripts/upgrade-backfill.sh verify
           python3 tools/upgrade-readiness/live_pagination.py target --state "$RUNNER_TEMP/pagination-source.json" --report "$RUNNER_TEMP/pagination-report.json"
+
+      - name: Release backfill barrier and remove fixture workflows
+        if: ${{ always() && steps.prepare-backfill.outcome != 'skipped' }}
+        run: bash .github/resources/scripts/upgrade-backfill.sh cleanup
 
       - name: Upload pagination acceptance evidence
         if: ${{ always() }}
@@ -243,6 +294,26 @@ jobs:
           python_version: ${{ env.PYTHON_VERSION }}
           report_name: "Upgrade Verification"
 
+      - name: Collect upgrade MySQL diagnostics
+        if: failure() && steps.create-cluster.outcome == 'success'
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/upgrade-mysql"
+          mkdir -p "$evidence"
+          kubectl -n kubeflow get pods -l app=mysql -o json |
+            jq '[.items[] | {pod: .metadata.name, containers: [.status.containerStatuses[]? |
+              {name, imageID, restartCount, state, lastState}]}]' > "$evidence/status.json" || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --previous --tail=150 > "$evidence/previous.log" 2>&1 || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --tail=150 > "$evidence/current.log" 2>&1 || true
+
+      - name: Upload upgrade MySQL diagnostics
+        if: failure() && steps.create-cluster.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-mysql-${{ matrix.k8s_version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-mysql/
+          if-no-files-found: ignore
+          retention-days: 7
 
   readiness-schedules:
     needs: build
@@ -286,6 +357,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -352,6 +424,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -405,6 +478,7 @@ jobs:
       - uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-custom-roles
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -459,6 +533,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest

@@ -26,10 +26,13 @@ CONTROL_PLANE_IMAGE_ARTIFACTS=(
   "cache-server"
   "metadata-envoy"
 )
-RUNTIME_IMAGE_ARTIFACTS=("driver" "launcher")
-ALL_CI_IMAGE_ARTIFACTS=(
+RUNTIME_IMAGE_ARTIFACTS=("driver" "launcher" "profile-controller")
+REQUIRED_CI_IMAGE_ARTIFACTS=(
   "${CONTROL_PLANE_IMAGE_ARTIFACTS[@]}"
   "${RUNTIME_IMAGE_ARTIFACTS[@]}"
-  "tensorboard"
   "runtime-base-images"
 )
+ALL_CI_IMAGE_ARTIFACTS=("${REQUIRED_CI_IMAGE_ARTIFACTS[@]}" "tensorboard")
+if [[ "${LOAD_TENSORBOARD_IMAGE:-false}" == true ]]; then
+  REQUIRED_CI_IMAGE_ARTIFACTS+=("tensorboard")
+fi

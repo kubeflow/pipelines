@@ -115,6 +115,10 @@ jobs:
             kustomize build "manifests/kustomize/env/$overlay" > "$RUNNER_TEMP/storage-overlay.yaml"
             SEAWEEDFS_RENDERED="$RUNNER_TEMP/storage-overlay.yaml" python -m unittest discover -s manifests/kustomize/third-party/seaweedfs/base/seaweedfs -p 'admin_credentials_manifest_test.py'
           done
+          for overlay in standalone/default multiuser/default kubernetes-native/default; do
+            kustomize build --load-restrictor LoadRestrictionsNone ".github/resources/manifests/$overlay" > "$RUNNER_TEMP/storage-overlay.yaml"
+            SEAWEEDFS_RENDERED="$RUNNER_TEMP/storage-overlay.yaml" CI_PRELOADED_STORAGE=true python -m unittest discover -s manifests/kustomize/third-party/seaweedfs/base/seaweedfs -p 'admin_credentials_manifest_test.py'
+          done
       - name: Download the branch image containing the Go migrator
         uses: ./.github/actions/download-artifact-with-retry
         with:
@@ -168,7 +172,7 @@ jobs:
         env:
           PYTHONPATH: tooling/release:.github/resources/scripts
         run: python -m unittest third_party_upgrade_scan_test
-      - name: Scan immutable baseline and candidate images
+      - name: Build native profile runtimes and scan immutable image pairs
         env:
           PYTHONPATH: tooling/release
           TARGET: ${{ matrix.target }}

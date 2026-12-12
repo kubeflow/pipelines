@@ -21,9 +21,9 @@ import qs from 'qs';
 // replace fresh advisory scans when qualifying a release.
 const tooling = {
   vite: '>=8.2.4 <9',
-  vitest: '>=4.1.12 <5',
-  '@vitest/mocker': '>=4.1.12 <5',
-  '@vitest/coverage-v8': '>=4.1.12 <5',
+  vitest: '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/mocker': '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/coverage-v8': '>=4.1.12 <5 || >=5.0.5 <6',
 };
 const scopes = {
   '../mock-backend/package-lock.json': {
@@ -31,19 +31,26 @@ const scopes = {
     qs: '>=6.16.1 <7',
   },
   '../../test/frontend-integration-test/package-lock.json': {
+    'fast-xml-parser': '>=5.12.0 <6',
     undici: '>=6.29.1 <7 || >=7.30.1 <8',
     'serialize-javascript': '>=7.1.3 <8',
+    glob: '<9 || >=14.0.2 <15',
+    minimatch: '<9 || >=11.0.1 <12',
   },
   '../package-lock.json': {
     ...tooling,
     qs: '>=6.16.1 <7',
-    storybook: '>=10.6.2 <11',
+    storybook: '>=10.6.2 <11 || >=11.0.2 <12',
+    glob: '<9 || >=14.0.2 <15',
+    minimatch: '<9 || >=11.0.1 <12',
     zod: '>=4.6.6 <5',
   },
   '../server/package-lock.json': {
     ...tooling,
     'body-parser': '>=2.4.0 <3',
-    'follow-redirects': '>=1.16.1 <2',
+    'follow-redirects': '>=1.16.2 <2',
+    'fast-xml-parser': '>=5.12.0 <6',
+    'decode-uri-component': '>=0.5.1 <0.6',
     'stream-json': '>=3.7.0 <4',
   },
 };
@@ -56,7 +63,10 @@ for (const [file, requirements] of Object.entries(scopes)) {
         const copies = Object.entries(lock.packages).filter(([path]) =>
           path.endsWith(`node_modules/${name}`),
         );
-        expect(copies.length).toBeGreaterThan(0);
+        // Storybook 11 removed glob from the frontend, but integration tests still use it.
+        if (file !== '../package-lock.json' || name !== 'glob') {
+          expect(copies.length).toBeGreaterThan(0);
+        }
         for (const [path, entry] of copies) {
           expect(semver.satisfies(entry.version, range), `${path}@${entry.version}`).toBe(true);
         }
