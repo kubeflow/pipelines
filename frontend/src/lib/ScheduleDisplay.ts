@@ -36,7 +36,7 @@ export function describeCron(expression: string): string {
   let normalized = cron;
   if (!descriptors.includes(cron)) {
     const fields = cron.replace(/\?/g, '*').split(/\s+/);
-    if (fields.length < 5 || fields.length > 6 || /[^0-9a-zA-Z*?,/ -]/.test(cron))
+    if (fields.length < 5 || fields.length > 6 || /[^0-9a-zA-Z*?,/ -]/.test(fields.join(' ')))
       throw new Error('Use five or six cron fields, starting with seconds.');
     // Standard Unix five-field parsing would silently describe a different schedule.
     if (fields.length === 5) fields.push('*');

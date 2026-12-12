@@ -41,6 +41,10 @@ describe('scheduleDescription', () => {
 });
 
 describe('backend cron semantics', () => {
+  it('normalizes whitespace separators and rejects unsupported characters', () => {
+    expect(describeCron('0\t0\t9\t*\t*\tMON')).toBe(describeCron('0 0 9 * * MON'));
+    expect(() => describeCron('0 0 9 * * MON#')).toThrow();
+  });
   it.each([
     '*/0 * * * * *',
     '*/1.5 * * * * *',

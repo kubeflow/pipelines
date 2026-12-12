@@ -1,8 +1,15 @@
 // Copyright 2026 The Kubeflow Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen } from '@testing-library/react';
+import { ThemeProvider } from 'src/components/shell/ThemeProvider';
 import GraphControls, { GraphControlsProps } from './GraphControls';
+
+function render(view: React.ReactElement) {
+  return renderView(view, {
+    wrapper: ({ children }) => <ThemeProvider defaultTheme='dark'>{children}</ThemeProvider>,
+  });
+}
 
 const mocked = vi.hoisted(() => ({
   viewport: { zoomIn: vi.fn(), zoomOut: vi.fn(), fitView: vi.fn() },
@@ -28,6 +35,10 @@ function props(): GraphControlsProps {
 }
 
 beforeEach(() => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+  );
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocked.store.transform[2] = 1;
@@ -36,6 +47,7 @@ afterEach(() => {
   cleanup();
   vi.runOnlyPendingTimers();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 it('orders the six graph controls and dispatches each action', () => {
@@ -92,6 +104,7 @@ it.each([
     vi.advanceTimersToNextFrame();
   });
   expect(screen.getByRole('tooltip')).toHaveTextContent(tooltip);
+  expect(screen.getByRole('tooltip').closest('.kfp-theme')).toHaveClass('dark');
 });
 
 it('retains the 500ms delay when moving between icons and explains disabled actions', async () => {

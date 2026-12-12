@@ -409,6 +409,7 @@ async function withFixture(options, exercise) {
     if (fixture.errors.length) console.error('Fixture errors:', fixture.errors);
     throw error;
   } finally {
+    fixture.scheduleGate?.release();
     for (const held of fixture.held.values()) held.release();
     await context.close();
   }

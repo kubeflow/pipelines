@@ -328,6 +328,12 @@ const link = (page, index) =>
   page.locator(`[data-testid="run-name-link"][data-run-id="${runId(index)}"]`);
 const row = (page, index) => page.getByRole('row').filter({ has: link(page, index) });
 const checkbox = (page, index) => row(page, index).getByRole('checkbox');
+function visibleRunIds(page) {
+  return page
+    .locator('[data-testid="run-name-link"]')
+    .evaluateAll((links) => links.map((link) => link.getAttribute('data-run-id')));
+}
+
 async function ready(page, count = 10) {
   await page.locator('table[aria-label="Runs"]').waitFor();
   await page.waitForFunction((expected) => {
@@ -351,13 +357,14 @@ async function confirm(page, action) {
 
 async function reloadRows(page, action, count = 10) {
   const host = typeof page.page === 'function' ? page.page() : page;
-  const response = host.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname.endsWith('/apis/v2/runs') &&
-      response.request().method() === 'GET',
-  );
-  await action();
-  await response;
+  await Promise.all([
+    host.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname.endsWith('/apis/v2/runs') &&
+        response.request().method() === 'GET',
+    ),
+    action(),
+  ]);
   await ready(page, count);
 }
 
@@ -445,12 +452,20 @@ test('Runs preserves token paging, filtering, sorting, and page selection contra
     );
     await reloadRows(page, () => page.getByRole('button', { name: 'Run', exact: true }).click());
     assert.equal(fixture.lists.at(-1).sort_by, 'name');
+    assert.deepEqual(
+      await visibleRunIds(page),
+      Array.from({ length: 10 }, (_, index) => runId(index + 1)),
+    );
     assert.equal(
       await page.getByRole('columnheader', { name: 'Run', exact: true }).getAttribute('aria-sort'),
       'ascending',
     );
     await reloadRows(page, () => page.getByRole('button', { name: 'Run', exact: true }).click());
     assert.equal(fixture.lists.at(-1).sort_by, 'name desc');
+    assert.deepEqual(
+      await visibleRunIds(page),
+      Array.from({ length: 10 }, (_, index) => runId(15 - index)),
+    );
     await reloadRows(
       page,
       () => page.getByRole('combobox', { name: 'Rows per page' }).selectOption('20'),
@@ -805,9 +820,7 @@ test('Runs keeps columns, pagination and sidebar controls stable across held loa
       fixture.listGate.release();
       await ready(page, expected);
       same(initial, await geometry());
-      const ids = await page
-        .locator('[data-testid="run-name-link"]')
-        .evaluateAll((links) => links.map((link) => link.getAttribute('data-run-id')));
+      const ids = await visibleRunIds(page);
       assert.deepEqual(
         ids,
         expected === 1

@@ -65,6 +65,7 @@ import { getTaskKeyFromNodeKey, NodeTypeNames } from 'src/lib/v2/StaticFlow';
 import type { PipelineFlowElement } from 'src/lib/v2/FlowTypes';
 import { convertYamlToPlatformSpec, convertYamlToV2PipelineSpec } from 'src/lib/v2/WorkflowUtils';
 
+const LOGS_ARCHIVE_URI = 'logs_archive_uri';
 export const LOGS_DETAILS = 'logs_details';
 export const LOGS_BANNER_MESSAGE = 'logs_banner_message';
 export const LOGS_BANNER_ADDITIONAL_INFO = 'logs_banner_additional_info';
@@ -279,11 +280,9 @@ export function getTaskLogSources(
   return sources;
 }
 
-// Archives are the canonical history when present. The API does not identify which pod
-// belongs to which archive, so listing both would offer duplicate copies of attempts.
-function historicalLogSources(sources: TaskLogSource[], latestUri?: string): TaskLogSource[] {
-  const archives = sources.filter((source) => source.artifact && source.artifact.uri !== latestUri);
-  return archives.length ? archives : sources.filter((source) => source.pod);
+// Only exclude the archive actually displayed. Pods cannot be matched to archives by attempt.
+function historicalLogSources(sources: TaskLogSource[], displayedUri?: string): TaskLogSource[] {
+  return sources.filter((source) => !displayedUri || source.artifact?.uri !== displayedUri);
 }
 
 function HistoricalLogSection({
@@ -410,12 +409,6 @@ function TaskNodeDetail({
   const executorLogsArtifact = task
     ? getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY)
     : undefined;
-  // A running pod can be a newer attempt than every archive. Do not relabel or hide
-  // the previous archive as its output; archives cannot be correlated to pods by the API.
-  const liveSource: TaskLogSource | undefined =
-    executorPod?.name && task && !sourceFinished && !isTaskFinished(task.state)
-      ? { key: `pod:${executorPod.uid || executorPod.name}`, label: 'Latest', pod: executorPod }
-      : undefined;
   const logsSourceIdentity = JSON.stringify([
     runId,
     executorPod?.uid,
@@ -440,7 +433,7 @@ function TaskNodeDetail({
       if (!task) {
         throw new Error('No task is found.');
       }
-      return getLogsInfo(task, runId, namespace, liveSource);
+      return getLogsInfo(task, runId, namespace);
     },
     // Experiment metadata may still be resolving the namespace used by pod and artifact reads.
     enabled: !!task && selectedTab === 2 && taskExpanded && !namespacePending,
@@ -476,18 +469,17 @@ function TaskNodeDetail({
       ? driverChoice.expanded
       : taskLogsUnavailable || requestedTab === 3;
   const driverLogUri = getDriverLogUri(task) || driverSources[0]?.artifact?.uri;
-  const componentHistory = historicalLogSources(
-    logSources,
-    liveSource ? undefined : executorLogsArtifact?.uri,
-  );
+  const displayedArchiveUri = logsInfo?.get(LOGS_ARCHIVE_URI);
+  const componentHistory = historicalLogSources(logSources, displayedArchiveUri);
   const driverHistory = historicalLogSources(driverSources, driverLogUri);
-  const latestRetry =
-    !liveSource && executorLogsArtifact
-      ? getExecutorLogsRetryIndex(executorLogsArtifact)
-      : undefined;
-  const componentTitle = componentHistory.length
-    ? `Component · ${latestRetry !== undefined ? `Attempt ${latestRetry + 1} · ` : ''}Latest`
-    : 'Component';
+  const displayedArchive =
+    displayedArchiveUri &&
+    logSources.find((source) => source.artifact?.uri === displayedArchiveUri);
+  const componentTitle = displayedArchive
+    ? `Component · ${displayedArchive.label}`
+    : componentHistory.length
+      ? 'Component · Latest'
+      : 'Component';
   const hasDriverSource = !!driverLogUri || !!(runId && driverPod?.name);
   const driverSourceIdentity = JSON.stringify([
     driverLogUri,
@@ -629,8 +621,9 @@ function TaskNodeDetail({
                     key={`task-${task?.task_id}-${runId}-${namespace}-${logsSourceIdentity}`}
                     label='Component logs'
                     text={logsDetails}
+                    archived={!!displayedArchiveUri}
                     disabled={namespacePending || !task}
-                    load={() => getLogsInfo(task!, runId, namespace, liveSource)}
+                    load={() => getLogsInfo(task!, runId, namespace)}
                   />
                 </div>
                 {taskExpanded && (
@@ -846,11 +839,13 @@ function TaskVolumeMountsDetails({
 function CopyLogsButton({
   label,
   text,
+  archived,
   disabled,
   load,
 }: {
   label: string;
   text?: string;
+  archived?: boolean;
   disabled?: boolean;
   load: () => Promise<Map<string, string> | undefined>;
 }) {
@@ -878,6 +873,7 @@ function CopyLogsButton({
           setBusy(true);
           setCopied(false);
           setMessage(`Loading ${label.toLowerCase()}…`);
+          let copiedArchive = archived;
           let failureMessage = 'Could not copy. Select the log text and copy it manually.';
           const getText = async () => {
             let loaded: Map<string, string> | undefined;
@@ -888,6 +884,7 @@ function CopyLogsButton({
               throw new Error(failureMessage);
             }
             if (!active.current) throw new Error('Log source changed.');
+            if (loaded?.has(LOGS_ARCHIVE_URI)) copiedArchive = true;
             const output = text ?? loaded?.get(LOGS_DETAILS);
             if (!output) {
               failureMessage =
@@ -916,7 +913,7 @@ function CopyLogsButton({
             }
             if (active.current) {
               setCopied(true);
-              setMessage(`${label} copied.`);
+              setMessage(copiedArchive ? 'Archived component logs copied.' : `${label} copied.`);
             }
           } catch {
             if (active.current) setMessage(failureMessage);
@@ -1085,6 +1082,7 @@ export async function getLogsInfo(
     try {
       const details = await readArtifactFile(executorLogsArtifact, namespace);
       if (details.trim()) {
+        if (!source) logsInfo.set(LOGS_ARCHIVE_URI, executorLogsArtifact.uri);
         logsInfo.set(LOGS_DETAILS, details);
         return logsInfo;
       }

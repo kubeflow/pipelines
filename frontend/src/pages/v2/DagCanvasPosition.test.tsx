@@ -10,6 +10,10 @@ import { layerNodeId } from 'src/lib/v2/GroupedFlow';
 import DagCanvas from './DagCanvas';
 import { mockResizeObserver } from 'src/TestUtils';
 
+vi.mock('src/components/shell/ThemeProvider', () => ({
+  useTheme: () => ({ themeClassName: 'kfp-theme' }),
+}));
+
 beforeEach(() => mockResizeObserver());
 
 // Drive live position changes and drag-stop without depending on jsdom SVG geometry.

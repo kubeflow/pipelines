@@ -905,15 +905,15 @@ function usePendingResource<T>(
     generation.current++;
     setPending(undefined);
   };
-  const select = async (id: string) => {
+  const select = async (id: string, isCurrent?: () => boolean) => {
     const request = ++generation.current;
     setPending(undefined);
     try {
       const resource = await load(id);
-      if (request === generation.current) setPending(resource);
+      if (request === generation.current && isCurrent?.() !== false) setPending(resource);
     } catch (error) {
       const message = await errorToMessage(error);
-      if (request === generation.current)
+      if (request === generation.current && isCurrent?.() !== false)
         updateDialog({ title: errorTitle, content: message, buttons: [{ text: 'Dismiss' }] });
     }
   };
@@ -1078,7 +1078,13 @@ function ExperimentSelector(props: ExperimentSelectorProps) {
         size='lg'
       >
         {props.isOpenNewExperiment ? (
-          <CreateExperimentQueryPage onCancel={props.onCancelNewExperiment} {...props} />
+          <CreateExperimentQueryPage
+            {...props}
+            onCancel={() => {
+              choice.reset();
+              props.onCancelNewExperiment();
+            }}
+          />
         ) : (
           <>
             <div style={{ whiteSpace: 'normal' }}>

@@ -51,7 +51,8 @@ function get(url: string, headers: Record<string, string> = {}, method = 'GET') 
 }
 
 beforeAll(async () => {
-  directory = await mkdtemp(path.join(tmpdir(), 'kfp-static-assets-'));
+  // A checkout under a hidden worktree must not trip sendFile's request dotfile policy.
+  directory = await mkdtemp(path.join(tmpdir(), '.kfp-static-assets-'));
   await mkdir(path.join(directory, 'static'));
   await Promise.all([
     writeFile(path.join(directory, 'static/Editor-hash.js'), source),

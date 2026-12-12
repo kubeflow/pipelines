@@ -32,6 +32,10 @@ import TestUtils, { mockResizeObserver } from 'src/TestUtils';
 import { PageProps } from './Page';
 import PipelineDetailsPage from './PipelineDetailsPage';
 
+vi.mock('src/components/shell/ThemeProvider', () => ({
+  useTheme: () => ({ themeClassName: 'kfp-theme' }),
+}));
+
 type PipelineDetailsPageState = PipelineDetailsPage['state'];
 
 class PipelineDetailsWrapper {
@@ -229,6 +233,39 @@ describe('PipelineDetails', () => {
       true,
     );
   });
+
+  it.each([false, true])(
+    'recovers Versions search with metadata error %s',
+    async (metadataFailed) => {
+      if (metadataFailed) getV2PipelineSpy.mockRejectedValue(new Error('metadata failed'));
+      listV2PipelineVersionsSpy.mockRejectedValue(new Error('versions failed'));
+      const props = generateProps();
+      props.location = { ...props.location, search: '?tab=versions' };
+      tree = renderPipelineDetailsElement(<PipelineDetailsPage {...props} />);
+      await screen.findByText('Unable to load pipeline versions. Try Refresh.');
+      const error = expect.objectContaining({
+        additionalInfo: metadataFailed ? 'metadata failed' : 'versions failed',
+      });
+      await waitFor(() => expect(updateBannerSpy).toHaveBeenLastCalledWith(error));
+      listV2PipelineVersionsSpy.mockResolvedValue({
+        pipeline_versions: [originalTestV2PipelineVersion],
+      });
+      getV2PipelineSpy.mockResolvedValue(testV2Pipeline);
+      getV2PipelineSpy.mockClear();
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search versions' }), {
+        target: { value: 'test' },
+      });
+      await screen.findByRole('checkbox', { name: 'Select version test-pipeline-version' });
+      expect(updateBannerSpy).toHaveBeenLastCalledWith(metadataFailed ? error : {});
+      await act(async () => {
+        await tree!.instance().refresh();
+      });
+      expect(getV2PipelineSpy).toHaveBeenCalledTimes(1);
+      expect(tree.instance().getInitialToolbarState().pageTitle).toBe(testV2Pipeline.display_name);
+      expect(updateBannerSpy).toHaveBeenLastCalledWith({});
+      expect(createGraphSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it('deletes selected versions from management and stays on the versions page', async () => {
     listV2PipelineVersionsSpy.mockResolvedValue({

@@ -65,8 +65,9 @@ export function createPrecompressedStaticApp(
       res.type(path.extname(original));
       if (compressed) res.setHeader('Content-Encoding', 'gzip');
       res.sendFile(
-        compressed ? gzip : original,
+        path.relative(staticDir, compressed ? gzip : original),
         {
+          root: staticDir,
           // Ignore Range for compressed representations; identity retains the
           // existing static handler's range behavior. sendFile owns validators.
           acceptRanges: !compressed,

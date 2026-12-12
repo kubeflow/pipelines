@@ -4,11 +4,11 @@
  * You may obtain a copy of the License at https://www.apache.org/licenses/LICENSE-2.0
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { startupDiagnostics } from './production-bundle-diagnostics.mjs';
+import { closeBrowser, startupDiagnostics } from './production-bundle-diagnostics.mjs';
 test('startup cancellation preserves the failing stage through cleanup and late completion', () => {
   const dir = mkdtempSync(join(tmpdir(), 'kfp-startup-'));
   try {
@@ -31,4 +31,27 @@ test('startup cancellation preserves the failing stage through cleanup and late 
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test('a failed close checkpoint cannot skip browser cleanup or mask the original error', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  for (const priorFailure of [false, true]) {
+    const directory = mkdtempSync(join(tmpdir(), 'kfp-startup-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const diagnostic = startupDiagnostics(directory, {});
+    diagnostic.stage('navigation');
+    const report = join(directory, 'production-startup.json');
+    rmSync(report);
+    mkdirSync(report);
+    const browser = { close: t.mock.fn(async () => {}) };
+    if (priorFailure) {
+      diagnostic.fail(new Error('navigation failed'));
+      await closeBrowser(browser, diagnostic);
+      assert.equal(diagnostic.report.failure.error, 'Error: navigation failed');
+    } else {
+      await assert.rejects(closeBrowser(browser, diagnostic), { code: 'EISDIR' });
+    }
+    assert.equal(browser.close.mock.callCount(), 1);
+  }
+  assert.ok(log.mock.calls.some((call) => call.arguments[1]?.code === 'EISDIR'));
 });

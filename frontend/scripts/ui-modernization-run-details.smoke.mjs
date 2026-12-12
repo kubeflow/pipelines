@@ -888,12 +888,15 @@ test('Run Details retries once and never shows prior attempt output under a new 
     fixture.runGate = runPending;
     fixture.logGates.set('retry-pod', logsPending);
     fixture.logs.set('retry-pod', 'retry attempt output');
-    const retryRead = page.waitForRequest(
-      (request) => new URL(request.url()).pathname === `/apis/v2/runs/${runId}`,
-    );
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Retry', exact: true }).click();
-    await retryRead;
+    await Promise.all([
+      page.waitForRequest(
+        (request) => new URL(request.url()).pathname === `/apis/v2/runs/${runId}`,
+      ),
+      (async () => {
+        await page.getByRole('button', { name: 'Retry', exact: true }).click();
+        await page.getByRole('dialog').getByRole('button', { name: 'Retry', exact: true }).click();
+      })(),
+    ]);
     assert.equal(fixture.retryCount, 1);
     await page
       .getByTestId('logs-view-window')
@@ -949,6 +952,7 @@ test('Run Details log output scrolls horizontally and pauses then resumes follow
       return viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight <= 20;
     });
     assert.equal(await viewer.evaluate((node) => node.scrollWidth > node.clientWidth), true);
+    assert.ok(await viewer.evaluate((node) => node.scrollHeight - node.clientHeight > 20));
     await viewer.evaluate(
       (node) =>
         new Promise((resolve) => {
@@ -970,16 +974,17 @@ test('Run Details log output scrolls horizontally and pauses then resumes follow
           node.scrollTop = node.scrollHeight;
         }),
     );
-    lines.push('appended while following the tail');
+    const previousHeight = await viewer.evaluate((node) => node.scrollHeight);
+    for (let index = 1; index <= 4; index++) lines.push(`appended while following the tail ${index}`);
     fixture.logs.set('train-pod', lines.join('\n'));
     await tick(page, '/k8s/pod/logs');
-    await page.waitForFunction((count) => {
+    await page.waitForFunction((height) => {
       const viewer = document.querySelector('[data-testid="logs-view-window"] .kfp-log-viewer');
       return (
-        viewer.scrollHeight >= count * 15 &&
+        viewer.scrollHeight > height + 20 &&
         viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight <= 20
       );
-    }, lines.length);
+    }, previousHeight);
     await screenshot(page, 'run-details-long-logs');
   });
 });

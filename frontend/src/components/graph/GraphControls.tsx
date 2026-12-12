@@ -10,6 +10,7 @@ import {
   useOptionsStore,
 } from '@xyflow/react';
 import { GRAPH_FIT_OPTIONS } from './Constants';
+import { useTheme } from 'src/components/shell/ThemeProvider';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   Plus as AddIcon,
@@ -28,6 +29,7 @@ type PaletteButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'>
 
 function PaletteButton({ label, tooltip = label, ...props }: PaletteButtonProps) {
   const tooltipId = useId();
+  const { themeClassName } = useTheme();
   return (
     <Tooltip.Root disableHoverablePopup>
       <Tooltip.Trigger render={<span style={{ display: 'flex' }} />} delay={500}>
@@ -41,7 +43,7 @@ function PaletteButton({ label, tooltip = label, ...props }: PaletteButtonProps)
           }}
         />
       </Tooltip.Trigger>
-      <Tooltip.Portal>
+      <Tooltip.Portal className={themeClassName}>
         <Tooltip.Positioner side='right' sideOffset={6}>
           <Tooltip.Popup role='tooltip' id={tooltipId} className='kfp-graph-tooltip'>
             {tooltip}

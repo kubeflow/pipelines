@@ -62,6 +62,7 @@ try {
     'results.tap',
     'results.xml',
     'production-startup.json',
+    'production-footer/production-startup.json',
     'production-startup-failure.png',
   ]) {
     await rm(resolve(directory, name), { force: true });

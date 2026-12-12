@@ -301,6 +301,11 @@ function getQueryString(queryParam: unknown): string | undefined {
   return undefined;
 }
 
+function getQueryIds(queryParam: unknown): string[] {
+  const values = Array.isArray(queryParam) ? queryParam : [queryParam];
+  return values.flatMap((value) => (typeof value === 'string' ? value.split(',') : []));
+}
+
 function getQueryNumber(queryParam: unknown): number | undefined {
   const queryString = getQueryString(queryParam);
   if (queryString === undefined || queryString === '') {
@@ -715,10 +720,8 @@ export default (app: express.Application) => {
   });
 
   app.get(v2Prefix + '/artifact_tasks', (req, res) => {
-    const artifactIds = [req.query.artifact_ids]
-      .flat()
-      .filter((id): id is string => typeof id === 'string')
-      .flatMap((ids) => ids.split(','));
+    const artifactIds = getQueryIds(req.query.artifact_ids);
+    const taskIds = getQueryIds(req.query.task_ids);
     const runtimeTasks: V2ArtifactTask[] = fixedData.runs.flatMap(sampleRunTasks).flatMap((task) =>
       (['inputs', 'outputs'] as const).flatMap(
         (direction) =>
@@ -737,7 +740,9 @@ export default (app: express.Application) => {
     );
     res.json({
       artifact_tasks: [...mockV2ArtifactTasks, ...runtimeTasks].filter(
-        (task) => !artifactIds.length || artifactIds.includes(task.artifact_id || ''),
+        (task) =>
+          (!artifactIds.length || artifactIds.includes(task.artifact_id || '')) &&
+          (!taskIds.length || taskIds.includes(task.task_id || '')),
       ),
     });
   });

@@ -19,7 +19,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PNG } from 'pngjs';
 import { resolve } from 'node:path';
-import { startupDiagnostics } from './production-bundle-diagnostics.mjs';
+import { closeBrowser, startupDiagnostics } from './production-bundle-diagnostics.mjs';
 import { launchBrowser } from './browser-launch.mjs';
 
 async function routeProductionBundle(page, responses = {}) {
@@ -246,18 +246,6 @@ test(
     }
   },
 );
-
-async function closeBrowser(browser, diagnostic) {
-  diagnostic.stage('browser-close');
-  try {
-    await browser?.close();
-  } catch (error) {
-    const alreadyFailed = Boolean(diagnostic.report.failure);
-    diagnostic.report.closeError = String(error);
-    diagnostic.fail(error);
-    if (!alreadyFailed) throw error;
-  }
-}
 
 // Vitest transforms imports differently from the production bundler. Load the
 // emitted bundle in a browser to catch startup failures such as Ace import order.

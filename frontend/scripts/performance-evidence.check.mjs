@@ -30,6 +30,8 @@ import {
   validateStaticTransfers,
   cleanupWithEvidence,
   recordScalingTrial,
+  startScalingReport,
+  writeJsonAtomic,
   hostedReadinessProtocol,
   isExpectedLegacyWorkerError,
 } from './performance-evidence.mjs';
@@ -524,4 +526,16 @@ test('static transfer proof requires actual compressed bytes and cold identity f
   ])
     assert.throws(() => validateStaticTransfers([{ ...response, ...change }], assets));
   assert.throws(() => validateStaticTransfers([], assets));
+});
+
+test('a failed scaling rerun cannot publish a stale report', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'scaling-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'graph.json');
+  await writeJsonAtomic(path, { invocationId: 'previous' });
+  const invocationId = await startScalingReport(path);
+  await assert.rejects(writeJsonAtomic(path, { invocationId, invalid: 1n }), TypeError);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  await writeJsonAtomic(path, { invocationId });
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { invocationId });
 });

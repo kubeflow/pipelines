@@ -718,14 +718,19 @@ describe('RuntimeNodeDetails', () => {
     const view = renderTask(task);
     fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
     const latest = screen.getByRole('button', {
-      name: 'Component · Attempt 2 · Latest',
+      name: 'Component · Latest',
       exact: true,
     });
     const older = screen.getByRole('button', { name: 'Component · Attempt 1', exact: true });
     expect(latest).toHaveAttribute('aria-expanded', 'true');
     expect(older).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Pod · earlier-pod/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Pod · earlier-pod/ })).toBeVisible();
+    await screen.findByTestId(TEST_LOG_VIEW_ID);
+    expect(
+      screen.getByRole('button', { name: 'Component · Attempt 2', exact: true }),
+    ).toBeVisible();
+    expect(latest).toHaveTextContent('Component · Latest');
     expect(archiveRead.mock.calls.filter(([request]) => !request.peek)).toHaveLength(0);
     archiveRead.mockClear();
     fireEvent.click(older);
@@ -783,6 +788,45 @@ describe('RuntimeNodeDetails', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
     expect(screen.getByRole('button', { name: 'Component · Pod · earlier-pod' })).toBeVisible();
   });
+
+  it('opens an unarchived middle pod even when attempts one and three are archived', async () => {
+    const read = vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('pod output');
+    const task = retryTask();
+    task.pods!.splice(1, 0, { name: 'middle-pod', type: PipelineTaskTaskPodType.EXECUTOR });
+    task.outputs!.artifacts![0].artifacts![0].uri = 's3://pipeline-root/executor-logs-2';
+    renderTask(task);
+    fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Component · Pod · middle-pod' }));
+    await waitFor(() =>
+      expect(read.mock.calls.some(([, name]) => name === 'middle-pod')).toBe(true),
+    );
+    expect(screen.getByRole('button', { name: 'Component · Attempt 3' })).toBeVisible();
+  });
+
+  it.each([false, true])(
+    'identifies archive fallback while the task still runs (collapsed %s)',
+    async (collapsed) => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+      vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('pod gone'));
+      vi.spyOn(Apis, 'readFile').mockResolvedValue('archived second attempt');
+      renderTask({ ...retryTask(), state: PipelineTaskTaskState.RUNNING });
+      fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
+      if (collapsed) fireEvent.click(screen.getByRole('button', { name: 'Component · Latest' }));
+      else {
+        expect(
+          await screen.findByRole('button', { name: 'Component · Attempt 2 · archived' }),
+        ).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Component · Latest' })).toBeNull();
+        expect(
+          screen.queryByRole('button', { name: 'Component · Attempt 2', exact: true }),
+        ).toBeNull();
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Copy component logs' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('archived second attempt'));
+      expect(await screen.findByText('Archived component logs copied.')).toBeInTheDocument();
+    },
+  );
 
   it('uses the executor archive if the run finishes before its final task observation', async () => {
     vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('Pod removed'));

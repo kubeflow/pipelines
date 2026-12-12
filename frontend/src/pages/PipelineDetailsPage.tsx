@@ -58,6 +58,7 @@ type Origin = {
 };
 
 class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
+  private managementError?: 'pipeline' | 'versions';
   private versionList = React.createRef<PipelineVersionList>();
 
   private get managingVersions(): boolean {
@@ -201,7 +202,18 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
                   this.props.updateToolbar(this.getInitialToolbarState()),
                 )
               }
-              onError={(message, error) => void this.showPageError(message, error)}
+              onError={(message, error) => {
+                // The table has its own inline error. Keep independent metadata errors visible.
+                if (this.managementError === 'pipeline') return;
+                this.managementError = 'versions';
+                void this.showPageError(message, error);
+              }}
+              onLoadSuccess={() => {
+                if (this.managementError === 'versions') {
+                  this.managementError = undefined;
+                  this.clearBanner();
+                }
+              }}
             />
           </div>
         </PipelineDetailsLayout>
@@ -242,8 +254,7 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
       this.setState({ selectedVersionIds: [] }, () =>
         this.props.updateToolbar(this.getInitialToolbarState()),
       );
-      this.clearBanner();
-      await this.versionList.current?.refresh();
+      await Promise.all([this.load(), this.versionList.current?.refresh()]);
       return;
     }
     return this.load();
@@ -336,6 +347,7 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
     this.clearBanner();
     const origin = this.getOrigin();
     if (this.managingVersions) {
+      this.managementError = undefined;
       try {
         const v2Pipeline = await Apis.pipelineServiceApiV2.getPipeline(
           this.props.params[RouteParams.pipelineId] || '',
@@ -344,6 +356,7 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
           this.props.updateToolbar(this.getInitialToolbarState()),
         );
       } catch (error) {
+        this.managementError = 'pipeline';
         await this.showPageError('Cannot retrieve pipeline details.', error);
       }
       return;

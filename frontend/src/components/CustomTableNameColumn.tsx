@@ -58,10 +58,11 @@ export const NameWithTooltip: React.FC<
     name?: string;
   }>
 > = (props: CustomRendererProps<{ display_name?: string; name?: string }>) => {
+  const name = props.value?.display_name || props.value?.name || '';
   return (
     <NameTooltip name={'Name: ' + (props.value?.name || '')}>
-      <span tabIndex={0} aria-label={'Name: ' + (props.value?.name || '')}>
-        {props.value?.display_name || props.value?.name || ''}
+      <span tabIndex={0} aria-label={'Name: ' + name}>
+        {name}
       </span>
     </NameTooltip>
   );

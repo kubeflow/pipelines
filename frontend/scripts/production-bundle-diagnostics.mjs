@@ -16,11 +16,18 @@ export function startupDiagnostics(directory, identity) {
     events: [],
     pageErrors: [],
   };
-  const save = () =>
-    writeFileSync(
-      resolve(directory, 'production-startup.json'),
-      `${JSON.stringify(report, null, 2)}\n`,
-    );
+  const save = () => {
+    try {
+      writeFileSync(
+        resolve(directory, 'production-startup.json'),
+        `${JSON.stringify(report, null, 2)}\n`,
+      );
+    } catch (error) {
+      // Preserve an earlier test or cleanup error if its report cannot be written.
+      if (!report.failure) throw error;
+      console.error('Could not write production startup diagnostics', error);
+    }
+  };
   return {
     report,
     stage(name) {
@@ -47,4 +54,23 @@ export function startupDiagnostics(directory, identity) {
       save();
     },
   };
+}
+
+export async function closeBrowser(browser, diagnostic) {
+  let checkpointError;
+  try {
+    diagnostic.stage('browser-close');
+  } catch (error) {
+    checkpointError = error;
+    diagnostic.fail(error);
+  }
+  try {
+    await browser?.close();
+  } catch (error) {
+    const alreadyFailed = Boolean(diagnostic.report.failure);
+    diagnostic.report.closeError = String(error);
+    diagnostic.fail(error);
+    if (!alreadyFailed) throw error;
+  }
+  if (checkpointError) throw checkpointError;
 }

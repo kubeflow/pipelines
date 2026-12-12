@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { browserLaunchConfiguration } from './browser-launch.mjs';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -26,10 +26,12 @@ import { fileURLToPath } from 'node:url';
 test('browser preflight failures exit nonzero and retain machine-readable evidence', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'kfp-browser-evidence-'));
   try {
+    await mkdir(join(directory, 'production-footer'));
     for (const name of [
       'results.tap',
       'results.xml',
       'production-startup.json',
+      'production-footer/production-startup.json',
       'production-startup-failure.png',
     ]) {
       await writeFile(join(directory, name), 'stale passing report');
@@ -58,6 +60,7 @@ test('browser preflight failures exit nonzero and retain machine-readable eviden
       'results.tap',
       'results.xml',
       'production-startup.json',
+      'production-footer/production-startup.json',
       'production-startup-failure.png',
     ]) {
       await assert.rejects(readFile(join(directory, name)), { code: 'ENOENT' });

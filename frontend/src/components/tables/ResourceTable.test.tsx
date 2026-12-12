@@ -24,6 +24,27 @@ import { ResourceTable } from './ResourceTable';
 
 beforeEach(() => localStorage.clear());
 
+it('only resizes and releases for the initiating pointer', () => {
+  render(<Table />);
+  const handle = screen.getByRole('separator', { name: 'Resize Pipeline column' });
+  handle.setPointerCapture = vi.fn();
+  const owner = { pointerId: 4, button: 0, clientX: 10 };
+  const other = { pointerId: 5, button: 0, clientX: 100 };
+  fireEvent.pointerDown(handle, owner);
+  fireEvent.pointerDown(handle, other);
+  expect(handle.setPointerCapture).toHaveBeenCalledTimes(1);
+  fireEvent.pointerMove(handle, { ...other, clientX: 150 });
+  expect(handle).toHaveAttribute('aria-valuetext', 'Automatic width');
+  fireEvent.pointerCancel(handle, other);
+  fireEvent.pointerUp(handle, other);
+  fireEvent.lostPointerCapture(handle, other);
+  fireEvent.pointerMove(handle, { ...owner, clientX: 30 });
+  expect(handle).toHaveAttribute('aria-valuenow', '100');
+  fireEvent.pointerUp(handle, owner);
+  fireEvent.pointerMove(handle, { ...owner, clientX: 50 });
+  expect(handle).toHaveAttribute('aria-valuenow', '100');
+});
+
 function Table({
   single = false,
   limit = false,

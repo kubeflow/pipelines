@@ -7,6 +7,10 @@ import type { ReactFlowInstance, ReactFlowProps } from '@xyflow/react';
 import DagCanvas from './DagCanvas';
 import { mockResizeObserver } from 'src/TestUtils';
 
+vi.mock('src/components/shell/ThemeProvider', () => ({
+  useTheme: () => ({ themeClassName: 'kfp-theme' }),
+}));
+
 const readiness = vi.hoisted(() => ({ nodes: false, viewport: false, instance: false }));
 const viewport = vi.hoisted(() => ({
   getViewport: vi.fn(() => ({ x: 10, y: 20, zoom: 2 })),

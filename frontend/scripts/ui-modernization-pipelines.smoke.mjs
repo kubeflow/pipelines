@@ -458,6 +458,9 @@ test('pipelines use comfortable rows with latest version links and ignore retire
 
 test('pipeline table retains filtering, sorting, paging and selection', async () => {
   await withFixture({}, async (page, fixture) => {
+    // The newest pipeline must differ from the first one by name.
+    const [first, second] = fixture.pipelines;
+    [first.created_at, second.created_at] = [second.created_at, first.created_at];
     await openList(page, fixture);
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
     await page.getByRole('link', { name: 'Pipeline 11', exact: true }).waitFor();
@@ -465,11 +468,27 @@ test('pipeline table retains filtering, sorting, paging and selection', async ()
     await waitForRows(page, 1);
     await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
     await page.getByRole('link', { name: 'Pipeline 10', exact: true }).waitFor();
-    await page
-      .getByRole('columnheader', { name: /Pipeline name/ })
-      .getByRole('button')
-      .first()
-      .click();
+    const rows = page.locator('table[aria-label="Pipelines"] tbody tr[data-row-id]');
+    assert.equal(await rows.first().getAttribute('data-row-id'), second.pipeline_id);
+    await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === '/apis/v2/pipelines' &&
+          url.searchParams.get('sort_by') === 'display_name'
+        );
+      }),
+      page
+        .getByRole('columnheader', { name: /Pipeline name/ })
+        .getByRole('button')
+        .first()
+        .click(),
+    ]);
+    await rows.first().getByRole('link', { name: 'Pipeline 01', exact: true }).waitFor();
+    assert.deepEqual(
+      await rows.evaluateAll((entries) => entries.map((entry) => entry.dataset.rowId)),
+      fixture.pipelines.slice(0, 10).map((pipeline) => pipeline.pipeline_id),
+    );
     await card(page, 'Pipeline 01').getByRole('checkbox').check();
     assert.equal(await page.getByRole('button', { name: 'Delete', exact: true }).isEnabled(), true);
     await card(page, 'Pipeline 01').getByRole('link', { name: 'Pipeline 01', exact: true }).click();
@@ -550,11 +569,13 @@ test('pipeline details preserve encoded IDs, rendered IR, version switching and 
     assert.equal(await version.inputValue(), specialVersionId);
     await version.selectOption('version-2');
     await page.waitForURL(`**/#${pipelinePath(specialPipelineId, 'version-2')}`);
-    const workerResponse = page.waitForResponse((response) =>
-      /\/worker-yaml[^/]*\.js$/.test(new URL(response.url()).pathname),
-    );
-    await page.getByRole('tab', { name: 'Pipeline spec', exact: true }).click();
-    assert.equal((await workerResponse).status(), 200);
+    const [workerResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        /\/worker-yaml[^/]*\.js$/.test(new URL(response.url()).pathname),
+      ),
+      page.getByRole('tab', { name: 'Pipeline spec', exact: true }).click(),
+    ]);
+    assert.equal(workerResponse.status(), 200);
     await page.getByTestId('spec-ir').waitFor();
     assert.ok((await page.getByTestId('spec-ir').textContent()).includes('comp-preprocess'));
     await page.waitForFunction(() => document.querySelector('.ace_editor') !== null);

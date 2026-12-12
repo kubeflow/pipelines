@@ -84,6 +84,31 @@ describe('mock backend routes', () => {
         .expect(404);
     });
 
+    it('limits task lineage to the selected task and intersects artifact selectors', async () => {
+      const taskId = 'sample-run-training-failed-prepare-data';
+      const artifactId = taskId + '-dataset';
+      const output = expect.objectContaining({
+        task_id: taskId,
+        artifact_id: artifactId,
+        type: 'OUTPUT',
+      });
+      const byTask = await request
+        .get('/apis/v2/artifact_tasks')
+        .query({ task_ids: taskId })
+        .expect(200);
+      expect(byTask.body.artifact_tasks).toEqual([output]);
+      const both = await request
+        .get('/apis/v2/artifact_tasks')
+        .query({ task_ids: taskId, artifact_ids: artifactId })
+        .expect(200);
+      expect(both.body.artifact_tasks).toEqual([output]);
+      const unrelated = await request
+        .get('/apis/v2/artifact_tasks')
+        .query({ task_ids: taskId, artifact_ids: 'mock-artifact-1' })
+        .expect(200);
+      expect(unrelated.body.artifact_tasks).toEqual([]);
+    });
+
     it('lists pipelines with v2 field names, pagination, and total size', async () => {
       const response = await request.get('/apis/v2/pipelines?page_token=0&page_size=3').expect(200);
 
@@ -114,7 +139,10 @@ describe('mock backend routes', () => {
           `/apis/v2/pipelines${buildQuery({ filter: JSON.stringify({ predicates }), page_size: '1' })}`,
         )
         .expect(200);
-      expect(inclusive.body.pipelines).toHaveLength(1);
+      expect(inclusive.body.total_size).toBe(1);
+      expect(inclusive.body.pipelines).toEqual([
+        expect.objectContaining({ pipeline_id: pipeline.pipeline_id, display_name: 'XGBoost' }),
+      ]);
       predicates[1].timestamp_value = new Date(
         new Date(pipeline.created_at).getTime() + 1000,
       ).toISOString();

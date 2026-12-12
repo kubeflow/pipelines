@@ -244,18 +244,25 @@ export async function cleanupWithEvidence(steps, onError, save, timeoutMs = 1000
   return errors;
 }
 
+export async function startScalingReport(path) {
+  await rm(path, { force: true });
+  return randomUUID();
+}
+
+export async function writeJsonAtomic(path, value) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 export async function recordScalingTrial(progress, path, trial, operation) {
   const attempt = { trial, status: 'running', startedAt: new Date().toISOString() };
   progress.attempts.push(attempt);
-  const save = async () => {
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify(progress, null, 2)}\n`);
-      await rename(temporary, path);
-    } finally {
-      await rm(temporary, { force: true });
-    }
-  };
+  const save = () => writeJsonAtomic(path, progress);
   let trialError;
   await save();
   try {

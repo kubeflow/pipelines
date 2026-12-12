@@ -29,6 +29,7 @@ describe('NameWithTooltip', () => {
     );
     await userEvent.tab();
     expect(screen.getByText('My Pipeline')).toHaveFocus();
+    expect(screen.getByText('My Pipeline')).toHaveAccessibleName('Name: My Pipeline');
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Name: pipeline-123');
   });
 

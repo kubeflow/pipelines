@@ -653,19 +653,20 @@ test('Legacy artifact metadata retains its namespace-scoped TensorBoard viewer',
   await withFixture({ holdTensorboardCheck: true }, async (page, fixture) => {
     const isTensorboardCheck = (request) =>
       new URL(request.url()).pathname === '/apps/tensorboard' && request.method() === 'GET';
-    const checkRequested = page.waitForRequest(isTensorboardCheck);
-    const checkCompleted = page.waitForResponse((response) =>
-      isTensorboardCheck(response.request()),
-    );
-    await page.goto(`${origin}/#/artifacts/legacy`);
+    await Promise.all([
+      page.waitForRequest(isTensorboardCheck),
+      page.goto(`${origin}/#/artifacts/legacy`),
+    ]);
     const start = page.getByRole('button', { name: 'Start Tensorboard', exact: true });
     await start.waitFor();
-    await checkRequested;
     // Visibility precedes the app lookup; a held response must keep Start unavailable.
     assert.equal(await start.isEnabled(), false);
     assert.equal(await start.getAttribute('aria-busy'), 'true');
-    fixture.releaseTensorboardCheck();
-    assert.equal((await checkCompleted).status(), 200);
+    const [checkCompleted] = await Promise.all([
+      page.waitForResponse((response) => isTensorboardCheck(response.request())),
+      fixture.releaseTensorboardCheck(),
+    ]);
+    assert.equal(checkCompleted.status(), 200);
     await page
       .getByRole('button', { name: 'Start Tensorboard', exact: true, disabled: false })
       .waitFor();
@@ -800,14 +801,15 @@ test('TensorBoard preserves PVC/image/pod-template contracts, proxy readiness, c
     await page.getByRole('button', { name: 'Start Tensorboard', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Start forbidden by fixture' }).waitFor();
     fixture.failTensorboardStart = false;
-    const notReady = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === '/apps/tensorboard/proxy/fixture-token/' &&
-        response.request().method() === 'HEAD' &&
-        response.status() === 503,
-    );
-    await page.getByRole('button', { name: 'Start Tensorboard', exact: true }).click();
-    await notReady;
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/apps/tensorboard/proxy/fixture-token/' &&
+          response.request().method() === 'HEAD' &&
+          response.status() === 503,
+      ),
+      page.getByRole('button', { name: 'Start Tensorboard', exact: true }).click(),
+    ]);
     const open = page.getByRole('link', { name: 'Open Tensorboard', exact: true });
     await open.waitFor();
     await page
@@ -834,9 +836,7 @@ test('TensorBoard preserves PVC/image/pod-template contracts, proxy readiness, c
         exact: true,
       })
       .waitFor({ state: 'hidden' });
-    const popupPromise = page.waitForEvent('popup');
-    await open.click();
-    const popup = await popupPromise;
+    const [popup] = await Promise.all([page.waitForEvent('popup'), open.click()]);
     await popup.getByRole('heading', { name: 'TensorBoard fixture' }).waitFor();
     assert.equal(new URL(popup.url()).pathname, '/apps/tensorboard/proxy/fixture-token/');
     await popup.close();

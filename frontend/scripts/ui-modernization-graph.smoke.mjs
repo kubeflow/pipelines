@@ -25,9 +25,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
-import { launchBrowser } from './browser-launch.mjs';
+import { browserLaunchConfiguration, launchBrowser } from './browser-launch.mjs';
 import { transform } from 'esbuild';
-import { recordScalingTrial } from './performance-evidence.mjs';
+import { recordScalingTrial, startScalingReport, writeJsonAtomic } from './performance-evidence.mjs';
 
 const origin = 'http://kfp.test';
 if (process.env.KFP_PERFORMANCE_BUILD_DIR) {
@@ -277,12 +277,13 @@ async function withFixture(data, exercise) {
     }
   });
   try {
-    await exercise(page, requests);
+    const result = await exercise(page, requests);
     assert.deepEqual(
       errors,
       [],
       'production graph and fixture contracts have no unexpected errors',
     );
+    return result;
   } catch (error) {
     if (errors.length) console.error('Graph fixture errors:', errors);
     throw error;
@@ -647,11 +648,17 @@ if (process.env.KFP_SCALING_SAMPLES) {
     const samples = [];
     const assetPaths = new Set();
     await mkdir(process.env.KFP_SCALING_OUTPUT_DIR, { recursive: true });
+    const reportPath = join(
+      process.env.KFP_SCALING_OUTPUT_DIR,
+      `graph-${process.env.KFP_BROWSER || 'chromium'}.json`,
+    );
+    const invocationId = await startScalingReport(reportPath);
     const progressPath = join(
       process.env.KFP_SCALING_OUTPUT_DIR,
       'graph-' + (process.env.KFP_BROWSER || 'chromium') + '-progress.json',
     );
     const progress = {
+      invocationId,
       status: 'running',
       expectedSamples: count,
       applicationSource: process.env.KFP_SOURCE_COMMIT,
@@ -668,7 +675,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
     };
     for (let sample = 1; sample <= count; sample++) {
       await recordScalingTrial(progress, progressPath, sample, async () => {
-        await withFixture(data, async (page, requests) => {
+        const measurement = await withFixture(data, async (page, requests) => {
           const started = performance.now();
           await page.goto(`${origin}/#/runs/details/${runId}`);
           const initial = await geometry(page, 201);
@@ -723,9 +730,10 @@ if (process.env.KFP_SCALING_SAMPLES) {
           await settledViewport(page);
           const fitSettledMs = performance.now() - fitStarted;
           sameGeometry(initial, await geometry(page, 201));
-          samples.push({ sample, graphReadyMs, selectInspectorReadyMs, fitSettledMs });
           for (const { path } of requests) if (path.startsWith('/static/')) assetPaths.add(path);
+          return { sample, graphReadyMs, selectInspectorReadyMs, fitSettledMs };
         });
+        samples.push(measurement);
       });
     }
     const assets = await Promise.all(
@@ -739,6 +747,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
       }),
     );
     const report = {
+      invocationId,
       applicationSource: process.env.KFP_SOURCE_COMMIT,
       harnessSha256: createHash('sha256')
         .update(await readFile(new URL(import.meta.url)))
@@ -750,9 +759,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
       browser: {
         engine: process.env.KFP_BROWSER || 'chromium',
         version: browser.version(),
-        channel: process.env.KFP_BROWSER_EXECUTABLE_PATH
-          ? null
-          : process.env.PLAYWRIGHT_CHANNEL || null,
+        channel: browserLaunchConfiguration().options.channel ?? null,
       },
       runtime: { node: process.version, platform: process.platform, arch: process.arch },
       settings: {
@@ -779,13 +786,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
       samples,
     };
     await mkdir(process.env.KFP_SCALING_OUTPUT_DIR, { recursive: true });
-    await writeFile(
-      join(
-        process.env.KFP_SCALING_OUTPUT_DIR,
-        `graph-${process.env.KFP_BROWSER || 'chromium'}.json`,
-      ),
-      `${JSON.stringify(report, null, 2)}\n`,
-    );
+    await writeJsonAtomic(reportPath, report);
   });
 }
 
@@ -837,10 +838,16 @@ test('late runtime loop layout preserves manual zoom and pan', async () => {
       await settledViewport(page);
       const initial = await viewport(page);
       await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+      await changedViewport(page, initial);
+      await settledViewport(page);
+      const zoomed = await viewport(page);
+      assert.ok(zoomed.zoom < initial.zoom, 'Zoom out must reduce scale');
       await page.getByRole('region', { name: 'Pipeline graph' }).press('ArrowRight');
+      await changedViewport(page, zoomed);
       await settledViewport(page);
       const before = await viewport(page);
-      assert.notDeepEqual(before, initial, 'manual interaction must change the viewport');
+      assert.notEqual(before.x, zoomed.x, 'ArrowRight must pan horizontally');
+      assert.equal(before.zoom, zoomed.zoom);
       releaseTasks();
       await geometry(page, 15);
       await settledViewport(page);

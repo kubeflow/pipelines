@@ -901,6 +901,28 @@ describe('NewRunV2', () => {
       expect(screen.getByRole('textbox', { name: 'Experiment' })).toHaveValue('new-experiment');
     });
 
+    it.each(['success', 'error'])(
+      'ignores chooser %s during experiment creation',
+      async (outcome) => {
+        mockExperimentList();
+        const read = deferred<V2Experiment>();
+        vi.spyOn(Apis.experimentServiceApiV2, 'getExperiment').mockReturnValueOnce(read.promise);
+        renderCreateRunForm();
+        fireEvent.click(document.getElementById('chooseExperimentBtn')!);
+        fireEvent.click(await within(screen.getByRole('dialog')).findByText('Default'));
+        fireEvent.click(screen.getByRole('button', { name: 'Create new experiment' }));
+        await act(async () => {
+          if (outcome === 'success') read.resolve(DEFAULT_EXPERIMENT);
+          else read.reject(new Error('Old experiment choice'));
+        });
+        fireEvent.click(
+          await within(screen.getByRole('dialog')).findByRole('button', { name: 'Cancel' }),
+        );
+        expect(screen.getByRole('button', { name: 'Use this experiment' })).toBeDisabled();
+        expect(updateDialogSpy).not.toHaveBeenCalled();
+      },
+    );
+
     it('invalidates experiment reads on cancel/reopen and namespace change', async () => {
       mockExperimentList();
       const canceled = deferred<V2Experiment>();

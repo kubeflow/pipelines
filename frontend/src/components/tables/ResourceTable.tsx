@@ -89,7 +89,12 @@ export function ResourceTable({
       ? preferredFlexibleColumn
       : table.columns.length - 1;
   const tableElement = useRef<HTMLTableElement>(null);
-  const drag = useRef<{ start: number; widths: number[]; index: number } | null>(null);
+  const drag = useRef<{ pointerId: number; start: number; widths: number[]; index: number } | null>(
+    null,
+  );
+  const endDrag = (event: React.PointerEvent) => {
+    if (drag.current?.pointerId === event.pointerId) drag.current = null;
+  };
   const readWidths = () =>
     Array.from(
       tableElement.current?.querySelectorAll<HTMLTableCellElement>('th[data-resizable]') || [],
@@ -263,14 +268,19 @@ export function ResourceTable({
                         }}
                         onDoubleClick={() => saveWidths()}
                         onPointerDown={(event) => {
-                          if (event.button !== 0) return;
+                          if (drag.current || event.button !== 0) return;
                           event.preventDefault();
                           event.currentTarget.focus();
                           event.currentTarget.setPointerCapture(event.pointerId);
-                          drag.current = { start: event.clientX, widths: readWidths(), index };
+                          drag.current = {
+                            pointerId: event.pointerId,
+                            start: event.clientX,
+                            widths: readWidths(),
+                            index,
+                          };
                         }}
                         onPointerMove={(event) => {
-                          if (!drag.current) return;
+                          if (!drag.current || drag.current.pointerId !== event.pointerId) return;
                           const { start, widths, index: draggedIndex } = drag.current;
                           resizeColumn(
                             widths,
@@ -278,15 +288,9 @@ export function ResourceTable({
                             widths[draggedIndex] + event.clientX - start,
                           );
                         }}
-                        onPointerUp={() => {
-                          drag.current = null;
-                        }}
-                        onPointerCancel={() => {
-                          drag.current = null;
-                        }}
-                        onLostPointerCapture={() => {
-                          drag.current = null;
-                        }}
+                        onPointerUp={endDrag}
+                        onPointerCancel={endDrag}
+                        onLostPointerCapture={endDrag}
                       />
                     </th>
                   );

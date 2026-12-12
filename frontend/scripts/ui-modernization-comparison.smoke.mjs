@@ -19,12 +19,12 @@
 // KFP_SOURCE_COMMIT=<built source SHA> node --test --test-name-pattern="candidate-only scaling" <this file>
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { before, after, test } from 'node:test';
-import { launchBrowser } from './browser-launch.mjs';
-import { recordScalingTrial } from './performance-evidence.mjs';
+import { browserLaunchConfiguration, launchBrowser } from './browser-launch.mjs';
+import { recordScalingTrial, startScalingReport, writeJsonAtomic } from './performance-evidence.mjs';
 
 const origin = 'http://kfp.test';
 if (process.env.KFP_PERFORMANCE_BUILD_DIR) {
@@ -653,11 +653,17 @@ if (process.env.KFP_SCALING_SAMPLES) {
     const samples = [];
     const assetPaths = new Set();
     await mkdir(process.env.KFP_SCALING_OUTPUT_DIR, { recursive: true });
+    const reportPath = join(
+      process.env.KFP_SCALING_OUTPUT_DIR,
+      `comparison-${process.env.KFP_BROWSER || 'chromium'}.json`,
+    );
+    const invocationId = await startScalingReport(reportPath);
     const progressPath = join(
       process.env.KFP_SCALING_OUTPUT_DIR,
       'comparison-' + (process.env.KFP_BROWSER || 'chromium') + '-progress.json',
     );
     const progress = {
+      invocationId,
       status: 'running',
       expectedSamples: count,
       applicationSource: process.env.KFP_SOURCE_COMMIT,
@@ -789,6 +795,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
       }),
     );
     const report = {
+      invocationId,
       applicationSource: process.env.KFP_SOURCE_COMMIT,
       harnessSha256: createHash('sha256')
         .update(await readFile(new URL(import.meta.url)))
@@ -800,9 +807,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
       browser: {
         engine: process.env.KFP_BROWSER || 'chromium',
         version: browser.version(),
-        channel: process.env.KFP_BROWSER_EXECUTABLE_PATH
-          ? null
-          : process.env.PLAYWRIGHT_CHANNEL || null,
+        channel: browserLaunchConfiguration().options.channel ?? null,
       },
       runtime: { node: process.version, platform: process.platform, arch: process.arch },
       settings: {
@@ -828,12 +833,6 @@ if (process.env.KFP_SCALING_SAMPLES) {
       samples,
     };
     await mkdir(process.env.KFP_SCALING_OUTPUT_DIR, { recursive: true });
-    await writeFile(
-      join(
-        process.env.KFP_SCALING_OUTPUT_DIR,
-        `comparison-${process.env.KFP_BROWSER || 'chromium'}.json`,
-      ),
-      `${JSON.stringify(report, null, 2)}\n`,
-    );
+    await writeJsonAtomic(reportPath, report);
   });
 }
