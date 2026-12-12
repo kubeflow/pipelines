@@ -6891,12 +6891,22 @@ class TestPlatformConfig(unittest.TestCase):
         def list_placeholder_compact_flag():
             uses_paths(paths=['-o' + dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'])
 
+        # The backend driver checks path characters as ASCII bytes, so a
+        # non-ASCII character after the mount path is a boundary too.
+        def list_file_uri_non_ascii_suffix():
+            uses_paths(paths=['file:///kfp-workspaceé/x'])
+
+        def list_compact_flag_non_ascii_suffix():
+            uses_paths(paths=['-o/kfp-workspaceé/x'])
+
         for pipeline_func in [
             scalar_file_uri,
             scalar_compact_flag,
             list_file_uri,
             list_compact_flag,
             list_placeholder_compact_flag,
+            list_file_uri_non_ascii_suffix,
+            list_compact_flag_non_ascii_suffix,
         ]:
             with self.subTest(pipeline=pipeline_func.__name__):
                 with self.assertRaisesRegex(
@@ -6904,6 +6914,21 @@ class TestPlatformConfig(unittest.TestCase):
                     r'Workspace features are used \(e\.g\., dsl\.WORKSPACE_PATH_PLACEHOLDER\) but PipelineConfig\.workspace\.size is not set\.',
                 ):
                     dsl.pipeline(pipeline_func)
+
+        # A tilde after the mount path is a path character in both the
+        # driver and the mount path pattern, so it needs no workspace.
+        def list_file_uri_tilde_suffix():
+            uses_paths(paths=['file:///kfp-workspace~x'])
+
+        def list_compact_flag_tilde_suffix():
+            uses_paths(paths=['-o/kfp-workspace~x'])
+
+        for pipeline_func in [
+            list_file_uri_tilde_suffix,
+            list_compact_flag_tilde_suffix,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                dsl.pipeline(pipeline_func)
 
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,

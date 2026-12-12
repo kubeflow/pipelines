@@ -31,6 +31,22 @@ from kfp.dsl import (
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 
+def _is_workspace_path_character(character: str) -> bool:
+    """Whether character can be part of a workspace path.
+
+    This mirrors isPathCharacter in the backend driver and the
+    WORKSPACE_MOUNT_PATH_PATTERN character classes: ASCII letters and
+    digits plus ``/._-~``. Anything else, including a non-ASCII
+    character, ends the path.
+    """
+    return (
+        'a' <= character <= 'z'
+        or 'A' <= character <= 'Z'
+        or '0' <= character <= '9'
+        or character in '/._-~'
+    )
+
+
 def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
     """Whether text holds prefix at a directory boundary.
 
@@ -49,7 +65,7 @@ def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
         if (
             end == len(text)
             or text[end] == '/'
-            or not (text[end].isalnum() or text[end] in '-_.')
+            or not _is_workspace_path_character(text[end])
         ):
             return True
         start = found + 1
