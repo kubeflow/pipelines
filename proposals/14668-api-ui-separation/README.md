@@ -42,9 +42,9 @@ Run Details to the returned bytes. Use the result to retire the UI log reader an
 repeat that process for other operations. Each migration includes its UI changes,
 compatibility tests and a record of privileges still needed by other consumers.
 
-The [control plane proposal][control] describes how runs can outlive their execution
-clusters. This KEP implements its proposed Phase 1 for core reads and goes on to remove
-the UI's remaining infrastructure access. Both steps can ship on a single cluster.
+Review this work against existing standalone and multi-user installations. First prove
+that core run views work with direct UI access denied. Then remove the last shared
+credentials and dependencies. Neither step requires a new execution platform.
 
 ## Motivation
 
@@ -134,23 +134,20 @@ cannot select this principal by sending a header.
 Resolve three facts independently on the backend.
 
 - **Ownership.** Authenticate the caller and check current tenant and resource permissions.
-- **Execution.** For live reads, resolve the run's immutable execution binding and verify
-  the task attempt and resource identity within that target. Existing local runs retain
-  their original installation. A missing or unreachable target never selects another
-  cluster. Target placement at submission conveys no read authority.
+- **Execution.** Resolve a live source from the persisted run and trusted evidence
+  for that operation. Check namespace, workflow and Pod membership. Require a verified
+  attempt for attempt-specific reads. A name supplied by the client cannot establish
+  ownership. Never redirect a failed read to another installation.
 - **Storage.** Resolve durable outputs through a separately authorized allocation.
   Recheck current access even when the original execution infrastructure is gone.
 
-Prefer run, task and optional attempt IDs for new operations. For example,
-`GET /apis/v2/runs/{run_id}/tasks/{task_id}/logs` could expose task logs without
-requiring a Pod name. Retain the existing run/node route as a checked adapter. The
-backend resolves the source for both routes. A target outage alone cannot trigger
-fallback. The caller can still request an independently authorized archive directly.
+Keep the run/node route for existing clients. Prefer run, task and optional attempt IDs
+for new APIs. The backend resolves the source in either case. No new task log route,
+public attempt ID or source discovery API is required to migrate existing reads.
 
-For retained diagnostics, expose task state, events and the last observation time.
-Distinguish a failed task from stale observations, an unreachable target and retired
-infrastructure. Keep Kubernetes details optional. Preserve existing warnings and
-apply the same checks to legacy routes. These rules require no new placement API.
+For retained diagnostics, preserve existing warnings. Report missing or stale data
+separately from a failed task. Include observation time when known. A failed lookup
+cannot establish a task outcome. Keep Kubernetes details optional on new interfaces.
 
 #### Caller permissions
 
@@ -209,16 +206,20 @@ log artifact and driver logs after a failed Pod request.
    Have the backend serve bytes through the existing run/node route. Keep archive policy
    in one backend implementation. Test standalone and multi-user modes, configured
    container names, Workflow and configured archive fallback, and legacy URL prefixes.
-3. In Run Details, permit an independently authorized alternate source only on an
-   explicit availability result before any bytes arrive. Denial, failed authorization,
-   cancellation and partial delivery stop the sequence. Label driver output distinctly.
-   Verify the artifact and driver paths as well as the primary request.
+3. For an attempted Pod read, [#15553] uses HTTP 404 with
+   `X-KFP-Log-Source: unavailable` for an authorized miss. Preserve that marker through
+   the proxy. An unmarked 404, denial, outage, cancellation or partial transfer stops
+   the sequence. If the executor has no Pod or its source is explicitly missing, try
+   an independently authorized log artifact or, if absent, a labeled driver source.
+   Stop on artifact read failure. Exercise these paths with direct UI access denied.
 4. Deny direct UI Pod, Workflow and archive access for this flow. Prove successful
    live and archived reads, denied cross-tenant reads and cancellation from the browser.
    Remove the direct reader and record any shared privileges still needed elsewhere.
 
 The first step establishes the authorization baseline. Completing the log cutover
-requires all four steps. Keep [archived JSON handling][json-fix] and backpressure tests.
+requires all four steps. Test finite live and archived reads first. Qualify log artifacts
+when [#14031] serves those bytes. A registered preview alone cannot satisfy that test.
+Keep [archived JSON handling][json-fix] and backpressure tests.
 If trusted execution evidence is insufficient, restrict that path until the required
 binding exists. [#15516] owns accepted attempt identity and early executor publication.
 New source discovery, history and tail-and-follow can follow the existing read path.
@@ -231,10 +232,10 @@ to authorize the exact producer sidecar on the backend. Test both producer layou
 bounded decoding, fresh standalone and profile installs and a denied second tenant.
 Prove the UI can display it without storage credentials or Kubernetes access.
 
-Prefer a durable allocation owned by the control plane. A grant records operator
-approval for that allocation. Its representation remains open. Kubernetes resources
-may supply configuration, but retiring an execution cluster must leave the evidence
-and access path available independently of its Secrets, namespace and API server.
+Prefer a durable allocation managed by the backend. A grant records operator
+approval for that allocation. Its representation remains open. Retain enough evidence to
+authorize historical reads after the original workload disappears. Resolve current
+credentials independently of the original Pod and its mounted Secrets.
 Compare protected configuration, a durable database reservation and a Kubernetes resource
 using the same preview tests. Evaluate concurrent allocation, overlap, revocation,
 recovery, auditability and standalone privileges. If using a CRD, compare an operator
@@ -251,10 +252,10 @@ namespace and cluster scope before adding permissions.
   paths, credentials and listing policies together. Revoke the previous grant, preserve
   old objects under retention and require separate authority for historical access.
 
-Qualify the design by archiving a log and artifact, removing access to the execution
-cluster and reading both through the backend. Preserve original allocation evidence
-and check current permissions. A new namespace with the same name inherits no access.
-Repeat after revocation. Use a simulated retirement in single-cluster tests.
+With the original Pods and Workflow gone, verify authorized historical reads through
+the backend using durable evidence. Keep the installation's authorization services
+available. A replacement namespace inherits no access. Test explicit historical
+authorization and subsequent revocation. Deny any read whose scope cannot be proven.
 
 #### Serving behavior and proposed bounds
 
@@ -275,7 +276,7 @@ non-run contexts and customization through reviewed profiles.
 
 Check viewer support for the requested runtime and source before launch. Document
 legacy-only combinations and return an explicit unsupported result elsewhere.
-Never redirect a launch to the local cluster to compensate for missing support.
+Never silently substitute a different viewer profile or data source.
 
 [The rolling upgrade policy][rolling] requires existing installations to complete shared-key
 adoption through 2.18. Fresh installations are exempt. Preserve the Secret and verify
@@ -297,24 +298,21 @@ test needs no registry.
 **Milestone 1. Run-bound authorization.** Qualify [#15553] under [#15517] and [#15520].
 Begin the denied-access harness in [#15521].
 
-**Milestone 2. Core reads (control plane Phase 1).** Finish backend log delivery and
-browser cutover. Start [#14031] with a registered preview and expand to supported reads.
+**Milestone 2. Core reads.** Test the finite log path while [#14031] qualifies
+a registered preview. Expand to supported reads and test log artifacts before
+completing the browser cutover.
 Use [#15520] and [#15521] to demonstrate run details, logs, artifacts and retained
 diagnostics with direct UI Kubernetes and storage access denied for those flows.
 Record any isolated legacy paths. Passing this test leaves [#14668] open.
 
-**Milestone 3. Complete separation.** [#15518] can proceed in parallel once each viewer
-source has reviewed authority. [#15519] replaces infrastructure discovery as consumers
-migrate. [#15520] accounts for every route and consumer. [#15521] removes remaining
-shared dependencies and verifies the graduation criteria below.
+**Milestone 3. Complete separation.** Develop [#15518] in parallel. Activate each
+viewer source only after its authorization rules pass. [#15519] replaces discovery
+as consumers migrate. [#15520] accounts for every route and consumer. [#15521]
+removes remaining shared dependencies and verifies the graduation criteria below.
 
-**Later multi-target qualification** belongs to Phase 3 of the [control plane proposal][control].
-Repeat reads with identical namespace, Workflow and Pod names on two targets. Disconnect
-one and verify no read crosses targets. This test does not gate single-cluster graduation.
-
-Blockers on GitHub govern completion. A team can ship each browser and server change
-with its backend operation. A feature still using the same credential must be recorded
-before the deployment removes it.
+The four backend issues gate completion of [#15520]. Pair each operation with its
+browser tests as it lands. Start [#15521] with those fixtures and finish it after
+[#15520]. Test the final images again after removing shared credentials.
 
 ## Migration Strategy
 
@@ -323,7 +321,7 @@ denied outcomes, then enable the client per namespace. Validate older clients, p
 deployment and failed backend requests. Roll back only to a version enforcing the same
 boundary, or disable the affected operation. Document unsupported configurations.
 
-Test a populated 2.18 upgrade in a disposable rehearsal. Follow the
+Rehearse a populated 2.18 MySQL upgrade on a disposable installation. Follow the
 [migration qualification rules][migration] before production activation. The rolling
 UI policy and the database cutover have separate requirements.
 
@@ -397,7 +395,7 @@ and denied egress in both installation modes.
 - 2026-11-18: Separated [versioned task reads][tasks] and documented compatibility constraints.
 - 2026-12-11: Selected run-bound logs as the first milestone and narrowed the required work
   to existing operations, route disposition and privilege removal.
-- 2026-12-11: Distinguished core reads, complete separation and later target qualification.
+- 2026-12-11: Separated core read tests from final deployment qualification.
 
 ## Drawbacks
 
@@ -418,8 +416,6 @@ migration lets each operation prove parity before its old path is removed.
 delivery schedules. The [November design notes][notes] retain candidate schemas and
 numerical defaults for comparison. The current issue for each operation owns its
 implementation decisions.
-
-[control]: https://github.com/jeffspahr/jeffspahr-pipelines/pull/1
 
 [routes]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/server/app.ts#L246-L407
 [reader]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/resource/resource_manager.go#L1709-L1778
