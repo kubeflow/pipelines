@@ -1408,11 +1408,12 @@
     {
       "path": ".github/workflows/third-party-image-upgrades.yml",
       "name": "Third-party Image Upgrade Checks",
-      "header_sha256": "f895c0c2c9da3b2f7158724486364d60a381be360db674e96ac1ed19cf1a490b",
+      "header_sha256": "6d8c11780976f5dff843284efbcfea6a1f94316d17b7ae97dbb28ea5ab250216",
       "pull_request": {
         "paths": [
           "manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/**",
           "manifests/kustomize/third-party/seaweedfs/**",
+          "test/seaweedfs/**",
           "manifests/kustomize/third-party/argo/**",
           ".github/resources/scripts/third_party_upgrade_*.py",
           ".github/workflows/third-party-image-upgrades.yml"

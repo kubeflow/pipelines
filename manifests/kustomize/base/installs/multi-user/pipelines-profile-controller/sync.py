@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import os
+from fnmatch import fnmatchcase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -28,6 +29,13 @@ except ModuleNotFoundError as error:
     # AWS CLI 1.46+ bundles botocore and registers its import alias on startup.
     import awscli  # noqa: F401
     import botocore.session
+
+from botocore.config import Config
+
+
+class BucketPolicyUnavailable(Exception):
+    """Policy setup must succeed before the controller issues new keys."""
+
 
 S3_BUCKET_NAME = 'mlpipeline'
 HEALTHZ_PATH = '/healthz'
@@ -44,13 +52,88 @@ LAST_APPLIED_ANNOTATION = 'metacontroller.k8s.io/last-applied-configuration'
 PRESERVED_SECRET_METADATA = ('name', 'namespace', 'labels', 'annotations')
 
 session = botocore.session.get_session()
-# S3 client for lifecycle policy and bucket policy management
+# S3 client for lifecycle policy management
 s3_endpoint_url = os.environ.get(
     'S3_ENDPOINT_URL', 'http://seaweedfs.kubeflow:8333'
 )
 s3 = session.create_client(
     's3', region_name='foobar', endpoint_url=s3_endpoint_url
 )
+# Bound policy requests so Metacontroller can retry a failed sync.
+policy_client = session.create_client(
+    's3',
+    region_name='foobar',
+    endpoint_url=s3_endpoint_url,
+    config=Config(
+        connect_timeout=1, read_timeout=2, retries={'total_max_attempts': 1}
+    ),
+)
+
+
+def storage_error_code(error):
+    response = getattr(error, 'response', None) or {}
+    return response.get('Error', {}).get('Code') or type(error).__name__
+
+
+def has_listing_isolation(statements, managed_rules):
+    """Require the KFP deny and reject unrecognized bucket listing grants."""
+    if managed_rules['DenyOtherDeepList'] not in statements:
+        return False
+    for rule in statements:
+        if rule.get('Effect') == 'Deny' or rule in managed_rules.values():
+            continue
+        # A broad allow can grant flat listings even with the private-prefix deny.
+        actions = rule.get('Action')
+        if isinstance(actions, str):
+            actions = [actions]
+        if not actions or any(
+            fnmatchcase('s3:listbucket', action.lower()) for action in actions
+        ):
+            return False
+    return True
+
+
+def reconcile_stored_policy(stored_policy, desired_policy, *, provisioning):
+    """Verify new-key isolation and migrate recognized 4.54 policies."""
+    statements = stored_policy.get('Statement', [])
+    if not isinstance(statements, list):
+        statements = []
+    managed_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
+    current_root_id = 'AllowEmptyPrefixDelimitedBrowse'
+    current_root_rule = managed_rules[current_root_id]
+    legacy_root_id = 'AllowTopLevelDelimitedBrowse'
+    managed_rules[legacy_root_id] = {
+        **current_root_rule,
+        'Sid': legacy_root_id,
+        'Condition': {
+            'Null': {'s3:prefix': 'true'},
+            'StringEquals': {'s3:delimiter': '/'},
+        },
+    }
+    if provisioning and not has_listing_isolation(statements, managed_rules):
+        raise BucketPolicyUnavailable(
+            'Cannot verify listing isolation; review the mlpipeline bucket policy'
+        )
+
+    # Remove the legacy rule and migration once supported upgrades start on 4.55+.
+    statement_ids = {rule.get('Sid') for rule in statements}
+    if legacy_root_id not in statement_ids or current_root_id in statement_ids:
+        return None
+    del managed_rules[current_root_id]
+    stored_rules = [
+        rule for rule in statements if rule.get('Sid') in managed_rules
+    ]
+    if (
+        stored_policy.get('Version') != desired_policy['Version']
+        or len(stored_rules) != len(managed_rules)
+        or not all(rule in stored_rules for rule in managed_rules.values())
+    ):
+        print(
+            'Customized 4.54 mlpipeline bucket policy; review the root browse rule'
+        )
+        return None
+    # Keep the absent-prefix rule for controller-first rollouts and rollbacks.
+    return {**stored_policy, 'Statement': [*statements, current_root_rule]}
 
 
 def preserved_secret(observed):
@@ -445,7 +528,7 @@ def server_factory(
                 },
             }
 
-        def ensure_bucket_list_policy(self, bucket_name):
+        def reconcile_bucket_list_policy(self, bucket_name, *, provisioning):
             """Bucket-wide ListBucket isolation, keyed on ${aws:username}.
 
             Top-level folder browsing is allowed for everyone; listing
@@ -456,7 +539,7 @@ def server_factory(
             bucket policy before it.
             """
             bucket_arn = f'arn:aws:s3:::{bucket_name}'
-            desired = {
+            policy = {
                 'Version': '2012-10-17',
                 'Statement': [
                     {
@@ -487,14 +570,16 @@ def server_factory(
                         },
                     },
                     {
-                        'Sid': 'AllowTopLevelDelimitedBrowse',
+                        'Sid': 'AllowEmptyPrefixDelimitedBrowse',
                         'Effect': 'Allow',
                         'Principal': '*',
                         'Action': 's3:ListBucket',
                         'Resource': bucket_arn,
                         'Condition': {
-                            'Null': {'s3:prefix': 'true'},
-                            'StringEquals': {'s3:delimiter': '/'},
+                            'StringEquals': {
+                                's3:prefix': '',
+                                's3:delimiter': '/',
+                            },
                         },
                     },
                     {
@@ -520,38 +605,31 @@ def server_factory(
                     },
                 ],
             }
-            desired_json = json.dumps(desired, sort_keys=True)
-
             try:
-                current = s3.get_bucket_policy(Bucket=bucket_name).get(
-                    'Policy', ''
+                stored = policy_client.get_bucket_policy(Bucket=bucket_name)[
+                    'Policy'
+                ]
+            except Exception as error:
+                code = storage_error_code(error)
+                if code != 'NoSuchBucketPolicy':
+                    raise BucketPolicyUnavailable(
+                        f'Failed to read bucket policy: {code}'
+                    ) from error
+            else:
+                policy = reconcile_stored_policy(
+                    json.loads(stored), policy, provisioning=provisioning
                 )
-                if (
-                    current
-                    and json.dumps(json.loads(current), sort_keys=True)
-                    == desired_json
-                ):
+                if policy is None:
                     return
-            except Exception:
-                pass
 
             try:
-                s3.put_bucket_policy(
-                    Bucket=bucket_name, Policy=json.dumps(desired)
+                policy_client.put_bucket_policy(
+                    Bucket=bucket_name, Policy=json.dumps(policy)
                 )
-                print(
-                    f'Set ListBucket isolation bucket policy on {bucket_name}'
-                )
-            except Exception as exception:
-                if (
-                    hasattr(exception, 'response')
-                    and 'Error' in exception.response
-                ):
-                    print(
-                        f'ERROR: Failed to set bucket policy: {exception.response["Error"]["Code"]} - {exception}'
-                    )
-                else:
-                    print(f'ERROR: Failed to set bucket policy: {exception}')
+            except Exception as error:
+                raise BucketPolicyUnavailable(
+                    f'Failed to write bucket policy: {storage_error_code(error)}'
+                ) from error
 
         def sync(self, parent, attachments):
             # parent is a namespace
@@ -755,13 +833,23 @@ def server_factory(
                 json.dumps(desired_resources, sort_keys=True),
             )
 
-            # Moved after the print argument because this is sensitive data.
-
-            # Check if secret is already there when the controller made the request. If yes, then
-            # use it. Else create a new credentials on seaweedfs for the namespace.
-            if s3_secret := attachments['Secret.v1'].get(
+            s3_secret = attachments['Secret.v1'].get(
                 f'{namespace}/mlpipeline-minio-artifact'
-            ):
+            )
+            # Once all supported upgrades start on SeaweedFS 4.55+, remove
+            # the migration in reconcile_stored_policy and move setup into
+            # the new-credentials branch before issuing the access key.
+            try:
+                self.reconcile_bucket_list_policy(
+                    S3_BUCKET_NAME, provisioning=not s3_secret
+                )
+            except BucketPolicyUnavailable as error:
+                self.log_error('%s', error)
+                # Existing profiles can retry migration on their next sync.
+                if not s3_secret:
+                    raise
+
+            if s3_secret:
                 desired_resources.append(s3_secret)
                 print('Using existing secret')
             else:
@@ -769,8 +857,8 @@ def server_factory(
                 s3_access_key = iam.create_access_key(UserName=namespace)
 
                 # Per-user policy grants object access only. ListBucket scoping is
-                # handled by the bucket policy (ensure_bucket_list_policy) because
-                # the embedded user-policy engine is Allow-only and cannot Deny.
+                # handled by the bucket policy because embedded user policies
+                # cannot express a Deny.
                 iam.put_user_policy(
                     UserName=namespace,
                     PolicyName=f'KubeflowProject{namespace}',
@@ -797,8 +885,6 @@ def server_factory(
                         }
                     ),
                 )
-
-                self.ensure_bucket_list_policy(S3_BUCKET_NAME)
 
                 self.upsert_lifecycle_policy(
                     S3_BUCKET_NAME, artifact_retention_days
@@ -870,7 +956,13 @@ def server_factory(
             observed = json.loads(
                 self.rfile.read(int(self.headers.get('content-length')))
             )
-            desired = self.sync(observed['object'], observed['attachments'])
+            try:
+                desired = self.sync(observed['object'], observed['attachments'])
+            except BucketPolicyUnavailable:
+                self.send_error(
+                    503, 'Bucket policy unavailable; retry profile provisioning'
+                )
+                return
 
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
