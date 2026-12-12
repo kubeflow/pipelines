@@ -87,6 +87,31 @@ describe('third-party notices', () => {
     expect(notices).toContain('D3 copyright and ISC license.');
   });
 
+  it('supplements the pinned Storybook preview dependencies', async () => {
+    const root = await fixture();
+    const packages = new Map();
+    const entries = ['storybook', '@storybook/react', '@storybook/addon-links'].map((name) => ({
+      name,
+      version: '11.0.2',
+      identifier: 'MIT',
+    }));
+    for (const { name, version } of entries) {
+      const directory = path.join(root, 'node_modules', name);
+      await file(directory, 'package.json', '{}');
+      packages.set(`${name}@${version}`, directory);
+    }
+    await file(root, 'fonts/example/OFL.txt', 'Font copyright and OFL.');
+    await file(
+      root,
+      'third_party/storybook/11.0.2/LICENSE',
+      'Storybook copyright and MIT license.',
+    );
+    await file(root, '.vite/third-party-licenses.json', JSON.stringify(entries));
+    await writeThirdPartyNotices(root, packages, root);
+    const notices = await readFile(path.join(root, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
+    expect(notices.match(/Storybook copyright and MIT license/g)).toHaveLength(3);
+  });
+
   it('supplements only the verified compiler runtime version', async () => {
     const root = await fixture();
     const name = 'react-compiler-runtime';

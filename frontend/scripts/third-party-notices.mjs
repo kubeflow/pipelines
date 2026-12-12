@@ -34,6 +34,18 @@ export async function writeThirdPartyNotices(outputDirectory, packageDirectories
         'utf8',
       );
     }
+    // These Storybook packages omit the monorepo license from their tarballs.
+    // https://github.com/storybookjs/storybook/blob/0f90a8bce4096fa46e6e3c28444c06f4a3fd6a76/LICENSE
+    if (
+      !entry.text?.trim() &&
+      ['storybook', '@storybook/react', '@storybook/addon-links'].includes(entry.name) &&
+      entry.version === '11.0.2'
+    ) {
+      entry.text = await readFile(
+        path.join(frontendRoot, 'third_party/storybook/11.0.2/LICENSE'),
+        'utf8',
+      );
+    }
     if (!entry.text?.trim() && entry.name === 'victory-vendor' && entry.version === '37.3.6') {
       entry.text = await readFile(
         path.join(frontendRoot, 'third_party/victory-vendor/37.3.6/LICENSE'),
