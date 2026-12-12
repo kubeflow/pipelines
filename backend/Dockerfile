@@ -29,8 +29,8 @@ RUN GO111MODULE=on go mod download
 RUN go list -mod=readonly -m -f '{{.Version}}' github.com/argoproj/argo-workflows/v4 > /tmp/argo-version
 
 COPY . .
-RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/apiserver ./backend/src/apiserver && \
-    GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/credential-rotation ./backend/src/agent/credentialrotation/cmd
+RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/apiserver ./backend/src/apiserver
+RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/credential-rotation ./backend/src/agent/credentialrotation/cmd
 
 # 2. Compile preloaded pipeline samples
 FROM python:3.11-slim AS compiler
