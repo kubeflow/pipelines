@@ -127,3 +127,12 @@ test('fixture requirements reject unknown keys and invalid retry policies', () =
     /Unsupported Argo retry policy fixture requirement/,
   );
 });
+
+test('workflow defaults retain significant trailing spaces in a literal block', () => {
+  const input = renderedManifest().replace(
+    'retryPolicy: OnError',
+    'retryPolicy: OnError\n      message: |-\n        keep me  ',
+  );
+  const output = applyFixtureRuntimeRequirements(input, { argoRetryPolicy: 'OnFailure' });
+  assert.equal(parsedDefaults(output).workflowDefaults.getIn(['spec', 'message']), 'keep me  ');
+});

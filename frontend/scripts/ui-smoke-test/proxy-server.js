@@ -289,9 +289,15 @@ async function serveStatic(req, res, buildDir, parsedTarget) {
 }
 
 function filterHeaders(headers) {
+  const blocked = new Set(HOP_BY_HOP_HEADERS);
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'connection') {
+      for (const field of String(value).split(',')) blocked.add(field.trim().toLowerCase());
+    }
+  }
   return Object.fromEntries(
     Object.entries(headers).filter(
-      ([name, value]) => value !== undefined && !HOP_BY_HOP_HEADERS.has(name.toLowerCase()),
+      ([name, value]) => value !== undefined && !blocked.has(name.toLowerCase()),
     ),
   );
 }
@@ -344,10 +350,13 @@ function proxyRequest(
     },
   );
 
-  proxyReq.setTimeout(timeoutMs, () => {
+  const deadline = setTimeout(() => {
     timedOut = true;
     proxyReq.destroy(new Error('Backend request timed out'));
-  });
+  }, timeoutMs);
+  const clearDeadline = () => clearTimeout(deadline);
+  res.once('close', clearDeadline);
+  res.once('finish', clearDeadline);
   proxyReq.on('error', (error) => {
     console.error(`Proxy request failed: ${error.message}`);
     if (!res.headersSent) {

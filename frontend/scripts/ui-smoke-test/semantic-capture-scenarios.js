@@ -721,6 +721,12 @@ const SEMANTIC_SCENARIOS = Object.freeze([
   },
   {
     key: 'compare-confusion-matrix',
+    captureRegion: {
+      selector: '#root table:not(:has(table)):has(td[style*="background-color"])',
+      minCount: 2,
+      includeDescendants: 'td, th',
+      scrollIntoView: true,
+    },
     title: 'Compare confusion matrices',
     minimumCaptureHeight: 1200,
     requires: ['compareRunlist'],

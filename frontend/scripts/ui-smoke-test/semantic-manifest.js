@@ -649,12 +649,16 @@ function normalizeRocPoint(point) {
   };
 }
 
-function buildRocPoints(artifacts) {
-  return artifacts.flatMap((artifact) => {
+function buildClassificationMetrics(artifacts) {
+  const points = artifacts.flatMap((artifact) => {
     const metadata = artifactMetadata(artifact);
-    const points = field(metadata, 'confidence_metrics', 'confidenceMetrics');
-    return Array.isArray(points) ? points.map(normalizeRocPoint) : [];
+    const values = field(metadata, 'confidence_metrics', 'confidenceMetrics');
+    return Array.isArray(values) ? values.map(normalizeRocPoint) : [];
   });
+  return {
+    points,
+    confusionMatrix: field(artifactMetadata(artifacts[0]), 'confusion_matrix', 'confusionMatrix'),
+  };
 }
 
 function buildArtifactBinding(tasks, flavor, definition, hydratedArtifacts = []) {
@@ -694,7 +698,9 @@ function buildArtifactBinding(tasks, flavor, definition, hydratedArtifacts = [])
       };
     }
     if (definition.kind === 'metrics') binding.members = buildMetricMembers(artifacts);
-    if (definition.kind === 'classification-metrics') binding.points = buildRocPoints(artifacts);
+    if (definition.kind === 'classification-metrics') {
+      Object.assign(binding, buildClassificationMetrics(artifacts));
+    }
     return binding;
   }
 
@@ -726,7 +732,9 @@ function buildArtifactBinding(tasks, flavor, definition, hydratedArtifacts = [])
       };
     }
     if (definition.kind === 'metrics') binding.members = buildMetricMembers(artifacts);
-    if (definition.kind === 'classification-metrics') binding.points = buildRocPoints(artifacts);
+    if (definition.kind === 'classification-metrics') {
+      Object.assign(binding, buildClassificationMetrics(artifacts));
+    }
     return binding;
   }
 
@@ -1957,6 +1965,22 @@ function validateRunBinding(runKey, binding, profile, errors) {
 
   validateRunBindingClosure(runKey, binding, profile, errors);
 
+  const nativeTaskIds = new Set();
+  if (binding.revisionFlavor === REVISION_FLAVORS.NATIVE) {
+    for (const edge of profile.relationships || []) {
+      if (edge.kind !== 'contains') continue;
+      const parents = binding.taskInstances?.[edge.source];
+      const children = binding.taskInstances?.[edge.target];
+      if (!Array.isArray(parents) || !Array.isArray(children)) continue;
+      const parentIds = new Set(
+        parents.map((parent) => canonicalIdentifier(parent?.taskId)).filter(Boolean),
+      );
+      if (children.some((child) => !parentIds.has(canonicalIdentifier(child?.parentTaskId)))) {
+        errors.push(`${runKey}: ${edge.target} must identify its ${edge.source} parent task`);
+      }
+    }
+  }
+
   for (const [taskKey, expectedCount] of Object.entries(profile.tasks || {})) {
     const value = binding.taskInstances?.[taskKey];
     const instances = Array.isArray(value) ? value : [];
@@ -1970,7 +1994,12 @@ function validateRunBinding(runKey, binding, profile, errors) {
       const expectedKind = TASK_FIXTURES[taskKey]?.kind;
       for (const instance of instances) {
         if (!isRecordValue(instance)) continue;
-        if (canonicalIdentifier(instance.taskId) === null) {
+        const taskId = canonicalIdentifier(instance.taskId);
+        if (taskId && nativeTaskIds.has(taskId)) {
+          errors.push(`${runKey}: duplicate native task ID ${taskId}`);
+        }
+        if (taskId) nativeTaskIds.add(taskId);
+        if (taskId === null) {
           errors.push(`${runKey}: ${taskKey} is missing a native task ID`);
         }
         if (!nativeTaskTypeMatches(instance.type, expectedKind)) {
@@ -2054,6 +2083,14 @@ function validateRunBinding(runKey, binding, profile, errors) {
         1,
       );
       for (const file of files.filter(isRecordValue)) {
+        const producer = records.find(
+          (record) =>
+            canonicalIdentifier(record?.artifactId, allowLegacyNumeric) ===
+            canonicalIdentifier(file.artifactId, allowLegacyNumeric),
+        );
+        if (!producer || producer.uri !== file.uri) {
+          errors.push(`${runKey}: ${artifactKey} file URI differs from producer URI`);
+        }
         if (canonicalIdentifier(file.artifactId, allowLegacyNumeric) === null) {
           errors.push(`${runKey}: ${artifactKey} is missing a ${sourceLabel} artifact ID`);
         }
@@ -2116,7 +2153,14 @@ function validateRunBinding(runKey, binding, profile, errors) {
   }
 
   const rocPoints = binding.artifacts['artifact.roc-curve']?.points || [];
-  const expectedRocPoints = artifactFixturesForRun(runKey)['artifact.roc-curve'].points;
+  const { points: expectedRocPoints, confusionMatrix } =
+    artifactFixturesForRun(runKey)['artifact.roc-curve'];
+  const observedMatrix = binding.artifacts['artifact.roc-curve']?.confusionMatrix;
+  if (!observedMatrix || stableStringify(observedMatrix) !== stableStringify(confusionMatrix)) {
+    errors.push(
+      `${runKey}: artifact.roc-curve confusion matrix is missing or differs from the fixture`,
+    );
+  }
   if (stableStringify(rocPoints) !== stableStringify(expectedRocPoints)) {
     errors.push(
       `${runKey}: artifact.roc-curve points ${stableStringify(rocPoints)} did not match ${stableStringify(expectedRocPoints)}`,
@@ -2148,6 +2192,14 @@ function validateRunBinding(runKey, binding, profile, errors) {
           `${runKey}: ${profile.retry.task} podBindings must contain exactly ${profile.retry.attempts} EXECUTOR records`,
         );
       } else {
+        if (
+          new Set(executorBindings.map((pod) => pod.name)).size !== profile.retry.attempts ||
+          new Set(executorBindings.map((pod) => pod.uid)).size !== profile.retry.attempts
+        ) {
+          errors.push(
+            `${runKey}: ${profile.retry.task} requires distinct EXECUTOR pod names and UIDs`,
+          );
+        }
         const boundPodNames = executorBindings
           .map((pod) => (isRecordValue(pod) ? canonicalIdentifier(pod.name) : null))
           .filter((podName) => podName !== null)

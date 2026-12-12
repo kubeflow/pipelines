@@ -168,6 +168,9 @@ environment, validate the startup gate, prove PVC and fixture continuity, prune 
 allowed non-persistent resources, capture head, and generate the attested comparison and HTML
 report. A reviewed target advertises matching migration and startup-gate versions in
 `.ui-smoke-upgrade.json` and names an in-checkout adapter that supplies those lifecycle operations.
+After migration, `readHeadState` must return its observed native `semanticManifest` alongside
+PVC and fixture evidence. The runner validates its logical fixture set against the base seed and
+binds each capture to its own deployment. Upgrade mode rejects `--comment` and `--scenario-policy`.
 Adapter paths cannot escape the selected checkout. The adapter factory must be side-effect-free,
 and the adapter must provide `cleanupEnvironment`; the runner registers cleanup before invoking
 any deployment operation. A cleanup failure invalidates an otherwise successful result.

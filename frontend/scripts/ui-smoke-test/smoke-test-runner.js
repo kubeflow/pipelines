@@ -9,7 +9,7 @@ const { execFileSync, spawn, spawnSync } = require('child_process');
 const { parseArgs } = require('util');
 
 const clusterManager = require('./cluster-manager');
-const { COMPONENTS, detectChanges } = require('./detect-changes');
+const { COMPONENTS, detectChanges, resolveBaseRef } = require('./detect-changes');
 const { SEED_FIXTURE_RUNTIME_REQUIREMENTS, seedData } = require('./seed-data');
 const { SEMANTIC_ID_NORMALIZATION_MODES } = require('./semantic-id-normalization');
 const { combineSemanticManifests, semanticManifestForRevision } = require('./semantic-manifest');
@@ -35,7 +35,10 @@ const DEFAULT_REPOSITORY = 'kubeflow/pipelines';
 const AUTHORITATIVE_RELEASE_REPOSITORY = `https://github.com/${DEFAULT_REPOSITORY}.git`;
 const BASE_PROXY_PORT = 4001;
 const HEAD_PROXY_PORT = 4002;
-const NODE_VERSION = fs.readFileSync(path.join(REPO_ROOT, 'frontend', '.nvmrc'), 'utf8').trim().replace(/^v/, '');
+const NODE_VERSION = fs
+  .readFileSync(path.join(REPO_ROOT, 'frontend', '.nvmrc'), 'utf8')
+  .trim()
+  .replace(/^v/, '');
 const NPM_VERSION = '11.17.0';
 const NODE_IMAGE = `node:${NODE_VERSION}-bookworm`;
 const PROCESS_TIMEOUT = 10 * 60 * 1000;
@@ -129,7 +132,7 @@ GitHub comments are never posted unless --comment is supplied.`;
 }
 
 function parsePercentage(value, optionName) {
-  const parsed = Number(value);
+  const parsed = String(value).trim() ? Number(value) : NaN;
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
     throw new Error(`${optionName} must be a number from 0 through 100.`);
   }
@@ -212,11 +215,11 @@ function parseCli(argv = process.argv.slice(2), env = process.env) {
         },
         'fail-threshold': {
           type: 'string',
-          default: env.UI_SMOKE_FAIL_THRESHOLD || '0',
+          default: env.UI_SMOKE_FAIL_THRESHOLD ?? '0',
         },
         'diff-threshold': {
           type: 'string',
-          default: env.UI_SMOKE_DIFF_THRESHOLD || '0',
+          default: env.UI_SMOKE_DIFF_THRESHOLD ?? '0',
         },
         'scenario-policy': {
           type: 'string',
@@ -292,6 +295,9 @@ function parseCli(argv = process.argv.slice(2), env = process.env) {
   }
   if (options.prNumber && options.displayPrNumber) {
     throw new Error('Use --pr or --pr-number, not both.');
+  }
+  if (options.upgrade && (options.comment || options.scenarioPolicyPath)) {
+    throw new Error('--upgrade cannot apply --scenario-policy or publish --comment.');
   }
   if (options.comment && !(options.prNumber || options.displayPrNumber)) {
     throw new Error('--comment requires --pr or --pr-number.');
@@ -577,15 +583,27 @@ function requestSuccessful(urlValue, timeout = 2000, requestFactory = null) {
   return new Promise((resolve) => {
     const parsed = new URL(urlValue);
     const client = parsed.protocol === 'https:' ? https : http;
-    const request = (requestFactory || client.get.bind(client))(parsed, (response) => {
-      response.resume();
-      resolve(response.statusCode >= 200 && response.statusCode < 400);
-    });
-    request.once('error', () => resolve(false));
-    request.setTimeout(timeout, () => {
-      request.destroy();
+    let request;
+    const deadline = setTimeout(() => {
       resolve(false);
-    });
+      request.destroy();
+    }, timeout);
+    const finish = (result) => {
+      clearTimeout(deadline);
+      resolve(result);
+    };
+    try {
+      request = (requestFactory || client.get.bind(client))(parsed, (response) => {
+        response.once('end', () => finish(response.statusCode >= 200 && response.statusCode < 400));
+        response.once('error', () => finish(false));
+        response.once('aborted', () => finish(false));
+        response.resume();
+      });
+      request.once('error', () => finish(false));
+    } catch (error) {
+      clearTimeout(deadline);
+      throw error;
+    }
   });
 }
 
@@ -1764,7 +1782,7 @@ async function generateComparison({
       '--output',
       comparisonDir,
       '--fail-threshold',
-      options.failThreshold === null ? '' : String(options.failThreshold),
+      options.failThreshold === null ? 'none' : String(options.failThreshold),
       '--diff-threshold',
       String(options.diffThreshold),
       '--looksame-tolerance',
@@ -1845,7 +1863,9 @@ async function capturePair({
   const comparisonResult = await generateComparison({
     options,
     runChildImpl,
-    scenarioCatalog,
+    scenarioCatalog:
+      scenarioCatalog ??
+      (normalizationMode === SEMANTIC_ID_NORMALIZATION_MODES.BROWSER_COMPATIBILITY ? [] : null),
     screenshotsDir,
     writeScenarioConfig,
   });
@@ -2489,13 +2509,16 @@ async function runFullStackComparisonOrchestration({
       url,
     });
     state.captureResults = { ...(state.captureResults || {}), [`${role}Capture`]: capture };
+    if (!capture.success) {
+      const error = new Error(`${role} full-stack capture was incomplete.`);
+      await persistFullStackFailure({ error, run, services, state });
+      await stack.cleanup();
+      await requireStackDestroyed(stack);
+      throw error;
+    }
     state.phase = `${role}_cleanup`;
     await stack.cleanup();
     await requireStackDestroyed(stack);
-    if (!capture.success) {
-      state.phase = `${role}_capture`;
-      throw new Error(`${role} full-stack capture was incomplete.`);
-    }
     return { capture, manifest };
   };
 
@@ -2714,12 +2737,14 @@ async function runComparison(options, run, overrides = {}) {
     log(`Trusted head snapshot: ${sourceFingerprintLabel(sourceProvenance)}`);
   }
 
-  const detectedChanges = services.detectChanges(pinnedBaseCommit || options.compareRef, headRef, {
+  const baseCommitSha =
+    pinnedBaseCommit ||
+    services.fullSha(resolveBaseRef(options.compareRef, { cwd: comparisonRoot }), comparisonRoot);
+  const detectedChanges = services.detectChanges(baseCommitSha, headRef, {
     cwd: comparisonRoot,
     includeWorkingTree: !options.prNumber,
   });
-  const baseCommitSha =
-    pinnedBaseCommit || services.fullSha(detectedChanges.baseRef, comparisonRoot);
+
   const changes = exactBaseRelease
     ? {
         ...detectedChanges,
@@ -2790,11 +2815,7 @@ async function runComparison(options, run, overrides = {}) {
     services.addDetachedWorktree(headWorktree, headRef);
     headRoot = headWorktree;
   }
-  services.addDetachedWorktree(
-    baseWorktree,
-    options.fullStack || options.upgrade ? baseCommitSha : changes.baseRef,
-    comparisonRoot,
-  );
+  services.addDetachedWorktree(baseWorktree, baseCommitSha, comparisonRoot);
 
   if (options.fullStack) {
     return runFullStackComparison({
@@ -2842,9 +2863,13 @@ async function runComparison(options, run, overrides = {}) {
   ]);
   if (conflicts.length > 0) throw portConflictError(conflicts);
 
-  await managedCluster.ensureCluster(baseWorktree, {
+  const setup = await managedCluster.ensureCluster(baseWorktree, {
     fixtureRequirements: SEED_FIXTURE_RUNTIME_REQUIREMENTS,
   });
+  if (setup.created)
+    services.registerCleanup('destroy owned compatibility cluster', () =>
+      requireStackDestroyed(managedCluster),
+    );
   services.registerCleanup('stop cluster-managed local processes', () => managedCluster.cleanup());
 
   await managedCluster.ensurePortForwarding();

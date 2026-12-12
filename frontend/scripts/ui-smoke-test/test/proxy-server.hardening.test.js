@@ -89,7 +89,12 @@ function successfulRequestFactory(observed) {
     });
     clientRequest.setTimeout = () => {};
     const backendResponse = Readable.from(['{"ok":true}']);
-    backendResponse.headers = { 'content-type': 'application/json' };
+    backendResponse.headers = {
+      'content-type': 'application/json',
+      connection: 'x-private, X-Skip',
+      'x-private': 'value',
+      'x-skip': 'value',
+    };
     backendResponse.statusCode = 201;
     backendResponse.setTimeout = () => {};
     queueMicrotask(() => callback(backendResponse));
@@ -196,9 +201,16 @@ test('proxy fixes the backend host and preserves its path prefix and query', asy
     }),
   );
 
-  const response = await invoke(handler, { url: '/apis/v2beta1/runs?page_size=10' });
+  const response = await invoke(handler, {
+    url: '/apis/v2beta1/runs?page_size=10',
+    headers: { connection: 'x-private, X-Skip', 'x-private': 'value', 'x-skip': 'value' },
+  });
   assert.equal(response.statusCode, 201);
   assert.equal(response.body, '{"ok":true}');
+  for (const name of ['x-private', 'x-skip']) {
+    assert.equal(observed.headers[name], undefined);
+    assert.equal(response.headers[name], undefined);
+  }
   assert.equal(observed.hostname, 'backend.example.test');
   assert.equal(observed.path, '/prefix/apis/v2beta1/runs?page_size=10');
   assert.equal(observed.headers.host, 'backend.example.test:8123');
@@ -244,7 +256,9 @@ test('proxy timeout is generic and listen binds to loopback', async (t) => {
     const request = new EventEmitter();
     request.write = () => true;
     request.end = () => {};
-    request.setTimeout = (_timeout, callback) => queueMicrotask(callback);
+    request.setTimeout = () => {
+      throw new Error('socket timeout cannot bound connect');
+    };
     request.destroy = (error) => queueMicrotask(() => request.emit('error', error));
     return request;
   };

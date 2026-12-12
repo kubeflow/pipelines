@@ -579,6 +579,10 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
     { nodeValue: 'UI Smoke Training Run 1 — accuracy 0.95' },
     { nodeValue: 'Sat Sep 05 2026 11:01:00 GMT+0000 (Coordinated Universal Time)' },
     { nodeValue: '2026-09-05T11:01:00Z duration 00:01:22' },
+    {
+      nodeValue: '00:02:33',
+      parentElement: { previousElementSibling: { textContent: 'Duration' } },
+    },
   ];
   let index = 0;
   global.NodeFilter = { SHOW_TEXT: 4 };
@@ -590,7 +594,8 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
   assert.equal(nodes[0].nodeValue, '1/2/2030, 3:04:05 AM');
   assert.equal(nodes[1].nodeValue, 'UI Smoke Training Run 1 — accuracy 0.95');
   assert.equal(nodes[2].nodeValue, new Date('2030-01-02T03:04:05.000Z').toString());
-  assert.equal(nodes[3].nodeValue, '2030-01-02T03:04:05.000Z duration 00:00:42');
+  assert.equal(nodes[3].nodeValue, '2030-01-02T03:04:05.000Z duration 00:01:22');
+  assert.equal(nodes[4].nodeValue, '00:00:42');
 });
 
 test('timestamp normalization preserves split semantic time layout without masking artifact names', async (t) => {
@@ -822,8 +827,8 @@ test('volatile metadata normalization is scoped to sidebar version and log prefi
   global.document = { body: {}, createTreeWalker: () => ({ nextNode: () => nodes[index++] }) };
   await capture.normalizeDynamicText({ evaluate: async (predicate, arg) => predicate(arg) });
   assert.equal(nodes[0].nodeValue, '[build version]');
-  assert.equal(nodes[1].nodeValue, 'I0102 00:00:42.000000 1 main.go:0] retry completed');
-  assert.equal(nodes[2].nodeValue, 'I0906 00:00:42.123456 21 main.go:139] report example');
+  assert.equal(nodes[1].nodeValue, 'I0102 03:04:05.000000 1 main.go:0] retry completed');
+  assert.equal(nodes[2].nodeValue, 'I0906 18:22:33.123456 21 main.go:139] report example');
 });
 
 test('comparison fails closed when paired document scroll positions differ', async (t) => {
@@ -1220,22 +1225,37 @@ test('capture network isolation blocks another loopback port and cross-origin We
     'http://127.0.0.1:4002/kfp',
   );
 
-  const decisionFor = async (url) => {
+  const decisionFor = async (url, locations = []) => {
     let decision;
     await httpHandler({
       abort: async () => {
         decision = 'abort';
       },
-      continue: async () => {
+      fetch: async ({ url: target, maxRedirects }) => {
+        assert.equal(maxRedirects, 0);
+        assert.equal(new URL(target).origin, 'http://127.0.0.1:4002');
+        const location = locations.shift();
+        return {
+          headers: () => ({ location }),
+          status: () => (location ? 302 : 200),
+          dispose: async () => {},
+        };
+      },
+      fulfill: async () => {
         decision = 'continue';
       },
-      request: () => ({ url: () => url }),
+      request: () => ({ url: () => url, method: () => 'GET' }),
     });
     return decision;
   };
   assert.equal(await decisionFor('http://127.0.0.1:4002/apis/v2beta1/runs'), 'continue');
   assert.equal(await decisionFor('http://127.0.0.1:3001/apis/v2beta1/runs'), 'abort');
   assert.equal(await decisionFor('https://example.com/tracker'), 'abort');
+  assert.equal(
+    await decisionFor('http://127.0.0.1:4002/start', ['/next', '//localhost:4002/other']),
+    'abort',
+  );
+  assert.equal(await decisionFor('http://127.0.0.1:4002/start', ['/next']), 'continue');
 
   let connected = false;
   webSocketHandler({
@@ -1302,13 +1322,9 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
               waitForTimeout: async () => events.push('settled'),
               screenshot: async (screenshotOptions) => {
                 assert.equal(screenshotOptions.animations, 'disabled');
-                assert.ok(
-                  screenshotOptions.path.endsWith(
-                    `-${actualViewport.width}x${actualViewport.height}.png`,
-                  ),
-                );
+                assert.equal(screenshotOptions.path, undefined);
                 events.push('screenshot');
-                fs.writeFileSync(screenshotOptions.path, 'synthetic screenshot');
+                return Buffer.from('synthetic screenshot');
               },
               close: async () => events.push('page-close'),
             };
@@ -1401,6 +1417,14 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
   );
   assert.ok(successEvents.indexOf('fonts') < successEvents.indexOf('screenshot'));
 
+  await assert.rejects(
+    capture.captureScreenshots({ ...options, pageNames: ['not-an-existing-page'] }),
+    /Unknown page/,
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(options.outputDir, 'manifest.json'))).captureId,
+    success.manifest.captureId,
+  );
   const browserOnly = await capture.captureScreenshots(
     {
       ...options,
@@ -1418,12 +1442,41 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
   );
   assert.deepEqual(browserOnly.manifest.results[0].semanticIdNormalization.scopes, []);
 
+  for (const role of ['base', 'head']) {
+    await require('../smoke-test-runner').captureRevision({
+      label: role,
+      normalizationMode: 'disabled-browser-compatibility',
+      options: { viewports: '10x10' },
+      outputDir: path.join(root, role),
+      revisionRole: role,
+      seedManifestPath,
+      url: 'http://localhost:4000',
+      runChildImpl: async (_command, args, { env }) => {
+        const parsed = capture.parseCaptureOptions(args.slice(1), env);
+        assert.equal(parsed.pageNames, null);
+        const result = await capture.captureScreenshots(parsed, {
+          chromium: makeChromium(200, []),
+        });
+        assert.ok(result.manifest.results.length);
+        assert.ok(
+          result.manifest.results.every((row) =>
+            capture.ORDINARY_REVISION_AWARE_PAGE_NAMES.has(row.page),
+          ),
+        );
+      },
+    });
+  }
   const failureEvents = [];
   const failure = await capture.captureScreenshots(
-    { ...options, outputDir: path.join(root, 'failure') },
+    {
+      ...options,
+      baseUrl: 'https://example.test/kfp/?code=privatevalue',
+      outputDir: path.join(root, 'failure'),
+    },
     { chromium: makeChromium(500, failureEvents) },
   );
   assert.equal(failure.exitCode, 1);
+  assert.ok(!JSON.stringify(failure.manifest).includes('privatevalue'));
   assert.equal(failure.manifest.results[0].status, 'failed');
   assert.match(failure.manifest.results[0].error, /HTTP 500/);
   assert.equal(failureEvents.includes('screenshot'), false);
@@ -1898,4 +1951,36 @@ test('invalid comparison options still write a failing summary', async (t) => {
   assert.equal(tooHigh.exitCode, 1);
   assert.equal(tooHigh.summary.fatalErrors.length, 2);
   assert.ok(tooHigh.summary.fatalErrors.every((error) => error.startsWith('Invalid')));
+});
+
+test('direct thresholds distinguish none, blanks and zero', () => {
+  const parse = (v) =>
+    comparison.parseComparisonOptions(v === undefined ? [] : ['--fail-threshold', v], {});
+  assert.equal(parse().failThreshold, 0);
+  assert.equal(parse('0').failThreshold, 0);
+  assert.equal(parse('none').failThreshold, null);
+  for (const v of ['', '  '])
+    assert.match(
+      comparison.validateComparisonOptions(parse(v)).join(' '),
+      /Invalid fail threshold/,
+    );
+});
+test('refuses dangling screenshot links before deleting prior captures', (t) => {
+  const dir = fixtureDirectory(t);
+  const old = 'old-10x10.png';
+  const next = 'new-10x10.png';
+  capture.cleanCaptureOutputs(dir, [old]);
+  fs.writeFileSync(path.join(dir, old), 'prior capture');
+  fs.symlinkSync('missing-target', path.join(dir, next));
+  assert.throws(() => capture.cleanCaptureOutputs(dir, [next]), /unmanaged capture/);
+  assert.equal(fs.readFileSync(path.join(dir, old), 'utf8'), 'prior capture');
+});
+test('direct comparison rejects non-regular manifests before reading them', (t) => {
+  const dir = fixtureDirectory(t);
+  const manifest = path.join(dir, 'manifest.json');
+  fs.symlinkSync('missing', manifest);
+  assert.throws(() => comparison.buildComparisonPlan(dir, dir), /bounded regular/);
+  fs.unlinkSync(manifest);
+  fs.mkdirSync(manifest);
+  assert.throws(() => comparison.buildComparisonPlan(dir, dir), /bounded regular/);
 });

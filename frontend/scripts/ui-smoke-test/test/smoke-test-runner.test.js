@@ -172,6 +172,11 @@ function orchestrationHarness(t, changeOverrides = {}, serviceOverrides = {}) {
     },
     async ensureCluster(repoRoot, options) {
       calls.clusterSources.push({ options, repoRoot });
+      return { created: true };
+    },
+    async destroyCluster() {
+      calls.destroyed = true;
+      return true;
     },
     async ensurePortForwarding() {},
     async reapplyManifests(repoRoot) {
@@ -224,7 +229,9 @@ function orchestrationHarness(t, changeOverrides = {}, serviceOverrides = {}) {
       calls.runtimePrerequisites.push('ensure');
     },
     fullSha(gitRef) {
-      return gitRef === changes.baseRef || gitRef.startsWith('refs/tags/')
+      return gitRef === changes.baseRef ||
+        gitRef === 'origin/master' ||
+        gitRef.startsWith('refs/tags/')
         ? 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
         : 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     },
@@ -1070,7 +1077,9 @@ test('exact release resolution rejects a counterfeit local release tag', (t) => 
 test('runtime checks enforce the documented pinned Node and npm versions', () => {
   assert.doesNotThrow(() => assertNodeVersion(NODE_VERSION));
   assert.doesNotThrow(() => assertNpmVersion(NPM_VERSION));
-  assert.throws(() => assertNodeVersion('26.0.0'), { message: `Node.js ${NODE_VERSION} is required; found 26.0.0. Use frontend/.nvmrc.` });
+  assert.throws(() => assertNodeVersion('26.0.0'), {
+    message: `Node.js ${NODE_VERSION} is required; found 26.0.0. Use frontend/.nvmrc.`,
+  });
   assert.throws(() => assertNpmVersion('11.19.0'), /npm 11\.17\.0 is required/);
 });
 
@@ -1096,7 +1105,16 @@ test('readiness accepts only successful HTTP status codes', async () => {
     const request = new EventEmitter();
     request.setTimeout = () => {};
     request.destroy = () => {};
-    queueMicrotask(() => callback({ resume() {}, statusCode }));
+    queueMicrotask(() =>
+      callback(
+        Object.assign(new EventEmitter(), {
+          resume() {
+            this.emit('end');
+          },
+          statusCode,
+        }),
+      ),
+    );
     return request;
   };
 
@@ -1313,7 +1331,7 @@ test('fetched browser-only comparison uses the trusted base runtime for both bun
 
   assert.deepEqual(calls.worktrees, [
     { gitRef: 'refs/ui-smoke-test/test-pr', target: headWorktree },
-    { gitRef: 'resolved-base', target: baseWorktree },
+    { gitRef: calls.detect[0].baseRef, target: baseWorktree },
   ]);
   assert.deepEqual(calls.buildTrusted, []);
   assert.deepEqual(calls.buildExternal, [
@@ -1336,9 +1354,12 @@ test('fetched browser-only comparison uses the trusted base runtime for both bun
       manifestPath: path.join(run.runDir, 'seed-manifest.json'),
     },
   ]);
-  assert.equal(calls.cleanupRegistrations.length, 1);
-  assert.equal(calls.cleanupRegistrations[0].label, 'stop cluster-managed local processes');
+  assert.equal(calls.detect[0].baseRef, 'a'.repeat(40));
+  assert.equal(calls.cleanupRegistrations.length, 2);
+  assert.equal(calls.cleanupRegistrations[1].label, 'stop cluster-managed local processes');
+  await calls.cleanupRegistrations[1].action();
   await calls.cleanupRegistrations[0].action();
+  assert.equal(calls.destroyed, true);
   assert.equal(calls.cleanup, 1);
 
   const proxyBuildRoots = calls.proxies.map(({ args }) => args[args.indexOf('--build') + 1]);
@@ -2107,6 +2128,7 @@ test('an incomplete base capture tears down its stack before any head build begi
               record('cleanupOwnedImages');
             },
             async collectDiagnostics() {
+              record('collectDiagnostics');
               return { clusterName: configuration.clusterName, collected: true, role };
             },
             async createCluster() {
@@ -2185,6 +2207,13 @@ test('an incomplete base capture tears down its stack before any head build begi
     /base full-stack capture was incomplete/,
   );
 
+  const events = stackOperations
+    .filter((item) => item.role === 'base')
+    .map((item) => item.operation);
+  assert.ok(
+    events.includes('collectDiagnostics') &&
+      events.indexOf('collectDiagnostics') < events.indexOf('destroyCluster'),
+  );
   assert.equal(activeClusters, 0);
   assert.deepEqual(
     stackOperations.filter(({ operation }) => operation === 'buildComponentImages'),
@@ -3180,6 +3209,28 @@ test('hosted tool qualification explicitly observes pixels without relaxing runt
 });
 
 test('comparison toolchain follows the repository Node pin', () => {
-  const expected = fs.readFileSync(path.resolve(__dirname, '../../../.nvmrc'), 'utf8').trim().replace(/^v/, '');
+  const expected = fs
+    .readFileSync(path.resolve(__dirname, '../../../.nvmrc'), 'utf8')
+    .trim()
+    .replace(/^v/, '');
   assert.equal(NODE_VERSION, expected);
+});
+
+test('readiness timeout includes the connection phase', async () => {
+  const request = new EventEmitter();
+  let destroyed = false;
+  request.destroy = () => {
+    destroyed = true;
+  };
+  assert.equal(await requestSuccessful('http://example.test', 10, () => request), false);
+  assert.equal(destroyed, true);
+});
+test('rejects blank thresholds and unsupported upgrade flags', () => {
+  for (const operand of ['', '   '])
+    assert.throws(
+      () => parseCli(['--compare', 'main', '--fail-threshold', operand]),
+      /fail-threshold/,
+    );
+  for (const extra of [['--comment'], ['--scenario-policy', 'policy.json']])
+    assert.throws(() => parseCli(['--upgrade', '--compare', '2.17.1', ...extra]), /cannot apply/);
 });

@@ -5,7 +5,7 @@
  * Captures screenshots of key UI pages for visual comparison testing.
  * Uses Playwright for browser automation.
  *
- * Usage: node capture-screenshots.js --base-url http://localhost:4001 --output ./screenshots --label main
+ * Usage: node capture-screenshots.js --base-url http://localhost:4001 --output ./screenshots --label main --normalization-mode disabled-browser-compatibility
  */
 
 const crypto = require('crypto');
@@ -184,11 +184,11 @@ function normalizeBaseUrl(value) {
   try {
     parsed = new URL(value);
   } catch (error) {
-    throw new Error(`Invalid base URL "${value}": ${error.message}`);
+    throw new Error('Invalid base URL.');
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Invalid base URL "${value}": protocol must be http or https.`);
+    throw new Error(`Invalid base URL: protocol must be http or https.`);
   }
 
   parsed.hash = '';
@@ -199,6 +199,14 @@ function normalizeBaseUrl(value) {
   }
   const rootSuffix = `/${parsed.search}`;
   return `${normalized.slice(0, -rootSuffix.length)}${parsed.search}`;
+}
+
+function displayUrl(value) {
+  const parsed = new URL(value);
+  parsed.username = '';
+  parsed.password = '';
+  parsed.search = '';
+  return parsed.href;
 }
 
 function resolveCaptureUrl(baseUrl, routePath) {
@@ -2444,7 +2452,7 @@ const PAGES = [
     name: 'artifact-lineage-from-list',
     path: '/#/artifacts',
     required: false,
-    waitFor: '[class*="tableRow"]',
+    waitFor: '#root',
     actions: [
       {
         type: 'waitForFunction',
@@ -2617,6 +2625,15 @@ function cleanCaptureOutputs(outputDir, managedFilenames) {
       throw new Error(`Unsupported capture ownership marker in ${ownerPath}.`);
     }
     const previousFilenames = validateManagedFilenames(owner.files, 'Capture ownership marker');
+    const managed = new Set(previousFilenames);
+    for (const filename of expectedFilenames) {
+      if (
+        !managed.has(filename) &&
+        fs.lstatSync(path.join(outputDir, filename), { throwIfNoEntry: false })
+      ) {
+        throw new Error(`Refusing to overwrite an unmanaged capture output: ${filename}`);
+      }
+    }
     for (const filename of [...previousFilenames, CAPTURE_MANIFEST_FILENAME]) {
       const target = path.join(outputDir, filename);
       try {
@@ -2629,12 +2646,6 @@ function cleanCaptureOutputs(outputDir, managedFilenames) {
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }
-    }
-  }
-
-  for (const filename of expectedFilenames) {
-    if (fs.existsSync(path.join(outputDir, filename))) {
-      throw new Error(`Refusing to overwrite an unmanaged capture output: ${filename}`);
     }
   }
 
@@ -2743,8 +2754,19 @@ async function waitForFonts(page) {
 }
 
 async function assertDeterministicFont(page) {
-  const status = await page.evaluate((fontFamily) => {
-    const available = document.fonts.check(`16px "${fontFamily}"`);
+  const status = await page.evaluate(async (fontFamily) => {
+    const loaded = await Promise.all(
+      [400, 500, 700].map(async (weight) => {
+        const faces = await document.fonts.load(`${weight} 16px "${fontFamily}"`);
+        return faces.some(
+          (face) =>
+            face.family.replace(/["']/g, '') === fontFamily &&
+            Number(face.weight) === weight &&
+            face.status === 'loaded',
+        );
+      }),
+    );
+    const available = loaded.every(Boolean);
     return {
       available,
       computedBodyFont: getComputedStyle(document.body).fontFamily,
@@ -2810,7 +2832,12 @@ async function normalizeDynamicText(page) {
         value = value.replace(dateTimePatterns[0], fixedDateTime);
         value = value.replace(dateTimePatterns[1], fixedDate);
         value = value.replace(dateTimePatterns[2], new Date(fixedDateTime).toString());
-        value = value.replace(durationPattern, fixedDuration);
+        if (
+          node.parentElement?.previousElementSibling?.textContent?.trim() === 'Duration' &&
+          globalThis.top === globalThis.window
+        ) {
+          value = value.replace(durationPattern, fixedDuration);
+        }
         node.nodeValue = value;
       }
     },
@@ -2877,11 +2904,36 @@ function isAllowedCaptureNetworkUrl(urlValue, baseUrl) {
 
 async function installNetworkIsolation(context, baseUrl) {
   await context.route('**/*', async (route) => {
-    if (isAllowedCaptureNetworkUrl(route.request().url(), baseUrl)) {
-      await route.continue();
-    } else {
-      await route.abort('blockedbyclient');
+    const request = route.request();
+    let url = request.url();
+    if (!isAllowedCaptureNetworkUrl(url, baseUrl)) return route.abort('blockedbyclient');
+    if (!/^https?:/.test(url)) return route.continue();
+    // Chromium does not route subsequent hops again. Never hand it a redirect.
+    try {
+      for (let hop = 0; hop <= 10; hop++) {
+        const response = await route.fetch({ url, maxRedirects: 0 });
+        try {
+          const location = response.headers().location;
+          if (!location || ![301, 302, 303, 307, 308].includes(response.status())) {
+            await route.fulfill({ response });
+            return;
+          }
+          const next = new URL(location, url);
+          if (
+            !['GET', 'HEAD'].includes(request.method()) ||
+            next.origin !== new URL(baseUrl).origin ||
+            !['http:', 'https:'].includes(next.protocol)
+          )
+            break;
+          url = next.href;
+        } finally {
+          await response.dispose();
+        }
+      }
+    } catch {
+      return route.abort('failed');
     }
+    return route.abort('blockedbyclient');
   });
   if (typeof context.routeWebSocket === 'function') {
     await context.routeWebSocket(/^(?:ws|wss):\/\//, (webSocket) => {
@@ -3153,17 +3205,23 @@ async function captureScreenshots(options, dependencies = {}) {
   } catch (error) {
     seedLoadError = error;
   }
+  const semanticIdNormalizationEnabled =
+    semanticIdNormalizationMode === SEMANTIC_ID_NORMALIZATION_MODES.SEMANTIC_FULL_STACK;
   const pages =
     options.pages ||
-    (revisionAware ? buildRevisionAwarePages(options.revisionRole, seedValues || {}) : PAGES);
+    (semanticIdNormalizationEnabled
+      ? buildRevisionAwarePages(options.revisionRole, seedValues || {})
+      : revisionAware
+        ? PAGES.filter((page) => ORDINARY_REVISION_AWARE_PAGE_NAMES.has(page.name))
+        : PAGES);
   const selectedPageNames =
-    options.pages || !revisionAware ? options.pageNames : revisionAwarePageNames(options.pageNames);
+    options.pages || !semanticIdNormalizationEnabled
+      ? options.pageNames
+      : revisionAwarePageNames(options.pageNames);
   const { pages: filteredPages, unknownPageNames } = selectPages(selectedPageNames, pages);
   let semanticIdentifierCatalog = [];
   let semanticIdentifierLoadError = null;
   let semanticManifestInput = null;
-  const semanticIdNormalizationEnabled =
-    semanticIdNormalizationMode === SEMANTIC_ID_NORMALIZATION_MODES.SEMANTIC_FULL_STACK;
   if (semanticIdNormalizationEnabled) {
     try {
       semanticManifestInput = loadAttestedJsonInput(
@@ -3215,7 +3273,7 @@ async function captureScreenshots(options, dependencies = {}) {
   }
 
   console.log(`Starting screenshot capture for ${options.label}`);
-  console.log(`Base URL: ${options.baseUrl}`);
+  console.log(`Base URL: ${displayUrl(options.baseUrl)}`);
   console.log(`Output directory: ${options.outputDir}`);
   console.log(
     `Viewports: ${options.viewports.map((viewport) => `${viewport.width}x${viewport.height}`).join(', ')}`,
@@ -3234,14 +3292,20 @@ async function captureScreenshots(options, dependencies = {}) {
       captureFilename(pageDefinition.name, viewport),
     ),
   );
-  cleanCaptureOutputs(options.outputDir, managedFilenames);
-
   if (unknownPageNames.length > 0) {
     fatalErrors.push(`Unknown page name(s): ${unknownPageNames.join(', ')}`);
   }
   if (filteredPages.length === 0) {
     fatalErrors.push('No pages selected for capture.');
   }
+
+  if (
+    fatalErrors.length &&
+    fs.existsSync(path.join(options.outputDir, CAPTURE_MANIFEST_FILENAME))
+  ) {
+    throw new Error(fatalErrors.join('; '));
+  }
+  cleanCaptureOutputs(options.outputDir, managedFilenames);
 
   const addResult = (result) => {
     if (!CAPTURE_STATUSES.has(result.status)) {
@@ -3320,7 +3384,7 @@ async function captureScreenshots(options, dependencies = {}) {
 
           const url = resolveCaptureUrl(options.baseUrl, resolvedPath);
           console.log(
-            `Capturing ${pageConfig.name} (${viewport.width}x${viewport.height}): ${url}`,
+            `Capturing ${pageConfig.name} (${viewport.width}x${viewport.height}): ${displayUrl(url)}`,
           );
 
           let page;
@@ -3346,7 +3410,7 @@ async function captureScreenshots(options, dependencies = {}) {
               waitUntil: 'networkidle',
               timeout: 30000,
             });
-            assertNavigationResponse(response, url);
+            assertNavigationResponse(response, displayUrl(url));
             await ensureDeterministicRendering(page);
             resolvedRoute = await assertRouteExpectation(page, pageConfig.routeExpectation);
 
@@ -3400,11 +3464,12 @@ async function captureScreenshots(options, dependencies = {}) {
               semanticIdNormalizationEnabled ? pageConfig.semanticIdNormalization : null,
               semanticIdentifierCatalog,
             );
-            await page.screenshot({
+            const png = await page.screenshot({
               animations: 'disabled',
               fullPage: false,
-              path: filepath,
+              type: 'png',
             });
+            fs.writeFileSync(filepath, png, { flag: 'wx' });
 
             const status = selectorFailed ? 'degraded' : 'success';
             const captureValidity = selectorFailed
@@ -3471,11 +3536,14 @@ async function captureScreenshots(options, dependencies = {}) {
               });
               continue;
             }
-            console.log(`  ✗ Failed: ${error.message}`);
+            const reason = String(error.message)
+              .replaceAll(url, displayUrl(url))
+              .replaceAll(options.baseUrl, displayUrl(options.baseUrl));
+            console.log(`  ✗ Failed: ${reason}`);
             addResult({
               captureValidity: classifyCaptureFailure(error, diagnostics),
               diagnostics,
-              error: error.message,
+              error: reason,
               expectedChange: pageConfig.expectedChange || null,
               filename,
               globalVisualNormalization,
@@ -3565,7 +3633,7 @@ async function captureScreenshots(options, dependencies = {}) {
     startedAt,
     completedAt,
     timestamp: completedAt,
-    baseUrl: options.baseUrl,
+    baseUrl: displayUrl(options.baseUrl),
     browser: {
       engine: 'chromium',
       playwrightVersion: require('playwright/package.json').version,

@@ -269,8 +269,9 @@ function componentBuildArguments(component, buildMetadata = {}) {
 function getHttpStatus(url, timeout = 2000, get = http.get) {
   return new Promise((resolve, reject) => {
     const request = get(url, (response) => {
-      response.resume?.();
-      resolve(response.statusCode || 0);
+      response.on('error', reject);
+      response.on('end', () => resolve(response.statusCode || 0));
+      response.resume();
     });
     request.on('error', reject);
     request.setTimeout(timeout, () => {
@@ -690,6 +691,9 @@ function createKindStack(config = {}) {
           `Failed to release ${image} after exporting it for Kind cluster ${clusterName}`,
         );
         ownedLocalImages.delete(image);
+        const key = loadedImageKey(image, platform);
+        ownedPreflightedImages.delete(key);
+        preflightedImageIds.delete(key);
       }
       requireSuccess(
         runner(
@@ -805,10 +809,6 @@ function createKindStack(config = {}) {
       removeSourceAfterExport: releaseSource,
       runner,
     });
-    if (releaseSource) {
-      ownedPreflightedImages.delete(preflightKey);
-      preflightedImageIds.delete(preflightKey);
-    }
     seedRuntimeLoaded = true;
   }
 
@@ -998,6 +998,7 @@ function createKindStack(config = {}) {
         }
         trackOwnedImage(image, runner);
         builtImagePlatforms.set(image, buildPlatform);
+        loadedImages.delete(loadedImageKey(image, buildPlatform));
         if (buildPlatform !== platform) {
           builtMixedPlatformWorkloads.set(
             image,
@@ -1069,6 +1070,7 @@ function createKindStack(config = {}) {
       );
       trackOwnedImage(image, runner);
       builtImagePlatforms.set(image, platform);
+      loadedImages.delete(loadedImageKey(image, platform));
       overrides.images[component.name] = image;
       if (component.deployment) {
         overrides.deployments.push({
@@ -1153,10 +1155,16 @@ function createKindStack(config = {}) {
     }));
   }
 
+  function renderPaths() {
+    return {
+      overlayDir: path.join(archiveDir, 'manifest-overlay'),
+      renderedPath: path.join(archiveDir, 'platform-agnostic.yaml'),
+    };
+  }
+
   function renderRevisionManifests(repoRoot, imageOverrides, options = {}) {
     const runner = stackRunner(options);
-    const overlayDir = path.join(archiveDir, 'manifest-overlay');
-    const renderedPath = path.join(archiveDir, 'platform-agnostic.yaml');
+    const { overlayDir, renderedPath } = renderPaths();
     const platformAgnostic = path.join(
       repoRoot,
       'manifests',
@@ -1288,7 +1296,7 @@ function createKindStack(config = {}) {
     let runtimeImageName = null;
     for (const line of manifestContents.split(/\r?\n/)) {
       const embeddedKubeflowImages = line.match(
-        /ghcr\.io\/kubeflow\/[a-z0-9._/-]+(?::[a-z0-9._-]+|@sha256:[a-f0-9]{64})/gi,
+        /ghcr\.io\/kubeflow\/[a-z0-9._/-]+(?::[a-z0-9._-]+(?:@sha256:[a-f0-9]{64})?|@sha256:[a-f0-9]{64})/gi,
       );
       if (embeddedKubeflowImages) images.push(...embeddedKubeflowImages);
       const imageMatch = line.match(/^\s*(?:-\s*)?image:\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/);
@@ -1463,8 +1471,8 @@ function createKindStack(config = {}) {
   ) {
     const runner = stackRunner(options);
     validatePlatform(nodePlatform, 'Kind node platform');
-    let rendered = renderRevisionManifests(repoRoot, imageOverrides, { runner });
     try {
+      let rendered = renderRevisionManifests(repoRoot, imageOverrides, { runner });
       let manifestContents = fs.readFileSync(rendered.renderedPath, 'utf8');
       let images = extractManifestImages(manifestContents);
       const pullPolicyOverrides = mixedPlatformPullPolicyOverrides(images, nodePlatform);
@@ -1493,7 +1501,7 @@ function createKindStack(config = {}) {
       validateMixedPlatformPullPolicies(manifestContents, imagePlan, nodePlatform);
       return { ...rendered, imagePlan, images, manifestContents };
     } catch (error) {
-      cleanRenderedManifests(rendered);
+      cleanRenderedManifests(renderPaths());
       throw error;
     }
   }
@@ -1759,8 +1767,6 @@ function createKindStack(config = {}) {
           runner('docker', ['image', 'rm', image], commandOptions()),
           `Failed to release pinned manifest image ${image} after loading it`,
         );
-      }
-      if (releaseSource) {
         ownedPreflightedImages.delete(preflightKey);
         preflightedImageIds.delete(preflightKey);
       }
@@ -2296,12 +2302,12 @@ function createKindStack(config = {}) {
 
   async function ensureCluster(repoRoot, options = {}) {
     const runner = stackRunner(options);
+    const creation = await createCluster({ runner });
     try {
-      const creation = await createCluster({ runner });
       await deployRevision(repoRoot, { ...options, runner });
       return creation;
     } catch (error) {
-      if (!createdThisRun) throw error;
+      if (!creation.created) throw error;
       throwWithRollback([error], { runner });
     }
   }
@@ -2578,9 +2584,13 @@ function createKindStack(config = {}) {
     processes.splice(
       0,
       processes.length,
-      ...failures
-        .map(({ child }) => child)
-        .filter((child) => child.exitCode === null && child.signalCode === null),
+      ...processes.filter(
+        (child) =>
+          !tracked.includes(child) ||
+          (failures.some((failure) => failure.child === child) &&
+            child.exitCode === null &&
+            child.signalCode === null),
+      ),
     );
     if (!processes.includes(frontendServerProcess)) frontendServerProcess = null;
     if (failures.length > 0) {

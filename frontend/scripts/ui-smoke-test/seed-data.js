@@ -556,6 +556,10 @@ function apiRequest(method, endpoint, body = null, options = {}) {
         headers: requestHeaders,
       },
       (response) => {
+        response.on('error', reject);
+        response.on('close', () => {
+          if (!response.complete) reject(new Error('API response closed before completion'));
+        });
         const chunks = [];
         if (responseType !== 'buffer') response.setEncoding('utf8');
         response.on('data', (chunk) => {
@@ -631,7 +635,8 @@ function decodeGrpcWebResponse(responseBody) {
     } else if (frameType === 0x80) {
       sawTrailer = true;
       const trailers = payload.toString('utf8');
-      const status = trailers.match(/grpc-status:\s*(\d+)/i);
+      const statuses = trailers.split(/\r?\n/).filter((line) => /^grpc-status:/i.test(line));
+      const status = statuses.length === 1 && statuses[0].match(/^grpc-status:[ \t]*(\d+)[ \t]*$/i);
       if (!status || status[1] !== '0') {
         const message = trailers.match(/grpc-message:\s*([^\r\n]+)/i)?.[1] || 'unknown';
         throw new Error(
@@ -1027,7 +1032,7 @@ function selectedPipelineReference(selections, semanticKey) {
   const version = selections.pipelineVersions[semanticKey]?.resource;
   const pipelineId = resourceId(pipeline, ['pipeline_id', 'pipelineId', 'id']);
   const pipelineVersionId = resourceId(version, ['pipeline_version_id', 'pipelineVersionId', 'id']);
-  return pipelineId ? { pipelineId, pipelineVersionId } : null;
+  return pipelineId && pipelineVersionId ? { pipelineId, pipelineVersionId } : null;
 }
 
 function createSemanticSelections() {
@@ -1926,15 +1931,40 @@ async function seedData(options = {}) {
 
   for (const definition of RESOURCE_DEFINITIONS.runs.slice(0, targets.runs)) {
     let resource = byDisplayName(inventory.runs, definition.displayName);
-    if (!resource) {
+    const pipelineReference = selectedPipelineReference(
+      semanticSelections,
+      definition.pipelineSemanticKey,
+    );
+    if (!pipelineReference) {
+      failures.push(
+        failureRecord(
+          'run',
+          definition.displayName,
+          new Error(`Missing selected pipeline or version for ${definition.pipelineSemanticKey}`),
+        ),
+      );
+      continue;
+    }
+    if (resource) {
+      const existing = pipelineVersionReference(resource);
+      if (
+        resourceId(existing, ['pipeline_id', 'pipelineId']) !== pipelineReference.pipelineId ||
+        resourceId(existing, ['pipeline_version_id', 'pipelineVersionId']) !==
+          pipelineReference.pipelineVersionId
+      ) {
+        failures.push(
+          failureRecord(
+            'run',
+            definition.displayName,
+            new Error(
+              `Existing run ${definition.displayName} conflicts with selected pipeline or version`,
+            ),
+          ),
+        );
+        continue;
+      }
+    } else {
       try {
-        const pipelineReference = selectedPipelineReference(
-          semanticSelections,
-          definition.pipelineSemanticKey,
-        ) || {
-          pipelineId: primaryPipelineId,
-          pipelineVersionId: primaryPipelineVersionId,
-        };
         resource = await createRun(
           definition.displayName,
           pipelineReference.pipelineId,

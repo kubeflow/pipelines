@@ -15,6 +15,7 @@ const {
 } = require('../mlmd-protobuf');
 
 const {
+  apiRequest,
   METRICS_EXECUTOR_OUTPUT,
   metricsExecutorOutputForRun,
   MINIMAL_PIPELINE_YAML,
@@ -1937,6 +1938,10 @@ test('requires every seeded detail route to load before reporting success', asyn
         runs: [
           {
             run_id: 'run-1',
+            pipeline_version_reference: {
+              pipeline_id: 'pipeline-1',
+              pipeline_version_id: 'version-1',
+            },
             display_name: RESOURCE_DEFINITIONS.runs[0].displayName,
           },
         ],
@@ -2274,5 +2279,84 @@ test('attributes semantic discovery timeouts to missing fixtures or API incompat
     ),
     (error) =>
       error.code === 'API_INCOMPATIBILITY' && /run detail API rejected/.test(error.message),
+  );
+});
+
+test('rejects duplicate and malformed gRPC status trailers', async () => {
+  const data = grpcFrame(0x00, testMlmdResponse([{ artifactId: 81, metadata: {} }]));
+  for (const trailers of [
+    'grpc-status: 0invalid',
+    'grpc-status: 0\r\ngrpc-status: 0',
+    'x-grpc-status: 0',
+  ]) {
+    await assert.rejects(
+      fetchMlmdArtifactsByIds(['81'], async () =>
+        Buffer.concat([data, grpcFrame(0x80, Buffer.from(trailers))]),
+      ),
+      /status/,
+    );
+  }
+});
+
+test('seeding refuses a pipeline without a version and a same-name run of another version', async (t) => {
+  for (const missingVersion of [true, false]) {
+    let runPosts = 0;
+    const request = async (method, endpoint) => {
+      if (endpoint.endsWith('/healthz')) return {};
+      if (endpoint.includes('/pipelines?'))
+        return { pipelines: [{ ...RESOURCE_DEFINITIONS.pipelines[0], pipeline_id: 'p' }] };
+      if (endpoint.includes('/versions?'))
+        return { pipeline_versions: [missingVersion ? {} : { pipeline_version_id: 'v' }] };
+      if (endpoint.includes('/experiments?'))
+        return {
+          experiments: [
+            { display_name: RESOURCE_DEFINITIONS.experiments[0].displayName, experiment_id: 'e' },
+          ],
+        };
+      if (endpoint.includes('/runs?'))
+        return {
+          runs: missingVersion
+            ? []
+            : [
+                {
+                  display_name: RESOURCE_DEFINITIONS.runs[0].displayName,
+                  run_id: 'r',
+                  pipeline_version_reference: { pipeline_id: 'p', pipeline_version_id: 'other' },
+                },
+              ],
+        };
+      if (endpoint.includes('/recurringruns?')) return { recurring_runs: [] };
+      if (method === 'POST' && endpoint.endsWith('/runs')) runPosts++;
+      throw new Error('Unexpected request: ' + endpoint);
+    };
+    const result = await seedData({
+      pipelines: 1,
+      experiments: 1,
+      runs: 1,
+      recurringRuns: 0,
+      request,
+      manifestPath: temporaryManifest(t),
+    });
+    assert.equal(result.success, false);
+    assert.equal(runPosts, 0);
+    assert.match(
+      result.failures.find((failure) => failure.type === 'run').error,
+      missingVersion ? /Missing selected pipeline or version/ : /conflicts with selected/,
+    );
+  }
+});
+
+test('API request rejects a truncated response after headers', async (t) => {
+  const http = require('node:http');
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Length': 100 });
+    res.write('partial');
+    setImmediate(() => res.destroy());
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  await assert.rejects(
+    apiRequest('GET', '/test', null, { apiBase: 'http://127.0.0.1:' + server.address().port }),
+    /aborted|closed before completion|socket hang up/,
   );
 });

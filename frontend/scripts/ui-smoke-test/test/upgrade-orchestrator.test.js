@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { buildSemanticIdentifierCatalog } = require('../capture-screenshots');
-const { summarizeComparison } = require('../generate-comparison');
+const { runComparison } = require('../generate-comparison');
 const {
   getGlobalVisualNormalizationContract,
   getSemanticIdNormalizationContract,
@@ -14,7 +14,7 @@ const {
   SEMANTIC_COLOR_PALETTE,
   SEMANTIC_ID_NORMALIZATION_SCHEMA_VERSION,
 } = require('../semantic-id-normalization');
-const { strictSemanticFixtureManifest } = require('./semantic-fixture');
+const { strictSemanticFixtureManifest, sourceProvenanceFixture } = require('./semantic-fixture');
 
 const {
   CAPTURE_VALIDITY,
@@ -62,16 +62,6 @@ function canonicalGlobalVisualNormalization(role) {
 }
 
 const semanticManifestFixture = strictSemanticFixtureManifest();
-const sourceProvenanceFixture = {
-  fingerprint: `sha256:${'c'.repeat(64)}`,
-  revision: {
-    commit: 'e92f2e2982e22e28bcd491d7a8358071d8e51662',
-    ref: 'HEAD',
-    tree: 'd'.repeat(40),
-  },
-  schemaVersion: 'ui-smoke-source/v1',
-};
-
 function writeCaptureInput(directory, filename, value) {
   const inputPath = path.join(directory, filename);
   const contents = Buffer.from(`${JSON.stringify(value)}\n`);
@@ -93,16 +83,17 @@ function createCaptureFixture(role, captureId = `${role}-capture`, options = {})
   const page = options.page || 'run-details-rich-graph';
   const filename = `${page}-1280x800.png`;
   const screenshotPath = path.join(directory, filename);
-  const screenshot = Buffer.concat([
-    Buffer.from('89504e470d0a1a0a', 'hex'),
-    Buffer.from(`${role}-screenshot`),
-  ]);
+  const screenshot = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
   fs.writeFileSync(screenshotPath, screenshot);
   const capturedAtMs = fs.statSync(screenshotPath).mtimeMs;
   const capturedAt = new Date(capturedAtMs).toISOString();
   const revisionRole = options.revisionRole || role;
   const inputs = {
     revisionRole,
+    seedManifest: writeCaptureInput(directory, 'seed.json', { schemaVersion: 'ui-smoke-seed/v1' }),
     semanticManifest: writeCaptureInput(
       directory,
       'semantic-manifest.json',
@@ -116,6 +107,7 @@ function createCaptureFixture(role, captureId = `${role}-capture`, options = {})
   };
   const manifest = {
     schemaVersion: 3,
+    browser: { engine: 'chromium', playwrightVersion: '1.65.2', version: 'test' },
     captureId,
     startedAt: new Date(capturedAtMs - 2000).toISOString(),
     completedAt: new Date(capturedAtMs + 2000).toISOString(),
@@ -351,6 +343,7 @@ function harness(overrides = {}) {
     })),
     readHeadState: operation('readHeadState', async () => ({
       success: true,
+      semanticManifest: semanticManifestFixture,
       pvcIdentities: { ...pvcIdentities },
       semanticFixtures: { ...semanticFixtures },
     })),
@@ -1186,37 +1179,18 @@ test('comparison artifacts are cryptographically bound to the exact capture pair
 test('the adapter helper converts built-in comparison output into attested artifacts', async () => {
   const builtinDirectory = path.join(artifactRoot, 'builtin-comparison');
   fs.mkdirSync(builtinDirectory, { recursive: true });
-  const comparisonImage = Buffer.concat([
-    Buffer.from('89504e470d0a1a0a', 'hex'),
-    Buffer.from('comparison-image'),
-  ]);
-  fs.writeFileSync(path.join(builtinDirectory, baseCaptureFixture.filename), comparisonImage);
-  const sourceSummaryPath = path.join(builtinDirectory, 'summary.json');
-  const builtinSummary = summarizeComparison({
-    fatalErrors: [],
-    mainLabel: 'base',
-    options: {
-      diffThreshold: 0,
-      failThreshold: 0,
-      looksSameClusterSize: 8,
-      looksSameTolerance: 2.3,
-    },
-    prLabel: 'head',
-    results: [
-      {
-        diffPercent: 0,
-        exceedsFailThreshold: false,
-        filename: baseCaptureFixture.filename,
-        hasVisualDiff: false,
-        page: 'runs',
-        required: true,
-        status: 'success',
-      },
-    ],
-    sourceMode: 'manifest',
+  const run = await runComparison({
+    mainDir: path.dirname(baseCaptureFixture.manifestPath),
+    prDir: path.dirname(headCaptureFixture.manifestPath),
+    outputDir: builtinDirectory,
+    diffThreshold: 0,
+    failThreshold: 0,
+    looksSameClusterSize: 8,
+    looksSameTolerance: 2.3,
   });
-  fs.writeFileSync(sourceSummaryPath, `${JSON.stringify(builtinSummary)}\n`);
-  const operationResult = writeUpgradeComparisonArtifacts({
+  assert.equal(run.exitCode, 0, JSON.stringify(run.summary));
+  const sourceSummaryPath = run.summaryPath;
+  const adapterOptions = {
     artifactRoot,
     baseCapture: {
       captureId: baseCaptureFixture.captureId,
@@ -1237,7 +1211,18 @@ test('the adapter helper converts built-in comparison output into attested artif
     reportPath: path.join(artifactRoot, 'generated-report.html'),
     sourceSummaryPath,
     summaryPath: path.join(artifactRoot, 'generated-summary.json'),
-  });
+  };
+  const stale = structuredClone(run.summary);
+  stale.captures.head.captureId = 'stale';
+  fs.writeFileSync(sourceSummaryPath, JSON.stringify(stale));
+  assert.throws(() => writeUpgradeComparisonArtifacts(adapterOptions), /capture attestation/);
+  fs.writeFileSync(sourceSummaryPath, JSON.stringify(run.summary));
+  const diffPath = path.join(builtinDirectory, baseCaptureFixture.filename);
+  const image = fs.readFileSync(diffPath);
+  fs.appendFileSync(diffPath, 'changed');
+  assert.throws(() => writeUpgradeComparisonArtifacts(adapterOptions), /Highlighted diff/);
+  fs.writeFileSync(diffPath, image);
+  const operationResult = writeUpgradeComparisonArtifacts(adapterOptions);
 
   const attested = JSON.parse(fs.readFileSync(operationResult.summaryPath, 'utf8'));
   assert.equal(attested.captures.base.captureId, baseCaptureFixture.captureId);
@@ -1585,6 +1570,7 @@ test('semantic continuity requires presence and matching revision-independent ev
         success: true,
       }),
       readHeadState: async () => ({
+        semanticManifest: semanticManifestFixture,
         pvcIdentities: {
           'kubeflow/mysql-pv-claim': 'mysql-uid',
           'kubeflow/seaweedfs-pvc': 'seaweedfs-uid',
@@ -1714,4 +1700,54 @@ test('every injected lifecycle failure stops before the next operation', async (
       assert.deepEqual(calls, [...REQUIRED_OPERATIONS.slice(0, index + 1), 'writeResult']);
     });
   }
+});
+
+test('observed head bindings are validated independently of the base seed', async () => {
+  const roleManifest = (role) => ({
+    ...semanticManifestFixture,
+    deployments: { [role]: semanticManifestFixture.deployments[role] },
+  });
+  const base = roleManifest('base');
+  const head = roleManifest('head');
+  const first = createCaptureFixture('base-only', 'legacy-only', {
+    semanticManifest: base,
+    revisionRole: 'base',
+  });
+  const second = createCaptureFixture('head-only', 'native-only', {
+    semanticManifest: head,
+    revisionRole: 'head',
+  });
+  const { operations } = harness();
+  const original = operations.readHeadState;
+  let bound = false;
+  const result = await orchestrateUpgrade({
+    capabilities: capabilities(),
+    request: request(),
+    operations: {
+      ...operations,
+      seedBase: async () => ({ success: true, semanticManifest: base }),
+      captureBase: async () => ({
+        success: true,
+        captureValidity: CAPTURE_VALIDITY.VALID,
+        manifestPath: first.manifestPath,
+      }),
+      readHeadState: async (request) => ({ ...(await original(request)), semanticManifest: head }),
+      captureHead: async (request) => {
+        assert.deepEqual(request.semanticManifest, head);
+        bound = true;
+        return {
+          success: true,
+          captureValidity: CAPTURE_VALIDITY.VALID,
+          manifestPath: second.manifestPath,
+        };
+      },
+      compareCaptures: async ({ baseCapture, headCapture }) => {
+        assert.equal(baseCapture.captureId, 'legacy-only');
+        assert.equal(headCapture.captureId, 'native-only');
+        throw new Error('observed both bindings');
+      },
+    },
+  });
+  assert.equal(bound, true, result.error?.message);
+  assert.match(result.error.message, /observed both bindings/);
 });

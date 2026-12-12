@@ -9,6 +9,7 @@
  */
 
 const crypto = require('crypto');
+const { combineRevisionSemanticManifests } = require('./semantic-manifest');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -799,25 +800,7 @@ function requireValidComparisonArtifacts(result, artifactRoot, baseCapture, head
   if (JSON.stringify(summaryFilenames) !== JSON.stringify(baseRequired)) {
     throw new Error('Comparison summary does not contain the exact required filename set.');
   }
-  for (const [role, capture] of [
-    ['base', baseCapture],
-    ['head', headCapture],
-  ]) {
-    const attestation = summary.captures?.[role];
-    if (
-      !isRecord(attestation) ||
-      attestation.captureId !== capture.captureId ||
-      attestation.manifestSha256 !== capture.manifestSha256 ||
-      JSON.stringify(
-        sortedUniqueFilenames(
-          attestation.requiredFilenames,
-          `Comparison summary ${role} requiredFilenames`,
-        ),
-      ) !== JSON.stringify(baseRequired)
-    ) {
-      throw new Error(`Comparison summary ${role} capture attestation is invalid.`);
-    }
-  }
+  validateCaptureBindings(summary, baseCapture, headCapture, baseRequired);
   return {
     ...result,
     comparisonPassed: summary.passed,
@@ -869,8 +852,34 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+function validateCaptureBindings(summary, baseCapture, headCapture, baseRequired) {
+  for (const [role, capture] of [
+    ['base', baseCapture],
+    ['head', headCapture],
+  ]) {
+    const attestation = summary.captures?.[role];
+    if (
+      !isRecord(attestation) ||
+      attestation.captureId !== capture.captureId ||
+      attestation.manifestSha256 !== capture.manifestSha256 ||
+      JSON.stringify(
+        sortedUniqueFilenames(
+          attestation.requiredFilenames,
+          `Comparison summary ${role} requiredFilenames`,
+        ),
+      ) !== JSON.stringify(baseRequired)
+    ) {
+      throw new Error(`Comparison summary ${role} capture attestation is invalid.`);
+    }
+  }
+}
+
 function relativeArtifactUrl(reportPath, artifactPath) {
-  return encodeURI(path.relative(path.dirname(reportPath), artifactPath).split(path.sep).join('/'));
+  return path
+    .relative(path.dirname(reportPath), artifactPath)
+    .split(path.sep)
+    .map(encodeURIComponent)
+    .join('/');
 }
 
 /**
@@ -929,6 +938,7 @@ function writeUpgradeComparisonArtifacts({
   ) {
     throw new Error('The built-in comparison summary is invalid.');
   }
+  validateCaptureBindings(sourceSummary.value, baseCapture, headCapture, baseRequired);
   const resultsByFilename = new Map();
   for (const comparison of sourceSummary.value.results) {
     if (
@@ -956,6 +966,14 @@ function writeUpgradeComparisonArtifacts({
     ) {
       throw new Error(`Comparison image ${filename} is not a PNG file.`);
     }
+    const diff = comparison.artifacts?.highlightedDiff;
+    if (
+      diff?.filename !== filename ||
+      diff.sha256 !== comparisonImage.sha256 ||
+      diff.sizeBytes !== comparisonImage.sizeBytes
+    ) {
+      throw new Error('Highlighted diff does not match attestation for ' + filename);
+    }
     return comparison;
   });
 
@@ -971,18 +989,6 @@ function writeUpgradeComparisonArtifacts({
   }
   const attestedSummary = {
     ...sourceSummary.value,
-    captures: {
-      base: {
-        captureId: baseCapture.captureId,
-        manifestSha256: baseCapture.manifestSha256,
-        requiredFilenames: baseRequired,
-      },
-      head: {
-        captureId: headCapture.captureId,
-        manifestSha256: headCapture.manifestSha256,
-        requiredFilenames: headRequired,
-      },
-    },
     results: requiredResults,
     sourceSummary: {
       sha256: sourceSummary.sha256,
@@ -1339,6 +1345,11 @@ async function orchestrateUpgrade({
       );
     }
 
+    const headManifest = state.headState.semanticManifest;
+    if (!isRecord(headManifest))
+      throw new Error('readHeadState must return a semanticManifest with observed head bindings.');
+    const combined = combineRevisionSemanticManifests(state.seed.semanticManifest, headManifest);
+
     await runPhase(PHASES.PRUNE_SAFE_REMOVED_RESOURCES, 'pruneRemovedResources', {
       environmentId,
       resources: safeRemovedResources,
@@ -1348,13 +1359,13 @@ async function orchestrateUpgrade({
       await runPhase(PHASES.CAPTURE_HEAD, 'captureHead', {
         environmentId,
         preservation: state.preservation,
-        semanticManifest: state.seed.semanticManifest,
+        semanticManifest: headManifest,
       }),
       'captureHead',
       normalizedRequest.artifactRoot,
       {
         revisionRole: 'head',
-        semanticManifest: state.seed.semanticManifest,
+        semanticManifest: headManifest,
         sourceProvenance: normalizedRequest.sourceProvenance,
       },
     );
@@ -1367,7 +1378,7 @@ async function orchestrateUpgrade({
         baseCapture: state.baseCapture,
         environmentId,
         headCapture: state.headCapture,
-        semanticManifest: state.seed.semanticManifest,
+        semanticManifest: combined,
       }),
       normalizedRequest.artifactRoot,
       state.baseCapture,

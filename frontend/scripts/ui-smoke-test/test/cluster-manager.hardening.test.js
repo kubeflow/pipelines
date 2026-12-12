@@ -343,7 +343,16 @@ test('HTTP readiness accepts only successful responses', async () => {
     const request = new EventEmitter();
     request.setTimeout = () => {};
     request.destroy = () => {};
-    queueMicrotask(() => callback({ statusCode: status, resume() {} }));
+    queueMicrotask(() =>
+      callback(
+        Object.assign(new EventEmitter(), {
+          statusCode: status,
+          resume() {
+            this.emit('end');
+          },
+        }),
+      ),
+    );
     return request;
   };
   const url = 'http://frontend.test/healthz';
@@ -1072,7 +1081,9 @@ test('arm64 source builds keep the metadata writer on its reviewed amd64 workloa
       args[2] === localMetadataWriterImage,
   );
   assert.ok(metadataWriterLoadIndex >= 0);
-  assert.ok(metadataWriterRemovalIndex < metadataWriterLoadIndex);
+  assert.ok(
+    metadataWriterRemovalIndex >= 0 && metadataWriterRemovalIndex < metadataWriterLoadIndex,
+  );
 
   stack.applyKfpManifests(revisionRoot, {
     imageOverrides: overrides,
@@ -2656,5 +2667,130 @@ test('failed digest-image tagging does not rewrite or load the manifest', (t) =>
   assert.equal(
     calls.some(({ command }) => command === 'kind'),
     false,
+  );
+});
+
+test('readiness rejects a truncated 200 response', async () => {
+  const get = (_url, callback) => {
+    const response = new EventEmitter();
+    response.statusCode = 200;
+    response.resume = () => {
+      if (response.listenerCount('error')) response.emit('error', new Error('truncated response'));
+    };
+    callback(response);
+    return { on() {}, setTimeout() {} };
+  };
+  await assert.rejects(cluster.getHttpStatus('http://frontend.test/', 100, get), /truncated/);
+});
+
+test('preflight preserves the tag and digest of embedded driver images', (t) => {
+  const tag = 'ghcr.io/kubeflow/kfp-driver:2.17.1';
+  const pinned = tag + '@sha256:' + 'a'.repeat(64);
+  const manifest = renderedManifest().replace(tag, pinned);
+  const stack = createTestStack(t, { runner: deploymentRunner([], { manifest }) });
+  const plan = stack.preflightReleaseImages('/revision', { platform: 'linux/amd64' });
+  assert.equal(plan.imagePlatforms[pinned], 'linux/amd64');
+  assert.ok(!plan.images.includes(tag));
+});
+
+test('failed initial rendering cleans the partial manifest and overlay', (t) => {
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'kubectl' && args[0] === 'kustomize') {
+        fs.writeFileSync(args.at(-1), 'partial');
+        return { success: false, error: 'render failed' };
+      }
+      return success();
+    },
+  });
+  const root = createRevisionRoot(stack);
+  assert.throws(
+    () =>
+      stack.preflightReleaseImages(root, {
+        platform: 'linux/amd64',
+        imageOverrides: { images: { frontend: 'local/frontend:test' } },
+      }),
+    /render failed/,
+  );
+  assert.equal(fs.existsSync(path.join(stack.archiveDir, 'platform-agnostic.yaml')), false);
+  assert.equal(fs.existsSync(path.join(stack.archiveDir, 'manifest-overlay')), false);
+});
+
+test('a second ensure cannot delete a cluster created by the first call', async (t) => {
+  const calls = [];
+  const delegate = deploymentRunner(calls);
+  let exists = false;
+  const stack = createTestStack(t, {
+    runner(command, args, options) {
+      if (command === 'kind' && args[0] === 'get' && exists) return success(stack.clusterName);
+      return delegate(command, args, options);
+    },
+  });
+  await stack.ensureCluster('/revision');
+  exists = true;
+  await assert.rejects(stack.ensureCluster('/revision'), /already exists/);
+  assert.equal(
+    calls.some(({ command, args }) => command === 'kind' && args[0] === 'delete'),
+    false,
+  );
+});
+
+test('cleanup retains processes registered during termination', async (t) => {
+  const stack = createTestStack(t);
+  stack.spawnProcess('old', [], { spawnFn: () => new FakeChild('old') });
+  await stack.cleanup({
+    terminate: async () => {
+      stack.spawnProcess('new', [], { spawnFn: () => new FakeChild('new') });
+    },
+  });
+  const terminated = [];
+  await stack.cleanup({ terminate: async (child) => terminated.push(child.id) });
+  assert.deepEqual(terminated, ['new']);
+});
+
+test('a failed import can pull a fresh seed image after stack-owned source removal', (t) => {
+  let present = false;
+  let pulls = 0;
+  let imports = 0;
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'docker' && args[1] === 'inspect') {
+        return present ? success(TEST_IMAGE_ID) : { success: false, error: 'No such image' };
+      }
+      if (command === 'docker' && args[0] === 'pull') {
+        present = true;
+        pulls++;
+      }
+      if (command === 'docker' && args[1] === 'rm') present = false;
+      if (command === 'kind' && args[0] === 'load' && ++imports === 1) {
+        return { success: false, error: 'import failed' };
+      }
+      return success();
+    },
+  });
+  const options = { platform: 'linux/amd64', removeSourceAfterLoad: true };
+  stack.preflightSeedRuntimeImage(options);
+  assert.throws(() => stack.preloadSeedRuntimeImage(options), /import failed/);
+  stack.preloadSeedRuntimeImage(options);
+  assert.equal(pulls, 2);
+  assert.equal(imports, 2);
+});
+
+test('reusing a scoped tag invalidates the earlier Kind import exactly once', (t) => {
+  const calls = [];
+  const stack = createTestStack(t, { runner: deploymentRunner(calls) });
+  const component = COMPONENTS.find((entry) => entry.name === 'visualization');
+  for (const source of ['first', 'second']) {
+    const overrides = stack.reuseComponentImages(
+      [component],
+      { images: { visualization: 'local/visualization:' + source } },
+      { platform: 'linux/amd64' },
+    );
+    stack.loadImageOverrides(overrides, 'linux/amd64', { removeSourceAfterLoad: true });
+    stack.loadImageOverrides(overrides, 'linux/amd64');
+  }
+  assert.equal(
+    calls.filter(({ command, args }) => command === 'kind' && args[0] === 'load').length,
+    2,
   );
 });

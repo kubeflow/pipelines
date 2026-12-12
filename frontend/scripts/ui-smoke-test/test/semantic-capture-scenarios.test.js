@@ -2348,7 +2348,7 @@ test('child frame stabilization pins iframe typography and normalizes its text',
     addStyleTag: async ({ content }) =>
       events.push(content.includes('font-family: "UI Smoke Roboto"')),
     evaluate: async (predicate) => {
-      if (String(predicate).includes('document.fonts.check')) {
+      if (String(predicate).includes('document.fonts.load')) {
         return { available: true, computedBodyFont: 'UI Smoke Roboto', reason: null };
       }
       if (String(predicate).includes('document.fonts')) return undefined;

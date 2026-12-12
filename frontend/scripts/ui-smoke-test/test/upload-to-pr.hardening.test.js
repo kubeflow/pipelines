@@ -229,7 +229,7 @@ test('markdown uses summary thresholds and handles failed or missing diffs', () 
   assert.match(markdown, /Looks-same Color Tolerance \(ΔE\):\*\* 2\.3/);
   assert.match(markdown, /Overall:\*\* ❌ Invalid comparison/);
   assert.match(markdown, /pipelines.*0\.50%.*Visual change above 0\.25% marker threshold/);
-  assert.match(markdown, /runs.*N\/A.*comparison failed \\| retry needed/);
+  assert.ok(markdown.includes('comparison failed \\| retry needed'));
   assert.match(markdown, /Skipped:\*\* 1/);
   assert.match(markdown, /recurring-runs.*⏭️.*N\/A.*optional route unavailable/);
   assert.doesNotMatch(markdown, /CI artifacts|ui-smoke-test-results artifact/);

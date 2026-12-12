@@ -47,6 +47,7 @@ const MANAGED_OUTPUTS_SCHEMA_VERSION = 2;
 const MANAGED_STATIC_OUTPUTS = [COMPARISON_REPORT_FILENAME, COMPARISON_SUMMARY_FILENAME];
 const SCENARIO_CONFIG_SCHEMA_VERSION = 'ui-smoke-comparison/v1';
 const SCENARIO_POLICY_SCHEMA_VERSION = 'ui-smoke-comparison-policy/v1';
+const MAX_SCENARIO_RULES = 500;
 const MAX_SCENARIO_CONFIG_BYTES = 1024 * 1024;
 const FRESHNESS_TOLERANCE_MS = 1000;
 const CAPTURE_STATUSES = new Set(['success', 'degraded', 'skipped', 'failed']);
@@ -137,7 +138,8 @@ function parseComparisonOptions(args = process.argv.slice(2), env = process.env)
 
   return {
     diffThreshold: Number(getArg(args, 'diff-threshold', env.UI_SMOKE_DIFF_THRESHOLD || '0')),
-    failThreshold: failThresholdRaw === '' ? null : Number(failThresholdRaw),
+    failThreshold:
+      failThresholdRaw === 'none' ? null : failThresholdRaw.trim() ? Number(failThresholdRaw) : NaN,
     failThresholdRaw,
     looksSameClusterSize: Number(
       getArg(args, 'looksame-cluster-size', env.UI_SMOKE_LOOKSAME_CLUSTER_SIZE || '8'),
@@ -521,7 +523,7 @@ function loadScenarioConfig(configPath, captureContext) {
   if (
     !Array.isArray(config.scenarios) ||
     config.scenarios.length === 0 ||
-    config.scenarios.length > 500
+    config.scenarios.length > MAX_SCENARIO_RULES
   ) {
     throw new ComparisonError(
       'Scenario config scenarios must contain between 1 and 500 rules.',
@@ -556,12 +558,13 @@ function loadScenarioConfig(configPath, captureContext) {
   };
 }
 
-function readCaptureIdentity(directory, role) {
+function readCaptureIdentity(directory, role, optional = false) {
   const manifestPath = path.join(directory, CAPTURE_MANIFEST_FILENAME);
   let stat;
   try {
     stat = fs.lstatSync(manifestPath);
   } catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
     throw new ComparisonError(
       `Unable to read ${role} capture manifest: ${error.message}`,
       'manifest',
@@ -595,8 +598,9 @@ function readCaptureIdentity(directory, role) {
       'manifest',
     );
   }
-  validateCaptureManifest(manifest, manifestPath);
+  const validated = validateCaptureManifest(manifest, manifestPath);
   return {
+    validated,
     captureId: manifest.captureId,
     contents,
     label: typeof manifest.label === 'string' && manifest.label ? manifest.label : null,
@@ -900,6 +904,9 @@ function writeBoundScenarioConfig({
   }
   const operatorPolicy = loadScenarioPolicy(policyPath);
   const scenarios = mergeScenarioPolicies(defaultRules, operatorPolicy.rules);
+  if (scenarios.length > MAX_SCENARIO_RULES) {
+    throw new ComparisonError(`Scenario config exceeds ${MAX_SCENARIO_RULES} rules.`, 'config');
+  }
   const binding = (identity) => ({
     captureId: identity.captureId,
     ...(identity.label ? { label: identity.label } : {}),
@@ -925,6 +932,12 @@ function writeBoundScenarioConfig({
     );
   }
   const contents = Buffer.from(`${JSON.stringify(config, null, 2)}\n`);
+  if (contents.length > MAX_SCENARIO_CONFIG_BYTES) {
+    throw new ComparisonError(
+      `Scenario config exceeds ${MAX_SCENARIO_CONFIG_BYTES} bytes.`,
+      'config',
+    );
+  }
   fs.writeFileSync(outputPath, contents, { flag: 'wx' });
   return {
     config,
@@ -2439,13 +2452,13 @@ function validateReusableBaseSources(
   headSemantic,
   commit,
 ) {
-  if (!/^[a-f0-9]{40,64}$/.test(commit || '')) {
+  if (commit != null && !/^[a-f0-9]{40,64}$/.test(commit)) {
     throw new ComparisonError(
       'Reusable base requires a full lowercase base commit SHA.',
       'manifest',
     );
   }
-  if (baseSemantic.deployments?.base?.revision?.commit !== commit) {
+  if (commit != null && baseSemantic.deployments?.base?.revision?.commit !== commit) {
     throw new ComparisonError(
       'Reusable base semantic revision does not match the pinned commit.',
       'manifest',
@@ -2534,15 +2547,13 @@ function validateCapturePairProvenance(baseManifest, headManifest, reuseBaseComm
       headManifest.inputs.semanticManifest,
       'Head semanticManifest',
     );
-    if (reuseBaseCommit) {
-      validateReusableBaseSources(
-        baseManifest,
-        headManifest,
-        baseSemanticManifest,
-        headSemanticManifest,
-        reuseBaseCommit,
-      );
-    }
+    validateReusableBaseSources(
+      baseManifest,
+      headManifest,
+      baseSemanticManifest,
+      headSemanticManifest,
+      reuseBaseCommit,
+    );
     try {
       combineRevisionSemanticManifests(baseSemanticManifest, headSemanticManifest);
     } catch (error) {
@@ -2622,28 +2633,14 @@ function validateCapturePairProvenance(baseManifest, headManifest, reuseBaseComm
 }
 
 function loadCaptureManifest(directory) {
-  const manifestPath = path.join(directory, CAPTURE_MANIFEST_FILENAME);
-  if (!fs.existsSync(manifestPath)) {
-    return null;
-  }
-
-  let manifestContents;
-  let manifest;
-  try {
-    manifestContents = fs.readFileSync(manifestPath);
-    manifest = JSON.parse(manifestContents.toString('utf8'));
-  } catch (error) {
-    throw new ComparisonError(
-      `Unable to parse capture manifest ${manifestPath}: ${error.message}`,
-      'manifest',
-    );
-  }
-  const validated = validateCaptureManifest(manifest, manifestPath);
+  const identity = readCaptureIdentity(directory, 'Comparison', true);
+  if (!identity) return null;
+  const { validated, manifest, contents: manifestContents, manifestSha256 } = identity;
   return {
     ...validated,
     attestation: {
       captureId: manifest.captureId,
-      manifestSha256: crypto.createHash('sha256').update(manifestContents).digest('hex'),
+      manifestSha256,
       manifestSizeBytes: manifestContents.length,
       requiredFilenames: [...validated.records.values()]
         .filter((result) => result.required && result.status === 'success')
@@ -2928,6 +2925,17 @@ function buildComparisonPlan(mainDir, prDir, scenarioConfigPath = null, reuseBas
     base: { ...captures.base, label: mainManifest.label || 'main (base)' },
     head: { ...captures.head, label: prManifest.label || 'PR (head)' },
   });
+  const expected = scenarioConfig.attestation?.viewports;
+  if (expected?.length) {
+    const required = new Map();
+    for (const manifest of [mainManifest.manifest, prManifest.manifest]) {
+      for (const result of manifest.results) {
+        if (result.required)
+          required.set(result.semanticScenario || result.page, { required: true });
+      }
+    }
+    validateRequiredScenarioCoverage(mainManifest, prManifest, required, expected);
+  }
   const outputFilenames = [];
   const outputFilenameOwners = new Map();
   for (const pair of manifestPlan.pairs) {
@@ -3439,7 +3447,7 @@ async function runComparison(options, dependencies = {}) {
   console.log(`Output: ${options.outputDir}`);
 
   fs.mkdirSync(options.outputDir, { recursive: true });
-  cleanComparisonOutputs(options.outputDir);
+  let prepared = false;
 
   if (fatalErrors.length === 0) {
     try {
@@ -3456,6 +3464,7 @@ async function runComparison(options, dependencies = {}) {
       scenarioConfig = plan.scenarioConfig.attestation;
       applyScenarioPolicies(plan, options);
       cleanComparisonOutputs(options.outputDir, plan.outputFilenames);
+      prepared = true;
       results.push(...plan.results);
 
       if (plan.filenames.length === 0) {
@@ -3598,6 +3607,13 @@ async function runComparison(options, dependencies = {}) {
   });
   const summaryPath = path.join(options.outputDir, COMPARISON_SUMMARY_FILENAME);
   const reportPath = path.join(options.outputDir, COMPARISON_REPORT_FILENAME);
+  if (!prepared) {
+    if (fs.existsSync(reportPath) || fs.existsSync(summaryPath)) {
+      console.error('Retained previous comparison. ' + fatalErrors.join('; '));
+      return { exitCode: 1, summary, summaryPath: null, reportPath: null };
+    }
+    cleanComparisonOutputs(options.outputDir);
+  }
   const report = createComparisonReport(summary, embeddedImages);
   fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: 'wx' });
   fs.writeFileSync(reportPath, report, { flag: 'wx' });

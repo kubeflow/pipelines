@@ -591,8 +591,7 @@ This comment contains the comparison summary only; images are not attached by th
 
 The command preserves the recorded global thresholds and viewports. Replace any checkout${
     operatorPolicy?.applied ? ' and scenario-policy' : ''
-  } placeholders with the reviewed inputs from this run. The generated bound scenario config
-is capture-pair-specific; verify it against the SHA-256 attestation above.
+  } placeholders with the reviewed inputs from this run. Verify the saved original bound config against the posted SHA-256. A replay creates new capture identities and a new bound config. Compare the reviewed policy, viewports and thresholds instead of expecting identical config bytes.
 
 \`\`\`bash
 cd frontend/scripts/ui-smoke-test

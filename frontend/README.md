@@ -176,12 +176,12 @@ For changes that need separate, revision-matched runtimes, explicitly select a r
 
 ```bash
 node scripts/ui-smoke-test/smoke-test-runner.js \
-  --compare origin/main --full-stack \
+  --compare 2.17.1 --full-stack \
   --head-checkout /absolute/path/to/reviewed/checkout \
-  --trust-local-head --trust-base-code
+  --trust-local-head
 ```
 
-`--trust-base-code` is required for a non-release base such as `origin/main`.
+Full-stack comparison needs a legacy MLMD base. Add `--trust-base-code` only for a reviewed non-release legacy ref.
 
 Any visual difference fails by default. The report is still written before the command exits.
 The utility uses a dedicated clean Kind cluster and refuses stale reuse; run

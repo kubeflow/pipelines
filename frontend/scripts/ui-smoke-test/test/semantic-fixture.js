@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const {
   ARTIFACT_FIXTURES,
   artifactFixturesForRun,
@@ -70,6 +71,7 @@ function artifactBinding(role, runKey, artifactKey, rich) {
   }
   if (artifactKey === 'artifact.roc-curve') {
     binding.points = artifactFixturesForRun(runKey)[artifactKey].points;
+    binding.confusionMatrix = artifactFixturesForRun(runKey)[artifactKey].confusionMatrix;
   }
   return binding;
 }
@@ -281,6 +283,8 @@ function runBinding(role, definition) {
   }
   const scopeInstances = {};
   if (role === 'head' && rich) {
+    taskInstances['task.nested-worker'][0].parentTaskId =
+      taskInstances['task.nested-dag'][0].taskId;
     for (const worker of taskInstances['task.loop-worker']) {
       worker.parentTaskId = taskInstances['task.parallel-loop'][0].taskId;
     }
@@ -335,6 +339,21 @@ function resourceBindings(role, runs) {
   return resources;
 }
 
+const revision = {
+  commit: 'e92f2e2982e22e28bcd491d7a8358071d8e51662',
+  tree: 'd'.repeat(40),
+  ref: 'HEAD',
+};
+const schemaVersion = 'ui-smoke-source/v1';
+const hash = crypto.createHash('sha256');
+for (const value of [schemaVersion, revision.commit, revision.tree])
+  hash.update(`${value.length}:${value}`);
+const sourceProvenanceFixture = {
+  revision,
+  schemaVersion,
+  fingerprint: 'sha256:' + hash.digest('hex'),
+};
+
 function strictSemanticFixtureManifest() {
   const logical = buildLogicalFixtures(SEMANTIC_RESOURCE_DEFINITIONS);
   const deployments = {};
@@ -345,6 +364,11 @@ function strictSemanticFixtureManifest() {
       runs[definition.semanticKey] = run;
     }
     deployments[role] = {
+      ...(role === 'head'
+        ? {
+            revision: { ...revision, role, sourceFingerprint: sourceProvenanceFixture.fingerprint },
+          }
+        : {}),
       bindings: { resources: resourceBindings(role, runs), runs },
       revisionFlavor: role === 'base' ? REVISION_FLAVORS.LEGACY : REVISION_FLAVORS.NATIVE,
       validation: { errors: [], valid: true },
@@ -358,4 +382,4 @@ function strictSemanticFixtureManifest() {
   };
 }
 
-module.exports = { strictSemanticFixtureManifest };
+module.exports = { strictSemanticFixtureManifest, sourceProvenanceFixture };

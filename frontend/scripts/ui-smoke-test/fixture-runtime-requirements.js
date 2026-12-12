@@ -87,7 +87,7 @@ function serializeBlockScalar(node, value) {
     throw new Error('workflowDefaults has an unsupported YAML block header.');
   }
   const body = value
-    .trimEnd()
+    .replace(/\n$/, '')
     .split('\n')
     .map((line) => (line ? `${indentation}${line}` : ''))
     .join('\n');

@@ -25,7 +25,7 @@ function write(repo, relativePath, contents) {
 
 function commit(repo, message) {
   git(repo, 'add', '.');
-  git(repo, 'commit', '-m', message);
+  git(repo, 'commit', '--no-gpg-sign', '-m', message);
 }
 
 function makeRepo(t) {

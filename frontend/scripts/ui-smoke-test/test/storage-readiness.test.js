@@ -22,7 +22,8 @@ if (process.env.PROBE_MODE === 'unwritable' || (process.env.PROBE_MODE === 'dela
 if (process.env.PROBE_MODE === 'delete-fails' && method === 'DELETE') process.exit(22);
 if (process.env.PROBE_MODE === 'filer-unwritable' && args.at(-1).includes(':8888/')) process.exit(22);
 if (method === 'PUT') fs.writeFileSync(process.env.PROBE_LOG + '.body', args[args.indexOf('--data') + 1]);
-if (method === 'GET') process.stdout.write(process.env.PROBE_MODE === 'corrupt' ? 'wrong' : fs.readFileSync(process.env.PROBE_LOG + '.body'));
+if (method === 'GET') fs.writeFileSync(args[args.indexOf('--output')+1],process.env.PROBE_MODE === 'corrupt' ? 'wrong' : fs.readFileSync(process.env.PROBE_LOG + '.body','utf8')+(process.env.PROBE_MODE==='extra-newline'?'\\n':''));
+process.stdout.write(process.env.PROBE_MODE==='redirect'?'302':'200');
 `,
     { mode: 0o755 },
   );
@@ -52,7 +53,14 @@ test('storage readiness retries transient startup failures', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.calls, ['PUT', 'PUT', 'GET', 'DELETE', 'PUT', 'GET', 'DELETE']);
 });
-for (const mode of ['unwritable', 'corrupt', 'delete-fails', 'filer-unwritable']) {
+for (const mode of [
+  'unwritable',
+  'corrupt',
+  'delete-fails',
+  'filer-unwritable',
+  'redirect',
+  'extra-newline',
+]) {
   test(`storage readiness bounds ${mode} failures and cleans up`, (t) => {
     const result = probe(t, mode);
     assert.equal(result.status, 1, result.stderr);

@@ -8,6 +8,7 @@ const {
   SEMANTIC_FIXTURE_SET,
   SEMANTIC_RESOURCE_DEFINITIONS,
   SEMANTIC_SCHEMA_VERSION,
+  artifactFixturesForRun,
   buildLogicalFixtures,
   buildSemanticDeployment,
   combineRevisionSemanticManifests,
@@ -921,7 +922,10 @@ function legacyMetricArtifacts() {
     },
     {
       artifactId: '82',
-      metadata: { confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS) },
+      metadata: {
+        confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS),
+        confusionMatrix: structuredClone(ARTIFACT_FIXTURES['artifact.roc-curve'].confusionMatrix),
+      },
       uri: 's3://fixtures/roc-curve',
     },
     {
@@ -942,7 +946,10 @@ function legacyMetricArtifacts() {
 function nativeRocArtifact(artifactId = 'roc-artifact') {
   return {
     artifact_id: artifactId,
-    metadata: { confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS) },
+    metadata: {
+      confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS),
+      confusionMatrix: structuredClone(ARTIFACT_FIXTURES['artifact.roc-curve'].confusionMatrix),
+    },
     name: 'roc_curve',
   };
 }
@@ -1260,7 +1267,12 @@ test('keeps native scalar metrics as one logical group with semantic member keys
               artifacts: [
                 {
                   artifactId: 'roc-1',
-                  metadata: { confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS) },
+                  metadata: {
+                    confidenceMetrics: structuredClone(EXPECTED_ROC_POINTS),
+                    confusionMatrix: structuredClone(
+                      ARTIFACT_FIXTURES['artifact.roc-curve'].confusionMatrix,
+                    ),
+                  },
                   name: 'roc',
                 },
               ],
@@ -1866,4 +1878,70 @@ test('native task driver logs are optional system outputs with strict artifact i
     ][0].artifactReferences.outputs;
   outputs.push(structuredClone(outputs.find((group) => group.key === 'driver-logs')));
   assert.throws(() => validateCombinedSemanticManifest(duplicate), /duplicate driver-logs group/);
+});
+
+test('strict validation checks native identities, containment and retry pods', () => {
+  for (const [mutate, pattern] of [
+    [
+      (tasks) => {
+        tasks['task.nested-worker'][0].parentTaskId = null;
+      },
+      /parent task/,
+    ],
+    [
+      (tasks) => {
+        tasks['task.loop-worker'][1].taskId = tasks['task.loop-worker'][0].taskId;
+      },
+      /duplicate native task ID/,
+    ],
+    [
+      (tasks) => {
+        const pods = tasks['task.retry-once'][0].podBindings;
+        pods[1].uid = pods[0].uid;
+      },
+      /distinct EXECUTOR/,
+    ],
+    [
+      (tasks) => {
+        const retry = tasks['task.retry-once'][0];
+        retry.executorPods[1] = retry.podBindings[1].name = retry.podBindings[0].name;
+      },
+      /distinct EXECUTOR/,
+    ],
+  ]) {
+    const manifest = strictSemanticFixtureManifest();
+    mutate(manifest.deployments.head.bindings.runs['run.training-1'].taskInstances);
+    assert.throws(() => validateCombinedSemanticManifest(manifest), pattern);
+  }
+});
+
+test('both stores require matching producer URIs and run-specific confusion matrices', () => {
+  for (const role of ['base', 'head']) {
+    for (const [mutate, pattern] of [
+      [
+        (artifacts) => {
+          delete artifacts['artifact.roc-curve'].confusionMatrix;
+        },
+        /confusion matrix/,
+      ],
+      [
+        (artifacts) => {
+          artifacts['artifact.roc-curve'].confusionMatrix =
+            artifactFixturesForRun('run.training-2')['artifact.roc-curve'].confusionMatrix;
+        },
+        /confusion matrix/,
+      ],
+      [
+        (artifacts) => {
+          const html = artifacts['artifact.html-report'];
+          html.files = [{ ...html.files[0], uri: 's3://fixtures/another.html' }];
+        },
+        /producer URI/,
+      ],
+    ]) {
+      const manifest = strictSemanticFixtureManifest();
+      mutate(manifest.deployments[role].bindings.runs['run.training-1'].artifacts);
+      assert.throws(() => validateCombinedSemanticManifest(manifest), pattern);
+    }
+  }
 });

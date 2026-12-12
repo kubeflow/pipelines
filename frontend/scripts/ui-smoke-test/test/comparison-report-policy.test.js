@@ -20,7 +20,7 @@ const {
 } = require('../semantic-id-normalization');
 const { capturePair, parseCli } = require('../smoke-test-runner');
 const { generateMarkdownSummary, validateSummary } = require('../upload-to-pr');
-const { strictSemanticFixtureManifest } = require('./semantic-fixture');
+const { strictSemanticFixtureManifest, sourceProvenanceFixture } = require('./semantic-fixture');
 
 function fixtureRoot(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-smoke-policy-'));
@@ -241,7 +241,7 @@ function writeCaptureManifest(directory, label, captureId, results, overrides = 
     const contents = fs.readFileSync(path.join(directory, result.filename));
     return {
       ...result,
-      capturedAt: new Date(now).toISOString(),
+      capturedAt: fs.statSync(path.join(directory, result.filename)).mtime.toISOString(),
       ...(semanticFullStack
         ? {
             globalVisualNormalization:
@@ -293,7 +293,12 @@ function writeCaptureManifest(directory, label, captureId, results, overrides = 
           ),
           timezone: 'UTC',
         },
-        startedAt: new Date(now - 2000).toISOString(),
+        startedAt: new Date(
+          Math.min(
+            now,
+            ...normalized.filter((r) => r.capturedAt).map((r) => Date.parse(r.capturedAt)),
+          ) - 2000,
+        ).toISOString(),
         completedAt: new Date(now + 2000).toISOString(),
         fatalErrors: [],
         inputs: overrides.inputs || {
@@ -306,10 +311,7 @@ function writeCaptureManifest(directory, label, captureId, results, overrides = 
             ? inputAttestation('semantic', strictSemanticFixtureManifest())
             : null,
           sourceProvenance: semanticFullStack
-            ? inputAttestation('source', {
-                schemaVersion: 'ui-smoke-source/v1',
-                source: 'fixture',
-              })
+            ? inputAttestation('source', sourceProvenanceFixture)
             : null,
         },
         scenarioContractSchemaVersion:
@@ -706,7 +708,7 @@ test('capability transitions and runtime text are not ordinary pixel failures', 
     ['compare-markdown', 'design-transition'],
     ['run-details-task-logs', 'runtime-output'],
   ]) {
-    const filename = `${key}-10x10.png`;
+    const filename = `${key}-2200x1200.png`;
     const root = await createPair(t, [
       { base: captureResult(filename), head: captureResult(filename) },
     ]);
@@ -1287,6 +1289,25 @@ test('bound policy enforces required semantic catalog completeness and classific
       }),
     /masks must be an array/,
   );
+  const oversized = path.join(policyRoot, 'oversized.json');
+  assert.throws(
+    () =>
+      comparison.writeBoundScenarioConfig({
+        baseDir: path.join(policyRoot, 'base'),
+        headDir: path.join(policyRoot, 'head'),
+        defaults,
+        outputPath: oversized,
+        policyPath: writePolicy(
+          'many.json',
+          Array.from({ length: 500 }, (_, index) => ({
+            semanticScenario: 'runs',
+            viewport: { width: index + 1, height: 10 },
+          })),
+        ),
+      }),
+    /500 rules/,
+  );
+  assert.equal(fs.existsSync(oversized), false);
   const cleared = comparison.writeBoundScenarioConfig({
     baseDir: path.join(policyRoot, 'base'),
     defaults,
@@ -1823,4 +1844,56 @@ test('parseCli scopes reviewed scenario policy input to comparison workflows', (
       ]),
     /--scenario-policy is only valid with --compare/,
   );
+});
+
+test('direct comparison enforces every bound viewport including expanded viewers', async (t) => {
+  for (const [scenario, missing] of [
+    ['runs', '1600x900'],
+    ['run-details-html', '2200x1200'],
+  ]) {
+    const file = scenario + '-1280x800.png';
+    const root = await createPair(t, [{ base: captureResult(file), head: captureResult(file) }]);
+    const config = writeScenarioConfig(root, [{ semanticScenario: scenario }]);
+    const policy = JSON.parse(fs.readFileSync(config));
+    policy.viewports = ['1280x800', '1600x900'];
+    fs.writeFileSync(config, JSON.stringify(policy));
+    assert.throws(
+      () =>
+        comparison.buildComparisonPlan(path.join(root, 'base'), path.join(root, 'head'), config),
+      new RegExp('missing viewport ' + missing),
+    );
+  }
+});
+test('matching source attestations cannot bind a different head deployment', async (t) => {
+  const file = 'run-details-rich-graph-10x10.png';
+  const root = await createPair(t, [{ base: captureResult(file), head: captureResult(file) }]);
+  const manifestPath = path.join(root, 'head', 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath));
+  const info = manifest.inputs.semanticManifest;
+  const semantic = JSON.parse(fs.readFileSync(info.path));
+  semantic.deployments.head.revision.commit = 'b'.repeat(40);
+  const bytes = JSON.stringify(semantic);
+  fs.writeFileSync(info.path, bytes);
+  info.sha256 = sha256(bytes);
+  info.sizeBytes = Buffer.byteLength(bytes);
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.throws(
+    () => comparison.buildComparisonPlan(path.join(root, 'base'), path.join(root, 'head')),
+    /Head semantic revision does not match/,
+  );
+});
+
+test('invalid replay keeps a prior successful report and images intact', async (t) => {
+  const name = 'runs-10x10.png';
+  const root = await createPair(t, [{ base: captureResult(name), head: captureResult(name) }]);
+  const first = await comparison.runComparison(options(root, { failThreshold: null }));
+  assert.equal(first.exitCode, 0);
+  const before = [first.reportPath, first.summaryPath, path.join(root, 'comparison', name)].map(
+    (file) => [file, fs.readFileSync(file)],
+  );
+  const invalid = await comparison.runComparison(
+    options(root, { scenarioConfigPath: path.join(root, 'missing.json') }),
+  );
+  assert.equal(invalid.exitCode, 1);
+  for (const [file, bytes] of before) assert.deepEqual(fs.readFileSync(file), bytes);
 });

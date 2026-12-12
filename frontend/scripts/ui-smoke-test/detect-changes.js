@@ -162,7 +162,7 @@ function getLatestRelease(options = {}) {
       });
     return tags.at(-1) || null;
   } catch (error) {
-    return null;
+    throw new Error('Could not list release tags: ' + error.message, { cause: error });
   }
 }
 
@@ -267,7 +267,10 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   const valueFor = (name, fallback) => {
     const index = args.indexOf(`--${name}`);
-    return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
+    if (index === -1) return fallback;
+    const value = args[index + 1];
+    if (!value?.trim() || value.startsWith('--')) throw new Error('Missing value for --' + name);
+    return value;
   };
 
   try {
