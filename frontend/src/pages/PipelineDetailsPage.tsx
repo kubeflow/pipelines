@@ -58,6 +58,7 @@ type Origin = {
 };
 
 class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
+  private metadataGeneration = 0;
   private managementError?: 'pipeline' | 'versions';
   private versionList = React.createRef<PipelineVersionList>();
 
@@ -344,20 +345,31 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
   }
 
   public async load(): Promise<void> {
+    const generation = ++this.metadataGeneration;
     this.clearBanner();
     const origin = this.getOrigin();
     if (this.managingVersions) {
+      const isCurrent = () => generation === this.metadataGeneration && this._isMounted;
       this.managementError = undefined;
       try {
         const v2Pipeline = await Apis.pipelineServiceApiV2.getPipeline(
           this.props.params[RouteParams.pipelineId] || '',
         );
+        if (!isCurrent()) return;
         this.setStateSafe({ v2Pipeline, graphIsLoading: false }, () =>
           this.props.updateToolbar(this.getInitialToolbarState()),
         );
       } catch (error) {
+        if (!isCurrent()) return;
         this.managementError = 'pipeline';
-        await this.showPageError('Cannot retrieve pipeline details.', error);
+        // Reading an HTTP error body can itself outlive the next refresh.
+        await this.showPageError(
+          'Cannot retrieve pipeline details.',
+          error,
+          undefined,
+          undefined,
+          isCurrent,
+        );
       }
       return;
     }

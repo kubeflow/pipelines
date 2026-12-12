@@ -38,6 +38,7 @@ export type PageErrorHandler = (
   error?: unknown,
   mode?: 'error' | 'warning',
   refresh?: () => Promise<void>,
+  isCurrent?: () => boolean,
 ) => Promise<void>;
 
 export abstract class Page<P, S> extends React.Component<P & PageProps, S> {
@@ -71,9 +72,15 @@ export abstract class Page<P, S> extends React.Component<P & PageProps, S> {
     this.props.updateBanner({});
   }
 
-  public showPageError: PageErrorHandler = async (message, error, mode, refresh): Promise<void> => {
+  public showPageError: PageErrorHandler = async (
+    message,
+    error,
+    mode,
+    refresh,
+    isCurrent,
+  ): Promise<void> => {
     const errorMessage = await errorToMessage(error);
-    if (!this._isMounted) {
+    if (!this._isMounted || isCurrent?.() === false) {
       return;
     }
     this.props.updateBanner({

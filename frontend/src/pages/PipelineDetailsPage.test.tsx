@@ -267,6 +267,38 @@ describe('PipelineDetails', () => {
     },
   );
 
+  it.each(['success', 'failure', 'delayed error body'])(
+    'ignores stale metadata %s after a newer Versions refresh',
+    async (outcome) => {
+      const props = generateProps();
+      props.location = { ...props.location, search: '?tab=versions' };
+      tree = renderPipelineDetailsElement(<PipelineDetailsPage {...props} />);
+      await screen.findByRole('checkbox', { name: 'Select version test-pipeline-version' });
+      const older = Promise.withResolvers<V2Pipeline>();
+      const body = Promise.withResolvers<string>();
+      const text = vi.fn(() => body.promise);
+      getV2PipelineSpy
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce({ ...testV2Pipeline, display_name: 'Current title' });
+      await act(async () => {
+        const pending = tree!.instance().refresh();
+        if (outcome === 'delayed error body') {
+          older.reject({ text });
+          await Promise.resolve();
+          expect(text).toHaveBeenCalled();
+        }
+        await tree!.instance().refresh();
+        if (outcome === 'success') older.resolve({ ...testV2Pipeline, display_name: 'Old title' });
+        else if (outcome === 'failure') older.reject(new Error('Old error'));
+        else body.resolve('Old error');
+        await pending;
+      });
+      expect(tree.instance().getInitialToolbarState().pageTitle).toBe('Current title');
+      expect(updateBannerSpy).toHaveBeenLastCalledWith({});
+      expect(createGraphSpy).not.toHaveBeenCalled();
+    },
+  );
+
   it('deletes selected versions from management and stays on the versions page', async () => {
     listV2PipelineVersionsSpy.mockResolvedValue({
       pipeline_versions: [originalTestV2PipelineVersion, newTestV2PipelineVersion],
