@@ -139,7 +139,11 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		}, "30s", "1s").Should(Succeed())
 	})
 
-	It("recovers the same failed run through the KFP retry API", Label("ArgoRetryRun"), func() {
+	It("terminates both active tasks in a parallel run", Label("ArgoParallelTermination"), func() {
+		verifyParallelTermination(&diagnosticRunID)
+	})
+
+	It("recovers a nested DAG and its failed exit handler through the KFP retry API", Label("ArgoRetryRun"), func() {
 		configMaps := k8Client.CoreV1().ConfigMaps(testutil.GetNamespace())
 		readiness, err := configMaps.Create(context.Background(), &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "kfp-retry-"},
@@ -174,6 +178,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		stateHistoryLengthBeforeRetry := len(failedRun.StateHistory)
 
 		expectRetryLog(createdRun.RunID, "readiness", "readiness=blocked")
+		expectRetryLog(createdRun.RunID, "cleanup", "readiness=blocked")
 		producerUID := retryStagePod(createdRun.RunID, "producer").UID
 		Expect(producerUID).NotTo(BeEmpty())
 		readiness.Data["readiness"] = "ready"
@@ -192,6 +197,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
 		Expect(retriedRun.RunID).To(Equal(createdRun.RunID))
 		expectRetryLog(createdRun.RunID, "readiness", "readiness=ready")
+		expectRetryLog(createdRun.RunID, "cleanup", "readiness=ready")
 		Expect(retryStagePod(createdRun.RunID, "producer").UID).To(Equal(producerUID))
 		expectRetryLog(createdRun.RunID, "consumer", "consumed="+string(producerUID))
 		Expect(len(retriedRun.StateHistory)).To(BeNumerically(">", stateHistoryLengthBeforeRetry))

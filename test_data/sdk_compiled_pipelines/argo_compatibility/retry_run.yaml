@@ -5,6 +5,8 @@
 components:
   comp-check-readiness:
     executorLabel: exec-check-readiness
+  comp-check-readiness-2:
+    executorLabel: exec-check-readiness-2
   comp-consume:
     executorLabel: exec-consume
     inputDefinitions:
@@ -13,6 +15,59 @@ components:
           artifactType:
             schemaTitle: system.Dataset
             schemaVersion: 0.0.1
+  comp-exit-handler-1:
+    dag:
+      tasks:
+        nested-tasks:
+          cachingOptions: {}
+          componentRef:
+            name: comp-nested-tasks
+          inputs:
+            parameters:
+              config_map_name:
+                componentInputParameter: pipelinechannel--config_map_name
+          taskInfo:
+            name: nested-tasks
+    inputDefinitions:
+      parameters:
+        pipelinechannel--config_map_name:
+          parameterType: STRING
+  comp-nested-tasks:
+    dag:
+      tasks:
+        check-readiness:
+          cachingOptions: {}
+          componentRef:
+            name: comp-check-readiness
+          dependentTasks:
+          - produce
+          taskInfo:
+            name: check-readiness
+        consume:
+          cachingOptions: {}
+          componentRef:
+            name: comp-consume
+          dependentTasks:
+          - check-readiness
+          - produce
+          inputs:
+            artifacts:
+              dataset:
+                taskOutputArtifact:
+                  outputArtifactKey: output
+                  producerTask: produce
+          taskInfo:
+            name: consume
+        produce:
+          cachingOptions: {}
+          componentRef:
+            name: comp-produce
+          taskInfo:
+            name: produce
+    inputDefinitions:
+      parameters:
+        config_map_name:
+          parameterType: STRING
   comp-produce:
     executorLabel: exec-produce
     outputDefinitions:
@@ -24,6 +79,14 @@ components:
 deploymentSpec:
   executors:
     exec-check-readiness:
+      container:
+        args:
+        - echo "readiness=$READINESS"; test "$READINESS" = ready
+        command:
+        - sh
+        - -c
+        image: alpine:3.23
+    exec-check-readiness-2:
       container:
         args:
         - echo "readiness=$READINESS"; test "$READINESS" = ready
@@ -57,32 +120,22 @@ root:
       check-readiness:
         cachingOptions: {}
         componentRef:
-          name: comp-check-readiness
+          name: comp-check-readiness-2
         dependentTasks:
-        - produce
+        - exit-handler-1
         taskInfo:
           name: check-readiness
-      consume:
-        cachingOptions: {}
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      exit-handler-1:
         componentRef:
-          name: comp-consume
-        dependentTasks:
-        - check-readiness
-        - produce
+          name: comp-exit-handler-1
         inputs:
-          artifacts:
-            dataset:
-              taskOutputArtifact:
-                outputArtifactKey: output
-                producerTask: produce
+          parameters:
+            pipelinechannel--config_map_name:
+              componentInputParameter: config_map_name
         taskInfo:
-          name: consume
-      produce:
-        cachingOptions: {}
-        componentRef:
-          name: comp-produce
-        taskInfo:
-          name: produce
+          name: exit-handler-1
   inputDefinitions:
     parameters:
       config_map_name:
@@ -105,6 +158,17 @@ platforms:
           podMetadata:
             labels:
               kfp-retry-stage: readiness
+        exec-check-readiness-2:
+          configMapAsEnv:
+          - configMapNameParameter:
+              componentInputParameter: config_map_name
+            keyToEnv:
+            - configMapKey: readiness
+              envVar: READINESS
+            optional: false
+          podMetadata:
+            labels:
+              kfp-retry-stage: cleanup
         exec-consume:
           podMetadata:
             labels:
