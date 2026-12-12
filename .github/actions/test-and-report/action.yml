@@ -190,14 +190,9 @@ runs:
     - name: Deploy API URL import fixtures
       if: ${{ inputs.test_directory == './backend/test/v2/api' }}
       shell: bash
-      env:
-        API_NAMESPACE: ${{ inputs.default_namespace }}
       run: |
         kubectl kustomize --load-restrictor LoadRestrictionsNone \
           .github/resources/manifests/pipeline-test-fixtures | kubectl apply -f -
-        kubectl set env deployment/ml-pipeline --namespace "$API_NAMESPACE" \
-          PIPELINE_URL_VALIDATION_ENABLED=false
-        kubectl rollout status deployment/ml-pipeline --namespace "$API_NAMESPACE" --timeout 90s
         kubectl rollout status deployment/pipeline-test-fixtures --namespace kubeflow --timeout 90s
 
     - name: Configure API Access

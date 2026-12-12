@@ -18,6 +18,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -446,6 +447,71 @@ class V2DeploymentContractTest(unittest.TestCase):
         self.assertIn('constants.APIServerTests', specs)
         self.assertNotIn('config.UseLegacyAPIPrefix', specs)
 
+    @unittest.skipUnless(shutil.which('kubectl'), 'requires kubectl kustomize')
+    def test_url_fixture_setting_is_in_initial_api_deployment_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            overlay = root / '.github/resources/manifests/standalone/default'
+            overlay.mkdir(parents=True)
+            (overlay / 'kustomization.yaml').write_text(
+                'resources: [api.yaml]\n'
+            )
+            shutil.copyfile(
+                ROOT
+                / 'manifests/kustomize/base/pipeline/ml-pipeline-apiserver-deployment.yaml',
+                overlay / 'api.yaml',
+            )
+            # Render locally, capture the initial apply and stop at readiness.
+            kubectl = root / 'kubectl'
+            kubectl.write_text(
+                """#!/bin/sh
+case "$*" in
+  kustomize*) exec "$REAL_KUBECTL" "$@" ;;
+  "apply -f -") cat > applied.yaml ;;
+esac
+"""
+            )
+            kubectl.chmod(0o755)
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    env = {
+                        'PATH': directory + os.pathsep + os.environ['PATH'],
+                        'REAL_KUBECTL': shutil.which('kubectl'),
+                        'KFP_READINESS_PYTHON': '/usr/bin/false',
+                    }
+                    if enabled:
+                        env['KFP_API_URL_FIXTURES'] = 'true'
+                    result = subprocess.run(
+                        [
+                            'bash',
+                            str(
+                                ROOT / '.github/resources/scripts/deploy-kfp.sh'
+                            ),
+                        ],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertIn(
+                        'Not all pods running', result.stdout, result.stderr
+                    )
+                    self.assertFalse(list(overlay.parent.glob('*.fixtures.*')))
+                    applied = root / 'applied.yaml'
+                    deployment = yaml.safe_load(applied.read_text())
+                    applied.unlink()
+                    containers = deployment['spec']['template']['spec'][
+                        'containers'
+                    ]
+                    values = [
+                        item['value']
+                        for container in containers
+                        if container['name'] == 'ml-pipeline-api-server'
+                        for item in container['env']
+                        if item['name'] == 'PIPELINE_URL_VALIDATION_ENABLED'
+                    ]
+                    self.assertEqual(values, ['false'] if enabled else [])
+
     def test_api_fixture_jobs_defer_port_forwarding(self):
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/api-server-tests.yml').read_text()
@@ -458,6 +524,14 @@ class V2DeploymentContractTest(unittest.TestCase):
                 for step in job.get('steps', [])
             )
         }
+        self.assertEqual(workflow['env'].get('KFP_API_URL_FIXTURES'), 'true')
+        action = (
+            ROOT / '.github/actions/test-and-report/action.yml'
+        ).read_text()
+        self.assertNotIn('kubectl set env deployment/ml-pipeline', action)
+        self.assertIn(
+            'rollout status deployment/pipeline-test-fixtures', action
+        )
         self.assertTrue(fixture_jobs)
         for name, job in fixture_jobs.items():
             with self.subTest(job=name):
@@ -472,7 +546,7 @@ class V2DeploymentContractTest(unittest.TestCase):
                         deployment.get('with', {}).get('forward_port'),
                         'false',
                         'test-and-report must own the API port-forward '
-                        'after its fixture setup rolls the API pod',
+                        'after fixture setup',
                     )
 
     def test_full_api_version_matrix_is_default_branch_only(self):
