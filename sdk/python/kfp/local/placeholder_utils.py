@@ -136,14 +136,14 @@ def resolve_self_references_in_executor_input(
 def _validate_authored_workspace_path(value: Any) -> None:
     """Raise when an authored collection value uses the workspace path.
 
-    List and dict parameter values selected for execution must not carry the
-    workspace placeholder or mount path when no workspace is configured. The
-    upfront spec expansion leaves them unchanged in that case so overridden
-    defaults do not fail, so the check happens here, where the value is
-    actually about to be used. Runtime-provided collection values are not
-    authored in the spec and keep passing through untouched, because this
-    only runs on executor input assembled from the spec constants and
-    defaults for this task.
+    List and dict parameter values selected for execution must not carry
+    the workspace placeholder or mount path when no workspace is
+    configured. The upfront spec expansion leaves them unchanged in that
+    case so overridden defaults do not fail, so the check happens here,
+    where the value is actually about to be used. Runtime-provided
+    collection values are not authored in the spec and keep passing
+    through untouched, because this only runs on executor input
+    assembled from the spec constants and defaults for this task.
     """
     if isinstance(value, str):
         if (

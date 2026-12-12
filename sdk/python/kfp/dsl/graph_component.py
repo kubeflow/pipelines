@@ -34,9 +34,11 @@ from kfp.pipeline_spec import pipeline_spec_pb2
 def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
     """Whether text holds prefix at a directory boundary.
 
-    The character after the prefix must be a path separator, the end of the
-    text, or a character that cannot be part of a path. A longer directory
-    name such as file:///kfp-workspace-backup/x does not count.
+    The character after the prefix must be a path separator, the end of
+    the text, or a character that cannot be part of a path. A longer
+    directory name such as
+    file:///kfp-workspace-backup/x
+    does not count.
     """
     start = 0
     while True:
