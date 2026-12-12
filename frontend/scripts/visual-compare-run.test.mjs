@@ -60,7 +60,7 @@ case "$4" in
   visual:current) echo current >> "$STEPS"; exit "$CURRENT_STATUS" ;;
   visual:diff)
     echo diff >> "$STEPS"
-    echo 'comparison diagnostics' > "$REPORT"
+    if [ -z "$SKIP_REPORT" ]; then echo 'comparison diagnostics' > "$REPORT"; fi
     exit "$DIFF_STATUS"
     ;;
 esac
@@ -163,11 +163,15 @@ it.each([undefined, '', '2026-10-06T08:15:00.000Z'])(
     fs.writeFileSync(
       path.join(bin, 'fnm'),
       `#!/bin/sh
-if [ "$2" = "24.14.0" ]; then
-  mkdir "$CURRENT_SETUP_ONCE" || exit 77
-elif [ "$2" != "22.15.0" ]; then
-  exit 78
-fi
+echo "$2" >> "$SETUP_CALLS"
+`,
+      { mode: 0o755 },
+    );
+    // Readiness must wait for the background launch before checking its Node pin.
+    fs.writeFileSync(
+      path.join(bin, 'curl'),
+      `#!/bin/sh
+[ "$(wc -l < "$SETUP_CALLS")" -ge 2 ]
 `,
       { mode: 0o755 },
     );
@@ -192,7 +196,7 @@ fi
         CURRENT_STATUS: '0',
         DIFF_STATUS: '0',
         CAPTURE_ARGS: captureArgs,
-        CURRENT_SETUP_ONCE: path.join(root, 'current-node-setup'),
+        SETUP_CALLS: path.join(root, 'setup-calls'),
         ...(fixedTime === undefined ? {} : { FIXED_TIME: fixedTime }),
         ROUTES: 'frontend/scripts/custom-routes.json',
         ...(fixedTime ? { BASE_ROUTES: 'frontend/scripts/legacy-routes.json' } : {}),
@@ -200,6 +204,7 @@ fi
     });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(root, 'setup-calls'), 'utf8')).toBe('24.14.0\n22.15.0\n');
     const invocations = fs.readFileSync(captureArgs, 'utf8').trim().split('\n');
     expect(invocations).toHaveLength(3);
     for (const [index, mode] of ['baseline', 'current'].entries()) {
@@ -266,4 +271,46 @@ it('leaves an existing comparison lock and outputs untouched', () => {
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('Comparison output locked');
   expect(fs.existsSync(lock)).toBe(true);
+});
+
+it.each(['signal', 'report'])('does not leave stale output after %s failure', (failure) => {
+  const output = path.join(root, 'frontend/.visual');
+  fs.mkdirSync(output);
+  const report = path.join(output, 'report.html');
+  fs.writeFileSync(report, 'previous success');
+  if (failure === 'signal') {
+    fs.writeFileSync(
+      path.join(bin, 'mkdir'),
+      `#!/bin/sh
+/bin/mkdir "$@" || exit 1
+case "$1" in
+  */.lock) kill -TERM "$PPID" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+  }
+  const result = spawnSync('/bin/bash', [wrapper, 'test-base'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 10000,
+    env: {
+      ...process.env,
+      PATH: bin + ':/usr/bin:/bin',
+      FNM_DIR: path.join(root, 'no-node-installation'),
+      BASE_WORKTREE: path.join(root, 'baseline'),
+      USE_MOCK: '0',
+      SKIP_INSTALL: '1',
+      STEPS: path.join(root, 'steps'),
+      REPORT: report,
+      SKIP_REPORT: '1',
+      BASELINE_STATUS: '0',
+      CURRENT_STATUS: '0',
+      DIFF_STATUS: '1',
+    },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(failure === 'signal' ? 143 : 1);
+  expect(fs.existsSync(path.join(output, '.lock'))).toBe(false);
+  if (failure === 'report') expect(fs.existsSync(report)).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -272,6 +273,21 @@ export function captureInventory(directory, onCaptureError) {
   return inventory;
 }
 
+async function waitForFonts(page) {
+  let timer;
+  try {
+    // Use a host timer so the page clock cannot stall the deadline.
+    await Promise.race([
+      page.evaluate(() => document.fonts.ready),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for document fonts')), 60000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function captureScreenshots({
   baseUrl,
   outDir,
@@ -287,10 +303,16 @@ export async function captureScreenshots({
   const manifestPath = path.join(outDir, 'capture-results.json');
   const results = [];
   const manifest = { error: 'Capture did not complete', results };
-  const writeManifest = () =>
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-  // Invalidate previous success before validation or launch can fail.
-  writeManifest();
+  const writeManifest = (filename = manifestPath) =>
+    fs.writeFileSync(filename, JSON.stringify(manifest, null, 2) + '\n');
+  // Replace even a read-only successful manifest before validation or browser launch.
+  const marker = manifestPath + '.' + randomUUID();
+  try {
+    writeManifest(marker);
+    fs.renameSync(marker, manifestPath);
+  } finally {
+    fs.rmSync(marker, { force: true });
+  }
   let parsedBaseUrl;
   try {
     parsedBaseUrl = new URL(baseUrl);
@@ -396,7 +418,7 @@ export async function captureScreenshots({
           for (const field of route.fillFields || []) {
             await page.getByRole('textbox', { name: field.label, exact: true }).fill(field.value);
           }
-          await page.evaluate(() => document.fonts.ready);
+          await waitForFonts(page);
           if (route.fitGraph) {
             // React Flow hides nodes until its ResizeObserver has measured them. Fit
             // through the existing control after that measurement and font loading,

@@ -154,11 +154,22 @@ run_current_node() {
 }
 
 mkdir -p "$OUT_DIR"
-if ! mkdir "$OUT_DIR/.lock"; then
+# Defer cancellation until we know whether this invocation owns the lock.
+# Keep the child mkdir alive across process-group signals so its result is definitive.
+cancel_status=0
+trap 'cancel_status=130' INT
+trap 'cancel_status=143' TERM
+if ! (trap '' INT TERM; exec mkdir "$OUT_DIR/.lock"); then
   echo "Comparison output locked or inaccessible: $OUT_DIR/.lock" >&2
   exit 1
 fi
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ "$cancel_status" -ne 0 ]]; then exit "$cancel_status"; fi
+
+# An interrupted server start or diff must not leave an earlier successful report.
+rm -f "$OUT_DIR/report.html" "$OUT_DIR/baseline/capture-results.json" "$OUT_DIR/current/capture-results.json"
 
 if [[ ! -e "$BASE_WORKTREE/.git" ]]; then
   git -C "$ROOT" worktree add "$BASE_WORKTREE" "$BASE_COMMIT"
@@ -207,8 +218,6 @@ run_comparison_step() {
   fi
 }
 
-# A failed process launch must not let the diff reuse an old capture.
-rm -f "$OUT_DIR/baseline/capture-results.json" "$OUT_DIR/current/capture-results.json"
 run_comparison_step "Baseline capture" visual:baseline -- --base-url "http://localhost:$BASE_PORT" --routes "$BASE_ROUTES" --out-dir "$OUT_DIR/baseline" ${clock_args[@]+"${clock_args[@]}"}
 run_comparison_step "Current capture" visual:current -- --base-url "http://localhost:$CURRENT_PORT" --routes "$ROUTES" --out-dir "$OUT_DIR/current" ${clock_args[@]+"${clock_args[@]}"}
 run_comparison_step "Visual diff/report" visual:diff -- \

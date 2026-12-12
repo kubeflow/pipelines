@@ -728,6 +728,7 @@ describe('capture input failures', () => {
         path.join(options.outDir, 'capture-results.json'),
         JSON.stringify({ results: [{ filePath: 'ready.png', status: 'ok' }] }),
       );
+      fs.chmodSync(path.join(options.outDir, 'capture-results.json'), 0o444);
       if (input === 'routes') saveRoutes([]);
       if (input === 'clock') options.fixedTime = 'invalid';
       if (input === 'viewports') options.viewports = '1280x720,1280x720';
@@ -987,7 +988,7 @@ it('writes one initial failure marker and one final successful manifest', async 
   const write = vi.spyOn(fs, 'writeFileSync');
   await captureScreenshots(options);
   const manifests = write.mock.calls
-    .filter(([filename]) => filename === path.join(options.outDir, 'capture-results.json'))
+    .filter(([filename]) => filename.startsWith(path.join(options.outDir, 'capture-results.json')))
     .map(([, text]) => JSON.parse(text));
   expect(manifests).toHaveLength(2);
   expect(manifests[0].error).toBe('Capture did not complete');
@@ -1059,4 +1060,75 @@ it('requires the loaded consumer detail and fails on task API and page errors', 
   await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
     '1 screenshot capture(s) failed',
   );
+});
+
+it.each([
+  ['archived-runs-empty', '/apis/v2/runs?page_size=10'],
+  ['experiment-empty', '/apis/v2/runs?experiment_id=empty-experiment'],
+  ['run-timeline', '/apis/v2/runs/example/tasks'],
+  ['compare', '/apis/v2/runs/example'],
+  ['compare', '/apis/v2/experiments?page_size=10'],
+  ['new-run-configured', '/apis/v2/experiments/example'],
+  ['new-recurring-run', '/apis/v2/experiments/example'],
+  ['new-run-configured', '/apis/v2/pipelines/example/versions/version'],
+  ['new-recurring-run', '/apis/v2/pipelines/example/versions/version'],
+])('rejects %s despite visible content when %s fails', async (name, endpoint) => {
+  const route = baselineRoutes.find((candidate) => candidate.name === name);
+  saveRoutes([route]);
+  const { browserType, pages } = fakeBrowser({
+    events: [
+      {
+        name: 'response',
+        value: { url: () => 'http://localhost:3000' + endpoint, status: () => 500 },
+      },
+    ],
+  });
+  await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
+    '1 screenshot capture(s) failed',
+  );
+  expect(pages[0].waitForSelector).toHaveBeenCalledWith(route.waitForSelector, { timeout: 60000 });
+  expect(pages[0].screenshot).not.toHaveBeenCalled();
+});
+
+it('accepts successful empty run listings', async () => {
+  saveRoutes(
+    baselineRoutes.filter(({ name }) => ['archived-runs-empty', 'experiment-empty'].includes(name)),
+  );
+  const { browserType } = fakeBrowser({
+    events: [
+      {
+        name: 'response',
+        value: { url: () => 'http://localhost:3000/apis/v2/runs', status: () => 200 },
+      },
+    ],
+  });
+  const results = await captureScreenshots(captureOptions(browserType));
+  expect(results.map(({ status }) => status)).toEqual(['ok', 'ok']);
+});
+
+it('bounds font readiness and continues with the next route', async () => {
+  saveRoutes([
+    { name: 'stalled', path: '/stalled' },
+    { name: 'ready', path: '/ready' },
+  ]);
+  const { browserType, browser, pages } = fakeBrowser();
+  const first = await browser.newPage();
+  first.evaluate.mockImplementationOnce(() => new Promise(() => {}));
+  browser.newPage.mockResolvedValueOnce(first);
+  const options = captureOptions(browserType);
+  vi.useFakeTimers();
+  try {
+    const rejected = expect(captureScreenshots(options)).rejects.toThrow(
+      '1 screenshot capture(s) failed',
+    );
+    await vi.advanceTimersByTimeAsync(60000);
+    await rejected;
+    const manifest = JSON.parse(fs.readFileSync(path.join(options.outDir, 'capture-results.json')));
+    expect(manifest.results.map(({ status }) => status)).toEqual(['error', 'ok']);
+    expect(manifest.results[0].error).toMatch(/font/i);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(pages[1].screenshot).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

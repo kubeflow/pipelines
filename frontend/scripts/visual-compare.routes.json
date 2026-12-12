@@ -27,7 +27,8 @@
   {
     "name": "archived-runs-empty",
     "path": "/archive/runs",
-    "waitForSelector": "text=No archived runs found."
+    "waitForSelector": "text=No archived runs found.",
+    "failOnRequestErrors": ["/apis/v2/runs", "/apis/v2beta1/runs"]
   },
   {
     "name": "archived-experiments",
@@ -64,7 +65,8 @@
   {
     "name": "experiment-empty",
     "path": "/experiments/details/empty-experiment",
-    "waitForSelector": "text=No available runs found for this experiment."
+    "waitForSelector": "text=No available runs found for this experiment.",
+    "failOnRequestErrors": ["/apis/v2/runs", "/apis/v2beta1/runs"]
   },
   {
     "name": "run-details",
@@ -79,9 +81,7 @@
     "waitForSelectors": [
       "[aria-label=\"Component timeline timings\"] .rt-cached"
     ],
-    "failOnRequestErrors": [
-      "/apis/v2beta1/runs/"
-    ],
+    "failOnRequestErrors": ["/apis/v2/runs/", "/apis/v2beta1/runs/"],
     "failOnPageErrors": true
   },
   {
@@ -120,8 +120,10 @@
       "[data-run-id=\"e0115ac1-0479-4194-a22d-01e65e09a32b\"][data-run-name=\"v2-xgboost-ilbo\"]"
     ],
     "failOnRequestErrors": [
-      "/apis/v2beta1/runs/",
-      "/apis/v2beta1/experiments/"
+      "/apis/v2/runs",
+      "/apis/v2/experiments",
+      "/apis/v2beta1/runs",
+      "/apis/v2beta1/experiments"
     ],
     "failOnPageErrors": true
   },
@@ -151,6 +153,8 @@
       }
     ],
     "failOnRequestErrors": [
+      "/apis/v2/pipelines/",
+      "/apis/v2/experiments/",
       "/apis/v2beta1/pipelines/",
       "/apis/v2beta1/experiments/"
     ]
@@ -169,6 +173,8 @@
       "text=Specify parameters required by the pipeline"
     ],
     "failOnRequestErrors": [
+      "/apis/v2/pipelines/",
+      "/apis/v2/experiments/",
       "/apis/v2beta1/pipelines/",
       "/apis/v2beta1/experiments/"
     ]
