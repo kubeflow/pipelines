@@ -191,8 +191,9 @@ deploymentSpec:
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
           \ *\n\ndef check_both(first: str = 'missing', second: str = 'missing'):\n\
-          \    if (first, second) != ('first', 'second'):\n        raise ValueError(f'Expected\
-          \ the outputs of both upstream tasks, got {first!r} and {second!r}.')\n\n"
+          \    if (first, second) != ('first', 'second'):\n        raise ValueError(\n\
+          \            f'Expected the outputs of both upstream tasks, got {first!r}\
+          \ and {second!r}.'\n        )\n\n"
         image: python:3.11
     exec-check-collected:
       container:
@@ -221,8 +222,9 @@ deploymentSpec:
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
           \ *\n\ndef check_collected(numbers: Optional[List[int]] = None):\n    if\
-          \ sorted(numbers or []) != [2, 4]:\n        raise ValueError(f'Expected\
-          \ the outputs of every iteration, got {numbers!r}.')\n\n"
+          \ sorted(numbers or []) != [2, 4]:\n        raise ValueError(\n        \
+          \    f'Expected the outputs of every iteration, got {numbers!r}.'\n    \
+          \    )\n\n"
         image: python:3.11
     exec-check-positive:
       container:
@@ -251,8 +253,8 @@ deploymentSpec:
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
           \ *\n\ndef check_positive(number: int = 0):\n    if number <= 0:\n     \
-          \   raise ValueError(f'Expected the output of this iteration, got {number!r}.')\n\
-          \n"
+          \   raise ValueError(\n            f'Expected the output of this iteration,\
+          \ got {number!r}.'\n        )\n\n"
         image: python:3.11
     exec-check-positive-2:
       container:
@@ -281,8 +283,8 @@ deploymentSpec:
           '
         - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
           \ *\n\ndef check_positive(number: int = 0):\n    if number <= 0:\n     \
-          \   raise ValueError(f'Expected the output of this iteration, got {number!r}.')\n\
-          \n"
+          \   raise ValueError(\n            f'Expected the output of this iteration,\
+          \ got {number!r}.'\n        )\n\n"
         image: python:3.11
     exec-check-value:
       container:

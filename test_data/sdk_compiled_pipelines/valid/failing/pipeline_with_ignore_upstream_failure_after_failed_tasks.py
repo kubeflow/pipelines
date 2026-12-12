@@ -40,8 +40,12 @@ def my_pipeline():
 
     with dsl.ParallelFor([1, 2]) as number:
         failed = fail(message='in a loop')
-        cleanup(message='first after the loop task').after(failed).ignore_upstream_failure()
-        cleanup(message='second after the loop task').after(failed).ignore_upstream_failure()
+        cleanup(message='first after the loop task').after(
+            failed
+        ).ignore_upstream_failure()
+        cleanup(message='second after the loop task').after(
+            failed
+        ).ignore_upstream_failure()
 
     cleanup(message='after the loop').after(failed).ignore_upstream_failure()
 
