@@ -20,7 +20,10 @@ const {
   validateSemanticNormalizationAgainstCatalog,
   validateSemanticIdNormalizationScenarioContracts,
 } = require('./generate-comparison');
-const { SCENARIO_CONTRACT_SCHEMA_VERSION } = require('./semantic-capture-scenarios');
+const {
+  SCENARIO_CONTRACT_SCHEMA_VERSION,
+  comparisonCategory,
+} = require('./semantic-capture-scenarios');
 const {
   SEMANTIC_ID_NORMALIZATION_MODES,
   SEMANTIC_ID_NORMALIZATION_SCHEMA_VERSION,
@@ -253,6 +256,13 @@ function validateRequest(request) {
   if (!isRecord(request.sourceProvenance)) {
     throw new Error('request.sourceProvenance must be an object.');
   }
+  if (
+    request.failThreshold !== null &&
+    (!Number.isFinite(request.failThreshold) ||
+      request.failThreshold < 0 ||
+      request.failThreshold > 100)
+  )
+    throw new Error('request.failThreshold must be null or a percentage.');
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.baseCommitSha))
     throw new Error('request.baseCommitSha must be a pinned commit.');
   if (
@@ -275,6 +285,7 @@ function requestEvidence(request) {
   return immutableSnapshot({
     artifactRoot: typeof request.artifactRoot === 'string' ? request.artifactRoot : null,
     baseCommitSha: request.baseCommitSha,
+    failThreshold: request.failThreshold,
     viewports: request.viewports,
     baseRevision: typeof request.baseRevision === 'string' ? request.baseRevision : null,
     headRevision: typeof request.headRevision === 'string' ? request.headRevision : null,
@@ -754,6 +765,22 @@ function requireCaptureArtifactsUnchanged(capture, artifactRoot, role) {
   }
 }
 
+function verifiedArtifact(evidence, artifactRoot, label) {
+  const artifact = readArtifact(evidence?.path, artifactRoot, label);
+  if (artifact.sha256 !== evidence.sha256 || artifact.sizeBytes !== evidence.sizeBytes)
+    throw new Error(label + ' changed.');
+  return artifact.path;
+}
+
+function verifyRetainedComparison(comparison, artifactRoot) {
+  if (!comparison?.comparisonImages?.length)
+    throw new Error('Missing highlighted comparison images.');
+  if (comparison.sourceSummary)
+    verifiedArtifact(comparison.sourceSummary, artifactRoot, 'Comparison source summary');
+  for (const image of comparison.comparisonImages)
+    verifiedArtifact(image, artifactRoot, 'Highlighted diff');
+}
+
 function requireValidComparisonArtifacts(result, request, baseCapture, headCapture) {
   const { artifactRoot, scenarioCatalog, viewports } = request;
   requireSuccessfulResult(result, 'compareCaptures');
@@ -818,17 +845,34 @@ function requireValidComparisonArtifacts(result, request, baseCapture, headCaptu
     manifest: readArtifact(capture.manifestPath, artifactRoot, 'capture manifest', { json: true })
       .value,
   });
+  const headIdentity = identity(headCapture);
   validateRequiredScenarioCoverage(
     identity(baseCapture),
-    identity(headCapture),
+    headIdentity,
     new Map(scenarioCatalog.map((entry) => [entry.semanticScenario, entry])),
     viewports,
   );
+  const sourceSummaryPath = Object.hasOwn(summary, 'sourceSummary')
+    ? verifiedArtifact(summary.sourceSummary, artifactRoot, 'Comparison source summary')
+    : summaryPath;
+  const records = new Map(headIdentity.manifest.results.map((record) => [record.filename, record]));
+  let comparisonPassed = true;
   const comparisonImages = summary.results.map((comparison) => {
-    const { filename } = comparison;
+    const { filename, diffPercent } = comparison;
+    if (!Number.isFinite(diffPercent) || diffPercent < 0 || diffPercent > 100)
+      throw new Error('Invalid comparison percentage for ' + filename);
+    const record = records.get(filename);
+    // Use the verified capture's scenario and the runner's explicit policy, independent of adapter defaults.
+    if (
+      request.failThreshold !== null &&
+      record.captureValidity !== 'expected_product_removal' &&
+      comparisonCategory(record.semanticScenario || record.page) === 'pixel-parity' &&
+      diffPercent > request.failThreshold
+    )
+      comparisonPassed = false;
     const diff = comparison.artifacts?.highlightedDiff;
     const image = readArtifact(
-      path.join(path.dirname(summary.sourceSummary?.path || summaryPath), filename),
+      path.join(path.dirname(sourceSummaryPath), filename),
       artifactRoot,
       'highlighted diff ' + filename,
     );
@@ -844,7 +888,8 @@ function requireValidComparisonArtifacts(result, request, baseCapture, headCaptu
   return {
     ...result,
     comparisonImages,
-    comparisonPassed: summary.passed,
+    sourceSummary: summary.sourceSummary,
+    comparisonPassed,
     reportPath,
     reportSha256,
     reportSizeBytes,
@@ -1494,6 +1539,7 @@ module.exports = {
   orchestrateUpgrade,
   validateOperations,
   validateRequest,
+  verifyRetainedComparison,
   validateSafeRemovedResources,
   writeUpgradeComparisonArtifacts,
 };

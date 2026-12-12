@@ -210,7 +210,7 @@ node smoke-test-runner.js \
   --fail-threshold 0.1
 ```
 
-- `--viewports` is a comma-separated `WIDTHxHEIGHT` list. The default is `1280x800`.
+- `--viewports` is a comma-separated list of up to 20 unique `WIDTHxHEIGHT` entries. The default is `1280x800`.
   Every requested viewport is retained as layout evidence. Runtime HTML/ROC also receive a
   full-viewer capture of at least `2200x1200`; Compare HTML/Markdown/ROC receive at least
   `1280x1200` with the default width. Duplicate dimensions are captured once per scenario.

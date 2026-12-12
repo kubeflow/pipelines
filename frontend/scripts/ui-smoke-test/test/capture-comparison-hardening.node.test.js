@@ -576,11 +576,13 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
   const row = {
     parentElement: {
       parentElement: {
-        previousElementSibling: { children: [{ title: 'Run name' }, { title: 'Start time' }] },
+        previousElementSibling: {
+          children: [{ title: 'Description' }, { title: 'Start time' }, { title: 'Uploaded on' }],
+        },
       },
     },
   };
-  row.children = [0, 1].map(() => ({
+  row.children = [0, 1, 2].map(() => ({
     parentElement: row,
     closest: (selector) => (selector === '[data-testid="table-row"]' ? row : null),
   }));
@@ -615,6 +617,7 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
   assert.equal(nodes[4].nodeValue, '00:00:42');
   assert.equal(nodes[5].nodeValue, '2026-09-05T11:01:00Z');
   assert.equal(nodes[6].nodeValue, '2030-01-02T03:04:05.000Z');
+  assert.equal(nodes[7].nodeValue, '2030-01-02T03:04:05.000Z');
 });
 
 test('timestamp normalization preserves split semantic time layout without masking artifact names', async (t) => {
@@ -1241,7 +1244,12 @@ test('ordinary executions accepts the native redirect only when Runs is ready', 
     querySelectorAll: (selector) =>
       selector === '[role="alert"]' ? [notice] : selector.includes('table-row') ? rows : [],
   };
+  global.document.body = { innerText: '' };
   assert.equal(action.predicate(action.argument), false);
+  global.document.body.innerText = 'No available runs found.';
+  assert.equal(action.predicate(action.argument), true);
+  assert.equal(action.predicate(false), false);
+  global.document.body.innerText = '';
   rows.push({});
   assert.equal(action.predicate(action.argument), true);
   notice.textContent = 'Unexpected error';
@@ -1429,10 +1437,13 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
   const seedManifestPath = path.join(root, 'seed.json');
   const semanticManifestPath = path.join(root, 'semantic.json');
   const sourceProvenancePath = path.join(root, 'source.json');
-  fs.writeFileSync(
-    seedManifestPath,
-    JSON.stringify({ defaults: { pipelineId: 'fixture-pipeline' }, resources: {} }),
-  );
+  const deployment = strictSemanticFixtureManifest().deployments.head;
+  const seed = {
+    defaults: deployment.defaults || {},
+    resources: deployment.resources || {},
+    semantic: { bindings: deployment.bindings },
+  };
+  fs.writeFileSync(seedManifestPath, JSON.stringify(seed));
   fs.writeFileSync(semanticManifestPath, JSON.stringify(strictSemanticFixtureManifest()));
   fs.writeFileSync(sourceProvenancePath, JSON.stringify(sourceProvenanceFixture));
   const options = {
@@ -1531,11 +1542,22 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
     );
   }
   fs.writeFileSync(sourceProvenancePath, JSON.stringify(sourceProvenanceFixture));
+  fs.writeFileSync(seedManifestPath, JSON.stringify({ ...seed, defaults: { runId: 'other' } }));
+  await assert.rejects(capture.captureScreenshots(options), /Seed routes do not match/);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(options.outputDir, 'manifest.json'))).captureId,
+    success.manifest.captureId,
+  );
+  fs.writeFileSync(seedManifestPath, JSON.stringify(seed));
   const mismatch = strictSemanticFixtureManifest();
   mismatch.deployments.head.revision.commit = '0'.repeat(40);
   fs.writeFileSync(semanticManifestPath, JSON.stringify(mismatch));
   await assert.rejects(capture.captureScreenshots(options), /Head semantic revision/);
   fs.writeFileSync(semanticManifestPath, JSON.stringify(strictSemanticFixtureManifest()));
+  fs.writeFileSync(
+    seedManifestPath,
+    JSON.stringify({ defaults: { pipelineId: 'fixture-pipeline' }, resources: {} }),
+  );
   const browserOnly = await capture.captureScreenshots(
     {
       ...options,
@@ -1580,6 +1602,7 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
       },
     });
   }
+  fs.writeFileSync(seedManifestPath, JSON.stringify(seed));
   const failureEvents = [];
   const failure = await capture.captureScreenshots(
     {

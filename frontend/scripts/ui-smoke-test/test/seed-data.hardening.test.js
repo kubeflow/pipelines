@@ -1976,7 +1976,11 @@ test('requires every seeded detail route to load before reporting success', asyn
       };
     }
     if (endpoint.startsWith('/apis/v2beta1/pipelines/pipeline-1/versions?')) {
-      return { pipeline_versions: [{ pipeline_version_id: 'version-1' }] };
+      return {
+        pipeline_versions: [
+          { pipeline_version_id: 'version-1', pipeline_spec: structuredClone(RICH_PIPELINE_SPEC) },
+        ],
+      };
     }
     if (method === 'GET' && endpoint === '/apis/v2beta1/runs/run-1') {
       throw new Error('run detail unavailable');
@@ -1996,6 +2000,26 @@ test('requires every seeded detail route to load before reporting success', asyn
   });
   assert.equal(result.success, false);
   assert.match(result.error, /detail route validation failed.*run detail unavailable/);
+  const stale = await seedData({
+    pipelines: 1,
+    experiments: 1,
+    runs: 1,
+    recurringRuns: 1,
+    manifestPath,
+    request: async (method, endpoint) => {
+      assert.equal(method, 'GET');
+      const data = await request(method, endpoint);
+      if (data.pipeline_versions) {
+        const args =
+          data.pipeline_versions[0].pipeline_spec.deploymentSpec.executors['exec-write-metrics']
+            .container.args;
+        args[0] = args[0].replaceAll('$report_run', '');
+      }
+      return data;
+    },
+  });
+  assert.equal(stale.success, false);
+  assert.match(stale.error, /labeled fixture reports.*Reset/);
   const enabled = await seedData({
     pipelines: 1,
     experiments: 1,
@@ -2303,6 +2327,21 @@ test('attributes semantic discovery timeouts to missing fixtures or API incompat
       /expected 1 task\.write-metrics instance/.test(error.message),
   );
 
+  await assert.rejects(
+    waitForSemanticBindings(
+      selections,
+      async () => ({
+        pipelineVersionReference: { pipelineId: 'pipeline-1', pipelineVersionId: 'version-1' },
+        runId: 'run-1',
+        tasks: [{ name: 'extra-worker', taskId: 'extra', type: 'RUNTIME' }],
+      }),
+      { timeout: 0 },
+    ),
+    (error) =>
+      error.code === 'MISSING_FIXTURE' &&
+      error.semantic.bindings.runs['run.training-2'].unrecognizedTasks[0].taskId === 'extra' &&
+      /unrecognized native fixture task extra-worker/.test(error.message),
+  );
   let clock = 0;
   await assert.rejects(
     waitForSemanticBindings(
@@ -2366,7 +2405,11 @@ test('seeding refuses a pipeline without a version and a same-name run of anothe
       if (endpoint.includes('/pipelines?'))
         return { pipelines: [{ ...RESOURCE_DEFINITIONS.pipelines[0], pipeline_id: 'p' }] };
       if (endpoint.includes('/versions?'))
-        return { pipeline_versions: [missingVersion ? {} : { pipeline_version_id: 'v' }] };
+        return {
+          pipeline_versions: [
+            missingVersion ? {} : { pipeline_version_id: 'v', pipeline_spec: RICH_PIPELINE_SPEC },
+          ],
+        };
       if (endpoint.includes('/experiments?'))
         return {
           experiments: [

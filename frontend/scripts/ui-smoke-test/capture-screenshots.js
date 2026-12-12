@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const { isDeepStrictEqual } = require('node:util');
 const { validateSourceSnapshot } = require('./source-snapshot');
 const {
   SCENARIO_CONTRACT_SCHEMA_VERSION,
@@ -2842,7 +2843,7 @@ async function normalizeDynamicText(page) {
           headers && cell ? headers[Array.from(row.children).indexOf(cell)]?.title : '';
         const field = node.parentElement?.previousElementSibling?.textContent?.trim();
         const dateLabel =
-          /^(?:created(?: at| on)?|start time|end time|last updated|last run time|finished at):?$/i;
+          /^(?:created(?: at| on)?|uploaded on|start time|end time|last updated|last run time|finished at):?$/i;
         if (
           nativeTimestamp ||
           (globalThis.top === globalThis.window &&
@@ -3249,6 +3250,15 @@ async function captureScreenshots(options, dependencies = {}) {
         'Semantic fixture manifest',
       );
       validateRevisionSemanticManifest(semanticManifestInput.value, options.revisionRole);
+      const deployment = semanticManifestInput.value.deployments[options.revisionRole];
+      const expectedRoutes = seedValuesFromManifest({
+        defaults: deployment.defaults,
+        resources: deployment.resources,
+        semantic: { bindings: deployment.bindings },
+      });
+      if (!isDeepStrictEqual(seedValues, expectedRoutes)) {
+        throw new Error('Seed routes do not match the selected semantic deployment.');
+      }
       if (filteredPages.some((page) => page.semanticIdNormalization)) {
         semanticIdentifierCatalog = buildSemanticIdentifierCatalog(
           semanticManifestInput.value,
@@ -3477,12 +3487,19 @@ async function captureScreenshots(options, dependencies = {}) {
               await sortFixtureList(page, pageConfig.sortFixtureListBy);
             }
             const documentScroll = await prepareCaptureViewport(page, pageConfig.captureRegion);
-            await assertCaptureRegion(
-              page,
-              pageConfig.captureRegion,
-              viewport.width >= (pageConfig.minimumCaptureWidth || 0) &&
-                viewport.height >= (pageConfig.minimumCaptureHeight || 0),
-            );
+            try {
+              await assertCaptureRegion(
+                page,
+                pageConfig.captureRegion,
+                viewport.width >= (pageConfig.minimumCaptureWidth || 0) &&
+                  viewport.height >= (pageConfig.minimumCaptureHeight || 0),
+              );
+            } catch (error) {
+              throw new Error(
+                `Capture region visibility failed for ${pageConfig.name}: ${error.message}`,
+                { cause: error },
+              );
+            }
             await normalizeDynamicText(page);
             semanticIdNormalization = await normalizeSemanticIds(
               page,

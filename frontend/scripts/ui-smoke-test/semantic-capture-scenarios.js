@@ -207,7 +207,8 @@ function executionRedirectReady(allowLegacy = false) {
   const rows = document.querySelectorAll(
     '[data-testid="table-row"], table tbody tr, [class*="tableRow"]',
   ).length;
-  return !unexpectedAlert && !loading && rows > 0;
+  const empty = allowLegacy && document.body.innerText.includes('No available runs found.');
+  return !unexpectedAlert && !loading && (rows > 0 || empty);
 }
 
 function nativeLineageReady() {
@@ -744,7 +745,9 @@ const SEMANTIC_SCENARIOS = Object.freeze([
     captureRegion: {
       selector: '#root table:not(:has(table)):has(td[style*="background-color"])',
       minCount: 2,
-      includeDescendants: 'td, th',
+      // The legacy footer rotates an empty 150px spacer beyond the scroll container.
+      // Check every data cell and populated header, without measuring that spacer.
+      includeDescendants: 'td, th:not(:empty)',
       scrollIntoView: true,
     },
     title: 'Compare confusion matrices',

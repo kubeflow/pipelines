@@ -8,6 +8,8 @@
  * Usage: node generate-comparison.js --main ./screenshots/main --pr ./screenshots/pr --output ./screenshots/comparison
  */
 
+const { pipeline } = require('node:stream/promises');
+const { MAX_SUMMARY_BYTES } = require('./upload-to-pr');
 const { validateSourceSnapshot } = require('./source-snapshot');
 const looksSame = require('looks-same');
 const sharp = require('sharp');
@@ -3165,20 +3167,30 @@ function cleanComparisonOutputs(outputDir, currentFilenames = []) {
     }
   }
 
+  // Preflight every entry before removing even the first PNG.
+  const existing = [];
   for (const filename of previouslyManaged) {
     const target = path.join(outputDir, filename);
-    try {
-      const stat = fs.lstatSync(target);
-      if (!stat.isFile() && !stat.isSymbolicLink()) {
-        throw new Error(`Managed comparison output is not a file: ${target}`);
-      }
-      fs.unlinkSync(target);
-      removed.push(filename);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+    const stat = existingOutputStat(target);
+    if (!stat) continue;
+    if (!stat.isFile() && !stat.isSymbolicLink()) {
+      throw new Error(`Managed comparison output is not a file: ${target}`);
     }
+    existing.push(filename);
   }
-  writeManagedOutputMarker(outputDir, nextFilenames);
+  try {
+    for (const filename of existing) {
+      fs.unlinkSync(path.join(outputDir, filename));
+      removed.push(filename);
+    }
+    writeManagedOutputMarker(outputDir, nextFilenames);
+  } catch (error) {
+    if (!removed.length) throw error;
+    throw new ComparisonError(
+      `Partial comparison cleanup after removing ${removed.length} files: ${error.message}`,
+      'partial-cleanup',
+    );
+  }
   return removed;
 }
 
@@ -3311,7 +3323,7 @@ function renderCaptureEvidence(role, evidence) {
   return `<details><summary>${escapeHtml(role)} capture evidence (${escapeHtml(evidence.status)})</summary><pre>${escapeHtml(JSON.stringify(evidence, null, 2))}</pre></details>`;
 }
 
-function renderComparisonResult(result, embeddedImages) {
+function renderComparisonResult(result, outputDir) {
   let statusDetail;
   if (result.status === 'success') {
     const thresholdState =
@@ -3336,10 +3348,15 @@ function renderComparisonResult(result, embeddedImages) {
 
   let images = '';
   if (result.artifacts) {
-    const imageSet = embeddedImages.get(result.filename);
-    if (!imageSet) {
-      throw new Error(`Missing embedded report images for ${result.filename}.`);
-    }
+    const imageSet = Object.fromEntries(
+      Object.entries(result.artifacts).map(([name, artifact]) => {
+        const contents = fs.readFileSync(path.join(outputDir, artifact.filename));
+        if (crypto.createHash('sha256').update(contents).digest('hex') !== artifact.sha256) {
+          throw new Error(`Comparison artifact changed before embedding: ${artifact.filename}`);
+        }
+        return [name, contents];
+      }),
+    );
     images = `<div class="images">${renderImageFigure('Base copy', `Base capture for ${result.semanticScenario}`, imageSet.base, result.artifacts.base)}${renderImageFigure('Head copy', `Head capture for ${result.semanticScenario}`, imageSet.head, result.artifacts.head)}${renderImageFigure('50/50 overlay', `Overlay for ${result.semanticScenario}`, imageSet.overlay, result.artifacts.overlay)}${renderImageFigure('Raw masked diff', `Raw masked diff for ${result.semanticScenario}`, imageSet.rawDiff, result.artifacts.rawDiff)}${renderImageFigure('Highlighted comparison', `Side-by-side highlighted comparison for ${result.semanticScenario}`, imageSet.highlightedDiff, result.artifacts.highlightedDiff)}</div>`;
   }
 
@@ -3351,21 +3368,19 @@ function renderComparisonResult(result, embeddedImages) {
   return `<section class="result status-${escapeHtml(result.status)}"><h2>${escapeHtml(result.scenarioTitle || result.semanticScenario || result.page)}</h2><p><code>${escapeHtml(result.semanticScenario || result.page)}</code></p><p class="metadata"><span>Status: ${escapeHtml(result.status)}</span><span>Pair capture validity: ${escapeHtml(result.captureValidity || 'unknown')}</span><span>Base capture validity: ${escapeHtml(baseCaptureValidity)}</span><span>Head capture validity: ${escapeHtml(headCaptureValidity)}</span><span>Comparison validity: ${escapeHtml(result.comparisonValidity || 'unknown')}</span><span>${result.required ? 'Required' : 'Optional'}</span><span>Thresholds evaluated: ${result.thresholdsEvaluated ? 'yes' : 'no'}</span></p><div class="routes">${renderRoute('Base', result.routes?.base)}${renderRoute('Head', result.routes?.head)}</div><div class="capture-evidence">${renderCaptureEvidence('Base', result.captureEvidenceByRevision?.base)}${renderCaptureEvidence('Head', result.captureEvidenceByRevision?.head)}</div><p>${escapeHtml(statusDetail)}</p><p><strong>Expected change:</strong> ${escapeHtml(annotationText(result.expectedChange))}</p><p><strong>Scenario tolerances:</strong> diff ${result.scenarioThresholds.diffThreshold}%; fail ${result.scenarioThresholds.failThreshold === null ? 'disabled' : `${result.scenarioThresholds.failThreshold}%`}; pixel tolerance ${result.scenarioThresholds.looksSameTolerance}; source ${escapeHtml(result.scenarioThresholds.source)}.</p><div><strong>Masks (${result.masks.length})</strong>${masks}</div>${images}</section>`;
 }
 
-function createComparisonReport(summary, embeddedImages) {
+// Keep the standalone data URLs, but only materialize one result at a time.
+function* createComparisonReport(summary, outputDir) {
   const overallStatus = summary.passed ? 'passed' : 'failed';
   const fatalErrors = summary.fatalErrors.length
     ? `<section class="errors"><h2>Fatal errors</h2><ul>${summary.fatalErrors.map((error) => `<li>${escapeHtml(error)}</li>`).join('')}</ul></section>`
     : '';
-  const results = summary.results.length
-    ? summary.results.map((result) => renderComparisonResult(result, embeddedImages)).join('')
-    : '<section class="empty"><h2>No comparison results</h2><p>No valid screenshot pairs were available.</p></section>';
   const baseCapture = renderCaptureAttestation('Base capture', summary.captures?.base);
   const headCapture = renderCaptureAttestation('Head capture', summary.captures?.head);
   const scenarioConfig = summary.scenarioConfig
     ? `<section class="capture"><h2>Scenario policy</h2><dl><dt>Schema</dt><dd><code>${escapeHtml(summary.scenarioConfig.schemaVersion)}</code></dd><dt>SHA-256</dt><dd><code>${escapeHtml(summary.scenarioConfig.sha256)}</code></dd><dt>Size</dt><dd>${summary.scenarioConfig.sizeBytes} bytes</dd><dt>Base binding</dt><dd><code>${escapeHtml(annotationText(summary.scenarioConfig.revisionPair?.base))}</code></dd><dt>Head binding</dt><dd><code>${escapeHtml(annotationText(summary.scenarioConfig.revisionPair?.head))}</code></dd></dl></section>`
     : '<section class="capture"><h2>Scenario policy</h2><p>Global defaults; no external scenario config.</p></section>';
 
-  return `<!doctype html>
+  yield `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -3383,7 +3398,12 @@ function createComparisonReport(summary, embeddedImages) {
   </header>
   <div class="captures">${baseCapture}${headCapture}${scenarioConfig}</div>
   ${fatalErrors}
-  <main>${results}</main>
+  <main>`;
+  if (!summary.results.length) {
+    yield '<section class="empty"><h2>No comparison results</h2><p>No valid screenshot pairs were available.</p></section>';
+  }
+  for (const result of summary.results) yield renderComparisonResult(result, outputDir);
+  yield `</main>
 </body>
 </html>
 `;
@@ -3411,12 +3431,37 @@ function logSummary(summary, summaryPath) {
   console.log(`\nSummary saved to: ${summaryPath}`);
 }
 
+function failedPairResult(pair, error) {
+  const failureClassification = classifyPairFailure(error.failureType || 'comparison');
+  const pairCaptureValidity = aggregateCaptureValidity(pair.captureValidityByRevision);
+  return {
+    ...failureClassification,
+    captureValidity:
+      failureClassification.captureValidity === 'valid'
+        ? pairCaptureValidity
+        : failureClassification.captureValidity,
+    filename: pair.filename,
+    page: pair.page,
+    required: pair.required,
+    status: 'failed',
+    error: error.message,
+    failureType: error.failureType || 'comparison',
+    thresholdsEvaluated: false,
+    policy: pair.policy,
+    semanticScenario: pair.semanticScenario,
+    scenarioTitle: pair.scenarioTitle,
+    captureValidityByRevision: pair.captureValidityByRevision,
+    captureEvidenceByRevision: pair.captureEvidenceByRevision,
+    routes: pair.routes,
+    viewport: pair.viewport,
+  };
+}
+
 async function runComparison(options, dependencies = {}) {
   validateDistinctDirectories(options);
   const compareImages = dependencies.looksSame || looksSame;
   const fatalErrors = validateComparisonOptions(options);
   const results = [];
-  const embeddedImages = new Map();
   let captures = { base: null, head: null };
   let mainLabel = 'main (base)';
   let prLabel = 'PR (head)';
@@ -3450,16 +3495,30 @@ async function runComparison(options, dependencies = {}) {
       if (fs.readdirSync(options.outputDir).length) {
         for (const pair of plan.pairs) {
           if (!pair.policy.masks.length) continue;
-          for (const [record, file, side] of [
-            [pair.mainRecord, pair.mainPath, 'Base'],
-            [pair.prRecord, pair.prPath, 'Head'],
-          ]) {
-            const { width, height } = await sharp(
-              validateFreshCapture(record, file, side),
-            ).metadata();
-            validateMasksForImage(pair.policy.masks, width, height);
+          try {
+            for (const [record, file, side] of [
+              [pair.mainRecord, pair.mainPath, 'Base'],
+              [pair.prRecord, pair.prPath, 'Head'],
+            ]) {
+              const { width, height } = await sharp(
+                validateFreshCapture(record, file, side),
+              ).metadata();
+              validateMasksForImage(pair.policy.masks, width, height);
+            }
+          } catch (error) {
+            if (error.failureType === 'config') throw error;
+            results.push(
+              failedPairResult(
+                pair,
+                error instanceof ComparisonError
+                  ? error
+                  : new ComparisonError(error.message, 'corrupt'),
+              ),
+            );
           }
         }
+        if (results.length)
+          throw new ComparisonError('Cannot validate masks for failed screenshot pairs.', 'config');
       }
       cleanComparisonOutputs(options.outputDir, plan.outputFilenames);
       prepared = true;
@@ -3498,14 +3557,6 @@ async function runComparison(options, dependencies = {}) {
             outputDir: options.outputDir,
             page: pair.scenarioTitle,
             prLabel,
-          });
-          embeddedImages.set(pair.filename, {
-            ...Object.fromEntries(
-              Object.entries(artifacts).map(([name, artifact]) => [
-                name,
-                fs.readFileSync(path.join(options.outputDir, artifact.filename)),
-              ]),
-            ),
           });
           const commonResult = {
             comparisonCategory: comparisonCategory(pair.semanticScenario),
@@ -3563,32 +3614,11 @@ async function runComparison(options, dependencies = {}) {
               );
             }
           }
-          const failureClassification = classifyPairFailure(error.failureType || 'comparison');
-          const pairCaptureValidity = aggregateCaptureValidity(pair.captureValidityByRevision);
-          results.push({
-            ...failureClassification,
-            captureValidity:
-              failureClassification.captureValidity === 'valid'
-                ? pairCaptureValidity
-                : failureClassification.captureValidity,
-            filename: pair.filename,
-            page: pair.page,
-            required: pair.required,
-            status: 'failed',
-            error: error.message,
-            failureType: error.failureType || 'comparison',
-            thresholdsEvaluated: false,
-            policy: pair.policy,
-            semanticScenario: pair.semanticScenario,
-            scenarioTitle: pair.scenarioTitle,
-            captureValidityByRevision: pair.captureValidityByRevision,
-            captureEvidenceByRevision: pair.captureEvidenceByRevision,
-            routes: pair.routes,
-            viewport: pair.viewport,
-          });
+          results.push(failedPairResult(pair, error));
         }
       }
     } catch (error) {
+      if (error.failureType === 'partial-cleanup') throw error;
       fatalErrors.push(error.message);
     }
   }
@@ -3612,9 +3642,18 @@ async function runComparison(options, dependencies = {}) {
     }
     cleanComparisonOutputs(options.outputDir);
   }
-  const report = createComparisonReport(summary, embeddedImages);
-  fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: 'wx' });
-  fs.writeFileSync(reportPath, report, { flag: 'wx' });
+  const summaryJson = `${JSON.stringify(summary, null, 2)}\n`;
+  if (Buffer.byteLength(summaryJson) > MAX_SUMMARY_BYTES) {
+    throw new ComparisonError(
+      `Comparison summary exceeds the upload limit of ${MAX_SUMMARY_BYTES} bytes.`,
+      'config',
+    );
+  }
+  fs.writeFileSync(summaryPath, summaryJson, { flag: 'wx' });
+  await pipeline(
+    createComparisonReport(summary, options.outputDir),
+    fs.createWriteStream(reportPath, { flags: 'wx' }),
+  );
   logSummary(summary, summaryPath);
   console.log(`Report saved to: ${reportPath}`);
 
@@ -3653,6 +3692,7 @@ async function main(args = process.argv.slice(2), env = process.env) {
 }
 
 module.exports = {
+  MAX_VIEWPORTS,
   CAPTURE_MANIFEST_SCHEMA_VERSION,
   SEMANTIC_ID_NORMALIZATION_SCHEMA_VERSION,
   COMPARISON_REPORT_FILENAME,

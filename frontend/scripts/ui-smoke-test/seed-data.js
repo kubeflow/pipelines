@@ -112,11 +112,13 @@ const METRICS_OUTPUT_COMMAND = `case "$5" in
 ${SEMANTIC_RESOURCE_DEFINITIONS.runs
   .map(
     ({ semanticKey, displayName }) =>
-      `              ${semanticKey}) report_run='${displayName}'; printf '%s' '${JSON.stringify(metricsExecutorOutputForRun(semanticKey))}' > "$metadata_path" ;;`,
+      `  ${semanticKey}) report_run='${displayName}'; printf '%s' '${JSON.stringify(metricsExecutorOutputForRun(semanticKey))}' > "$metadata_path" ;;`,
   )
   .join('\n')}
-              *) echo 'Unknown fixture run' >&2; exit 1 ;;
-            esac`;
+  *) echo 'Unknown fixture run' >&2; exit 1 ;;
+esac
+printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' "<p>$report_run</p>" > "$3"
+printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' '' "$report_run" > "$4"`;
 
 const MINIMAL_PIPELINE_YAML = `pipelineInfo:
   name: ui-smoke-pipeline
@@ -216,9 +218,7 @@ deploymentSpec:
             mkdir -p "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" "$(dirname "$4")"
             : > "$1"
             : > "$2"
-            ${METRICS_OUTPUT_COMMAND}
-            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' "<p>$report_run</p>" > "$3"
-            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' '' "$report_run" > "$4"
+            ${METRICS_OUTPUT_COMMAND.replaceAll('\n', '\n            ')}
           - ui-smoke-metrics
           - "{{$.outputs.artifacts['scalar_metrics'].path}}"
           - "{{$.outputs.artifacts['roc_curve'].path}}"
@@ -462,9 +462,7 @@ deploymentSpec:
             mkdir -p "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" "$(dirname "$4")"
             : > "$1"
             : > "$2"
-            ${METRICS_OUTPUT_COMMAND}
-            printf '%s\\n' '<h1>UI Smoke HTML Report</h1><p>Deterministic artifact content.</p>' "<p>$report_run</p>" > "$3"
-            printf '%s\\n' '# UI Smoke Markdown Report' '' 'Deterministic artifact content.' '' "$report_run" > "$4"
+            ${METRICS_OUTPUT_COMMAND.replaceAll('\n', '\n            ')}
           - ui-smoke-metrics
           - "{{$.outputs.artifacts['scalar_metrics'].path}}"
           - "{{$.outputs.artifacts['roc_curve'].path}}"
@@ -1960,6 +1958,21 @@ async function seedData(options = {}) {
         ),
       );
       continue;
+    }
+    // A matching version ID alone can preserve old, unlabeled HTML and Markdown.
+    // Reject stale executors before creating or reusing a run on that version.
+    const version = semanticSelections.pipelineVersions[definition.pipelineSemanticKey].resource;
+    const spec = version.pipeline_spec || version.pipelineSpec;
+    const deployment = spec?.deploymentSpec || spec?.deployment_spec;
+    const script = deployment?.executors?.['exec-write-metrics']?.container?.args?.[0];
+    if (typeof script !== 'string' || !script.includes(METRICS_OUTPUT_COMMAND)) {
+      return {
+        success: false,
+        error: `Pipeline version ${pipelineReference.pipelineVersionId} lacks the current labeled fixture reports. Reset the smoke-test environment and seed again.`,
+        failureType: 'MISSING_FIXTURE',
+        failures,
+        created,
+      };
     }
     if (resource) {
       const existing = pipelineVersionReference(resource);

@@ -249,6 +249,7 @@ function comparisonSummary(overrides = {}) {
           },
         },
         page: 'run-details-rich-graph',
+        diffPercent: 0,
         status: 'success',
       },
     ],
@@ -266,6 +267,7 @@ function request() {
     artifactRoot,
     baseRevision: pinnedBase,
     baseCommitSha: pinnedBase,
+    failThreshold: 0,
     viewports: '1280x800',
     scenarioCatalog: [{ semanticScenario: 'run-details-rich-graph', required: true }],
     headRevision: 'e92f2e2982e22e28bcd491d7a8358071d8e51662',
@@ -892,6 +894,7 @@ test('upgrade capture validation binds normalization evidence to the semantic ca
             },
           },
           page: 'artifact-details',
+          diffPercent: 3,
           status: 'success',
         },
       ],
@@ -1273,6 +1276,26 @@ test('the adapter helper converts built-in comparison output into attested artif
   });
   assert.equal(result.complete, true);
   assert.equal(result.comparisonPassed, true);
+  const raw = fs.readFileSync(sourceSummaryPath);
+  for (const artifact of [diffPath, sourceSummaryPath]) {
+    fs.unlinkSync(artifact);
+    const missing = await orchestrateUpgrade({
+      capabilities: capabilities(),
+      operations,
+      request: request(),
+    });
+    assert.equal(missing.complete, false);
+    assert.equal(missing.phase, PHASES.COMPARE_CAPTURES);
+    fs.writeFileSync(artifact, artifact === diffPath ? image : raw);
+  }
+  fs.appendFileSync(sourceSummaryPath, ' ');
+  const modified = await orchestrateUpgrade({
+    capabilities: capabilities(),
+    operations,
+    request: request(),
+  });
+  assert.equal(modified.complete, false);
+  assert.match(modified.error.message, /source summary changed/);
 });
 
 test('comparison requires a valid summary and HTML report before completion', async () => {
@@ -1313,7 +1336,10 @@ test('comparison requires a valid summary and HTML report before completion', as
 test('a valid visual diff failure stays distinct from capture validity', async () => {
   const failedThresholdSummaryPath = writeJsonArtifact(
     'threshold-comparison-summary.json',
-    comparisonSummary({ passed: false }),
+    comparisonSummary({
+      passed: false,
+      results: [{ ...comparisonSummary().results[0], diffPercent: 1 }],
+    }),
   );
   const { operations } = harness({
     compareCaptures: async () => ({
@@ -1796,11 +1822,11 @@ test('upgrade refuses a different base or missing requested mobile evidence', as
 });
 
 test('writers receive immutable copies of the verified comparison verdict', async () => {
-  let snapshot;
+  let snapshot, changed;
   const { operations } = harness({
     async writeResult(value) {
       snapshot = value;
-      assert.equal(Reflect.set(value, 'comparisonPassed', false), false);
+      changed = Reflect.set(value, 'comparisonPassed', false);
     },
   });
   const result = await orchestrateUpgrade({
@@ -1808,6 +1834,46 @@ test('writers receive immutable copies of the verified comparison verdict', asyn
     operations,
     request: request(),
   });
+  assert.equal(changed, false);
+  assert.equal(result.complete, true);
+  assert.equal(result.resultWriteError, undefined);
   assert.notEqual(snapshot, result);
   assert.equal(result.comparisonPassed, true);
+});
+
+test('upgrade evaluates required pixels against the selected threshold even if the adapter did not forward it', async () => {
+  for (const [failThreshold, passed] of [
+    [0, false],
+    [null, true],
+    [1, true],
+  ]) {
+    const summaryPath = writeJsonArtifact(
+      'different-default.json',
+      comparisonSummary({
+        passed: !passed,
+        results: [
+          {
+            ...comparisonSummary().results[0],
+            diffPercent: 1,
+            scenarioThresholds: { failThreshold: passed ? 0 : null },
+          },
+        ],
+      }),
+    );
+    const { operations } = harness({
+      compareCaptures: async () => ({
+        success: true,
+        summaryPath,
+        reportPath: comparisonReportPath,
+        captureValidity: CAPTURE_VALIDITY.VALID,
+      }),
+    });
+    const result = await orchestrateUpgrade({
+      capabilities: capabilities(),
+      operations,
+      request: { ...request(), failThreshold },
+    });
+    assert.equal(result.complete, true);
+    assert.equal(result.comparisonPassed, passed);
+  }
 });

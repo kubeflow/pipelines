@@ -211,7 +211,7 @@ function getChangedFiles(baseRef, headRef = 'HEAD', options = {}) {
   const range = options.compareEndpoints ? `${baseRef}..${headRef}` : `${baseRef}...${headRef}`;
   try {
     const committed = parseNullDelimitedFileList(
-      git(['diff', '--no-renames', '--name-only', '-z', '--diff-filter=ACMRTD', range], cwd, {
+      git(['diff', '--no-renames', '--name-only', '-z', '--diff-filter=ACMRTD', range, '--'], cwd, {
         trim: false,
       }),
     );

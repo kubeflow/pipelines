@@ -22,11 +22,13 @@ const {
   createResultWriteFailure,
   immutableSnapshot,
   orchestrateUpgrade,
+  verifyRetainedComparison,
   validateOperations: validateUpgradeOperations,
   validateRequest: validateUpgradeRequest,
   validateSafeRemovedResources,
   writeUpgradeComparisonArtifacts,
 } = require('./upgrade-orchestrator');
+const { MAX_VIEWPORTS } = require('./generate-comparison');
 const { validateRepository: validateGithubRepository } = require('./upload-to-pr');
 
 const SCRIPT_DIR = __dirname;
@@ -118,7 +120,7 @@ Supported options:
   --head-checkout <path>          Reviewed local checkout used by --full-stack or --upgrade
   --trust-local-head              Confirm that the selected local runtime may execute
   --trust-base-code               Confirm that a non-release --full-stack base ref may execute
-  --viewports <WxH,...>           Capture viewports (default: 1280x800)
+  --viewports <WxH,...>           Capture up to ${MAX_VIEWPORTS} viewports (default: 1280x800)
   --fail-threshold <percent|none> Fail above this visual-difference percentage (default: 0)
   --diff-threshold <percent>      Draw diff markers above this percentage (default: 0)
   --scenario-policy <path>       Optional reviewed per-scenario thresholds and masks
@@ -176,6 +178,8 @@ function normalizeHttpUrl(value, optionName = '--url') {
 
 function validateViewports(value) {
   const viewports = value.split(',').map((item) => item.trim());
+  if (viewports.length > MAX_VIEWPORTS)
+    throw new Error(`--viewports accepts at most ${MAX_VIEWPORTS} entries.`);
   if (viewports.length === 0 || viewports.some((item) => !/^[1-9]\d*x[1-9]\d*$/.test(item))) {
     throw new Error('--viewports must be a comma-separated WIDTHxHEIGHT list.');
   }
@@ -623,7 +627,23 @@ async function waitForUrl(urlValue, child, timeout = 30000) {
 }
 
 function gitOutput(args, cwd = REPO_ROOT, options = {}) {
-  return execute('git', args, { cwd, ...options });
+  // Hook environments can override the checkout even when cwd is explicit.
+  const env = { ...process.env, ...options.env };
+  for (const name of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_COMMON_DIR',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_IMPLICIT_WORK_TREE',
+    'GIT_GRAFT_FILE',
+    'GIT_SHALLOW_FILE',
+    'GIT_PREFIX',
+    'GIT_REPLACE_REF_BASE',
+  ])
+    delete env[name];
+  return execute('git', args, { cwd, ...options, env });
 }
 
 function addDetachedWorktree(target, gitRef, repositoryRoot = REPO_ROOT) {
@@ -1042,6 +1062,7 @@ function copyOverlayEntry(targetRoot, entry) {
 }
 
 function validateSnapshotSymlinks(snapshotRoot) {
+  const paths = new Set();
   const pending = [snapshotRoot];
   while (pending.length > 0) {
     const directory = pending.pop();
@@ -1052,6 +1073,7 @@ function validateSnapshotSymlinks(snapshotRoot) {
         pending.push(entryPath);
         continue;
       }
+      paths.add(path.relative(snapshotRoot, entryPath).split(path.sep).join('/'));
       if (!entry.isSymbolicLink()) continue;
       const linkedPath = path.resolve(path.dirname(entryPath), fs.readlinkSync(entryPath));
       let realLinkedPath;
@@ -1072,6 +1094,7 @@ function validateSnapshotSymlinks(snapshotRoot) {
       }
     }
   }
+  return paths;
 }
 
 function sourceFingerprintLabel(provenance) {
@@ -1086,20 +1109,35 @@ function formatSourceRevision(provenance, fallbackCommit) {
 
 // A clean filter can map different build inputs to the same index blob.
 // Reject such snapshots so the attested tree identifies the bytes on disk.
-function verifyMaterializedTree(root, git) {
+function snapshotFile(file, mode, name) {
+  const stat = fs.lstatSync(file);
+  const actualMode = stat.isSymbolicLink() ? '120000' : stat.mode & 0o100 ? '100755' : '100644';
+  if ((!stat.isFile() && !stat.isSymbolicLink()) || mode !== actualMode)
+    throw new Error('Unsupported or mismatched snapshot mode for ' + name);
+  return stat.isSymbolicLink()
+    ? fs.readlinkSync(file, { encoding: 'buffer' })
+    : fs.readFileSync(file);
+}
+
+function verifyMaterializedTree(sourceRoot, root, git, paths) {
+  const selected = new Set(
+    parseNullDelimitedGitPaths(
+      git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], sourceRoot, {
+        encoding: 'buffer',
+      }),
+    ),
+  );
+
   const entries = git(['ls-files', '--stage', '-z'], root, { encoding: 'buffer' });
   for (const entry of parseNullDelimitedGitPaths(entries)) {
     const tab = entry.indexOf('\t');
     const [mode, oid] = entry.slice(0, tab).split(' ');
     const name = validateSnapshotRelativePath(entry.slice(tab + 1));
-    const file = path.join(root, name);
-    const stat = fs.lstatSync(file);
-    const actualMode = stat.isSymbolicLink() ? '120000' : stat.mode & 0o100 ? '100755' : '100644';
-    if ((!stat.isFile() && !stat.isSymbolicLink()) || mode !== actualMode)
-      throw new Error('Unsupported or mismatched snapshot mode for ' + name);
-    const bytes = stat.isSymbolicLink()
-      ? fs.readlinkSync(file, { encoding: 'buffer' })
-      : fs.readFileSync(file);
+    if (!paths.delete(name) || !selected.delete(name))
+      throw new Error('Unexpected staged snapshot path: ' + name);
+    const bytes = snapshotFile(path.join(root, name), mode, name);
+    if (!bytes.equals(snapshotFile(path.join(sourceRoot, name), mode, name)))
+      throw new Error('Selected source bytes differ from materialized snapshot for ' + name);
     const blob = crypto
       .createHash(oid.length === 40 ? 'sha1' : 'sha256')
       .update('blob ' + bytes.length + '\0')
@@ -1107,6 +1145,15 @@ function verifyMaterializedTree(root, git) {
       .digest('hex');
     if (blob !== oid)
       throw new Error('Materialized snapshot bytes differ from the staged blob for ' + name);
+  }
+  if (paths.size)
+    throw new Error(
+      'Materialized snapshot path is missing from the index: ' + paths.values().next().value,
+    );
+  // A tracked file intentionally deleted in the working tree remains in its index.
+  for (const name of selected) {
+    if (fs.lstatSync(path.join(sourceRoot, name), { throwIfNoEntry: false }))
+      throw new Error('Snapshot omitted selected source: ' + name);
   }
 }
 
@@ -1135,13 +1182,14 @@ function materializeTrustedHeadSnapshot(sourceRoot, targetRoot, options = {}) {
       git(['apply', '--binary', '--whitespace=nowarn', patchPath], targetRoot);
     }
     for (const entry of firstCapture.untrackedEntries) copyOverlayEntry(targetRoot, entry);
-    validateSnapshotSymlinks(targetRoot);
   } finally {
     fs.rmSync(patchPath, { force: true });
   }
 
-  git(['add', '--all', '--', '.'], targetRoot);
-  verifyMaterializedTree(targetRoot, git);
+  const paths = validateSnapshotSymlinks(targetRoot);
+  // Only the reviewed overlay is copied, including explicitly staged ignored paths.
+  git(['add', '--all', '--force', '--', '.'], targetRoot);
+  verifyMaterializedTree(sourceRoot, targetRoot, git, paths);
   const tree = git(['write-tree'], targetRoot).trim().toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(tree)) {
     throw new Error('Could not compute the trusted source snapshot tree.');
@@ -2096,6 +2144,7 @@ async function runUpgradeComparison({
   const request = {
     artifactRoot: run.runDir,
     baseCommitSha,
+    failThreshold: options.failThreshold,
     viewports: options.viewports,
     scenarioCatalog: require('./semantic-capture-scenarios').getSemanticScenarioCatalog(),
     baseRevision: `${changes.baseRef}@${baseCommitSha}`,
@@ -2237,6 +2286,7 @@ async function runUpgradeComparison({
     if (cleanupUpgradeEnvironment) {
       try {
         await cleanupUpgradeEnvironment();
+        if (result?.complete) verifyRetainedComparison(result.comparison, run.runDir);
       } catch (error) {
         cleanupError = error;
       }

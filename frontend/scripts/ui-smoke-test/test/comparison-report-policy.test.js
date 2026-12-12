@@ -1954,3 +1954,100 @@ test('invalid replay keeps a prior successful report and images intact', async (
   for (const [file, bytes] of before) assert.deepEqual(fs.readFileSync(file), bytes);
   assert.equal((await replay(8)).exitCode, 0);
 });
+
+test('writes a standalone report one pair at a time for 1,005 managed images', async (t) => {
+  const root = await createBrowserPair(
+    t,
+    Array.from({ length: 201 }, (_, index) => {
+      const result = captureResult(`page-${index}-10x10.png`);
+      return { base: result, head: result, headColor: '#111111' };
+    }),
+  );
+  const run = await comparison.runComparison(options(root));
+  assert.equal(run.exitCode, 0, run.summary.fatalErrors.join('; '));
+  assert.equal(JSON.parse(fs.readFileSync(run.summaryPath)).stats.success, 201);
+  let figures = 0;
+  for (const section of comparison.createComparisonReport(run.summary, options(root).outputDir)) {
+    const count = section.match(/<figure>/g)?.length || 0;
+    assert.ok(count <= 5);
+    figures += count;
+  }
+  assert.equal(figures, 1005);
+  const report = fs.readFileSync(run.reportPath, 'utf8');
+  assert.equal(report.match(/<img src="data:image\/png;base64,/g).length, 1005);
+  assert.match(report, /<\/html>\s*$/);
+});
+
+test('rejects summaries over the uploader byte limit before publishing either file', async (t) => {
+  const diagnostics = {
+    consoleErrors: Array.from({ length: 50 }, () => ({ message: '界'.repeat(2000) })),
+    failedRequests: [],
+    dropped: { consoleErrors: 0, failedRequests: 0 },
+  };
+  const root = await createBrowserPair(
+    t,
+    Array.from({ length: 18 }, (_, index) => {
+      const result = captureResult(`page-${index}-10x10.png`, { diagnostics });
+      return { base: result, head: result, headColor: '#111111' };
+    }),
+  );
+  await assert.rejects(comparison.runComparison(options(root)), /summary exceeds the upload limit/);
+  for (const name of ['summary.json', 'report.html'])
+    assert.equal(fs.existsSync(path.join(root, 'comparison', name)), false);
+});
+
+test('replay checks all managed paths before deleting a report and detects partial cleanup', async (t) => {
+  const image = captureResult('runs-10x10.png');
+  const root = await createBrowserPair(t, [{ base: image, head: image }]);
+  const config = options(root, { failThreshold: null });
+  const previous = await comparison.runComparison(config);
+  const png = path.join(config.outputDir, image.filename);
+  fs.unlinkSync(previous.summaryPath);
+  fs.mkdirSync(previous.summaryPath);
+  const invalid = await comparison.runComparison(config);
+  assert.equal(invalid.exitCode, 1);
+  assert.match(invalid.summary.fatalErrors.join(' '), /not a file: .*summary.json/);
+  assert.ok(fs.existsSync(png));
+  assert.ok(fs.existsSync(previous.reportPath));
+  fs.rmdirSync(previous.summaryPath);
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, 'unlinkSync', (target) => {
+    if (target === previous.reportPath) throw new Error('simulated unlink failure');
+    return unlink(target);
+  });
+  await assert.rejects(
+    comparison.runComparison(config),
+    /Partial comparison cleanup.*simulated unlink failure/,
+  );
+  mock.mock.restore();
+  assert.equal(fs.existsSync(png), false);
+  assert.ok(fs.existsSync(previous.reportPath));
+});
+
+test('masked replay identifies missing screenshots per pair and preserves earlier outputs', async (t) => {
+  const image = captureResult('runs-10x10.png');
+  const root = await createBrowserPair(t, [{ base: image, head: image }]);
+  const first = await comparison.runComparison(options(root, { failThreshold: null }));
+  const files = [
+    first.reportPath,
+    first.summaryPath,
+    path.join(root, 'comparison', image.filename),
+  ];
+  const saved = files.map((file) => fs.readFileSync(file));
+  fs.unlinkSync(path.join(root, 'head', image.filename));
+  const replay = await comparison.runComparison(
+    options(root, {
+      scenarioConfigPath: writeScenarioConfig(root, [
+        { semanticScenario: 'runs', masks: [{ x: 1, y: 1, width: 2, height: 2 }] },
+      ]),
+    }),
+  );
+  assert.equal(replay.exitCode, 1);
+  assert.equal(replay.summary.stats.missing, 1);
+  assert.equal(replay.summary.results[0].filename, image.filename);
+  assert.match(replay.summary.results[0].error, /Head screenshot is missing/);
+  assert.deepEqual(
+    files.map((file) => fs.readFileSync(file)),
+    saved,
+  );
+});

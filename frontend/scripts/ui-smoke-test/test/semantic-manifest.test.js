@@ -1954,10 +1954,16 @@ test('native fixtures reject extra workers and reserve the optional root ID', ()
     task_id: 'extra',
     parent_task_id: 'nested-dag',
   });
-  assert.throws(
-    () => extractRunBinding(response, 'run.rich'),
-    /Unrecognized native fixture task extra-worker/,
+  const rejected = buildSemanticDeployment({
+    logical: buildLogicalFixtures(RICH_RESOURCE_DEFINITIONS),
+    runResponses: [richRunObservation(response)],
+  });
+  assert.equal(rejected.validation.valid, false);
+  assert.match(
+    rejected.validation.errors.join(' '),
+    /unrecognized native fixture task extra-worker/,
   );
+  assert.equal(rejected.bindings.runs['run.rich'].unrecognizedTasks[0].parentTaskId, 'nested-dag');
   response.tasks.pop();
   response.tasks.push({ type: 'ROOT', task_id: 'root' });
   assert.equal(extractRunBinding(response, 'run.rich').rootTask.taskId, 'root');
@@ -1967,4 +1973,10 @@ test('native fixtures reject extra workers and reserve the optional root ID', ()
   assert.throws(() => validateCombinedSemanticManifest(manifest), /duplicate native task ID/);
   run.rootTask.taskId = ' ';
   assert.throws(() => validateCombinedSemanticManifest(manifest), /invalid native ROOT task/);
+  delete run.rootTask;
+  const metrics = manifest.deployments.head.bindings.runs['run.training-2'];
+  metrics.rootTask = { taskId: 'root', type: 'ROOT' };
+  assert.throws(() => validateCombinedSemanticManifest(manifest), /ROOT must be referenced/);
+  metrics.taskInstances['task.write-metrics'][0].parentTaskId = 'root';
+  assert.equal(validateCombinedSemanticManifest(manifest), manifest);
 });

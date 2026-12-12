@@ -64,11 +64,14 @@ function withBuiltImageIds(runner) {
 
 function createTestStack(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kfp-kind-stack-'));
+  const clusterName =
+    overrides.clusterName ||
+    `ui-smoke-base-${path.basename(root).slice(-6).toLowerCase()}-${process.pid}`;
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   return cluster.createKindStack({
     archiveDir: path.join(root, 'archives'),
-    clusterName: 'ui-smoke-base-test',
-    context: 'kind-ui-smoke-base-test',
+    clusterName,
+    context: `kind-${clusterName}`,
     kubeconfigPath: path.join(root, 'kubeconfig'),
     ports: {
       api: 3102,
@@ -378,14 +381,14 @@ test('two stack instances route creation and kubectl through independent kubecon
     return success();
   };
   const base = cluster.createKindStack({
-    clusterName: 'ui-smoke-run-base',
+    clusterName: `ui-smoke-run-base-${process.pid}`,
     kubeconfigPath: path.join(root, 'base', 'kubeconfig'),
     ports: { api: 3302, frontendServer: 3301, metadata: 9390, objectStore: 9300 },
     role: 'base',
     runner,
   });
   const head = cluster.createKindStack({
-    clusterName: 'ui-smoke-run-head',
+    clusterName: `ui-smoke-run-head-${process.pid}`,
     kubeconfigPath: path.join(root, 'head', 'kubeconfig'),
     ports: { api: 3402, frontendServer: 3401, metadata: null, objectStore: 9400 },
     role: 'head',
@@ -395,8 +398,8 @@ test('two stack instances route creation and kubectl through independent kubecon
   const baseResult = await base.createCluster();
   const headResult = await head.createCluster();
 
-  assert.equal(baseResult.context, 'kind-ui-smoke-run-base');
-  assert.equal(headResult.context, 'kind-ui-smoke-run-head');
+  assert.equal(baseResult.context, `kind-${base.clusterName}`);
+  assert.equal(headResult.context, `kind-${head.clusterName}`);
   const creates = calls.filter((call) => call.command === 'kind' && call.args[0] === 'create');
   assert.deepEqual(
     creates.map((call) => call.args),
@@ -405,7 +408,7 @@ test('two stack instances route creation and kubectl through independent kubecon
         'create',
         'cluster',
         '--name',
-        'ui-smoke-run-base',
+        base.clusterName,
         '--kubeconfig',
         path.join(root, 'base', 'kubeconfig'),
       ],
@@ -413,7 +416,7 @@ test('two stack instances route creation and kubectl through independent kubecon
         'create',
         'cluster',
         '--name',
-        'ui-smoke-run-head',
+        head.clusterName,
         '--kubeconfig',
         path.join(root, 'head', 'kubeconfig'),
       ],
@@ -1286,7 +1289,7 @@ test('byte-identical component images are retagged per stack before normal image
 
   assert.equal(
     overrides.images.visualization,
-    'kfp-ui-smoke/visualization:ui-smoke-base-test-head-sha',
+    `kfp-ui-smoke/visualization:${stack.clusterName}-head-sha`,
   );
   assert.deepEqual(overrides.deployments, [
     {
@@ -1442,7 +1445,7 @@ test('partial reuse cleanup releases only successfully created tags and refuses 
   stack.cleanupOwnedImages();
   assert.deepEqual(
     calls.filter(({ args }) => args[0] === 'image' && args[1] === 'rm').map(({ args }) => args[2]),
-    ['kfp-ui-smoke/visualization:ui-smoke-base-test-partial-head'],
+    [`kfp-ui-smoke/visualization:${stack.clusterName}-partial-head`],
   );
 });
 
@@ -1909,7 +1912,7 @@ test('refuses to reuse the exact managed cluster before side effects', async (t)
   const stack = createTestStack(t, {
     runner: (command, args) => {
       calls.push({ args, command });
-      if (command === 'kind' && args[0] === 'get') return success('ui-smoke-base-test');
+      if (command === 'kind' && args[0] === 'get') return success(stack.clusterName);
       return success();
     },
   });
@@ -1990,7 +1993,7 @@ test('detects and removes a partial cluster left by failed Kind creation', async
       calls.push({ args, command, options });
       if (command === 'kind' && args[0] === 'get') {
         checks++;
-        return success(checks === 1 ? '' : 'ui-smoke-base-test');
+        return success(checks === 1 ? '' : stack.clusterName);
       }
       if (command === 'kind' && args[0] === 'create') {
         return { success: false, error: 'node created before failure', output: '' };
@@ -2131,12 +2134,12 @@ test('deployRevision patches exact component images before the first workload ap
     tagSuffix: 'head-sha',
   });
 
-  assert.equal(result.images.apiserver, 'kfp-ui-smoke/apiserver:ui-smoke-base-test-head-sha');
+  assert.equal(result.images.apiserver, `kfp-ui-smoke/apiserver:${stack.clusterName}-head-sha`);
   const patch = JSON.parse(overlay.patches[0].patch);
   assert.equal(patch.metadata.name, 'ml-pipeline');
   assert.equal(
     patch.spec.template.spec.containers[0].image,
-    'kfp-ui-smoke/apiserver:ui-smoke-base-test-head-sha',
+    `kfp-ui-smoke/apiserver:${stack.clusterName}-head-sha`,
   );
   const buildIndex = calls.findIndex(
     (call) => call.command === 'docker' && call.args[0] === 'build',
@@ -2342,7 +2345,7 @@ test('stack diagnostics are bounded and always use the run-scoped kubeconfig and
     runner(command, args, options) {
       calls.push({ args, command, options });
       if (command === 'kind' && args[0] === 'get') {
-        return success(clusterExists ? 'ui-smoke-base-test' : '');
+        return success(clusterExists ? stack.clusterName : '');
       }
       if (command === 'kind' && args[0] === 'create') clusterExists = true;
       if (
@@ -2836,12 +2839,13 @@ test('cluster creation locks inventory and never owns a conflicting cluster', as
   let competing;
   const competitor = createTestStack(t, { runner: () => success() });
   const stack = createTestStack(t, {
+    clusterName: competitor.clusterName,
     runner(command, args) {
       if (command === 'kind' && args[0] === 'create') {
         competing = competitor.createCluster();
         return {
           success: false,
-          error: 'node(s) already exist for a cluster with the name "ui-smoke-base-test"',
+          error: `node(s) already exist for a cluster with the name "${competitor.clusterName}"`,
         };
       }
       if (command === 'kind' && args[0] === 'delete')
@@ -2855,7 +2859,19 @@ test('cluster creation locks inventory and never owns a conflicting cluster', as
   await competitor.createCluster();
 });
 
-test('failed inventory after partial creation leaves cleanup pending', async (t) => {
+test('Kind creation recovers a lock left by an exited process', async (t) => {
+  const stack = createTestStack(t, { runner: () => success() });
+  const lock = path.join(os.tmpdir(), `kfp-kind-${stack.clusterName}.lock`);
+  const exited = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  fs.mkdirSync(lock);
+  t.after(() => fs.rmSync(lock, { force: true, recursive: true }));
+  fs.writeFileSync(path.join(lock, String(exited.pid)), '');
+  await stack.createCluster();
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('unknown Kind inventory never permits delayed cleanup of a later cluster', async (t) => {
   let gets = 0;
   let deletes = 0;
   const stack = createTestStack(t, {
@@ -2868,9 +2884,13 @@ test('failed inventory after partial creation leaves cleanup pending', async (t)
       return success();
     },
   });
-  await assert.rejects(stack.createCluster(), /cleanup is still pending/);
-  assert.equal(stack.destroyOwnedCluster().success, true);
-  assert.equal(deletes, 1);
+  await assert.rejects(stack.createCluster(), /Cannot confirm rollback/);
+  const later = createTestStack(t, { clusterName: stack.clusterName, runner: () => success() });
+  await later.createCluster();
+  const cleanup = stack.destroyOwnedCluster();
+  assert.equal(cleanup.success, false);
+  assert.match(cleanup.error, /manual cleanup/);
+  assert.equal(deletes, 0);
 });
 
 test('IPv6-only kubectl startup cannot claim another listener on IPv4', async (t) => {

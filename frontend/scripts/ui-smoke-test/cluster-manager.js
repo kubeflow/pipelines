@@ -197,6 +197,42 @@ function validateName(value, description) {
   return value;
 }
 
+// Publish the PID and lock together. A contender can recover only the observed dead
+// owner's marker, never a later owner's. Renaming over a nonempty directory fails.
+function withKindCreationLock(clusterName, create) {
+  const lock = path.join(os.tmpdir(), `kfp-kind-${clusterName}.lock`);
+  const staging = fs.mkdtempSync(lock + '-');
+  const marker = String(process.pid);
+  try {
+    fs.writeFileSync(path.join(staging, marker), '');
+    try {
+      fs.renameSync(staging, lock);
+    } catch (error) {
+      if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+      const entries = fs.readdirSync(lock);
+      const owner = entries[0];
+      if (entries.length !== 1 || !/^[1-9]\d*$/.test(owner)) {
+        throw new Error(`Cannot verify Kind creation lock owner: ${lock}`);
+      }
+      try {
+        process.kill(Number(owner), 0);
+        throw new Error(`Kind creation lock already exists: ${lock}`);
+      } catch (probeError) {
+        if (probeError.code !== 'ESRCH') throw probeError;
+        fs.unlinkSync(path.join(lock, owner));
+        fs.renameSync(staging, lock);
+      }
+    }
+    try {
+      return create();
+    } finally {
+      fs.renameSync(lock, staging);
+    }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 function validatePort(value, description) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -538,7 +574,7 @@ function createKindStack(config = {}) {
   const verifiedEmulationPlatforms = new Set();
   let frontendServerProcess = null;
   let seedRuntimeLoaded = false;
-  let createdThisRun = false;
+  let pendingRollbackError = null;
   let ownsCluster = false;
 
   const portForwards = Object.freeze(
@@ -2228,7 +2264,7 @@ function createKindStack(config = {}) {
       commandOptions(),
     );
     if (result.success) {
-      createdThisRun = false;
+      pendingRollbackError = null;
       ownsCluster = false;
       seedRuntimeLoaded = false;
       loadedImages.clear();
@@ -2238,6 +2274,8 @@ function createKindStack(config = {}) {
   }
 
   function destroyOwnedCluster(options = {}) {
+    // Once the creation lock has been released, another run may own this name.
+    if (pendingRollbackError) return { success: false, skipped: true, error: pendingRollbackError };
     if (!ownsCluster) {
       log(`Skipping deletion of unowned Kind cluster ${clusterName}.`, 'debug');
       return { skipped: true, success: true };
@@ -2248,17 +2286,19 @@ function createKindStack(config = {}) {
   function throwWithRollback(setupErrors, options = {}) {
     const runner = stackRunner(options);
     let rollbackError = null;
-    if (ownsCluster && !createdThisRun) {
+    let shouldDelete = ownsCluster;
+    if (options.partialCreate) {
       const inventory = runner('kind', ['get', 'clusters']);
       if (!inventory.success) {
+        pendingRollbackError = `Cannot confirm rollback for ${clusterName}. Check the Kind inventory before manual cleanup.`;
         throw new AggregateError(
           [...setupErrors, new Error(inventory.error || 'Kind inventory failed')],
-          `Cannot confirm rollback for ${clusterName}. Cluster cleanup is still pending.`,
+          pendingRollbackError,
         );
       }
-      ownsCluster = inventory.output.split('\n').includes(clusterName);
+      shouldDelete = inventory.output.split('\n').includes(clusterName);
     }
-    if (ownsCluster) {
+    if (shouldDelete) {
       log(`Rolling back failed Kind cluster setup for ${clusterName}...`, 'warn');
       try {
         requireSuccess(
@@ -2267,6 +2307,7 @@ function createKindStack(config = {}) {
         );
       } catch (error) {
         rollbackError = error;
+        if (options.partialCreate) pendingRollbackError = error.message;
       }
     }
     if (rollbackError) {
@@ -2287,18 +2328,7 @@ function createKindStack(config = {}) {
     if (!isKubectlInstalled({ runner })) throw new Error('kubectl is not installed');
     if (!isDockerRunning({ runner })) throw new Error('Docker is not running');
     // Compatibility runs share a fixed name. Serialize the absence check, creation and rollback.
-    const lock = path.join(os.tmpdir(), `kfp-kind-${clusterName}.lock`);
-    try {
-      fs.mkdirSync(lock, { mode: 0o700 });
-    } catch (error) {
-      if (error.code === 'EEXIST') throw new Error(`Kind creation lock already exists: ${lock}`);
-      throw error;
-    }
-    try {
-      return createLockedCluster(runner);
-    } finally {
-      fs.rmdirSync(lock);
-    }
+    return withKindCreationLock(clusterName, () => createLockedCluster(runner));
   }
 
   function createLockedCluster(runner) {
@@ -2314,26 +2344,28 @@ function createKindStack(config = {}) {
     }
 
     fs.mkdirSync(path.dirname(kubeconfigPath), { recursive: true });
+    ownsCluster = false;
+    pendingRollbackError = null;
     log(`Creating Kind cluster ${clusterName}...`);
     const result = runner(
       'kind',
       ['create', 'cluster', '--name', clusterName, '--kubeconfig', kubeconfigPath],
       commandOptions({ timeout: 600000 }),
     );
-    // A Kind process outside this tool can still win the name race.
-    ownsCluster =
-      result.success || !/already exists?/i.test(`${result.error || ''} ${result.output || ''}`);
     if (!result.success) {
+      // A partial create may be rolled back only under this lock. It never grants
+      // permission to delete a same-named cluster in a later cleanup callback.
+      const nameConflict = /already exists?/i.test(`${result.error || ''} ${result.output || ''}`);
       throwWithRollback(
         [
           new Error(
             `Failed to create Kind cluster ${clusterName}: ${result.error || result.output}`,
           ),
         ],
-        { runner },
+        { runner, partialCreate: !nameConflict },
       );
     }
-    createdThisRun = true;
+    ownsCluster = true;
     return { clusterName, context, created: true, kubeconfigPath };
   }
 

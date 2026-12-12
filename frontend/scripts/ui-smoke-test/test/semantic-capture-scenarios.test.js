@@ -131,10 +131,11 @@ test('matrix capture proves distinct fixture values in the correct panels', () =
     return [rows[0].row[1], rows[1].row[1], rows[0].row[0], rows[1].row[0]];
   });
   for (const role of ['base', 'head']) {
-    const predicate = byKey(
-      resolveSemanticScenarios(role, SEED_VALUES),
-      'compare-confusion-matrix',
-    ).actions.find((action) => action.predicate?.name === 'comparisonMatricesReady').predicate;
+    const scenario = byKey(resolveSemanticScenarios(role, SEED_VALUES), 'compare-confusion-matrix');
+    assert.equal(scenario.captureRegion.includeDescendants, 'td, th:not(:empty)');
+    const predicate = scenario.actions.find(
+      (action) => action.predicate?.name === 'comparisonMatricesReady',
+    ).predicate;
     const evaluate = (matrices, withLayoutTable = false) =>
       vm.runInNewContext(`(${predicate.toString()})()`, {
         document: {

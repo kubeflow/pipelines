@@ -979,14 +979,13 @@ function addRelationship(relationships, kind, source, target, evidence = null) {
 
 function buildTaskBindings(tasks, flavor, hydratedArtifacts = []) {
   const observations = [];
+  const unrecognizedTasks = [];
   for (const task of tasks) {
     if (flavor === REVISION_FLAVORS.NATIVE && field(task, 'type') === 'ROOT') continue;
     const semanticKey = taskSemanticKey(task);
     if (!semanticKey) {
       if (flavor === REVISION_FLAVORS.NATIVE) {
-        throw new Error(
-          `Unrecognized native fixture task ${field(task, 'name', 'task_id', 'taskId')}.`,
-        );
+        unrecognizedTasks.push(normalizeTaskBinding(task, flavor, hydratedArtifacts));
       }
       continue;
     }
@@ -1034,6 +1033,7 @@ function buildTaskBindings(tasks, flavor, hydratedArtifacts = []) {
   }
   return {
     relationships,
+    unrecognizedTasks,
     // ParallelFor iterations are rendered scopes, but the native backend persists each body task
     // directly under the LOOP task with its own iteration_index; there is no iteration DAG row.
     scopeInstances: {},
@@ -1107,6 +1107,9 @@ function extractRunBinding(response, semanticKey, options = {}) {
     scopeInstances: taskBindings.scopeInstances,
     semanticKey,
     taskInstances: taskBindings.taskInstances,
+    ...(taskBindings.unrecognizedTasks.length
+      ? { unrecognizedTasks: taskBindings.unrecognizedTasks }
+      : {}),
     // Compatibility projection for existing scenario consumers that expect one task per key.
     tasks: taskBindings.tasks,
   };
@@ -1979,12 +1982,27 @@ function validateRunBinding(runKey, binding, profile, errors) {
 
   const nativeTaskIds = new Set();
   if (binding.revisionFlavor === REVISION_FLAVORS.NATIVE) {
+    if (binding.unrecognizedTasks !== undefined) {
+      const names = Array.isArray(binding.unrecognizedTasks)
+        ? binding.unrecognizedTasks
+            .map((task) => task?.name || task?.taskId || 'unknown')
+            .join(', ')
+        : 'unknown';
+      errors.push(`${runKey}: unrecognized native fixture task ${names}`);
+    }
     if (binding.rootTask !== undefined) {
       const rootId = canonicalIdentifier(binding.rootTask?.taskId);
       if (!rootId || binding.rootTask.type !== 'ROOT' || binding.rootTask.parentTaskId) {
         errors.push(`${runKey}: invalid native ROOT task`);
       } else {
         nativeTaskIds.add(rootId);
+        const referenced = Object.keys(profile.tasks).some((key) => {
+          const instances = binding.taskInstances?.[key];
+          return (
+            Array.isArray(instances) && instances.some((task) => task?.parentTaskId === rootId)
+          );
+        });
+        if (!referenced) errors.push(`${runKey}: native ROOT must be referenced by a fixture task`);
       }
     }
     for (const edge of profile.relationships || []) {

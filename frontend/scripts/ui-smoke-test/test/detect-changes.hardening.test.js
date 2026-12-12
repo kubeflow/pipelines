@@ -50,6 +50,8 @@ test('uses merge-base semantics and excludes base-only commits', (t) => {
   write(repo, 'frontend/server/example.ts', 'export const value = true;');
   write(repo, 'backend/src/base-only.go', 'package base\n');
   commit(repo, 'base advancement');
+  write(repo, 'main..feature', 'ambiguous path');
+  write(repo, 'main...feature', 'ambiguous path');
 
   const result = detectChanges('main', 'feature', { cwd: repo });
   assert.deepEqual(result.changedFiles, ['frontend/src/feature.ts']);

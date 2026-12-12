@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -2978,6 +2979,21 @@ test('cleanup failure is published to both writers without first reporting succe
   assert.match(result.cleanupError.message, /cluster cleanup failed/);
 });
 
+function comparisonEvidence(root) {
+  const file = path.join(root, 'highlighted.png');
+  const bytes = Buffer.from('89504e470d0a1a0a', 'hex');
+  fs.writeFileSync(file, bytes);
+  return {
+    comparisonImages: [
+      {
+        path: file,
+        sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      },
+    ],
+  };
+}
+
 test('upgrade result persistence failures are recorded locally and force a failed run', async (t) => {
   const operations = Object.fromEntries(
     REQUIRED_OPERATIONS.map((name) => [name, async () => ({ success: true })]),
@@ -2999,6 +3015,7 @@ test('upgrade result persistence failures are recorded locally and force a faile
       },
       async orchestrateUpgrade({ operations: received }) {
         const optimisticResult = {
+          comparison: comparisonEvidence(run.runDir),
           captureValidity: 'valid',
           comparisonPassed: true,
           complete: true,
@@ -3047,6 +3064,8 @@ test('upgrade result persistence failures are recorded locally and force a faile
 
 test('upgrade success requires a persisted, valid comparison that passes its threshold', async (t) => {
   for (const [comparisonPassed, expected, tamper = false] of [
+    [true, false, 'removed'],
+    [true, false, 'changed'],
     [true, false, true],
     [true, true],
     [false, false],
@@ -3055,13 +3074,18 @@ test('upgrade success requires a persisted, valid comparison that passes its thr
       const operations = Object.fromEntries(
         REQUIRED_OPERATIONS.map((name) => [name, async () => ({ success: true })]),
       );
-      operations.cleanupEnvironment = async () => ({ success: true });
+      operations.cleanupEnvironment = async () => {
+        const file = path.join(run.runDir, 'highlighted.png');
+        if (tamper === 'removed') fs.unlinkSync(file);
+        if (tamper === 'changed') fs.writeFileSync(file, Buffer.alloc(8));
+        return { success: true };
+      };
       const { run, services } = orchestrationHarness(
         t,
         { backendChanged: true },
         {
           writeJson(file, value) {
-            if (tamper && file.endsWith('upgrade-result.json'))
+            if (tamper === true && file.endsWith('upgrade-result.json'))
               value = { ...value, comparisonPassed: false };
             fs.writeFileSync(file, JSON.stringify(value));
           },
@@ -3072,8 +3096,10 @@ test('upgrade success requires a persisted, valid comparison that passes its thr
               },
             };
           },
-          async orchestrateUpgrade({ operations: received }) {
+          async orchestrateUpgrade({ operations: received, request }) {
+            assert.equal(request.failThreshold, 0);
             const result = {
+              comparison: comparisonEvidence(run.runDir),
               captureValidity: 'valid',
               comparisonPassed,
               complete: true,
@@ -3106,6 +3132,13 @@ test('upgrade success requires a persisted, valid comparison that passes its thr
       );
 
       assert.equal(success, expected);
+      if (typeof tamper === 'string') {
+        const persisted = JSON.parse(
+          fs.readFileSync(path.join(run.runDir, 'upgrade-result.json'), 'utf8'),
+        );
+        assert.equal(persisted.complete, false);
+        assert.equal(persisted.phase, 'cleanup_environment');
+      }
       assert.equal(fs.existsSync(path.join(run.runDir, 'upgrade-result.json')), true);
     });
   }
@@ -3306,4 +3339,54 @@ test('fixture Git ignores repository selectors inherited from hooks', (t) => {
     if (original === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = original;
   }
+});
+
+test('production Git operations isolate the source index from detached snapshot writes', (t) => {
+  const { root, sourceRoot } = initializeSnapshotRepository(t);
+  fs.writeFileSync(path.join(sourceRoot, 'unstaged.txt'), 'different bytes\n');
+  const index = path.join(sourceRoot, '.git', 'index');
+  const before = fs.readFileSync(index);
+  const original = process.env.GIT_INDEX_FILE;
+  try {
+    process.env.GIT_INDEX_FILE = index;
+    materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'isolated'));
+  } finally {
+    if (original === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = original;
+  }
+  assert.deepEqual(fs.readFileSync(index), before);
+});
+
+test('a force-added ignored input belongs in the snapshot tree', (t) => {
+  const { root, sourceRoot } = initializeSnapshotRepository(t);
+  fs.writeFileSync(path.join(sourceRoot, 'ignored.txt'), 'reviewed bytes\n');
+  const before = materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'without'));
+  runGit(['add', '-f', 'ignored.txt'], sourceRoot);
+  const target = path.join(root, 'with');
+  const after = materializeTrustedHeadSnapshot(sourceRoot, target);
+  assert.notEqual(after.fingerprint, before.fingerprint);
+  assert.equal(runGit(['show', after.revision.tree + ':ignored.txt'], target), 'reviewed bytes');
+});
+
+test('a clean filter cannot hide a tracked working-tree edit', (t) => {
+  const { root, sourceRoot } = initializeSnapshotRepository(t);
+  runGit(['config', 'filter.normalize.clean', 'sed s/green/canonical/g'], sourceRoot);
+  fs.writeFileSync(path.join(sourceRoot, '.gitattributes'), 'filter.txt filter=normalize\n');
+  fs.writeFileSync(path.join(sourceRoot, 'filter.txt'), 'canonical\n');
+  runGit(['add', '--all'], sourceRoot);
+  runGit(['commit', '-m', 'tracked canonical file'], sourceRoot);
+  materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'unchanged'));
+  fs.writeFileSync(path.join(sourceRoot, 'filter.txt'), 'green\n');
+  assert.equal(runGit(['diff', 'HEAD'], sourceRoot), '');
+  assert.throws(
+    () => materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'changed')),
+    /Selected source bytes differ.*filter.txt/,
+  );
+});
+
+test('runner rejects a twenty-first viewport before starting capture', () => {
+  const entries = Array.from({ length: 21 }, (_, i) => 300 + i + 'x640');
+  const options = (list) => parseCli(['--compare', 'origin/main', '--viewports', list.join(',')]);
+  assert.equal(options(entries.slice(0, 20)).viewports.split(',').length, 20);
+  assert.throws(() => options(entries), /at most 20/);
 });
