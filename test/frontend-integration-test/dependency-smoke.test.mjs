@@ -17,7 +17,7 @@
 // See README.md, "Dependency compatibility checks".
 
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -90,8 +90,31 @@ test("explicit Selenium configuration skips automatic browser and driver provisi
   }
 });
 
-// archiver-utils and WebdriverIO use the modern glob API. Keep its behavior
-// covered while overriding vulnerable releases without changing Mocha's glob 8.
+test("Mocha discovers specs by wildcard and extension", () => {
+  const require = createRequire(import.meta.url);
+  const lookupFiles = require("mocha/lib/cli/lookup-files");
+  const suite = fileURLToPath(new URL("./helloworld.spec", import.meta.url));
+  assert.deepEqual(lookupFiles(suite + ".*js"), [suite + ".js"]);
+  assert.deepEqual(lookupFiles(suite, ["js"]), [suite + ".js"]);
+});
+
+test("the integration lockfile excludes affected glob and minimatch versions", () => {
+  const require = createRequire(import.meta.url);
+  const { packages } = require("./package-lock.json");
+  for (const [entry, { version }] of Object.entries(packages)) {
+    if (entry.endsWith("/glob")) {
+      const [major, minor, patch] = version.split(".").map(Number);
+      assert.ok(
+        major > 14 || (major === 14 && (minor > 0 || patch >= 6)),
+        `${entry}@${version}`,
+      );
+    }
+    if (entry.endsWith("/minimatch")) {
+      assert.doesNotMatch(version, /^11\.0\.[6-9]$/, entry);
+    }
+  }
+});
+
 test("archive file patterns preserve exclusions with the patched glob", async () => {
   const require = createRequire(import.meta.url);
   const { file } = require("archiver-utils");
@@ -105,4 +128,29 @@ test("archive file patterns preserve exclusions with the patched glob", async ()
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test("the integration lockfile uses patched css-what releases", async () => {
+  const lock = JSON.parse(
+    await readFile(new URL("./package-lock.json", import.meta.url), "utf8"),
+  );
+  const parsers = Object.entries(lock.packages).filter(([entry]) =>
+    entry.endsWith("/css-what"),
+  );
+  assert.ok(parsers.length > 0);
+  for (const [entry, { version }] of parsers) {
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    const [major, minor] = version.split(".").map(Number);
+    assert.ok(major > 8 || (major === 8 && minor >= 1), `${entry}@${version}`);
+  }
+});
+
+test("Cheerio selects shadow hosts and filters elements for WebdriverIO getHTML", async () => {
+  const { load } = await import("cheerio");
+  const $ = load(
+    '<section data-wdio-shadow-id="abc"><span>keep</span><span hidden>omit</span></section>',
+  );
+  assert.equal($("[data-wdio-shadow-id]").length, 1);
+  $("section > span:not(:first-child)[hidden]").remove();
+  assert.equal($('[data-wdio-shadow-id="abc"]').text(), "keep");
 });
