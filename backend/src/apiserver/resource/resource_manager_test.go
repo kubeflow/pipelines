@@ -362,6 +362,12 @@ func (c *patchCountingScheduledWorkflowClient) Patch(ctx context.Context, name s
 	return c.ScheduledWorkflowInterface.Patch(ctx, name, patchType, data, subresources...)
 }
 
+// Count both mutation forms: synchronized mode changes use a UID/resourceVersion update.
+func (c *patchCountingScheduledWorkflowClient) Update(ctx context.Context, swf *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	*c.patchCalls++
+	return c.ScheduledWorkflowInterface.Update(ctx, swf)
+}
+
 func TestReadRunLogFromArchiveStreamsObjectStoreFile(t *testing.T) {
 	logArchive := archive.NewLogArchive("/logs", "main.log")
 	execSpec, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(testWorkflow.ToStringForStore()))
@@ -7415,21 +7421,21 @@ func TestSetScheduledWorkflowPipelineNamesMissingReferences(t *testing.T) {
 	swf := &swfapi.ScheduledWorkflow{Spec: swfapi.ScheduledWorkflowSpec{
 		PipelineId: "deleted-pipeline", PipelineVersionId: "deleted-version",
 	}}
-	require.NoError(t, manager.setScheduledWorkflowPipelineNames(swf))
+	require.NoError(t, manager.setScheduledWorkflowPipelineNames(context.Background(), swf))
 	require.Empty(t, swf.Spec.PipelineName)
 	require.Empty(t, swf.Spec.PipelineVersionName)
 
 	require.NoError(t, store.Close())
 	for _, spec := range []swfapi.ScheduledWorkflowSpec{{PipelineId: "p1"}, {PipelineVersionId: "v1"}} {
-		require.Error(t, manager.setScheduledWorkflowPipelineNames(&swfapi.ScheduledWorkflow{Spec: spec}),
+		require.Error(t, manager.setScheduledWorkflowPipelineNames(context.Background(), &swfapi.ScheduledWorkflow{Spec: spec}),
 			"lookup failures other than NotFound must not be ignored")
 	}
 }
 
 type unavailablePipelineStore struct{ storage.PipelineStoreInterface }
 
-func (unavailablePipelineStore) GetPipeline(string) (*model.Pipeline, error) {
-	return nil, util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
+func (unavailablePipelineStore) GetPipelineName(context.Context, string) (string, error) {
+	return "", util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
 }
 
 func TestCreateJobSucceedsWhenPipelineNameLookupFails(t *testing.T) {

@@ -15,7 +15,9 @@
 package storage
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	api "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
@@ -198,6 +200,41 @@ func TestListPipelinesAndVersions_FilterOutNotReady(t *testing.T) {
 	assert.Equal(t, "", nextPageToken)
 	assert.Equal(t, 2, totalSize)
 	assert.Equal(t, pipelinesVersionsExpected3, pipelineVersions)
+}
+
+func TestScheduleSynchronizationLookupsCancelWhileWaitingForConnection(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+	store := NewPipelineStore(db, util.NewFakeTimeForEpoch(), util.NewUUIDGenerator(), testDialect)
+	jobs := NewJobStore(db, util.NewFakeTimeForEpoch(), store, testDialect)
+	db.SetMaxOpenConns(1)
+	for name, lookup := range map[string]func(context.Context) error{
+		"pipeline": func(ctx context.Context) error { _, err := store.GetPipelineName(ctx, "id"); return err },
+		"version":  func(ctx context.Context) error { _, err := store.GetPipelineVersionName(ctx, "id"); return err },
+		"job":      func(ctx context.Context) error { _, err := jobs.GetJobWithContext(ctx, "id"); return err },
+		"state":    func(ctx context.Context) error { _, err := jobs.GetRecurringRunStateWithContext(ctx, "id"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := db.Conn(context.Background())
+			require.NoError(t, err)
+			defer conn.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			waits := db.Stats().WaitCount
+			go func() {
+				done <- lookup(ctx)
+			}()
+			require.Eventually(t, func() bool { return db.Stats().WaitCount > waits }, time.Second, time.Millisecond)
+			cancel()
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(time.Second):
+				t.Fatal("lookup was still waiting for the database after cancellation")
+			}
+		})
+	}
 }
 
 func TestGetPipeline(t *testing.T) {

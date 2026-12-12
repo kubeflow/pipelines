@@ -17,6 +17,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	sq "github.com/Masterminds/squirrel"
@@ -29,6 +31,10 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"google.golang.org/grpc/codes"
 )
+
+// ErrJobCreateRolledBack means the new job insert was rolled back before commit.
+// The API may remove the Kubernetes object it created for this transaction.
+var ErrJobCreateRolledBack = errors.New("recurring-run creation rolled back")
 
 var jobColumns = []string{
 	"UUID",
@@ -68,6 +74,7 @@ type JobStoreInterface interface {
 
 	// Fetches a recurring run with a given id from the database.
 	GetJob(id string) (*model.Job, error)
+	GetJobWithContext(ctx context.Context, id string) (*model.Job, error)
 
 	// Fetches recurring runs from the database with the specified filtering and listing options.
 	ListJobs(filterContext *model.FilterContext, opts *list.Options) ([]*model.Job, int, string, error)
@@ -88,6 +95,7 @@ type JobStoreInterface interface {
 
 	// GetRecurringRunState fetches API-owned scheduling progress.
 	GetRecurringRunState(jobID string) (*model.RecurringRunState, error)
+	GetRecurringRunStateWithContext(ctx context.Context, jobID string) (*model.RecurringRunState, error)
 
 	// ClaimRecurringRun atomically reserves the next scheduled execution.
 	ClaimRecurringRun(jobID, requestKey string, expectedIndex, scheduledAt, createdAt int64, pipelineVersionID string) (*model.RecurringRunState, error)
@@ -209,6 +217,10 @@ func (s *JobStore) buildSelectJobsQuery(selectCount bool, opts *list.Options,
 }
 
 func (s *JobStore) GetJob(id string) (*model.Job, error) {
+	return s.GetJobWithContext(context.Background(), id)
+}
+
+func (s *JobStore) GetJobWithContext(ctx context.Context, id string) (*model.Job, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	getJobBuilder := s.addResourceReferences(
@@ -219,7 +231,7 @@ func (s *JobStore) GetJob(id string) (*model.Job, error) {
 		return nil, util.NewInternalServerError(err, "Failed to create query to get job: %v",
 			err.Error())
 	}
-	row, err := s.db.Query(sql, args...)
+	row, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get job: %v",
 			err.Error())
@@ -483,12 +495,38 @@ func (s *JobStore) CreateJob(j *model.Job) (*model.Job, error) {
 		return nil, util.NewInternalServerError(err, "Failed to initialize scheduling state for recurring run %s", j.UUID)
 	}
 
+	// Seal native scheduling provenance in the same transaction. Tag a confirmed
+	// rollback so the caller can clean up its ScheduledWorkflow. A commit error
+	// below is ambiguous and deliberately carries no rollback marker.
+	if err := insertNativeRecurringRunReceipt(tx, s.dbDialect, j); err != nil {
+		if tx.Rollback() == nil {
+			err = errors.Join(ErrJobCreateRolledBack, err)
+		}
+		return nil, util.NewInternalServerError(err, "Failed to seal scheduling state for recurring run %s", j.UUID)
+	}
+
 	err = tx.Commit()
 	if err != nil {
 		tx.Rollback()
 		return nil, util.NewInternalServerError(err, "Failed to store job %v and its scheduling state to table", j.DisplayName)
 	}
 	return j, nil
+}
+
+func insertNativeRecurringRunReceipt(tx *sql.Tx, d dialect.DBDialect, job *model.Job) error {
+	ids, err := json.Marshal([]string{job.UUID})
+	if err != nil {
+		return err
+	}
+	q := d.QuoteIdentifier
+	query, args, err := d.QueryBuilder().Insert(q("recurring_run_adoptions")).
+		Columns(q("ID"), q("AdoptedCount"), q("CompletedAt"), q("JobIDs"), q("Ready")).
+		Values(legacyRecurringRunRecordPrefix+job.UUID, 1, job.CreatedAtInSec, string(ids), true).ToSql()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(query, args...)
+	return err
 }
 
 func (s *JobStore) UpdateJob(swf *util.ScheduledWorkflow) error {

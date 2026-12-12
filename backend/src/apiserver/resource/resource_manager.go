@@ -142,15 +142,19 @@ type ClientManagerInterface interface {
 }
 
 type ResourceManagerOptions struct {
-	CollectMetrics         bool                              `json:"collect_metrics,omitempty"`
-	CacheDisabled          bool                              `json:"cache_disabled,omitempty"`
-	DefaultWorkspace       *corev1.PersistentVolumeClaimSpec `json:"default_workspace,omitempty"`
-	MLPipelineTLSEnabled   bool                              `json:"ml_pipeline_tls_enabled,omitempty"`
-	DefaultRunAsUser       *int64                            `json:"default_run_as_user,omitempty"`
-	DefaultRunAsGroup      *int64                            `json:"default_run_as_group,omitempty"`
-	DefaultRunAsNonRoot    *bool                             `json:"default_run_as_non_root,omitempty"`
-	DefaultHostUsers       *bool                             `json:"default_host_users,omitempty"`
-	DefaultPVCStorageClass *string                           `json:"default_pvc_storage_class,omitempty"`
+	ScheduleWritersReady           func(context.Context) error         `json:"-"`
+	EnsureRecurringRunSynchronized func(context.Context, string) error `json:"-"`
+	// EnsureRecurringRunModeChanged reconciles freshly persisted desired mode.
+	EnsureRecurringRunModeChanged func(context.Context, string) error `json:"-"`
+	CollectMetrics                bool                                `json:"collect_metrics,omitempty"`
+	CacheDisabled                 bool                                `json:"cache_disabled,omitempty"`
+	DefaultWorkspace              *corev1.PersistentVolumeClaimSpec   `json:"default_workspace,omitempty"`
+	MLPipelineTLSEnabled          bool                                `json:"ml_pipeline_tls_enabled,omitempty"`
+	DefaultRunAsUser              *int64                              `json:"default_run_as_user,omitempty"`
+	DefaultRunAsGroup             *int64                              `json:"default_run_as_group,omitempty"`
+	DefaultRunAsNonRoot           *bool                               `json:"default_run_as_non_root,omitempty"`
+	DefaultHostUsers              *bool                               `json:"default_host_users,omitempty"`
+	DefaultPVCStorageClass        *string                             `json:"default_pvc_storage_class,omitempty"`
 }
 
 type ResourceManager struct {
@@ -1032,7 +1036,7 @@ func (r *ResourceManager) ReconcileSwfCrs(ctx context.Context) error {
 		}
 		// The names are informational, so a failed lookup keeps the current
 		// names instead of blocking reconciliation.
-		namesErr := r.setScheduledWorkflowPipelineNames(newScheduledWorkflow)
+		namesErr := r.setScheduledWorkflowPipelineNames(ctx, newScheduledWorkflow)
 		if namesErr != nil {
 			glog.Warningf("Keeping the pipeline names of ScheduledWorkflow %v/%v: %v", jobs[i].Namespace, jobs[i].K8SName, namesErr)
 		}
@@ -1875,6 +1879,12 @@ func (r *ResourceManager) fetchPipelineVersionFromPipelineSpec(pipelineSpec mode
 // Manifest's namespace gets overwritten with the job.Namespace if the later is non-empty.
 // Otherwise, job.Namespace gets overwritten by the manifest.
 func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model.Job, error) {
+	if common.IsMultiUserMode() && r.options != nil && r.options.ScheduleWritersReady != nil {
+		if err := r.options.ScheduleWritersReady(ctx); err != nil {
+			glog.Warningf("Recurring run creation is waiting for schedule writer handoff: %v", err)
+			return nil, util.NewUnavailableError("Recurring run creation was not applied because schedule writer handoff is in progress; retry after handoff completes")
+		}
+	}
 	scheduledWorkflow, err := r.prepareJobWorkflow(ctx, job)
 	if err != nil {
 		return nil, err
@@ -1893,7 +1903,16 @@ func (r *ResourceManager) CreateJob(ctx context.Context, job *model.Job) (*model
 	job.K8SName = swf.Name
 	job.Conditions = model.StatusState(swf.ConditionSummary()).ToString()
 
-	return r.jobStore.CreateJob(job)
+	created, err := r.jobStore.CreateJob(job)
+	if errors.Is(err, storage.ErrJobCreateRolledBack) && swf.UID != "" {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		options := &v1.DeleteOptions{Preconditions: &v1.Preconditions{UID: &swf.UID}}
+		if cleanupErr := r.getScheduledWorkflowClient(k8sNamespace).Delete(cleanupCtx, swf.Name, options); cleanupErr != nil && !apierrors.IsNotFound(cleanupErr) {
+			return nil, util.Wrapf(err, "Failed to clean up ScheduledWorkflow %s/%s after job rollback: %v", k8sNamespace, swf.Name, cleanupErr)
+		}
+	}
+	return created, err
 }
 
 // prepareJobWorkflow validates a schedule without creating Kubernetes or SQL resources.
@@ -2014,7 +2033,7 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 		return nil, util.Wrap(err, "Failed to create a recurring run due to service account authorization error")
 	}
 	// The names are informational, so a failed lookup must not block creation.
-	if err := r.setScheduledWorkflowPipelineNames(scheduledWorkflow); err != nil {
+	if err := r.setScheduledWorkflowPipelineNames(ctx, scheduledWorkflow); err != nil {
 		glog.Warningf("Creating recurring run %q in namespace %q without pipeline names: %v", job.DisplayName, k8sNamespace, err)
 	}
 
@@ -2024,27 +2043,28 @@ func (r *ResourceManager) prepareJobWorkflow(ctx context.Context, job *model.Job
 // setScheduledWorkflowPipelineNames records the names of the pipeline and
 // pipeline version the ScheduledWorkflow references by ID. Names of deleted
 // pipelines or versions are left empty.
-func (r *ResourceManager) setScheduledWorkflowPipelineNames(scheduledWorkflow *scheduledworkflow.ScheduledWorkflow) error {
+func (r *ResourceManager) setScheduledWorkflowPipelineNames(ctx context.Context, scheduledWorkflow *scheduledworkflow.ScheduledWorkflow) error {
 	spec := &scheduledWorkflow.Spec
+	var lookupErr error
 	if spec.PipelineId != "" {
-		pipeline, err := r.GetPipeline(spec.PipelineId)
+		name, err := r.pipelineStore.GetPipelineName(ctx, spec.PipelineId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
-			return util.Wrap(err, "Failed to read the pipeline name")
+			lookupErr = util.Wrap(err, "Failed to read the pipeline name")
 		}
-		if pipeline != nil {
-			spec.PipelineName = pipeline.Name
+		if err == nil {
+			spec.PipelineName = name
 		}
 	}
 	if spec.PipelineVersionId != "" {
-		pipelineVersion, err := r.GetPipelineVersion(spec.PipelineVersionId)
+		name, err := r.pipelineStore.GetPipelineVersionName(ctx, spec.PipelineVersionId)
 		if err != nil && !util.IsUserErrorCodeMatch(err, codes.NotFound) {
-			return util.Wrap(err, "Failed to read the pipeline version name")
+			lookupErr = stderrors.Join(lookupErr, util.Wrap(err, "Failed to read the pipeline version name"))
 		}
-		if pipelineVersion != nil {
-			spec.PipelineVersionName = pipelineVersion.Name
+		if err == nil {
+			spec.PipelineVersionName = name
 		}
 	}
-	return nil
+	return lookupErr
 }
 
 // Enables or disables a recurring run with given id.
@@ -2052,6 +2072,15 @@ func (r *ResourceManager) ChangeJobMode(ctx context.Context, jobId string, enabl
 	job, err := r.GetJob(jobId)
 	if err != nil {
 		return util.Wrapf(err, "Failed to change recurring run's mode to enable:%v. Check if recurring run %v exists", enable, jobId)
+	}
+	if common.IsMultiUserMode() {
+		if r.options != nil && r.options.ScheduleWritersReady != nil {
+			if err := r.options.ScheduleWritersReady(ctx); err != nil {
+				glog.Warningf("Recurring run mode change is waiting for schedule writer handoff: %v", err)
+				return util.NewUnavailableError("Recurring run mode change was not applied because schedule writer handoff is in progress; its enabled state is unchanged. Retry after handoff completes")
+			}
+		}
+		return r.changeAdoptableJobMode(ctx, job, enable)
 	}
 	k8sNamespace := job.Namespace
 	if k8sNamespace == "" {
