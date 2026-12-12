@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -123,7 +124,9 @@ class TensorboardSigningKeyTest(unittest.TestCase):
             if 'secrets' in rule['resources']:
                 self.assertTrue(set(rule['verbs']) <= {'get', 'list', 'watch'})
 
-    def test_multi_user_overlays_preserve_rolling_strategy_and_shared_key(self):
+    def test_multi_user_overlays_preserve_rolling_strategy_and_shared_key(
+        self,
+    ) -> None:
         for name in (
             'plain-multi-user',
             'platform-agnostic-multi-user',
@@ -152,6 +155,29 @@ class TensorboardSigningKeyTest(unittest.TestCase):
                     },
                 )
                 self.assertIn('readinessProbe', container)
+
+    def test_documented_recreate_patch_changes_only_ui_strategy(self) -> None:
+        guide = (
+            REPO_ROOT / 'docs/operator-guides/server-config.md'
+        ).read_text()
+        section = guide.split(
+            '#### Rolling UI updates and rollback options', 1
+        )[1]
+        patch = section.split('```yaml\n', 1)[1].split('```', 1)[0]
+        for name in ('platform-agnostic', 'plain-multi-user'):
+            with (
+                self.subTest(overlay=name),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                base = REPO_ROOT / 'manifests/kustomize/env' / name
+                expected = render(base)
+                deployment = resource(expected, 'Deployment', 'ml-pipeline-ui')
+                deployment['spec']['strategy'] = {'type': 'Recreate'}
+                overlay = Path(tmp).resolve()
+                (overlay / 'kustomization.yaml').write_text(
+                    f'resources:\n- {os.path.relpath(base, overlay)}\n' + patch
+                )
+                self.assertEqual(render(overlay), expected)
 
     def test_job_name_tracks_image_and_template_but_secret_stays_fixed(self):
         with tempfile.TemporaryDirectory() as directory:
