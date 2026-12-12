@@ -75,6 +75,7 @@ describe('Apis', () => {
       {
         credentials: 'same-origin',
         cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
@@ -89,6 +90,7 @@ describe('Apis', () => {
       {
         credentials: 'same-origin',
         cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
@@ -103,8 +105,23 @@ describe('Apis', () => {
       {
         credentials: 'same-origin',
         cache: 'no-store',
+        redirect: 'error',
       },
     );
+  });
+
+  it.each([200, 404])('rejects redirected pod logs before reading a %i body', async (status) => {
+    const response = new Response('<html>sign in</html>', {
+      status,
+      headers: { 'X-KFP-Log-Source': 'unavailable' },
+    });
+    Object.defineProperty(response, 'redirected', { value: true });
+    window.fetch = vi.fn().mockResolvedValue(response);
+
+    await expect(Apis.getPodLogs('a-run-id', 'some-pod-name', 'ns', '')).rejects.toThrow(
+      'Pod log request was redirected',
+    );
+    expect(response.bodyUsed).toBe(false);
   });
 
   it('getPodLogs error', async () => {

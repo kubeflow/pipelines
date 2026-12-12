@@ -93,17 +93,16 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
-    const response = await crossBrowserFetch(query, { cache: 'no-store' });
+    const response = await crossBrowserFetch(query, { cache: 'no-store', redirect: 'error' });
+    if (response.redirected) {
+      throw new Error('Pod log request was redirected. Check your sign-in and retry.');
+    }
     const text = await response.text();
     if (response.ok) {
       return text;
     }
     // A missing route or a concealed authorization failure can also return 404.
-    if (
-      response.status === 404 &&
-      !response.redirected &&
-      response.headers.get('X-KFP-Log-Source') === 'unavailable'
-    ) {
+    if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
       throw new LogSourceUnavailableError(text);
     }
     throw new Error(text);
