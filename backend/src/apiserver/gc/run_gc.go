@@ -323,6 +323,7 @@ type indexPreparationState struct {
 // once, covering a previous leader that finished building just before losing
 // its lease.
 func (gc *RunGarbageCollector) runCycle(ctx context.Context, state *indexPreparationState) time.Duration {
+	started := time.Now()
 	interval := common.GetRunsGCInterval()
 	if ctx.Err() != nil {
 		return interval
@@ -357,8 +358,14 @@ func (gc *RunGarbageCollector) runCycle(ctx context.Context, state *indexPrepara
 			return interval
 		}
 	}
-	gc.collect(ctx)
-	return interval
+	if indexCheckFailed := gc.collect(ctx); indexCheckFailed {
+		// The final catalog check failed independently of preparation.
+		state.prepared = false
+		return interval
+	}
+	// Ordinary ticks are measured from the start of the pass. If the drain
+	// overran the interval, run the pending tick without another full wait.
+	return max(0, interval-time.Since(started))
 }
 
 func indexRetryDelay(failures int) time.Duration {
@@ -378,14 +385,22 @@ func sleepUnlessDone(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (gc *RunGarbageCollector) collect(ctx context.Context) {
+// A configuration reload can pause a drain between any two batches.
+func collectionPaused(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
 	prepareOnly, err := common.GetRunsGCIndexPrepareOnly()
 	if err != nil {
 		glog.Errorf("Run GC: collection paused: %v", err)
-		return
+		return true
 	}
-	if prepareOnly || ctx.Err() != nil {
-		return
+	return prepareOnly
+}
+
+func (gc *RunGarbageCollector) collect(ctx context.Context) (indexCheckFailed bool) {
+	if collectionPaused(ctx) {
+		return false
 	}
 	// Re-check the index on every tick so applying the index migration takes
 	// effect without an API-server restart, and dropping the index stops the
@@ -393,9 +408,13 @@ func (gc *RunGarbageCollector) collect(ctx context.Context) {
 	if gc.indexReady != nil && !gc.indexReady() {
 		glog.Warning("Run GC: skipping collection pass, a required index (idx_run_gc_lifecycle, idx_run_gc_archived) is missing or not usable. " +
 			"Background preparation will retry; see docs/agents/development.md for diagnostics.")
-		return
+		return true
 	}
+	gc.drain(ctx)
+	return false
+}
 
+func (gc *RunGarbageCollector) drain(ctx context.Context) {
 	now := gc.nowFunc()
 	batchSize := common.GetRunsGCBatchSize()
 
@@ -404,7 +423,7 @@ func (gc *RunGarbageCollector) collect(ctx context.Context) {
 	if archiveRetention > 0 {
 		expirationCutoffEpoch := now - int64(archiveRetention/time.Second)
 		for {
-			if ctx.Err() != nil {
+			if collectionPaused(ctx) {
 				return
 			}
 			archivedRunCount, archiveError := gc.runStore.ArchiveExpiredRuns(expirationCutoffEpoch, batchSize)
@@ -429,7 +448,7 @@ func (gc *RunGarbageCollector) collect(ctx context.Context) {
 	if deleteRetention > 0 {
 		expirationCutoffEpoch := now - int64(deleteRetention/time.Second)
 		for {
-			if ctx.Err() != nil {
+			if collectionPaused(ctx) {
 				return
 			}
 			deletedRunCount, deleteError := gc.runStore.DeleteExpiredArchivedRuns(expirationCutoffEpoch, batchSize)
