@@ -644,6 +644,14 @@ describe('UIServer apis', () => {
       }
     });
 
+    it('prevents caching of proxy validation errors', async () => {
+      app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
+      await requests(app.app)
+        .get('/k8s/pod/logs?podname=pod')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(400);
+    });
+
     it('forces HTML log responses to download without MIME sniffing', async () => {
       kfpApiServer = express()
         .all('/*', (_, res) => {
@@ -731,7 +739,6 @@ describe('UIServer apis', () => {
       async (query) => {
         app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
         const response = await requests(app.app).get(`/k8s/pod/logs?${query}`).expect(400);
-        expect(response.headers['cache-control']).toBe('private, no-store');
         expect(response.headers['x-content-type-options']).toBe('nosniff');
       },
     );
