@@ -23,6 +23,7 @@ import type { Request, Response } from 'express';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthorizeFn } from '../helpers/auth.js';
+import { ArtifactEndpointNotAllowedError } from './domain-checker.js';
 
 const getPodLogsStream = vi.fn();
 
@@ -162,6 +163,29 @@ describe('getPodLogsHandler stream failures', () => {
     await vi.waitFor(() => expect(response.status).toHaveBeenCalledWith(404));
     expect(response.send).toHaveBeenCalledWith('pod not found');
     expect(response.destroy).not.toHaveBeenCalled();
+  });
+
+  it('returns a 400 when the artifact store endpoint is not allowed', async () => {
+    const rejection = new ArtifactEndpointNotAllowedError('https://untrusted.example.com');
+    getPodLogsStream.mockRejectedValue(rejection);
+    const response = makeResponse();
+
+    await makeHandler()(makeRequest(), response, vi.fn());
+
+    expect(response.status).toHaveBeenCalledWith(400);
+    expect(response.send).toHaveBeenCalledWith(`Could not get main container logs: ${rejection}`);
+  });
+
+  it('returns a 500 when the log stream cannot be opened for any other reason', async () => {
+    getPodLogsStream.mockRejectedValue(new Error('workflow lookup failed'));
+    const response = makeResponse();
+
+    await makeHandler()(makeRequest(), response, vi.fn());
+
+    expect(response.status).toHaveBeenCalledWith(500);
+    expect(response.send).toHaveBeenCalledWith(
+      'Could not get main container logs: Error: workflow lookup failed',
+    );
   });
 
   it('reports a storage failure emitted before the request listener is attached', async () => {

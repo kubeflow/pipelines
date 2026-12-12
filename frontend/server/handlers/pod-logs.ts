@@ -23,6 +23,7 @@ import { ArgoConfigs, MinioConfigs, AWSConfigs } from '../configs.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 import { getArtifactStoreOrigin } from '../artifact-store.js';
+import { ArtifactEndpointNotAllowedError } from './domain-checker.js';
 
 /**
  * Returns a handler which attempts to retrieve the logs for the specific pod,
@@ -195,7 +196,10 @@ export function getPodLogsHandler(
       }
       stream.pipe(res, { end: false });
     } catch (err) {
-      res.status(500).send('Could not get main container logs: ' + err);
+      // A rejected artifact store endpoint is the same 400 that artifact reads return.
+      res
+        .status(err instanceof ArtifactEndpointNotAllowedError ? 400 : 500)
+        .send('Could not get main container logs: ' + err);
     }
   };
 }
