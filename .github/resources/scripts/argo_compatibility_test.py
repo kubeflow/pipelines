@@ -26,9 +26,11 @@ MANIFEST = '.github/resources/argo-compatibility-specs.json'
 
 
 class ArgoCompatibilityTest(unittest.TestCase):
-    def test_standalone_gate_covers_both_runtime_pins(self):
+    def test_standalone_gate_covers_both_runtime_pins(self) -> None:
         workflow = ROOT / '.github/workflows/api-server-tests.yml'
-        job = yaml.safe_load(workflow.read_text())['jobs']['api-test-standalone']
+        job = yaml.safe_load(workflow.read_text())['jobs'][
+            'api-test-standalone'
+        ]
         matrix = job['strategy']['matrix']
         pins = [
             (ROOT / 'third_party/argo' / name).read_text().strip()
@@ -37,14 +39,14 @@ class ArgoCompatibilityTest(unittest.TestCase):
         self.assertCountEqual(matrix['argo_version'], pins)
         self.assertEqual(
             job['env']['ARGO_COMPATIBILITY_TESTS'],
-            "${{ matrix.cache_enabled == 'true' && matrix.proxy == 'false' "
-            "&& matrix.pod_to_pod_tls_enabled == 'false' }}",
+            "${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' "
+            "&& matrix.pod_to_pod_tls_enabled != 'true' }}",
         )
         (check,) = [s for s in job['steps'] if MANIFEST in s.get('run', '')]
         self.assertIn("env.ARGO_COMPATIBILITY_TESTS == 'true'", check['if'])
         self.assertIn('verify_migrated_specs.py', check['run'])
 
-    def test_each_kfp_behavior_must_pass_once(self):
+    def test_each_kfp_behavior_must_pass_once(self) -> None:
         required = json.loads((ROOT / MANIFEST).read_text())
         labels = ['ArgoRecurringRun', 'ArgoRetryRun', 'ArgoArtifactLogs']
         self.assertCountEqual(required, labels)

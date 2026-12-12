@@ -16,7 +16,7 @@ from kfp import compiler, dsl, kubernetes
 
 
 @dsl.container_component
-def produce(output: dsl.Output[dsl.Dataset]):
+def produce(output: dsl.Output[dsl.Dataset]) -> dsl.ContainerSpec:
     return dsl.ContainerSpec(
         image='alpine:3.23',
         command=['sh', '-ec'],
@@ -28,7 +28,7 @@ def produce(output: dsl.Output[dsl.Dataset]):
 
 
 @dsl.container_component
-def check_readiness():
+def check_readiness() -> dsl.ContainerSpec:
     return dsl.ContainerSpec(
         image='alpine:3.23',
         command=['sh', '-c'],
@@ -37,7 +37,7 @@ def check_readiness():
 
 
 @dsl.container_component
-def consume(dataset: dsl.Input[dsl.Dataset]):
+def consume(dataset: dsl.Input[dsl.Dataset]) -> dsl.ContainerSpec:
     return dsl.ContainerSpec(
         image='alpine:3.23',
         command=['sh', '-ec'],
@@ -46,7 +46,7 @@ def consume(dataset: dsl.Input[dsl.Dataset]):
 
 
 @dsl.pipeline(name='argo-compatibility-retry')
-def retry_run(config_map_name: str):
+def retry_run(config_map_name: str) -> None:
     producer = produce().set_caching_options(False)
     kubernetes.use_field_path_as_env(producer, 'POD_UID', 'metadata.uid')
     kubernetes.add_pod_label(producer, 'kfp-retry-stage', 'producer')

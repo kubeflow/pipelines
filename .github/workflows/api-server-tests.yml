@@ -202,7 +202,8 @@ jobs:
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
 
     env:
-      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
+      # Older Kubernetes include entries omit proxy and TLS. Deployment defaults both to disabled.
+      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' && matrix.pod_to_pod_tls_enabled != 'true' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -302,14 +303,6 @@ jobs:
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
 
-      - name: Require KFP Argo compatibility results
-        if: >-
-          env.ARGO_COMPATIBILITY_TESTS == 'true' &&
-          (github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/'))
-        run: >-
-          python3 .github/resources/scripts/verify_migrated_specs.py
-          "${{ env.API_TESTS_DIR }}/reports/api.json" .github/resources/argo-compatibility-specs.json
-
       - name: Verify retained native API writes during the pipeline-reference backfill
         if: >-
           matrix.k8s_version == 'v1.36.1' && matrix.argo_version == 'v4.0.13' &&
@@ -317,6 +310,14 @@ jobs:
           matrix.pod_to_pod_tls_enabled == 'false' && matrix.db_type == 'mysql'
         timeout-minutes: 12
         run: bash .github/resources/scripts/native-backfill-rollout.sh
+
+      - name: Require KFP Argo compatibility results
+        if: >-
+          env.ARGO_COMPATIBILITY_TESTS == 'true' &&
+          (github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/'))
+        run: >-
+          python3 .github/resources/scripts/verify_migrated_specs.py
+          "${{ env.API_TESTS_DIR }}/reports/api.json" .github/resources/argo-compatibility-specs.json
 
 
   api-test-k8s-native:
