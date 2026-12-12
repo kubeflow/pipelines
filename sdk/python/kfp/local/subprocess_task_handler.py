@@ -161,15 +161,13 @@ def replace_python_executable(
     new_full_command = []
 
     for i, el in enumerate(full_command):
-        is_command_string = (i == 0 and el.startswith('python3 ')) or (
+        is_command_string = (i == 0 and el == 'python3') or (
             i > 0 and full_command[i - 1] in ('-c', '-ec')
         )
 
         if is_command_string:
             if i == 0:
-                new_full_command.append(
-                    f'{new_executable}{el[len("python3") :]}'
-                )
+                new_full_command.append(new_executable)
             else:
                 new_full_command.append(
                     el.replace('python3 -m ', f'{new_executable} -m ')
