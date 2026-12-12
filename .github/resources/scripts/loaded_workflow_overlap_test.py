@@ -62,7 +62,16 @@ class LoadedWorkflowOverlapTest(unittest.TestCase):
             if 'uses: ./.github/actions/deploy' in workflow:
                 deploy_callers.add(str(workflow_path.relative_to(ROOT)))
 
-        self.assertEqual(deploy_callers, set(WORKFLOW_JOBS))
+        # The reusable nested workflow receives readiness from its caller.
+        nested = '.github/workflows/e2e-nested.yml'
+        self.assertEqual(deploy_callers, {*WORKFLOW_JOBS, nested})
+        jobs = yaml.safe_load((ROOT / nested).read_text())['jobs']
+        for job in jobs.values():
+            actions = [step.get('uses') for step in job['steps']]
+            self.assertLess(
+                actions.index('./.github/actions/create-cluster'),
+                actions.index('./.github/actions/deploy'),
+            )
 
         for relative_path, job_names in WORKFLOW_JOBS.items():
             workflow = (ROOT / relative_path).read_text(encoding='utf-8')
