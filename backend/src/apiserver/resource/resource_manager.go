@@ -43,6 +43,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	exec "github.com/kubeflow/pipelines/backend/src/common"
+	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	scheduledworkflow "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	scheduledworkflowclient "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned/typed/scheduledworkflow/v1beta1"
@@ -1856,7 +1857,9 @@ func (r *ResourceManager) readRunLogFromArchive(ctx context.Context, workflowMan
 	if err != nil {
 		switch gcerrors.Code(err) {
 		case gcerrors.NotFound:
-			return ErrLogSourceUnavailable
+			if s3bucket.IsMissingKey(err) {
+				return ErrLogSourceUnavailable
+			}
 		case gcerrors.PermissionDenied:
 			return util.NewPermissionDeniedError(err, "Archived log access denied")
 		}

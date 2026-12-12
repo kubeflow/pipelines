@@ -26,10 +26,14 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gorilla/mux"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -273,30 +277,62 @@ func TestReadRunLog_ForwardsFollowQueryToPodLogs(t *testing.T) {
 	}
 }
 
+type archiveClientManager struct {
+	resource.ClientManagerInterface
+	store storage.ObjectStore
+}
+
+func (c *archiveClientManager) ObjectStore() storage.ObjectStore { return c.store }
+
 func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
 	t.Setenv("KFP_LOG_ARCHIVE_KEY_FORMAT", "")
 	previous := viper.Get(common.MultiUserMode)
 	viper.Set(common.MultiUserMode, true)
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
-	clients, manager, run := initWithOneTimeRun(t)
+	clients, _, run := initWithOneTimeRun(t)
 	defer clients.Close()
-	server := NewRunLogServer(manager)
+	const key = "private-artifacts/tenant-a/workflow-a/2026/11/12/pod-a/main.log"
+	const derived = `{"metadata":{"creationTimestamp":"2026-11-12T01:02:03Z"}}`
+	recorded := func(key string) string {
+		return fmt.Sprintf(`{"status":{"nodes":{"pod-a":{"outputs":{"artifacts":[{"name":"main-logs","s3":{"key":%q}}]}}}}}`, key)
+	}
 	for _, tc := range []struct {
-		workflow string
-		status   int
-		marker   string
+		name, manifest, code   string
+		providerStatus, status int
+		marker                 string
 	}{
-		{"workflow-a", http.StatusNotFound, "unavailable"},
-		{"no-key", http.StatusNotFound, "unavailable"},
-		{"workflow-b", http.StatusForbidden, ""},
+		{"recorded key missing", recorded(key), "NoSuchKey", 404, 404, "unavailable"},
+		{"derived key missing", derived, "NoSuchKey", 404, 404, "unavailable"},
+		{"missing bucket", derived, "NoSuchBucket", 404, 500, ""},
+		{"ambiguous miss", derived, "NotFound", 404, 500, ""},
+		{"mismatched status", derived, "NoSuchKey", 500, 500, ""},
+		{"access denied", derived, "AccessDenied", 403, 403, ""},
+		{"foreign key", recorded("private-artifacts/tenant-a/workflow-b/2026/11/12/pod-a/main.log"), "", 0, 403, ""},
 	} {
-		t.Run(tc.workflow, func(t *testing.T) {
-			key := fmt.Sprintf("private-artifacts/tenant-a/%s/2026/11/12/pod-a/main.log", tc.workflow)
-			manifest := fmt.Sprintf(`{"status":{"nodes":{"pod-a":{"outputs":{"artifacts":[{"name":"main-logs","s3":{"key":%q}}]}}}}}`, key)
-			if tc.workflow == "no-key" {
-				manifest = `{"metadata":{"creationTimestamp":"2026-11-12T01:02:03Z"}}`
-			}
-			_, err := clients.DB().Exec(`UPDATE run_details SET ImportedFrom = ?, Namespace = ?, Name = ?, WorkflowRuntimeManifest = ? WHERE UUID = ?`, "source", "tenant-a", "workflow-a", manifest, run.UUID)
+		t.Run(tc.name, func(t *testing.T) {
+			// Exercise the SDK, Go CDK and KFP error wrappers together.
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.providerStatus == 0 {
+					t.Error("unexpected storage read")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				assert.Equal(t, "/logs/"+key, r.URL.Path)
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.providerStatus)
+				fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", tc.code)
+			}))
+			defer endpoint.Close()
+			client := s3.New(s3.Options{
+				BaseEndpoint: aws.String(endpoint.URL), Region: "us-east-1", UsePathStyle: true,
+				Credentials: aws.AnonymousCredentials{}, RetryMaxAttempts: 1,
+			})
+			bucket, err := s3bucket.Open(t.Context(), client, "logs", nil)
+			require.NoError(t, err)
+			defer bucket.Close()
+			cm := &archiveClientManager{ClientManagerInterface: clients, store: storage.NewBlobObjectStore(bucket, "")}
+			server := NewRunLogServer(resource.NewResourceManager(cm, &resource.ResourceManagerOptions{}))
+			_, err = clients.DB().Exec(`UPDATE run_details SET ImportedFrom = ?, Namespace = ?, Name = ?, WorkflowRuntimeManifest = ? WHERE UUID = ?`, "source", "tenant-a", "workflow-a", tc.manifest, run.UUID)
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodGet, "/log", nil)
 			req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
@@ -306,7 +342,7 @@ func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
 			assert.Equal(t, tc.status, response.Code)
 			assert.Equal(t, tc.marker, response.Result().Header.Get("X-KFP-Log-Source"))
 			assert.Equal(t, "private, no-store", response.Result().Header.Get("Cache-Control"))
-			assert.NotContains(t, response.Body.String(), key)
+			assert.NotContains(t, response.Body.String(), "private-artifacts/")
 		})
 	}
 }
