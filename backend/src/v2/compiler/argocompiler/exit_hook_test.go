@@ -436,3 +436,247 @@ func assertNoDuplicateParameters(t *testing.T, templates map[string]wfapi.Templa
 		}
 	}
 }
+
+func compileFixture(t *testing.T, fixture string) map[string]wfapi.Template {
+	t.Helper()
+	pipelineSpec, platformSpec, err := util.LoadPipelineAndPlatformSpec(
+		"../../../../../test_data/sdk_compiled_pipelines/valid/" + fixture)
+	require.NoError(t, err)
+	return compileSpec(t, pipelineSpec, platformSpec.GetPlatforms()["kubernetes"])
+}
+
+func compileSpec(t *testing.T, pipelineSpec *pipelinespec.PipelineSpec, kubernetesSpec *pipelinespec.SinglePlatformSpec) map[string]wfapi.Template {
+	t.Helper()
+	pipelineJSON, err := protojson.Marshal(pipelineSpec)
+	require.NoError(t, err)
+	pipelineStruct := &structpb.Struct{}
+	require.NoError(t, protojson.Unmarshal(pipelineJSON, pipelineStruct))
+	workflow, err := argocompiler.Compile(
+		&pipelinespec.PipelineJob{PipelineSpec: pipelineStruct},
+		kubernetesSpec,
+		&argocompiler.Options{},
+	)
+	require.NoError(t, err)
+	return templatesByName(workflow)
+}
+
+// executorTasks counts, per task name, the executor tasks that the workflow runs: those of templates reachable from
+// the entrypoint through DAG tasks and exit hooks. A template that nothing reaches never runs.
+func executorTasks(templates map[string]wfapi.Template) map[string]int {
+	counts := map[string]int{}
+	visited := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		if visited[name] {
+			return
+		}
+		visited[name] = true
+		template, found := templates[name]
+		if !found || template.DAG == nil {
+			return
+		}
+		for _, task := range template.DAG.Tasks {
+			if task.Template == "system-container-executor" {
+				counts[task.Name]++
+			}
+			visit(task.Template)
+			for _, hook := range task.Hooks {
+				visit(hook.Template)
+			}
+		}
+	}
+	visit("entrypoint")
+	return counts
+}
+
+func hookedTasks(template wfapi.Template) map[string]string {
+	hooked := map[string]string{}
+	for _, task := range template.DAG.Tasks {
+		if hook, found := task.Hooks[wfapi.ExitLifecycleEvent]; found {
+			hooked[task.Name] = hook.Template
+		}
+	}
+	return hooked
+}
+
+// GH-16245. An exit task, one that uses .ignore_upstream_failure(), runs exactly once after all of its upstream
+// tasks: also when it has several, when one of them is a loop, and when another exit task shares its upstream task.
+func TestCompileExitTasks_EveryExitTaskRunsOnce(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	for fixture, exitTasks := range map[string][]string{
+		"critical/pipeline_with_ignore_upstream_failure_after_several_tasks.yaml": {
+			"check-both", "check-collected", "check-value", "check-value-2", "check-positive", "check-positive-2",
+		},
+		"failing/pipeline_with_ignore_upstream_failure_after_failed_tasks.yaml": {
+			"cleanup", "cleanup-2", "cleanup-3", "cleanup-4",
+		},
+		"pipeline_with_task_using_ignore_upstream_failure.yaml": {"print-op"},
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			counts := executorTasks(compileFixture(t, fixture))
+			for _, name := range exitTasks {
+				assert.Equal(t, 1, counts[name], "exit task %q must be compiled into exactly one reachable template", name)
+			}
+		})
+	}
+}
+
+// An exit task after several upstream tasks, or after a loop, cannot be the hook of any one of them. It runs in the
+// hook of the DAG's body, which Argo starts once every task of the body has finished. The hook does not count toward
+// the DAG's phase, so a failed upstream task still fails the run.
+func TestCompileExitTaskAfterSeveralTasks_RunsWhenTheDAGBodyFinishes(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	templates := compileFixture(t, "critical/pipeline_with_ignore_upstream_failure_after_several_tasks.yaml")
+
+	root := templates["root"]
+	require.NotNil(t, root.DAG)
+	require.Len(t, root.DAG.Tasks, 1, "the root DAG must only run its body")
+	body := root.DAG.Tasks[0]
+	assert.Equal(t, "root-body", body.Template)
+	hook := exitHookOf(t, root, body.Name)
+	assert.Equal(t, "exit-hook-root", hook.Template)
+	parentDag := findParameter(hook.Arguments.Parameters, "parent-dag-task-id")
+	require.NotNil(t, parentDag, "the hook must receive the DAG's own task ID, which its exit tasks resolve inputs against")
+	assert.Equal(t, "{{inputs.parameters.parent-dag-task-id}}", parentDag.Value.String())
+
+	rootBody := templates["root-body"]
+	assert.Equal(t, map[string]string{"produce-3": "exit-hook-root-check-value"}, hookedTasks(rootBody),
+		"only the upstream task of exactly one exit task's dependencies may carry a hook; produce, produce-2 and the loop must not")
+
+	exitHook := templates["exit-hook-root"]
+	var names []string
+	for _, task := range exitHook.DAG.Tasks {
+		names = append(names, task.Name)
+	}
+	assert.ElementsMatch(t, []string{"check-both-driver", "check-both", "check-collected-driver", "check-collected"}, names)
+}
+
+// Argo runs one exit hook per task, so exit tasks with the same single upstream task share its hook template.
+func TestCompileExitTasksAfterTheSameTask_ShareItsHook(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	templates := compileFixture(t, "critical/pipeline_with_ignore_upstream_failure_after_several_tasks.yaml")
+
+	for template, expected := range map[string][]string{
+		"exit-hook-root-check-value":               {"check-value", "check-value-2"},
+		"exit-hook-comp-for-loop-2-check-positive": {"check-positive", "check-positive-2"},
+	} {
+		var executors []string
+		for _, task := range templates[template].DAG.Tasks {
+			if task.Template == "system-container-executor" {
+				executors = append(executors, task.Name)
+			}
+		}
+		assert.ElementsMatch(t, expected, executors, "exit hook template %q", template)
+	}
+
+	// Inside a loop the shared hook still resolves inputs against its own iteration.
+	loopBody := templates["comp-for-loop-2"]
+	hook := exitHookOf(t, loopBody, "double")
+	assert.Equal(t, "exit-hook-comp-for-loop-2-check-positive", hook.Template)
+	require.NotNil(t, findParameter(hook.Arguments.Parameters, paramIterationIndexName))
+	for _, task := range templates[hook.Template].DAG.Tasks {
+		if task.Template == "system-container-driver" {
+			require.NotNil(t, findParameter(task.Arguments.Parameters, paramIterationIndexName),
+				"driver %q in the shared hook must receive iteration-index", task.Name)
+		}
+	}
+	assertNoDuplicateParameters(t, templates)
+}
+
+// A DAG whose exit tasks each have one upstream task compiles as before: no body, and the hooks on those tasks.
+func TestCompileExitTaskAfterOneTask_KeepsItsHookOnThatTask(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	templates := compileFixture(t, "pipeline_with_task_using_ignore_upstream_failure.yaml")
+
+	_, found := templates["root-body"]
+	assert.False(t, found)
+	assert.Equal(t, map[string]string{"fail-op": "exit-hook-root-print-op"}, hookedTasks(templates["root"]))
+}
+
+// An importer, or a task that only applies Kubernetes settings, compiles to a single Argo task, which carries the
+// hook of its exit task like any other.
+func TestCompileExitTaskAfterAnImporter_HooksTheImporter(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	templates := compileIRString(t, exitTaskAfterImporterIR)
+	assert.Equal(t, map[string]string{"importer": "exit-hook-root-print-uri"}, hookedTasks(templates["root"]))
+	assert.Equal(t, 1, executorTasks(templates)["print-uri"])
+}
+
+// An exit task that waits for several tasks, one of them another exit task, is refused rather than compiled into a
+// hook that never runs.
+func TestCompileExitTaskAfterSeveralTasksIncludingAnExitTask_IsRefused(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	pipelineSpec, platformSpec, err := util.LoadPipelineAndPlatformSpec(
+		"../../../../../test_data/sdk_compiled_pipelines/valid/critical/pipeline_with_ignore_upstream_failure_after_several_tasks.yaml")
+	require.NoError(t, err)
+	checkBoth := pipelineSpec.GetRoot().GetDag().GetTasks()["check-both"]
+	checkBoth.DependentTasks = append(checkBoth.DependentTasks, "check-value")
+
+	pipelineJSON, err := protojson.Marshal(pipelineSpec)
+	require.NoError(t, err)
+	pipelineStruct := &structpb.Struct{}
+	require.NoError(t, protojson.Unmarshal(pipelineJSON, pipelineStruct))
+	_, err = argocompiler.Compile(&pipelinespec.PipelineJob{PipelineSpec: pipelineStruct}, platformSpec.GetPlatforms()["kubernetes"], &argocompiler.Options{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `which include exit task "check-value"`)
+}
+
+const exitTaskAfterImporterIR = `
+components:
+  comp-importer:
+    executorLabel: exec-importer
+    inputDefinitions:
+      parameters:
+        uri:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        artifact:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-print-uri:
+    executorLabel: exec-print-uri
+deploymentSpec:
+  executors:
+    exec-importer:
+      importer:
+        artifactUri:
+          constant: gs://bucket/dataset
+        typeSchema:
+          schemaTitle: system.Dataset
+          schemaVersion: 0.0.1
+    exec-print-uri:
+      container:
+        command:
+        - sh
+        - -c
+        - echo done
+        image: alpine
+pipelineInfo:
+  name: exit-task-after-importer
+root:
+  dag:
+    tasks:
+      importer:
+        componentRef:
+          name: comp-importer
+        inputs:
+          parameters:
+            uri:
+              runtimeValue:
+                constant: gs://bucket/dataset
+        taskInfo:
+          name: importer
+      print-uri:
+        componentRef:
+          name: comp-print-uri
+        dependentTasks:
+        - importer
+        taskInfo:
+          name: print-uri
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
+`

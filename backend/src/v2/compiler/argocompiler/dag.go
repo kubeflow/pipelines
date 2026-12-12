@@ -45,60 +45,51 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 	}
 	sort.Strings(keys)
 
-	taskToExitTemplate := map[string]string{}
-
-	// First process exit tasks since those need to be set as lifecycle hooks on the exit handler sub DAG.
 	for _, taskName := range keys {
-		kfpTask := dagSpec.GetTasks()[taskName]
+		kfpTask := tasks[taskName]
 		if kfpTask.GetParameterIterator() != nil && kfpTask.GetArtifactIterator() != nil {
 			return fmt.Errorf("invalid task %q: parameterIterator and artifactIterator cannot be specified at the same time", taskName)
 		}
 		if kfpTask.GetArtifactIterator() != nil {
 			return fmt.Errorf("artifact iterator not implemented yet")
 		}
+	}
 
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() != "ALL_UPSTREAM_TASKS_COMPLETED" {
-			// Skip tasks that aren't exit tasks.
-			continue
+	hooks, err := planExitHooks(name, dagSpec, keys)
+	if err != nil {
+		return err
+	}
+
+	// Exit hook templates come first, in the order of their first task, so that a DAG with one exit task per upstream
+	// task compiles as it always has.
+	for _, hook := range hooks.templates {
+		var hookTasks []wfapi.DAGTask
+		for _, taskName := range hook.tasks {
+			compiled, err := c.task(taskName, tasks[taskName], taskInputs{
+				parentDagID:  inputParameter(paramParentDagTaskID),
+				exitTemplate: hooks.anchoredOn[taskName],
+			})
+			if err != nil {
+				return err
+			}
+			hookTasks = append(hookTasks, compiled...)
 		}
-
-		tasks, err := c.task(taskName, kfpTask, taskInputs{
-			parentDagID: inputParameter(paramParentDagTaskID),
-		})
-		if err != nil {
-			return err
-		}
-
-		// Generate the template name in the format of "exit-hook-<DAG name>-<task name>"
-		// (e.g. exit-hook-root-print-op).
-		name := fmt.Sprintf("exit-hook-%s-%s", name, taskName)
-
-		deps := kfpTask.GetDependentTasks()
-
-		for _, dep := range deps {
-			taskToExitTemplate[dep] = name
-		}
-
 		exitDag := &wfapi.Template{
-			Name: name,
 			Inputs: wfapi.Inputs{
 				Parameters: []wfapi.Parameter{
 					{Name: paramParentDagTaskID},
 				},
 			},
 			DAG: &wfapi.DAGTemplate{
-				Tasks: tasks,
+				Tasks: hookTasks,
 			},
 		}
-
-		_, err = c.addTemplate(exitDag, name)
-		if err != nil {
+		if _, err := c.addTemplate(exitDag, hook.name); err != nil {
 			return fmt.Errorf("DAG: %w", err)
 		}
 	}
 
 	dag := &wfapi.Template{
-		Name: c.templateName(name),
 		Inputs: wfapi.Inputs{
 			Parameters: []wfapi.Parameter{
 				{Name: paramParentDagTaskID},
@@ -108,21 +99,16 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 	}
 
 	for _, taskName := range keys {
-		kfpTask := dagSpec.GetTasks()[taskName]
-		if kfpTask.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
-			// Skip already processed exit tasks.
+		if hooks.exitTask[taskName] {
 			continue
 		}
-
-		exitTemplate := taskToExitTemplate[taskName]
-
-		tasks, err := c.task(
-			taskName, kfpTask, taskInputs{parentDagID: inputParameter(paramParentDagTaskID), exitTemplate: exitTemplate},
+		compiled, err := c.task(
+			taskName, tasks[taskName], taskInputs{parentDagID: inputParameter(paramParentDagTaskID), exitTemplate: hooks.anchoredOn[taskName]},
 		)
 		if err != nil {
 			return err
 		}
-		dag.DAG.Tasks = append(dag.DAG.Tasks, tasks...)
+		dag.DAG.Tasks = append(dag.DAG.Tasks, compiled...)
 	}
 
 	// The compilation should fail before this point, but add it as an extra precaution to guard against an orphaned
@@ -131,9 +117,37 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 		return fmt.Errorf("DAG %s must contain one or more non-exit tasks", name)
 	}
 
-	_, err = c.addTemplate(dag, name)
-	if err != nil {
-		return fmt.Errorf("DAG: %w", err)
+	if hooks.afterBody == "" {
+		if _, err := c.addTemplate(dag, name); err != nil {
+			return fmt.Errorf("DAG: %w", err)
+		}
+	} else {
+		// The DAG's tasks run in a body template, and the exit tasks that wait for more than one upstream task, or
+		// for a loop, run in the exit hook of the body's task. The hook runs once, after every task of the body has
+		// finished, and its outcome does not change the DAG's phase: a failed upstream task still fails the run.
+		bodyName, err := c.addTemplate(dag, name+"-body")
+		if err != nil {
+			return fmt.Errorf("DAG: %w", err)
+		}
+		body := wfapi.DAGTask{
+			Name:     "body",
+			Template: bodyName,
+			Arguments: wfapi.Arguments{Parameters: []wfapi.Parameter{
+				{Name: paramParentDagTaskID, Value: wfapi.AnyStringPtr(inputParameter(paramParentDagTaskID))},
+			}},
+		}
+		addExitTask(&body, hooks.afterBody, inputParameter(paramParentDagTaskID))
+		wrapper := &wfapi.Template{
+			Inputs: wfapi.Inputs{
+				Parameters: []wfapi.Parameter{
+					{Name: paramParentDagTaskID},
+				},
+			},
+			DAG: &wfapi.DAGTemplate{Tasks: []wfapi.DAGTask{body}},
+		}
+		if _, err := c.addTemplate(wrapper, name); err != nil {
+			return fmt.Errorf("DAG: %w", err)
+		}
 	}
 	if name == compiler.RootComponentName {
 		// Create template for entrypoint
@@ -163,6 +177,90 @@ func (c *workflowCompiler) DAG(name string, componentSpec *pipelinespec.Componen
 		}
 	}
 	return nil
+}
+
+// exitHookTemplate is a template of exit tasks that run in the exit lifecycle hook of one Argo task.
+type exitHookTemplate struct {
+	name  string
+	tasks []string
+}
+
+// exitHookPlan says where the exit tasks of a DAG run. An exit task is a task with the ALL_UPSTREAM_TASKS_COMPLETED
+// trigger strategy and at least one upstream task: it runs once all of them have finished, whatever their outcome.
+type exitHookPlan struct {
+	// exitTask holds the exit tasks, which are compiled into exit hook templates and not into the DAG itself.
+	exitTask map[string]bool
+	// anchoredOn maps a task to the exit hook template that runs when it finishes.
+	anchoredOn map[string]string
+	// afterBody is the exit hook template that runs when all other tasks of the DAG have finished, or "".
+	afterBody string
+	templates []exitHookTemplate
+}
+
+// planExitHooks decides which Argo task each exit task of a DAG is a lifecycle hook of. An exit lifecycle hook is
+// used rather than a dependency that accepts every outcome, because Argo treats a failure that a dependent task accepts
+// as handled, and the run would then succeed.
+//
+// An exit task with exactly one upstream task runs in the hook of that task, as soon as it finishes. Exit tasks that
+// share that upstream task share its hook template, since an Argo task has a single exit hook. An exit task that waits
+// for several upstream tasks, or for a loop, cannot run in the hook of any one of them: a hook runs when its own task
+// finishes, and a loop task's hook would run once per iteration. Such exit tasks run in the hook of the DAG's body,
+// once every other task of the DAG has finished.
+func planExitHooks(dagName string, dagSpec *pipelinespec.DagSpec, sortedTaskNames []string) (*exitHookPlan, error) {
+	tasks := dagSpec.GetTasks()
+	plan := &exitHookPlan{exitTask: map[string]bool{}, anchoredOn: map[string]string{}}
+	for _, taskName := range sortedTaskNames {
+		task := tasks[taskName]
+		if task.GetTriggerPolicy().GetStrategy() == pipelinespec.PipelineTaskSpec_TriggerPolicy_ALL_UPSTREAM_TASKS_COMPLETED &&
+			len(task.GetDependentTasks()) > 0 {
+			plan.exitTask[taskName] = true
+		}
+	}
+
+	byAnchor := map[string]*exitHookTemplate{}
+	// Upstream tasks with a hook, in the order of their first exit task.
+	var anchors []string
+	var afterBody []string
+	for _, taskName := range sortedTaskNames {
+		if !plan.exitTask[taskName] {
+			continue
+		}
+		deps := tasks[taskName].GetDependentTasks()
+		if len(deps) == 1 {
+			upstream, found := tasks[deps[0]]
+			if !found {
+				return nil, fmt.Errorf("task %q depends on task %q, which is not in DAG %q", taskName, deps[0], dagName)
+			}
+			if upstream.GetParameterIterator() == nil && upstream.GetArtifactIterator() == nil {
+				hook, found := byAnchor[deps[0]]
+				if !found {
+					// Named after the first exit task, as it was when each upstream task had at most one.
+					hook = &exitHookTemplate{name: fmt.Sprintf("exit-hook-%s-%s", dagName, taskName)}
+					byAnchor[deps[0]] = hook
+					anchors = append(anchors, deps[0])
+				}
+				hook.tasks = append(hook.tasks, taskName)
+				continue
+			}
+		}
+		for _, dep := range deps {
+			if plan.exitTask[dep] {
+				return nil, fmt.Errorf("task %q runs after all of its upstream tasks %v have finished, which include exit task %q. This is only supported when the exit task is its only upstream task. Make %q depend on the tasks before %q instead",
+					taskName, deps, dep, taskName, dep)
+			}
+		}
+		afterBody = append(afterBody, taskName)
+	}
+
+	for _, anchor := range anchors {
+		plan.templates = append(plan.templates, *byAnchor[anchor])
+		plan.anchoredOn[anchor] = byAnchor[anchor].name
+	}
+	if len(afterBody) > 0 {
+		plan.afterBody = fmt.Sprintf("exit-hook-%s", dagName)
+		plan.templates = append(plan.templates, exitHookTemplate{name: plan.afterBody, tasks: afterBody})
+	}
+	return plan, nil
 }
 
 type dagInputs struct {
@@ -278,6 +376,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			// In this case skip executor(launcher).
 			if dummyImages[e.Container.GetImage()] {
 				driver.Name = name
+				addExitTask(driver, inputs.exitTemplate, inputs.parentDagID)
 				return []wfapi.DAGTask{*driver}, nil
 			}
 			executor, err := c.containerExecutorTask(name, containerExecutorInputs{
@@ -302,6 +401,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			if err != nil {
 				return nil, err
 			}
+			addExitTask(importer, inputs.exitTemplate, inputs.parentDagID)
 			return []wfapi.DAGTask{*importer}, nil
 		case *pipelinespec.PipelineDeploymentConfig_ExecutorSpec_Resolver:
 			return nil, fmt.Errorf("resolver executors not implemented")

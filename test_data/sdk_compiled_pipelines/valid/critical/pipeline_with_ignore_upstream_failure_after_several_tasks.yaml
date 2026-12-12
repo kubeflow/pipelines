@@ -1,0 +1,591 @@
+# PIPELINE DEFINITION
+# Name: pipeline-with-ignore-upstream-failure-after-several-tasks
+components:
+  comp-check-both:
+    executorLabel: exec-check-both
+    inputDefinitions:
+      parameters:
+        first:
+          defaultValue: missing
+          isOptional: true
+          parameterType: STRING
+        second:
+          defaultValue: missing
+          isOptional: true
+          parameterType: STRING
+  comp-check-collected:
+    executorLabel: exec-check-collected
+    inputDefinitions:
+      parameters:
+        numbers:
+          isOptional: true
+          parameterType: LIST
+  comp-check-positive:
+    executorLabel: exec-check-positive
+    inputDefinitions:
+      parameters:
+        number:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+  comp-check-positive-2:
+    executorLabel: exec-check-positive-2
+    inputDefinitions:
+      parameters:
+        number:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+  comp-check-value:
+    executorLabel: exec-check-value
+    inputDefinitions:
+      parameters:
+        expected:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        value:
+          defaultValue: missing
+          isOptional: true
+          parameterType: STRING
+  comp-check-value-2:
+    executorLabel: exec-check-value-2
+    inputDefinitions:
+      parameters:
+        expected:
+          defaultValue: ''
+          isOptional: true
+          parameterType: STRING
+        value:
+          defaultValue: missing
+          isOptional: true
+          parameterType: STRING
+  comp-double:
+    executorLabel: exec-double
+    inputDefinitions:
+      parameters:
+        number:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: NUMBER_INTEGER
+  comp-for-loop-2:
+    dag:
+      outputs:
+        parameters:
+          pipelinechannel--double-Output:
+            valueFromParameter:
+              outputParameterKey: Output
+              producerSubtask: double
+      tasks:
+        check-positive:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-check-positive
+          dependentTasks:
+          - double
+          inputs:
+            parameters:
+              number:
+                taskOutputParameter:
+                  outputParameterKey: Output
+                  producerTask: double
+          taskInfo:
+            name: check-positive
+          triggerPolicy:
+            strategy: ALL_UPSTREAM_TASKS_COMPLETED
+        check-positive-2:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-check-positive-2
+          dependentTasks:
+          - double
+          inputs:
+            parameters:
+              number:
+                taskOutputParameter:
+                  outputParameterKey: Output
+                  producerTask: double
+          taskInfo:
+            name: check-positive-2
+          triggerPolicy:
+            strategy: ALL_UPSTREAM_TASKS_COMPLETED
+        double:
+          cachingOptions:
+            enableCache: true
+          componentRef:
+            name: comp-double
+          inputs:
+            parameters:
+              number:
+                componentInputParameter: pipelinechannel--loop-item-param-1
+          taskInfo:
+            name: double
+    inputDefinitions:
+      parameters:
+        pipelinechannel--loop-item-param-1:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      parameters:
+        pipelinechannel--double-Output:
+          parameterType: LIST
+  comp-produce:
+    executorLabel: exec-produce
+    inputDefinitions:
+      parameters:
+        value:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-produce-2:
+    executorLabel: exec-produce-2
+    inputDefinitions:
+      parameters:
+        value:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-produce-3:
+    executorLabel: exec-produce-3
+    inputDefinitions:
+      parameters:
+        value:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-check-both:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_both
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_both(first: str = 'missing', second: str = 'missing'):\n\
+          \    if (first, second) != ('first', 'second'):\n        raise ValueError(\n\
+          \            f'Expected the outputs of both upstream tasks, got {first!r}\
+          \ and {second!r}.'\n        )\n\n"
+        image: python:3.11
+    exec-check-collected:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_collected
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_collected(numbers: Optional[List[int]] = None):\n    if\
+          \ sorted(numbers or []) != [2, 4]:\n        raise ValueError(\n        \
+          \    f'Expected the outputs of every iteration, got {numbers!r}.'\n    \
+          \    )\n\n"
+        image: python:3.11
+    exec-check-positive:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_positive
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_positive(number: int = 0):\n    if number <= 0:\n     \
+          \   raise ValueError(\n            f'Expected the output of this iteration,\
+          \ got {number!r}.'\n        )\n\n"
+        image: python:3.11
+    exec-check-positive-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_positive
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_positive(number: int = 0):\n    if number <= 0:\n     \
+          \   raise ValueError(\n            f'Expected the output of this iteration,\
+          \ got {number!r}.'\n        )\n\n"
+        image: python:3.11
+    exec-check-value:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_value
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_value(value: str = 'missing', expected: str = ''):\n  \
+          \  if value != expected:\n        raise ValueError(f'Expected {expected!r},\
+          \ got {value!r}.')\n\n"
+        image: python:3.11
+    exec-check-value-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - check_value
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef check_value(value: str = 'missing', expected: str = ''):\n  \
+          \  if value != expected:\n        raise ValueError(f'Expected {expected!r},\
+          \ got {value!r}.')\n\n"
+        image: python:3.11
+    exec-double:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - double
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef double(number: int) -> int:\n    return 2 * number\n\n"
+        image: python:3.11
+    exec-produce:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - produce
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef produce(value: str) -> str:\n    return value\n\n"
+        image: python:3.11
+    exec-produce-2:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - produce
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef produce(value: str) -> str:\n    return value\n\n"
+        image: python:3.11
+    exec-produce-3:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - produce
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.17.0'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef produce(value: str) -> str:\n    return value\n\n"
+        image: python:3.11
+pipelineInfo:
+  name: pipeline-with-ignore-upstream-failure-after-several-tasks
+root:
+  dag:
+    tasks:
+      check-both:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-both
+        dependentTasks:
+        - produce
+        - produce-2
+        inputs:
+          parameters:
+            first:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: produce
+            second:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: produce-2
+        taskInfo:
+          name: check-both
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      check-collected:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-collected
+        dependentTasks:
+        - for-loop-2
+        inputs:
+          parameters:
+            numbers:
+              taskOutputParameter:
+                outputParameterKey: pipelinechannel--double-Output
+                producerTask: for-loop-2
+        taskInfo:
+          name: check-collected
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      check-value:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-value
+        dependentTasks:
+        - produce-3
+        inputs:
+          parameters:
+            expected:
+              runtimeValue:
+                constant: shared
+            value:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: produce-3
+        taskInfo:
+          name: check-value
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      check-value-2:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-check-value-2
+        dependentTasks:
+        - produce-3
+        inputs:
+          parameters:
+            expected:
+              runtimeValue:
+                constant: shared
+            value:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: produce-3
+        taskInfo:
+          name: check-value-2
+        triggerPolicy:
+          strategy: ALL_UPSTREAM_TASKS_COMPLETED
+      for-loop-2:
+        componentRef:
+          name: comp-for-loop-2
+        parameterIterator:
+          itemInput: pipelinechannel--loop-item-param-1
+          items:
+            raw: '[1, 2]'
+        taskInfo:
+          name: for-loop-2
+      produce:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-produce
+        inputs:
+          parameters:
+            value:
+              runtimeValue:
+                constant: first
+        taskInfo:
+          name: produce
+      produce-2:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-produce-2
+        inputs:
+          parameters:
+            value:
+              runtimeValue:
+                constant: second
+        taskInfo:
+          name: produce-2
+      produce-3:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-produce-3
+        inputs:
+          parameters:
+            value:
+              runtimeValue:
+                constant: shared
+        taskInfo:
+          name: produce-3
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.17.0
