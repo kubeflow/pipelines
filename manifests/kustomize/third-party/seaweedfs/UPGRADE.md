@@ -2,7 +2,7 @@
 
 Change the image tag in the Deployment to the desired version. You can find the available images [here](https://hub.docker.com/r/chrislusf/seaweedfs).
 
-## Upgrade from 4.54 to 4.55
+## Upgrade from 4.54 to 4.57
 
 Roll out the updated profile controller along with SeaweedFS. On the next
 enabled profile sync (scheduled hourly even on an idle cluster), the controller
@@ -21,5 +21,6 @@ If it cannot verify isolation, it logs the problem and withholds new keys.
 Review any custom listing grants before provisioning more profiles.
 
 If you customized the KFP-managed statements, the controller leaves the policy
-in place. Review your root browsing rule: SeaweedFS 4.55 evaluates the root as
-an empty `s3:prefix`, and folder browsing uses `s3:delimiter` equal to `/`.
+in place. Since 4.55, SeaweedFS evaluates the root as an empty `s3:prefix`.
+Check that your root browsing rule allows that prefix with `s3:delimiter`
+equal to `/`.
