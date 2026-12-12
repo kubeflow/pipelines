@@ -19,8 +19,12 @@ package s3bucket
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/s3blob"
 )
@@ -46,4 +50,12 @@ func bucketOptions(client *s3.Client, options *s3blob.Options) *s3blob.Options {
 	}
 	opts.RequestChecksumCalculation = client.Options().RequestChecksumCalculation
 	return &opts
+}
+
+// IsMissingKey requires an explicit object miss. Go CDK also classifies missing
+// buckets, ambiguous 404s and some redirects as gcerrors.NotFound.
+func IsMissingKey(err error) bool {
+	var missing *s3types.NoSuchKey
+	var response *smithyhttp.ResponseError
+	return errors.As(err, &missing) && errors.As(err, &response) && response.HTTPStatusCode() == http.StatusNotFound
 }

@@ -575,8 +575,62 @@ describe('RuntimeNodeDetailsV2', () => {
     vi.useRealTimers();
   });
 
-  it('falls back to the native executor-logs artifact when pod logs fail', async () => {
-    vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('Pod logs unavailable'));
+  function unavailableLogSource() {
+    return new Response('pod was garbage collected', {
+      status: 404,
+      headers: { 'X-KFP-Log-Source': 'unavailable' },
+    });
+  }
+
+  it.each([
+    ['denial', new Response('forbidden', { status: 403 })],
+    ['unmarked 404', new Response('not found', { status: 404 })],
+    ['provider error', new Response('unavailable', { status: 500 })],
+    ['cancellation', new DOMException('cancelled', 'AbortError')],
+  ] as const)('stops log fallback after %s', async (_, result) => {
+    const fetch = vi.spyOn(window, 'fetch');
+    if (result instanceof Response) {
+      fetch.mockResolvedValue(result);
+    } else {
+      fetch.mockRejectedValue(result);
+    }
+    const readFile = vi.spyOn(Apis, 'readFile').mockResolvedValue('artifact content');
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+      outputs: {
+        artifacts: [
+          { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://pipeline-root/logs.txt' }] },
+        ],
+      },
+    });
+
+    const resultInfo = await getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(resultInfo.has(LOGS_DETAILS)).toBe(false);
+  });
+
+  it('does not request driver logs after an interrupted executor response', async () => {
+    const response = new Response('partial executor output');
+    vi.spyOn(response, 'text').mockRejectedValue(new TypeError('connection reset'));
+    const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(response);
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+    });
+
+    const logs = await getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(logs.has(LOGS_DETAILS)).toBe(false);
+  });
+
+  it('falls back to the native executor-logs artifact on explicit source unavailability', async () => {
+    vi.spyOn(window, 'fetch').mockResolvedValue(unavailableLogSource());
     const readFileSpy = vi.spyOn(Apis, 'readFile').mockResolvedValue('artifact-log-details');
     renderTask(
       createTask({
@@ -606,10 +660,14 @@ describe('RuntimeNodeDetailsV2', () => {
   });
 
   it('reports both pod and executor-artifact errors when both log sources fail', async () => {
-    vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('pod was garbage collected'));
+    const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(unavailableLogSource());
     vi.spyOn(Apis, 'readFile').mockRejectedValue(new Error('storage credentials expired'));
     const logsInfo = await getLogsInfo(
       createTask({
+        pods: [
+          { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+          { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+        ],
         outputs: {
           artifacts: [
             {
@@ -629,6 +687,7 @@ describe('RuntimeNodeDetailsV2', () => {
       TEST_NAMESPACE,
     );
 
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe('Failed to retrieve task logs.');
     expect(logsInfo.get(LOGS_BANNER_ADDITIONAL_INFO)).toContain(
       'Pod logs error: pod was garbage collected',

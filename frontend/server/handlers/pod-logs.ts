@@ -13,6 +13,13 @@
 // limitations under the License.
 import { Handler } from 'express';
 import {
+  createAuthorizedPodLogsReader,
+  PodLogAccessError,
+  PodLogSourceUnavailable,
+  errorStatus,
+  readRunLogArchive,
+} from '../helpers/authorized-pod-logs.js';
+import {
   createPodLogsArtifactReadRequest,
   composePodLogsStreamHandler,
   getPodLogsStreamFromK8s,
@@ -25,7 +32,8 @@ import { AuthorizeFn } from '../helpers/auth.js';
 import { getArtifactStoreOrigin } from '../artifact-store.js';
 
 /**
- * Returns a handler which attempts to retrieve the logs for the specific pod,
+ * Multi-user reads authorize native run identity through the API and constrain archive keys.
+ * Standalone reads retain the existing fallback order for the specific pod,
  * in the following order:
  * - retrieve with k8s api
  * - retrieve log archive location from argo workflow status, and retrieve artifact directly
@@ -45,6 +53,8 @@ export function getPodLogsHandler(
   podLogContainerName: string,
   authorizeFn: AuthorizeFn,
   authEnabled: boolean,
+  apiServerAddress?: string,
+  apiPrefix?: string,
 ): Handler {
   const {
     archiveLogs,
@@ -60,32 +70,59 @@ export function getPodLogsHandler(
     ...(argoOptions.artifactRepositoryEndpoints || []),
     ...(artifactsOptions.allowedEndpoints || []),
   ].filter((endpoint): endpoint is string => endpoint !== undefined);
-  const getPodLogsStreamFromWorkflow = createPodLogsStreamFromWorkflow(trustedEndpoints);
 
-  // get pod log from the provided bucket and keyFormat.
-  const getPodLogsStreamFromArchive = toGetPodLogsStream(
-    createPodLogsArtifactReadRequest(
-      archiveArtifactory === 'minio' ? artifactsOptions.minio : artifactsOptions.aws,
-      archiveBucketName,
-      keyFormat,
-      artifactRepositoriesLookup,
-    ),
+  const getLiveLogs = (podName: string, createdAt: string, namespace?: string) =>
+    getPodLogsStreamFromK8s(podName, createdAt, namespace, podLogContainerName);
+
+  const configuredArchive = createPodLogsArtifactReadRequest(
+    archiveArtifactory === 'minio' ? artifactsOptions.minio : artifactsOptions.aws,
+    archiveBucketName,
+    keyFormat,
+    artifactRepositoriesLookup,
   );
 
-  // get the pod log stream (with fallbacks).
-  const getPodLogsStream = composePodLogsStreamHandler(
-    (podName: string, createdAt: string, namespace?: string) => {
-      return getPodLogsStreamFromK8s(podName, createdAt, namespace, podLogContainerName);
-    },
-    // if archive logs flag is set, then final attempt will try to retrieve the artifacts
-    // from the bucket and prefix provided in the config. Otherwise, only attempts
-    // to read from worflow status if the default handler fails.
-    archiveLogs && archiveBucketName
-      ? composePodLogsStreamHandler(getPodLogsStreamFromWorkflow, getPodLogsStreamFromArchive)
-      : getPodLogsStreamFromWorkflow,
-  );
+  // The legacy standalone route without a run ID retains its existing fallback policy.
+  // For a run-scoped read, only an explicitly missing source permits another lookup.
+  function standaloneReader(runScoped: boolean) {
+    const readObject = runScoped ? readRunLogArchive : undefined;
+    const canFallBack = (error: unknown) =>
+      !runScoped || (podLogContainerName === 'main' && error instanceof PodLogSourceUnavailable);
+    const workflowArchive = createPodLogsStreamFromWorkflow(trustedEndpoints, readObject);
+    const getArchive =
+      archiveLogs && archiveBucketName
+        ? composePodLogsStreamHandler(
+            workflowArchive,
+            toGetPodLogsStream(configuredArchive, readObject),
+            canFallBack,
+          )
+        : workflowArchive;
+    return composePodLogsStreamHandler(getLiveLogs, getArchive, canFallBack);
+  }
+  const getPodLogsStream = standaloneReader(false);
+  const getStandaloneRunLogs = standaloneReader(true);
+
+  const authorizedReader =
+    apiServerAddress && apiPrefix
+      ? createAuthorizedPodLogsReader(
+          apiServerAddress,
+          apiPrefix,
+          argoOptions,
+          artifactsOptions,
+          podLogContainerName,
+          authEnabled
+            ? undefined
+            : (req, signal) =>
+                getStandaloneRunLogs(
+                  decodeURIComponent(req.query.podname as string),
+                  decodeURIComponent((req.query.createdat as string) || ''),
+                  decodeURIComponent((req.query.podnamespace as string) || '') || undefined,
+                  signal,
+                ),
+        )
+      : undefined;
 
   return async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'attachment');
     res.type('text/plain');
@@ -94,21 +131,38 @@ export function getPodLogsHandler(
       res.status(400).send('podname argument is required');
       return;
     }
-    const podName = decodeURIComponent(req.query.podname as string);
-    const createdAt = decodeURIComponent((req.query.createdat as string) || '');
+    const requiresContext = authEnabled || req.query.runid !== undefined;
+    const podName = requiresContext
+      ? String(req.query.podname)
+      : decodeURIComponent(req.query.podname as string);
+    const createdAt = requiresContext
+      ? ''
+      : decodeURIComponent((req.query.createdat as string) || '');
 
     // This is optional.
     // Note decodeURIComponent(undefined) === 'undefined', so I cannot pass the argument directly.
-    const podNamespace = decodeURIComponent((req.query.podnamespace as string) || '') || undefined;
+    const podNamespace = requiresContext
+      ? undefined
+      : decodeURIComponent((req.query.podnamespace as string) || '') || undefined;
 
-    // In multi-user mode, namespace must be explicit so authz cannot be bypassed.
-    if (authEnabled && !podNamespace) {
-      res.status(422).send('podnamespace argument is required');
-      return;
-    }
+    const sendLogError = (error: unknown) => {
+      if (requiresContext && error instanceof PodLogSourceUnavailable) {
+        res.setHeader('X-KFP-Log-Source', 'unavailable');
+      }
+      if (error instanceof PodLogAccessError) {
+        res.status(error.statusCode).send(error.message);
+        return;
+      }
+      if (requiresContext) {
+        const status = errorStatus(error instanceof Error ? (error.cause ?? error) : error);
+        res.status(status === 401 || status === 403 ? 403 : 500).send('Could not read run logs');
+        return;
+      }
+      res.status(500).send('Could not get main container logs: ' + error);
+    };
 
     // Check access to namespace if podNamespace is provided
-    if (podNamespace) {
+    if (!requiresContext && podNamespace) {
       try {
         const authError = await authorizeFn(
           {
@@ -129,9 +183,19 @@ export function getPodLogsHandler(
       }
     }
 
+    const controller = new AbortController();
+    const cancelRead = () => controller.abort();
+    if (res.destroyed || res.writableEnded) return;
+    res.once('close', cancelRead);
     try {
-      const stream = await getPodLogsStream(podName, createdAt, podNamespace);
-      if (res.destroyed || res.writableEnded) {
+      if (requiresContext && !authorizedReader) {
+        throw new PodLogAccessError(503, 'Run log authorization is not configured');
+      }
+      const stream =
+        requiresContext && authorizedReader
+          ? await authorizedReader(req, controller.signal)
+          : await getPodLogsStream(podName, createdAt, podNamespace, controller.signal);
+      if (controller.signal.aborted || res.destroyed || res.writableEnded) {
         stream.destroy();
         return;
       }
@@ -159,7 +223,7 @@ export function getPodLogsHandler(
         ) {
           res.status(404).send('pod not found');
         } else {
-          res.status(500).send('Could not get main container logs: ' + err);
+          sendLogError(err);
         }
       };
       const finishOnce = () => {
@@ -176,6 +240,7 @@ export function getPodLogsHandler(
         }
         settled = true;
         cleanup();
+        controller.abort();
         stream.destroy();
       };
       stream.once('error', failOnce);
@@ -195,7 +260,9 @@ export function getPodLogsHandler(
       }
       stream.pipe(res, { end: false });
     } catch (err) {
-      res.status(500).send('Could not get main container logs: ' + err);
+      if (!controller.signal.aborted && !res.destroyed) sendLogError(err);
+    } finally {
+      res.off('close', cancelRead);
     }
   };
 }
