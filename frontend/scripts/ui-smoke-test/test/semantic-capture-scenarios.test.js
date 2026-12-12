@@ -1770,6 +1770,16 @@ test('HTML and Markdown scenarios positively wait for deterministic rendered fix
     ),
   );
   const headHtml = byKey(resolveSemanticScenarios('head', SEED_VALUES), 'compare-html');
+  const markdown = byKey(resolveSemanticScenarios('head', SEED_VALUES), 'compare-markdown');
+  assert.deepEqual(
+    markdown.actions
+      .filter((action) => action.selector?.startsWith('[role="option"]'))
+      .map((action) => [action.type, action.key]),
+    [
+      ['press', 'Enter'],
+      ['press', 'Enter'],
+    ],
+  );
   assert.ok(
     headHtml.actions.some(
       (action) => action.type === 'click' && action.selector.includes('First comparison artifact'),

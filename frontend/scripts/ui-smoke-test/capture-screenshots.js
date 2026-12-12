@@ -2020,7 +2020,8 @@ async function executeActions(page, actions) {
           await page.mouse.move(action.x || 0, action.y || 0);
           break;
         case 'press':
-          await page.keyboard.press(action.key);
+          if (target) await target.press(action.key, { timeout });
+          else await page.keyboard.press(action.key);
           break;
         case 'waitForTimeout':
           await page.waitForTimeout(action.ms || 500);
@@ -2153,7 +2154,8 @@ async function sortFixtureList(page, label) {
     const ascending = await header.evaluate(
       (element) =>
         element.classList.contains('Mui-active') &&
-        !!element.querySelector('.MuiTableSortLabel-iconDirectionAsc'),
+        (element.classList.contains('MuiTableSortLabel-directionAsc') ||
+          !!element.querySelector('.MuiTableSortLabel-iconDirectionAsc')),
     );
     if (ascending) return;
     if (attempt === 2) break;

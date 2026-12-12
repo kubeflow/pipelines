@@ -548,7 +548,14 @@ test('fixture list sorting uses the application control and waits for its respon
   const page = {
     locator: () => ({
       filter: () => ({
-        evaluate: async () => ascending,
+        evaluate: async (predicate) =>
+          predicate({
+            classList: {
+              contains: (key) =>
+                key === 'Mui-active' || (ascending && key === 'MuiTableSortLabel-directionAsc'),
+            },
+            querySelector: () => null,
+          }),
         click: async () => {
           clicks += 1;
           ascending = true;

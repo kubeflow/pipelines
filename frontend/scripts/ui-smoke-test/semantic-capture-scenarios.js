@@ -422,7 +422,9 @@ const baseFileComparisonActions = (kind) => [
 const headComparisonSelection = (label, runLabel) => [
   { type: 'click', selector: `[aria-label="${label} comparison artifact"]` },
   {
-    type: 'click',
+    // The fixed footer can overlap the selected menu item on short screens.
+    type: 'press',
+    key: 'Enter',
     selector: `[role="option"]:not(:has-text("Choose an artifact")):has-text("${runLabel}")`,
   },
   {
