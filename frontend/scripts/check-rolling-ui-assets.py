@@ -51,9 +51,12 @@ def read_asset(url: str) -> bytes:
 
 def check(source: str, peer: str) -> bool:
     parser = EntryAssets()
-    with urlopen(source, timeout=15) as response:
-        parser.feed(response.read().decode('utf-8'))
-    parser.close()
+    try:
+        with urlopen(source, timeout=15) as response:
+            parser.feed(response.read().decode('utf-8'))
+        parser.close()
+    except (HTTPException, OSError, ValueError) as error:
+        raise ValueError(f'{source}: {error}') from error
     if not parser.assets:
         raise ValueError(f'{source} contains no entry assets')
     ok = True

@@ -68,6 +68,9 @@ class RollingUIAssetsTest(unittest.TestCase):
     def test_http_failures_report_diagnostics_without_tracebacks(self) -> None:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                if self.path == '/missing':
+                    self.send_error(404)
+                    return
                 self.send_response(200)
                 if self.path == '/':
                     self.end_headers()
@@ -85,6 +88,7 @@ class RollingUIAssetsTest(unittest.TestCase):
                 for url, diagnostic in [
                     ('http://127.0.0.1:bad/', 'bad'),
                     (base + 'truncated', 'IncompleteRead'),
+                    (base + 'missing', '404'),
                     (base, 'app.js'),
                 ]:
                     with self.subTest(url=url):
@@ -96,6 +100,9 @@ class RollingUIAssetsTest(unittest.TestCase):
                             check=False,
                         )
                         self.assertEqual(result.returncode, 1)
+                        self.assertTrue(
+                            result.stderr.startswith(url), result.stderr
+                        )
                         self.assertIn(diagnostic, result.stderr)
                         self.assertNotIn('Traceback', result.stderr)
             finally:
