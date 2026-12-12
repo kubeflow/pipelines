@@ -188,6 +188,7 @@ func (s *PipelineUploadServer) UploadPipeline(w http.ResponseWriter, r *http.Req
 	}
 
 	if s.options.CollectMetrics {
+		pipelineCount.Inc()
 		pipelineVersionCount.Inc()
 	}
 

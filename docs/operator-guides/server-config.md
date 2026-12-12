@@ -42,6 +42,48 @@ that installation setting.
 See [Dataset and Model previews](../user-guides/data-handling/artifacts.md#dataset-and-model-previews)
 for supported formats, pipeline/component privacy settings, and the file contract.
 
+## Run retention and index preparation
+
+Retention is disabled unless `RUNS_RETENTION_TIME` (archive) or
+`ARCHIVED_RUNS_RETENTION_TIME` (delete) is configured. When enabled, the API server
+prepares the required database indexes in the background before collection;
+API startup does not wait for these builds. If retention was already configured
+but paused because indexes were missing, upgrading can now start preparation and
+subsequent archival/deletion automatically. Use prepare-only across all replicas
+to review that backlog before allowing catch-up.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `RUNS_GC_INDEX_BUILD_TIMEOUT` | `12h` | Positive Go duration for each sequential online build attempt; metadata-lock waits stay bounded at five seconds. Server cleanup may continue after cancellation. |
+| `RUNS_GC_INDEX_PREPARE_ONLY` | `false` | When true, prepare indexes but never archive/delete runs. Works with retention disabled so indexes can be prepared ahead of activation. |
+| `RUNS_GC_INTERVAL` | `6h` | Collection interval; a new leader, completed build or recovery waits a full interval before catch-up. |
+| `RUNS_GC_BATCH_SIZE` | `100` | Maximum rows per existing collection batch; catch-up may drain many batches. |
+
+On PostgreSQL, the five-second lock timeout also applies while a concurrent
+index build waits for older snapshots, including a long-running transaction
+on an unrelated table. Repeated timeouts can leave an invalid index that the
+next attempt must rebuild. Check for long-lived snapshots before retrying.
+
+A leadership change or a failed index check restarts the full collection
+interval once both indexes are ready. Frequent leadership changes or repeated
+readiness failures can postpone collection indefinitely, even with existing
+indexes. Check leader stability and database connectivity if the backlog grows.
+
+Use prepare-only consistently across all API replicas and installations sharing
+the database. It cannot pause an old leader before its configuration is updated.
+For first adoption, leave retention disabled, prepare the indexes, then enable
+the desired windows and clear prepare-only when ready for catch-up. Invalid
+prepare-only/timeout values fail configuration validation.
+
+Build failures pause GC, not API availability, and retry with bounded backoff.
+Interrupted PostgreSQL builds with the exact managed index definition recover
+automatically using concurrent drop/rebuild. Active DDL defers recovery; conflicting
+definitions require inspection. Coordinate manual changes to managed indexes by
+stopping preparation across all replicas first.
+Online DDL can still consume substantial resources and briefly delay writes at
+metadata locks. Review the [preparation and recovery procedure](https://github.com/kubeflow/pipelines/blob/master/docs/agents/development.md#run-garbage-collection-database-migration)
+for capacity planning, PostgreSQL invalid-index recovery and staged activation.
+
 ## API Server workflow service-account checks
 
 By default, the API server enforces the service-account policy for all identities
@@ -231,12 +273,10 @@ The server retrieves the original URI without appending the hostname or
 `reports/` a second time. Existing artifact URIs do not need rewriting. In this
 form, the request's scheme, host, and effective port must match the configured
 origin, and its path must stay within the configured path boundary. For example,
-`/reports-other/file` and `/private/file` are outside `/reports/`. Redirects must
-remain in the same approved origin/path and also pass
-`ALLOWED_ARTIFACT_DOMAIN_REGEX`. Use a common approved path prefix if your storage
-server redirects into a different download directory. Do not widen the boundary
-to destinations that should not receive artifact requests or configured HTTP
-credentials.
+`/reports-other/file` and `/private/file` are outside `/reports/`. Every redirect
+must stay within that origin and path and pass `ALLOWED_ARTIFACT_DOMAIN_REGEX`.
+Use a common approved path prefix if your server redirects into a different
+download directory on the same origin.
 
 A fully qualified base cannot contain credentials, a query, or a fragment.
 Configure supported HTTP authentication through `HTTP_AUTHORIZATION_KEY` and
@@ -252,9 +292,22 @@ logical bucket `dataset` and key `result.json`, still fetches
 Keep that form if you intentionally use gateway bucket/path mapping. Adding a
 scheme selects the original-URI behavior above; it is not a cosmetic change to a
 gateway setting. Neither form permits fetching an arbitrary request-selected
-host with an unset base. Gateway redirects still pass the destination allowlist;
-configured HTTP authentication is stripped on an origin change. An allowed
-redirect destination does not independently establish tenant ownership.
+host with an unset base.
+
+For a **scheme-less gateway**, the server checks every redirect:
+
+- On the base hostname, the target must stay within the configured path on the
+  same origin. An HTTP-to-HTTPS upgrade on the standard ports (80 to 443) is
+  allowed within that path. Subsequent hops back to the gateway require HTTPS. Adding the base hostname to the redirect allowlist
+  cannot widen its path or authorize another port.
+- For a redirect to a different hostname, set `ALLOWED_ARTIFACT_REDIRECT_ORIGINS`
+  in `pipeline-install-config` to a comma-separated list of trusted, exact HTTP(S)
+  origins, for example `https://downloads.example:9443,https://cdn.example`.
+  Each entry authorizes paths on that origin. The default is empty. If a gateway
+  serves downloads through a separate CDN, add its origin before upgrading.
+- Every hop must also pass `ALLOWED_ARTIFACT_DOMAIN_REGEX`. The server strips
+  configured HTTP authentication on an origin change, including a scheme upgrade.
+  Approving a destination does not establish tenant ownership.
 
 Both forms validate the configured path before URL normalization. Use a base
 without raw or percent-encoded `.`/`..` path segments, backslashes, invalid
@@ -262,10 +315,11 @@ percent encoding, or embedded ASCII control characters (literal or percent-encod
 Correct these values in the installation configuration; they are rejected with
 HTTP 400 on artifact requests, without preventing server startup.
 
-The base is read at process startup. After applying the ConfigMap, restart
-`ml-pipeline-ui` when it serves HTTP directly. With namespace proxies enabled,
+The serving process reads the base and redirect allowlist at startup. After
+applying the ConfigMap, restart `ml-pipeline-ui` when it serves HTTP directly. With namespace proxies enabled,
 configure HTTP authentication on each serving namespace receiver. The stock
-profile controller propagates `HTTP_BASE_URL` but does not provision
+profile controller propagates `HTTP_BASE_URL` and
+`ALLOWED_ARTIFACT_REDIRECT_ORIGINS` but does not provision
 `HTTP_AUTHORIZATION_KEY` or `HTTP_AUTHORIZATION_DEFAULT_VALUE`. Supply those
 credentials through an operator-owned template or controller customization that
 preserves them during reconciliation; editing a generated Deployment alone is
@@ -277,28 +331,28 @@ ownership: importer-created records and broad serving credentials can still expo
 another tenant's objects. The secure backend replacement is required before this
 policy can be described as full artifact remediation.
 
-The installation also propagates the base to profile proxies for their direct
-HTTP serving configuration. Restart `kubeflow-pipelines-profile-controller` and
-wait for its rollout to finish. The controller watches enabled Namespace objects;
+To roll out either setting to namespace receivers, restart
+`kubeflow-pipelines-profile-controller` and wait for its rollout to finish. The controller watches enabled Namespace objects;
 restarting its webhook does not enqueue them. Wait for the next hourly resync or
 change an annotation on each affected Namespace, as shown in the
 [profile-proxy rollout example](https://github.com/kubeflow/pipelines/blob/master/manifests/kustomize/README.md#upgrade-example-custom-s3-storage).
 Confirm each generated `ml-pipeline-ui-artifact` pod template contains the expected
-`HTTP_BASE_URL` before checking its rollout status, which could otherwise report
+`HTTP_BASE_URL` and `ALLOWED_ARTIFACT_REDIRECT_ORIGINS` before checking its
+rollout status, which could otherwise report
 the previous rollout's completion. Updated receivers enforce the configured
 HTTP destination and credential restrictions; older receivers retain their own
 behavior until replacement. Preserve the setting and namespace-local credentials
 in your installation manifests for later upgrades.
 
-When upgrading from manifests that did not emit `HTTP_BASE_URL` into profile
-proxy pods, the first reconciliation adds the entry even when its value is empty.
+When upgrading from manifests that omitted either setting from profile proxy
+pods, the first reconciliation adds its entry even when its value is empty.
 With `ARTIFACTS_PROXY_ENABLED=true`, this changes existing artifact-proxy pod
 templates and causes a one-time rollout. Subsequent resyncs do not roll unchanged
 templates.
 
 Test an existing artifact preview and download after rollout. A missing base
 returns HTTP 400 naming `HTTP_BASE_URL`; an invalid base, mismatched origin/path,
-or out-of-base redirect also returns HTTP 400 without fetching the disallowed
+or redirect outside the permitted destinations also returns HTTP 400 without fetching the disallowed
 destination. Domain-regex rejection remains an additional restriction. Endpoint
 configuration does not bypass namespace authorization or artifact ownership
 checks. Artifact responses remain attachments, and HTTP archive bytes remain
@@ -310,11 +364,12 @@ The frontend signs scoped TensorBoard proxy paths with
 `TENSORBOARD_PROXY_SIGNING_SECRET`. The default Kustomize installation initializes
 a dedicated random key in the `ml-pipeline-ui-tensorboard-proxy` Secret and
 injects its `signing-secret` field into every UI replica. The UI uses
-`Recreate` by default so the first upgrade cannot serve requests through old and
-new UI pods with incompatible signing keys. During Deployment upgrades,
-[Kubernetes waits for old pods to terminate before creating replacements](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#recreate-deployment).
-After adopting the shared key, operators can
-[enable rolling UI updates](#enabling-rolling-ui-updates).
+`RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, keeping ready replicas
+serving while a replacement starts. Allow capacity for one additional UI Pod.
+Existing installations must first complete the upgrade through **2.18**, which
+adopts the shared key using `Recreate`; do not upgrade directly from an older
+release to these manifests. See [upgrade prerequisites](installation.md#upgrading-existing-installations)
+and [rolling UI updates](#enabling-rolling-ui-updates).
 
 A separate initialization Job generates the key only if the field is absent.
 It preserves existing keys, including operator-provided keys, and concurrent
@@ -364,8 +419,8 @@ Do not reuse `MINIO_SECRET_KEY` or another application credential. The frontend
 refuses to start if the configured signing secret is shorter than 32 UTF-8 bytes
 or matches `MINIO_SECRET_KEY`.
 
-**Upgrade and rotation:** the first upgrade from a storage-derived or
-process-local key briefly interrupts the UI and invalidates existing TensorBoard
+**Upgrade and rotation:** the initial upgrade to 2.18 from a storage-derived or
+process-local key interrupts the Pipelines UI and invalidates existing TensorBoard
 proxy URLs. Wait for the upgrade to complete, then reopen TensorBoard from the
 UI to obtain a new URL. Subsequent UI restarts and rolling updates keep URLs
 valid while the shared key remains unchanged. Deliberately replacing or losing
@@ -380,45 +435,51 @@ before enabling multiple replicas or rolling updates in custom deployments.
 
 #### Enabling rolling UI updates
 
-Adopt the shared key and enable rolling updates in two separate apply or GitOps
-sync phases. Keep the same shared-key revision throughout both phases.
+Rolling updates are the default on `main` after the required 2.18 upgrade.
+During first adoption, old and new UI Pods can use different keys and reject
+each other's TensorBoard URLs. The 2.18 manifests retain `Recreate` to avoid that
+mixed-key window; this interrupts all Pipelines pages because the TensorBoard
+proxy runs in the same Deployment. The separate Kubeflow central dashboard is
+not restarted by that change.
 
-First, remove any existing rolling-update overrides and apply the shared-key
-revision with `Recreate`. If `spec.strategy.rollingUpdate` was explicitly
-configured, remove that field as well or replace the entire strategy with
-`{type: Recreate}`. Wait for the rollout to complete for your installation's UI
-Deployment and namespace; for the default `kubeflow` installation:
+Complete the 2.18 rollout before applying the `main` manifests. For the default
+namespace and Deployment:
 
 ```bash
 kubectl -n kubeflow rollout status deployment/ml-pipeline-ui
 ```
 
-Only after that command succeeds and every UI pod uses the shared key, add this
-override to your installation's `kustomization.yaml` and apply the same revision
-again:
+Verify that every UI Pod uses the shared signing Secret and preserve that Secret
+through the upgrade. Fresh installations initialize the same key for all UI Pods
+and do not need an intermediate 2.18 installation.
 
-```yaml
-patches:
-  - target:
-      group: apps
-      version: v1
-      kind: Deployment
-      name: ml-pipeline-ui
-    patch: |-
-      - op: replace
-        path: /spec/strategy
-        value:
-          type: RollingUpdate
-          rollingUpdate:
-            maxUnavailable: 0
-            maxSurge: 1
+Remove any custom `Recreate` override when adopting the `main` default. The
+manifest sets `maxUnavailable: 0` and `maxSurge: 1`, so provide capacity for one
+additional UI Pod. Keep the key unchanged during rolling updates; replacing it
+requires a coordinated restart and invalidates existing TensorBoard URLs.
+
+While old and new Pods overlap, a browser can load the page HTML from one
+version and request its JavaScript or CSS from the other. Each image serves
+its own build. If the asset names changed, the page can fail to load even
+when both Pods are ready. Wait for the rollout to finish, then reload the page.
+The shared signing key preserves TensorBoard signatures across replicas.
+
+To check a specific pair of images before upgrading, forward a separate local
+port to one UI Pod of each version. With the old UI on port 3000 and the new
+UI on port 3001, run this from the repository root:
+
+```bash
+python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
 ```
 
-For GitOps, complete the first sync and wait for the UI rollout before starting
-the second sync with this override. Do not combine the phases or enable rolling
-updates while adoption is in progress: old and shared-key UI pods must not
-overlap during the first migration. Keep the override for future upgrades and
-allow capacity for one additional UI pod.
+The check compares the entry scripts and styles served by both UI Pods. In a
+multi-user deployment, it skips the root script `/dashboard_lib.bundle.js`,
+which the central dashboard supplies. A missing or different Pod-served asset
+causes the check to exit nonzero. Lazy-loaded chunks and API compatibility
+require separate validation.
+
+Operators remaining on 2.18 can optionally enable rolling updates after adoption
+using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).
 
 ## Proxy
 
@@ -533,3 +594,44 @@ warnings, restoring the associated security exposure. It does not disable
 existing authentication or namespace authorization. See the
 [scope, rollout, and migration instructions](scheduled-service-accounts.md#temporary-audit-mode-for-migration).
 Audit mode is planned for removal in 3.0.0 ([#14367](https://github.com/kubeflow/pipelines/issues/14367)).
+
+## Runtime API RPC deadlines and retries
+
+Every call that the v2 runtime (driver and launcher) makes to the KFP API server is time-bounded, so a server that accepts a call but never replies cannot leave a runtime component waiting forever. The policy is method-aware:
+
+- **Reads** (`GetRun`, `ListRuns`, `GetTask`, `ListTasks`, `FindCachedTask`, `ListArtifacts`, `ListArtifactTasks` and `GetPipelineVersion`) are retried with randomized, capped exponential backoff. Only `UNAVAILABLE` and a locally enforced per-attempt timeout are retried. Every other status, including `PERMISSION_DENIED`, `UNAUTHENTICATED`, `INVALID_ARGUMENT`, `NOT_FOUND` and a `DEADLINE_EXCEEDED` returned by the server, is returned after the first attempt.
+- **Writes** (`CreateTask`, `UpdateTask`, `UpdateTasksBulk`, `CreateArtifact`, `CreateArtifactsBulk`, `CreateArtifactTask` and `CreateArtifactTasksBulk`) get a single attempt bounded by `KFP_RUNTIME_RPC_WRITE_TIMEOUT` and are never retried automatically. A write that times out may still have been committed by the server.
+- The caller's own deadline and cancellation always take precedence, including while waiting between retries.
+- The timeouts apply to individual RPCs only. They are never applied to the execution of a user component.
+
+The following environment variables configure the policy:
+
+| Environment variable | Description | Default |
+| --- | --- | --- |
+| `KFP_RUNTIME_RPC_ATTEMPT_TIMEOUT` | Maximum duration of one read attempt | `5s` |
+| `KFP_RUNTIME_RPC_TOTAL_TIMEOUT` | Maximum total duration of a read, including all attempts and backoff. It is not reset between attempts | `15s` |
+| `KFP_RUNTIME_RPC_MAX_ATTEMPTS` | Maximum read attempts, including the initial call | `3` |
+| `KFP_RUNTIME_RPC_INITIAL_BACKOFF` | Initial upper bound for the randomized retry delay | `100ms` |
+| `KFP_RUNTIME_RPC_MAX_BACKOFF` | Maximum upper bound for the randomized retry delay | `1s` |
+| `KFP_RUNTIME_RPC_WRITE_TIMEOUT` | Maximum duration of the single attempt of a write | `30s` |
+
+Duration values use Go duration syntax, such as `500ms`, `5s`, or `1m`. Timeouts must be positive, the maximum attempts value must be a positive integer, and the maximum backoff must not be smaller than the initial backoff. Invalid configuration makes runtime API client initialization fail with an error that names the setting or constraint.
+
+The write timeout is longer than the read budget because a timed-out write is not retried and its outcome is unknown, so a timeout that is too short turns a slow but successful write into a task failure.
+
+### Where to set the values
+
+- **Launcher** (container and importer executors): set the variables on the API server. Like the `ML_PIPELINE_GRPC_*` settings, values that are set are written into the launcher containers when a run is compiled, so a change applies to runs created after the API server picks it up. Unset variables keep the defaults above.
+- **Driver**: the Argo executor driver plugin reads the variables from its own environment. Add them to the `env` list of `sidecar.container` in the `ml-pipeline-driver-agent` ConfigMap.
+
+### Results and logs
+
+| Situation | Result returned to the driver or launcher |
+| --- | --- |
+| The caller's deadline passes or the caller cancels | The caller's error (`context.DeadlineExceeded` or `context.Canceled`); no further attempt is made |
+| A read exhausts `KFP_RUNTIME_RPC_TOTAL_TIMEOUT` | `context.DeadlineExceeded` |
+| A read exhausts `KFP_RUNTIME_RPC_MAX_ATTEMPTS` | The status of the last attempt |
+| A write exceeds `KFP_RUNTIME_RPC_WRITE_TIMEOUT` | gRPC `DEADLINE_EXCEEDED`, with a message that the write may or may not have been committed |
+| Any other error | The server's status, unchanged, after one attempt |
+
+Each retry and each success after a retry is logged at the default (info) level, and every call that ends in a final failure, an exhausted budget or a caller cancellation after it started is logged as a warning. Log lines contain the operation name, attempt count, gRPC status code and elapsed time. Credentials and request payloads are not logged.

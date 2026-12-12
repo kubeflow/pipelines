@@ -40,6 +40,12 @@ const (
 	MLPipelineGRPCBackoffJitter             string = "ML_PIPELINE_GRPC_BACKOFF_JITTER"
 	MLPipelineGRPCBackoffMaxDelay           string = "ML_PIPELINE_GRPC_BACKOFF_MAX_DELAY"
 	MLPipelineGRPCMinConnectTimeout         string = "ML_PIPELINE_GRPC_MIN_CONNECT_TIMEOUT"
+	KFPRuntimeRPCAttemptTimeout             string = "KFP_RUNTIME_RPC_ATTEMPT_TIMEOUT"
+	KFPRuntimeRPCTotalTimeout               string = "KFP_RUNTIME_RPC_TOTAL_TIMEOUT"
+	KFPRuntimeRPCMaxAttempts                string = "KFP_RUNTIME_RPC_MAX_ATTEMPTS"
+	KFPRuntimeRPCInitialBackoff             string = "KFP_RUNTIME_RPC_INITIAL_BACKOFF"
+	KFPRuntimeRPCMaxBackoff                 string = "KFP_RUNTIME_RPC_MAX_BACKOFF"
+	KFPRuntimeRPCWriteTimeout               string = "KFP_RUNTIME_RPC_WRITE_TIMEOUT"
 	MetadataTLSEnabled                      string = "METADATA_TLS_ENABLED"
 	CaBundleSecretName                      string = "CABUNDLE_SECRET_NAME"
 	CaBundleConfigMapName                   string = "CABUNDLE_CONFIGMAP_NAME"
@@ -82,6 +88,8 @@ const (
 	ArchivedRunsRetentionTime string = "ARCHIVED_RUNS_RETENTION_TIME"
 	RunsGCInterval            string = "RUNS_GC_INTERVAL"
 	RunsGCBatchSize           string = "RUNS_GC_BATCH_SIZE"
+	RunsGCIndexBuildTimeout   string = "RUNS_GC_INDEX_BUILD_TIMEOUT"
+	RunsGCIndexPrepareOnly    string = "RUNS_GC_INDEX_PREPARE_ONLY"
 )
 
 type PluginLimitsConfig struct {
@@ -292,6 +300,33 @@ func GetMLPipelineGRPCMinConnectTimeout() string {
 	return GetStringConfigWithDefault(MLPipelineGRPCMinConnectTimeout, "")
 }
 
+// The runtime RPC getters return "" when unset so launcher pods keep the
+// built-in defaults of kfpapi.RetryPolicyFromEnv.
+
+func GetKFPRuntimeRPCAttemptTimeout() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCAttemptTimeout, "")
+}
+
+func GetKFPRuntimeRPCTotalTimeout() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCTotalTimeout, "")
+}
+
+func GetKFPRuntimeRPCMaxAttempts() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCMaxAttempts, "")
+}
+
+func GetKFPRuntimeRPCInitialBackoff() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCInitialBackoff, "")
+}
+
+func GetKFPRuntimeRPCMaxBackoff() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCMaxBackoff, "")
+}
+
+func GetKFPRuntimeRPCWriteTimeout() string {
+	return GetStringConfigWithDefault(KFPRuntimeRPCWriteTimeout, "")
+}
+
 // GetMetadataTLSEnabled returns whether metadata TLS is enabled.
 // Keep this getter during the PR 1 extraction so packages that still depend on
 // the MLMD runtime wiring continue to build until PR 2 removes those call sites.
@@ -418,6 +453,41 @@ func GetRunsGCInterval() time.Duration {
 		return 6 * time.Hour
 	}
 	return garbageCollectionInterval
+}
+
+// GetRunsGCIndexBuildTimeout bounds each index build, independently of
+// the short database metadata-lock timeout. Large tables may need hours.
+func GetRunsGCIndexBuildTimeout() (time.Duration, error) {
+	if !viper.IsSet(RunsGCIndexBuildTimeout) {
+		return 12 * time.Hour, nil
+	}
+	value := strings.TrimSpace(viper.GetString(RunsGCIndexBuildTimeout))
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration (for example 12h); got %q", RunsGCIndexBuildTimeout, value)
+	}
+	return duration, nil
+}
+
+// GetRunsGCIndexPrepareOnly is strict: a typo must never enable deletion.
+func GetRunsGCIndexPrepareOnly() (bool, error) {
+	if !viper.IsSet(RunsGCIndexPrepareOnly) {
+		return false, nil
+	}
+	value := strings.TrimSpace(viper.GetString(RunsGCIndexPrepareOnly))
+	prepareOnly, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean; got %q", RunsGCIndexPrepareOnly, value)
+	}
+	return prepareOnly, nil
+}
+
+func ValidateRunsGCIndexConfig() error {
+	if _, err := GetRunsGCIndexBuildTimeout(); err != nil {
+		return err
+	}
+	_, err := GetRunsGCIndexPrepareOnly()
+	return err
 }
 
 func GetRunsGCBatchSize() int {

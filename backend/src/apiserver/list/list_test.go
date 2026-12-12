@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	sq "github.com/Masterminds/squirrel"
@@ -121,13 +122,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "CreatedTimestamp", IsDesc: true},
 			},
 			want: &token{
-				SortByFieldName:   "CreatedTimestamp",
-				SortByFieldValue:  int64(1234),
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            true,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "CreatedTimestamp",
+				SortByFieldValue:   int64(1234),
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             true,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -135,13 +138,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "PrimaryKey", IsDesc: true},
 			},
 			want: &token{
-				SortByFieldName:   "PrimaryKey",
-				SortByFieldValue:  "uuid123",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            true,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "PrimaryKey",
+				SortByFieldValue:   "uuid123",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             true,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -149,13 +154,15 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				PageSize: 10, token: &token{SortByFieldName: "FakeName", IsDesc: false},
 			},
 			want: &token{
-				SortByFieldName:   "FakeName",
-				SortByFieldValue:  "Fake",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            false,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "FakeName",
+				SortByFieldValue:   "Fake",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             false,
+				TagFiltersRecorded: true,
 			},
 		},
 		{
@@ -167,14 +174,16 @@ func TestNextPageToken_ValidTokens(t *testing.T) {
 				},
 			},
 			want: &token{
-				SortByFieldName:   "FakeName",
-				SortByFieldValue:  "Fake",
-				SortByFieldPrefix: "",
-				KeyFieldName:      "PrimaryKey",
-				KeyFieldValue:     "uuid123",
-				KeyFieldPrefix:    "",
-				IsDesc:            false,
-				Filter:            testFilter,
+				OrderingVersion:    nullOrderingVersion,
+				SortByFieldName:    "FakeName",
+				SortByFieldValue:   "Fake",
+				SortByFieldPrefix:  "",
+				KeyFieldName:       "PrimaryKey",
+				KeyFieldValue:      "uuid123",
+				KeyFieldPrefix:     "",
+				IsDesc:             false,
+				TagFiltersRecorded: true,
+				Filter:             testFilter,
 			},
 		},
 	}
@@ -433,6 +442,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -448,6 +458,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "CreatedTimestamp",
@@ -463,6 +474,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -478,6 +490,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -493,6 +506,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "FakeName",
@@ -508,6 +522,7 @@ func TestNewOptions_ValidSortOptions(t *testing.T) {
 			want: &Options{
 				PageSize: pageSize,
 				token: &token{
+					OrderingVersion:     nullOrderingVersion,
 					KeyFieldName:        "PrimaryKey",
 					KeyFieldPrefix:      "",
 					SortByFieldName:     "PrimaryKey",
@@ -1176,7 +1191,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 	// Optional fields are set, so a nil value below means a missing getter and
 	// not just an empty field.
 	listables := []Listable{
-		&model.Run{UUID: "run"},
+		&model.Run{UUID: "run", RunDetails: model.RunDetails{StateHistoryString: `[{"state":"SUCCEEDED"}]`}},
 		&model.Job{UUID: "job"},
 		&model.Experiment{UUID: "experiment"},
 		&model.Pipeline{UUID: "pipeline"},
@@ -1196,8 +1211,7 @@ func TestGetFieldValue_ResolvesEveryMappedField(t *testing.T) {
 
 	// JSON columns with no getter. They could not carry a page cursor anyway.
 	noGetter := map[string]bool{
-		"Run.StateHistory": true,
-		"Task.pods":        true,
+		"Task.pods": true,
 	}
 
 	for _, listable := range listables {
@@ -1247,4 +1261,68 @@ func TestNewOptionsFromToken_RejectsRetiredMetricSort(t *testing.T) {
 	_, err = NewOptionsFromToken(encoded, 10)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Metric sorting is no longer supported")
+}
+
+func TestNewOptions_NamedStringAndPointerOrder(t *testing.T) {
+	text := model.LargeText("Bravo")
+	for _, tc := range []struct {
+		name, sort  string
+		row         Listable
+		stringField bool
+	}{
+		{"pipeline description", "description", &model.Pipeline{UUID: "id", Description: text}, true},
+		{"version description", "description", &model.PipelineVersion{UUID: "id", Description: text}, true},
+		{"nil named-string pointer", "lifecycle_message", &model.Task{UUID: "id"}, true},
+		{"named-string pointer", "lifecycle_message", &model.Task{UUID: "id", LifecycleMessage: &text}, true},
+		{"nil string pointer", "parent_task_id", &model.Task{UUID: "id"}, true},
+		{"timestamp", "start_time", &model.Task{UUID: "id"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := NewOptions(tc.row, 2, tc.sort, nil)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.stringField, opts.SortByFieldIsString)
+			first, _, err := opts.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			token, err := opts.NextPageToken(tc.row)
+			assert.NoError(t, err)
+			next, err := NewOptionsFromToken(token, 2)
+			assert.NoError(t, err)
+			resumed, _, err := next.AddSortingToSelect(sq.Select("*"), testQuote, "").ToSql()
+			assert.NoError(t, err)
+			assert.Equal(t, strings.Split(first, " ORDER BY ")[1], strings.Split(resumed, " ORDER BY ")[1])
+		})
+	}
+}
+
+func TestNextPageToken_TagFilters(t *testing.T) {
+	l := &fakeListable{PrimaryKey: "uuid123", FakeName: "Fake", CreatedTimestamp: 1234}
+	decode := func(s string) map[string]interface{} {
+		b, err := base64.StdEncoding.DecodeString(s)
+		require.NoError(t, err)
+		m := map[string]interface{}{}
+		require.NoError(t, json.Unmarshal(b, &m))
+		return m
+	}
+
+	// Tag filters survive a token round trip.
+	opts, err := NewOptions(l, 10, "", nil)
+	require.NoError(t, err)
+	opts.TagFilters = map[string]string{"team": "ml", "env": "prod"}
+	s, err := opts.NextPageToken(l)
+	require.NoError(t, err)
+	got, err := NewOptionsFromToken(s, 10)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"team": "ml", "env": "prod"}, got.TagFilters)
+
+	// Without tag filters the field is omitted, keeping the previous layout,
+	// and a token from before the field existed decodes with no tag filters.
+	for _, empty := range []map[string]string{nil, {}} {
+		opts.TagFilters = empty
+		s, err = opts.NextPageToken(l)
+		require.NoError(t, err)
+		assert.NotContains(t, decode(s), "TagFilters")
+		got, err = NewOptionsFromToken(s, 10)
+		require.NoError(t, err)
+		assert.Empty(t, got.TagFilters)
+	}
 }

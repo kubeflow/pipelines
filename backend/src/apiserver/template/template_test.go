@@ -303,6 +303,38 @@ func TestNewTemplate_V2_InvalidSchemaVersion(t *testing.T) {
 	assert.Contains(t, err.Error(), "KFP only supports schema version 2.1.0")
 }
 
+func TestNewTemplate_V2_InvalidStaticList(t *testing.T) {
+	// A static parameter list needs at least one task output or pipeline input.
+	template := `
+pipelineInfo:
+  name: static-list
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.0
+root:
+  dag:
+    tasks:
+      consume:
+        componentRef:
+          name: comp-consume
+        inputs:
+          parameters:
+            values:
+              parameterList:
+                items:
+                - constant: a
+components:
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      parameters:
+        values:
+          parameterType: LIST
+`
+	_, err := New([]byte(template), TemplateOptions{DefaultWorkspace: defaultPVC})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "at least one reference item")
+}
+
 // Verify that the V2Spec object created from Bytes() method is the same as the original object.
 // The byte slice may be slightly different from the original input during the conversion,
 // so we verify the parsed object.

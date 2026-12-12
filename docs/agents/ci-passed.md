@@ -15,6 +15,15 @@ assess release PRs using their own base workflow policy; release branch
 protection retains its separately configured required contexts. The publisher supports both `master` and `main`; external Tide
 and GitHub protection must cover `main` before renaming the default branch.
 
+On each PR or scheduled recovery candidate, CI Check calls
+`ci-publish-status.yml`. Its publisher reads Actions evidence and writes the
+commit status and informational PR label. A separate job receives the verified
+PR number and head SHA and can dispatch queue recovery for that candidate.
+The queue writer in `merge-queue-admission.yml` shares the admission group
+with scheduled recovery. Cleanup of completed queue runs uses a separate
+concurrency group per candidate SHA. Both reusable workflows use the caller’s event
+and have no independent event subscriptions.
+
 ## Push-triggered stale revocation
 
 A push to `master` or `main` runs `ci-passed-stale-revoke.yml`, which flips a stale
@@ -220,9 +229,22 @@ their own workflow timeouts remain authoritative.
 
 ## External-check recovery
 
-A scheduled sweep every 15 minutes selects open PRs without `needs-ok-to-test` or a successful
-`ci-passed` status for their current base branch and SHA, and runs the same reconciler for
-each captured number/head pair, with at most four jobs running in parallel.
+CI Check runs discovery at minutes 7, 22, 37, and 52 of each hour.
+At minute 7 it uses the full recovery path for open, unblocked PRs. At the
+other three slots it can defer a PR whose failing Actions status is at least
+an hour old and newer than the PR's last update. The exact head must have a
+complete count of check runs, all terminal, including a failure. Discovery also
+reads the exact-head Actions runs and requires every attempt to be completed,
+since a queued rerun can precede registration of its checks. A green
+label, pending gate, or recent PR activity keeps the PR on the ordinary
+recovery path. Pending commit statuses such as Tide can outlive every test.
+They do not indicate that a check run is active.
+
+Discovery uses the triggering cron expression, so a late start retains its
+assigned mode. The state counts only decide when to revisit an existing
+failure. A superseded check or an unobserved base change can leave an obsolete
+failure visible until the next full sweep. Selected PRs run the same reconciler
+for each captured number/head pair, with at most four jobs running in parallel.
 Successes from a different base, or legacy successes without a base stamp, are
 revalidated. Green PRs with a matching base stamp rely on event-driven
 invalidation and do not allocate recovery runners.
@@ -238,8 +260,8 @@ ordinary assessment. Pending or successful runs alone cannot take this shortcut:
 retarget history, missing expected workflows and all checks remain part of full
 assessment before success. A prepared failure also skips the redundant final
 check scan after the PR binding is reread, because it cannot authorize green.
-Once the failed workflow recovers, the next event or 15-minute sweep performs
-full assessment. Stale sweep entries do not write to newer heads; existing holds
+A completion event can recover a failed workflow immediately. The hourly sweep
+uses the ordinary preflight even for heads deferred at the other slots. Stale sweep entries do not write to newer heads; existing holds
 are never removed by the publisher.
 Preliminary invalidation preserves existing non-success on every event. The final
 assessment can replace an old failure with pending when a rerun starts. Status
@@ -503,6 +525,11 @@ when workflow lists still show green. It rereads run attempts and refs before
 and after publishing success. A successful candidate status records the base SHA,
 queue policy snapshot, and verified workflow attempts in a fingerprint on its run
 link. When those inputs still match, recovery preserves the existing green status.
+When the aggregate is already pending, a start or intermediate success can
+defer validation if the latest execution of a required workflow is still active.
+The publisher selects that execution across native and dispatched runs. An
+older active start cannot hold the aggregate pending after its replacement passes. The
+last completion and scheduled verification still reconcile the full evidence.
 Queue-enforcement lookup failures revoke prior success. Missing or running lanes remain pending; failed,
 cancelled or skipped lanes cannot pass. Rebuilt/deleted candidates cannot lend
 their results to a new candidate. Changes to the target branch during
@@ -513,10 +540,17 @@ Queue reconciliation does not synchronize PR labels or replace PR admission,
 review, hold or external-check policy. DCO remains an independently required
 GitHub check; the queue aggregator evaluates expected test workflows rather than
 waiting for external checks that may arrive after the final workflow event.
-The existing PR publisher and scheduled PR recovery retain their behavior.
-Separate recovery scheduled every five minutes also discovers newly built queue
-candidates, dispatches missing lanes, and reconciles queue statuses. Scheduling
-can be delayed. Dispatch receipts reserve each candidate/workflow attempt before
+Recovery scheduled every five minutes discovers newly built candidates and
+reconciles their statuses. Only the front candidate on each enabled branch
+receives fallback dispatch for missing lanes. A follower can still run native
+CI and publish its result. When the front changes, the next scheduled sweep
+can start missing lanes on the promoted candidate. GitHub can delay the sweep.
+An unbuilt front entry leaves fallback dispatch waiting on that branch. Enqueue and
+scheduled recovery own fallback dispatch. A completion on a live queue ref
+updates CI. A completion on an obsolete
+ref can still trigger cleanup. Completion cleanup uses a separate concurrency
+group per candidate SHA, allowing pending scheduled recovery to retain its place
+in the admission group. Dispatch receipts reserve each candidate/workflow attempt before
 the API call, allow 120 seconds for run registration, and cap dispatch at three
 attempts when no run registers. Existing native or dispatched runs prevent
 duplicate dispatch, including failed/cancelled runs; those require an intentional

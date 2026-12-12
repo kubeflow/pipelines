@@ -96,6 +96,9 @@ const github = {{
     actions: {{listWorkflowRunsForRepo: 'runs', getWorkflowRun: async options => {{
       requests.push({{route: 'trigger', options}});
       if (fixture.triggerError) throw new Error('Trigger API unavailable');
+      if (fixture.liveRuns && options.run_id in fixture.liveRuns) {{
+        return {{data: fixture.liveRuns[options.run_id]}};
+      }}
       const snapshots = fixture.triggerSnapshots || [fixture.context.payload.workflow_run];
       return {{data: snapshots[Math.min(triggerCount++, snapshots.length - 1)]}};
     }}}},
@@ -124,6 +127,7 @@ const github = {{
     return fixture.runs;
   }},
   graphql: async (query, options) => {{
+    requests.push({{route: 'graphql'}});
     if (query.includes('query RecoveryStatuses')) {{
       if (options.sha0 !== {json.dumps(HEAD)}) throw new Error('Wrong candidate SHA');
       return {{repository: {{nameWithOwner: 'owner/repo', head0: {{__typename: 'Commit', oid: options.sha0, status: {{context: fixture.priorStatus || null}}}}}}}};
@@ -163,7 +167,14 @@ gate.reconcile({{github, context: fixture.context, core, loadInventory,
     with tempfile.TemporaryDirectory() as directory:
         policy = Path(directory) / '.github/merge-queue-policy.json'
         policy.parent.mkdir()
-        policy.write_text(json.dumps({'version': 1, 'enabled_branches': []}))
+        policy.write_text(
+            json.dumps(
+                {
+                    'version': 1,
+                    'enabled_branches': fixture.get('enabledBranches', []),
+                }
+            )
+        )
         completed = subprocess.run(
             ['node', '-', directory],
             input=script,
@@ -322,6 +333,124 @@ class MergeGroupTest(unittest.TestCase):
         self.assertNotEqual(
             initial['target_url'], completed['writes'][-1]['target_url']
         )
+
+    def test_intermediate_pending_queue_events_skip_membership_and_status_write(
+        self,
+    ):
+        from merge_queue_admission_test import entry, pr, queue
+
+        prior = {
+            'context': 'ci-passed',
+            'state': 'PENDING',
+            'description': 'Merge-group CI evidence is being revalidated.',
+            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+        }
+        second = '.github/workflows/second.yml'
+        active = good_run(
+            id=101, path=second, status='in_progress', conclusion=None
+        )
+        done = good_run()
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / '.github/merge-queue-policy.json'
+            policy.parent.mkdir()
+            policy.write_text(
+                json.dumps(
+                    {'version': 1, 'enabled_branches': ['~DEFAULT_BRANCH']}
+                )
+            )
+            options = dict(
+                priorStatus=prior,
+                policyRoot=directory,
+                queues=[queue([entry(headCommit={'oid': HEAD})])],
+                queuePRs=[pr()],
+                lanes=[lane(), lane(second)],
+                runs=[done, active],
+            )
+            for event in [done, active]:
+                with self.subTest(event=event['status']):
+                    result = reconcile(
+                        event=event, liveRuns={101: active}, **options
+                    )
+                    self.assertNotIn('error', result)
+                    self.assertEqual([], result['writes'], result)
+                    self.assertEqual(
+                        10 if event is active else 11,
+                        len(result['requests']),
+                        result,
+                    )
+                    # Only the initial queue-enabled rule check is needed.
+                    self.assertEqual(
+                        1,
+                        sum(
+                            '/rules/branches/' in req['route']
+                            for req in result['requests']
+                        ),
+                    )
+
+            # A start or completion may displace the last completion in Actions'
+            # concurrency group. Reconcile a listing that lags the direct lookup.
+            finished = good_run(id=101, path=second)
+            for event in [done, active]:
+                with self.subTest(delayed=event['status']):
+                    opts = dict(
+                        options,
+                        runs=[done, finished],
+                        runSnapshots=[[done, active], [], [done, finished]]
+                        if event is done
+                        else None,
+                    )
+                    result = reconcile(
+                        event=event, liveRuns={101: finished}, **opts
+                    )
+                    self.assertEqual(
+                        'success', result['writes'][-1]['state'], result
+                    )
+            # A failed or cancelled completion must take the full path even
+            # while another required lane is still running.
+            failed = good_run(conclusion='failure')
+            result = reconcile(
+                event=failed,
+                liveRuns={101: active},
+                **dict(options, runs=[failed, active]),
+            )
+            self.assertEqual('failure', result['writes'][-1]['state'], result)
+
+    def test_late_active_run_cannot_mask_newer_dispatch_or_finished_required_lane(
+        self,
+    ):
+        from merge_queue_admission_test import entry, pr, queue
+
+        active = good_run(status='in_progress', conclusion=None)
+        newer = good_run(
+            id=101, event='workflow_dispatch', created_at='2026-11-01T12:01:00Z'
+        )
+        options = dict(
+            enabledBranches=['master'],
+            priorStatus={
+                'context': 'ci-passed',
+                'state': 'PENDING',
+                'description': '',
+                'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+            },
+            queues=[queue([entry(headCommit={'oid': HEAD})])],
+            queuePRs=[pr()],
+        )
+        for event in [
+            active,
+            {**active, 'path': '.github/workflows/extra.yml'},
+        ]:
+            for conclusion in ['success', 'failure']:
+                with self.subTest(path=event['path'], conclusion=conclusion):
+                    result = reconcile(
+                        event=event,
+                        runs=[event, {**newer, 'conclusion': conclusion}],
+                        **options,
+                    )
+                    self.assertEqual(
+                        [conclusion],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
 
     def test_existing_success_requires_current_attempts_and_trusted_writer(
         self,
