@@ -90,8 +90,31 @@ test("explicit Selenium configuration skips automatic browser and driver provisi
   }
 });
 
-// archiver-utils and WebdriverIO use the modern glob API. Keep its behavior
-// covered while overriding vulnerable releases without changing Mocha's glob 8.
+test("Mocha discovers specs by wildcard and extension", () => {
+  const require = createRequire(import.meta.url);
+  const lookupFiles = require("mocha/lib/cli/lookup-files");
+  const suite = fileURLToPath(new URL("./helloworld.spec", import.meta.url));
+  assert.deepEqual(lookupFiles(suite + ".*js"), [suite + ".js"]);
+  assert.deepEqual(lookupFiles(suite, ["js"]), [suite + ".js"]);
+});
+
+test("the integration lockfile excludes affected glob and minimatch versions", () => {
+  const require = createRequire(import.meta.url);
+  const { packages } = require("./package-lock.json");
+  for (const [entry, { version }] of Object.entries(packages)) {
+    if (entry.endsWith("/glob")) {
+      const [major, minor, patch] = version.split(".").map(Number);
+      assert.ok(
+        major > 14 || (major === 14 && (minor > 0 || patch >= 6)),
+        `${entry}@${version}`,
+      );
+    }
+    if (entry.endsWith("/minimatch")) {
+      assert.doesNotMatch(version, /^11\.0\.[6-9]$/, entry);
+    }
+  }
+});
+
 test("archive file patterns preserve exclusions with the patched glob", async () => {
   const require = createRequire(import.meta.url);
   const { file } = require("archiver-utils");

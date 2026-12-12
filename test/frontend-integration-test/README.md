@@ -113,6 +113,13 @@ ignored on the browser download path. That path never runs here because the
 Selenium host is explicit. Remove the pin and the override when `@wdio/utils`
 accepts the 3.x major.
 
+Mocha 10 requests glob 8 for test discovery. The glob override also covers
+that version so Mocha shares glob 14.0.6 with WebdriverIO and archiver-utils.
+The dependency checks exercise wildcard and extension lookup because this
+crosses Mocha's declared major version. Remove the override when all consumers
+accept a patched glob. The minimatch override keeps modern consumers on
+11.0.12 while preserving the legacy API used by Mocha.
+
 WebdriverIO uses Cheerio for shadow DOM handling in `getHTML`. The
 `cheerio-select@2.1.0` override keeps both selector consumers on `css-what`
 8.1.0 because their declared 6.x ranges exclude the security fixes. Remove
