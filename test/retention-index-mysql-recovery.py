@@ -22,11 +22,13 @@ its original data.
 
 import argparse
 import os
+import signal
 import socket
 import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -140,6 +142,7 @@ def main() -> None:
                 command + ['^TestRetentionIndexesMySQLCrashRecovery$'],
                 cwd=repo,
                 env=env,
+                start_new_session=True,
             )
             deadline = time.monotonic() + 300
             while not marker.exists():
@@ -170,14 +173,18 @@ def main() -> None:
                 )
             if process.wait(timeout=300) != 0:
                 raise RuntimeError('Crash recovery test failed')
+            process = None
     finally:
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
+        if process is not None:
+            # The go test driver can exit before its binary. The isolated
+            # process group still has the driver's PID as its group ID.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
         if container_id:
             subprocess.run(
                 ['docker', 'logs', '--tail', '35', container_id], check=False

@@ -1,0 +1,97 @@
+# Copyright 2026 The Kubeflow Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check the crash harness's process cleanup without a database."""
+
+import contextlib
+import os
+import runpy
+import signal
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HARNESS = Path(__file__).with_name('retention-index-mysql-recovery.py')
+
+
+@unittest.skipUnless(os.name == 'posix', 'requires process groups')
+class CrashCleanupTest(unittest.TestCase):
+    def test_stops_child_before_database_removal(self):
+        for exited in (False, True):
+            with self.subTest(parent_exited=exited):
+                self.check_cleanup(exited)
+
+    def check_cleanup(self, exited):
+        # Model the go driver and its test binary. The child ignores TERM and
+        # holds stdout open until it exits, even if the driver has exited.
+        child = (
+            'import os, signal, time; '
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+            'print(os.getpid(), flush=True); time.sleep(15)'
+        )
+        parent = (
+            'import subprocess, sys, time; '
+            f'subprocess.Popen([sys.executable, "-c", {child!r}]); '
+            + ('sys.exit(1)' if exited else 'time.sleep(15)')
+        )
+        driver = None
+        child_pid = None
+        removed = False
+
+        def launch(command, **options):
+            nonlocal driver, child_pid
+            driver = subprocess.Popen(
+                [sys.executable, '-c', parent],
+                stdout=subprocess.PIPE,
+                text=True,
+                **options,
+            )
+            child_pid = int(driver.stdout.readline())
+            if exited:
+                driver.wait(timeout=5)
+            else:
+                Path(
+                    options['env']['KFP_RETENTION_MYSQL_CRASH_READY_FILE']
+                ).touch()
+            return driver
+
+        def docker(command, **kwargs):
+            if command[1] == 'kill':
+                raise RuntimeError('simulated crash failure')
+            return 'fixture'
+
+        def run(command, **kwargs):
+            nonlocal removed
+            if command[:2] == ['docker', 'rm']:
+                removed = True
+                try:
+                    driver.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.fail('test binary still running at database removal')
+            return subprocess.CompletedProcess(command, 0)
+
+        commands = mock.Mock(wraps=subprocess)
+        commands.TimeoutExpired = subprocess.TimeoutExpired
+        commands.Popen.side_effect = launch
+        commands.check_output.side_effect = docker
+        commands.run.side_effect = run
+        try:
+            with (
+                mock.patch.dict(sys.modules, {'subprocess': commands}),
+                mock.patch.object(sys, 'argv', [str(HARNESS)]),
+                self.assertRaisesRegex(
+                    RuntimeError, 'exited before|simulated crash'
+                ),
+            ):
+                runpy.run_path(str(HARNESS), run_name='__main__')
+            self.assertTrue(removed)
+        finally:
+            if driver is not None:
+                if driver.poll() is None:
+                    driver.kill()
+                if child_pid and not driver.stdout.closed:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(child_pid, signal.SIGKILL)
+                driver.communicate(timeout=5)
