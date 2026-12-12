@@ -12,6 +12,7 @@
 - [Summary](#summary)
 - [Motivation](#motivation)
 - [Proposal](#proposal)
+  - [From run authorization to backend log delivery](#from-run-authorization-to-backend-log-delivery)
 - [Design Details](#design-details)
   - [API change inventory](#api-change-inventory)
   - [Transport and compatibility](#transport-and-compatibility)
@@ -41,9 +42,10 @@ when the production UI has no Kubernetes permissions, storage credentials or dir
 network path to those services. The browser and Node/Express server use authenticated
 KFP APIs. Backend services authorize each operation and resolve the resources it needs.
 
-First prove the API boundary with live and archived logs. A user can read both in
-Run Details while the UI has no direct access to Pods, Workflows or archive storage.
-The backend authorizes the caller and streams the bytes.
+Run Details logs are the first test of this boundary. The first implementation PR,
+[#15553], ties the existing readers to the same run and caller. The next step is to
+have the backend stream both live and archived logs while the UI has no direct access
+to Pods, Workflows or archive storage.
 
 Other capabilities can migrate in parallel. Test each route with direct access denied
 in standalone and multi-user installations. Remove shared credentials and dependencies
@@ -77,24 +79,68 @@ may turn that request into infrastructure access.
 The UI can serve assets, render results and forward requests. Each backend operation
 owns its policy, credentials, limits and compatibility behavior.
 
+In the December 11 baseline, the [Node server][routes] can forward a log request
+or read the bytes itself. The target removes the direct paths from Node to
+Kubernetes and object storage for logs, artifacts and viewers.
+
 ```mermaid
 flowchart LR
-  Browser --> UI[UI assets and authenticated forwarding]
-  UI --> API[KFP API]
-  SDK --> API
-  API --> Logs[Run log reader]
-  API --> Content[Artifact content service]
-  API --> Viewers[Viewer service]
-  Logs --> K8s[Kubernetes]
-  Logs --> Store[Object storage]
-  Content --> Store
-  Viewers --> K8s
+  subgraph before["Before"]
+    direction TB
+    B1[Browser] --> UI1[Node UI server]
+    UI1 -->|Forward| API1[KFP API]
+    SDK1[SDK] --> API1
+    UI1 -->|Direct| K1[Kubernetes]
+    UI1 -->|Direct| S1[Object storage]
+    API1 --> R1[Logs]
+    R1 --> K1
+    R1 --> S1
+  end
+  subgraph target["Target"]
+    direction TB
+    B2[Browser] --> UI2[Node UI server]
+    UI2 -->|Forward| API2[KFP API]
+    SDK2[SDK] --> API2
+    API2 --> V[Viewers]
+    API2 --> L[Logs]
+    API2 --> C[Artifacts]
+    L --> K2[Kubernetes]
+    L --> S2[Object storage]
+    C --> S2
+    V --> K2
+  end
+  before ~~~ target
 ```
 
 A service may run inside the API server or behind an authenticated internal hop. A
 namespace-local receiver must authenticate the calling service and enforce the original
 caller's authorized operation and resource scope. Moving a receiver to a new image
 alone does not establish that boundary.
+
+### From run authorization to backend log delivery
+
+When a user opens **Logs** in Run Details, the browser sends a run ID and a Pod
+name to `/k8s/pod/logs`. [#15553] changes how the server decides whether the caller
+may read those logs. The remaining work moves the read itself behind the API.
+
+| Stage | Who authorizes the read? | Who reads the bytes? |
+| --- | --- | --- |
+| [Before][routes] | The direct UI path checks namespace access in multi-user mode. The API path checks the run. | Node or the Go API, depending on deployment settings. |
+| [#15553] | Both paths use the API's run authorization. The direct path requests verified run context with `archive_context=true`. | Node still reads Pod logs and archives in direct mode. The API reads them in proxy mode. |
+| [Milestone 1][#15517] | The backend checks the caller and source on the existing run/node log route. | The backend streams the bytes. Node only forwards the request and response. |
+
+In multi-user mode, [#15553] checks `runs.readLog` against the run's persisted
+namespace and workflow. A live Pod must carry the run's `pipeline/runid` label.
+Imported history goes straight to its authorized archive, even if a Pod with the
+same name exists locally. After a failed Pod read, Run Details can try another
+source only on a 404 marked `X-KFP-Log-Source: unavailable`. A denial or an
+interrupted stream ends the request.
+
+To complete the transition, use `STREAM_LOGS_FROM_SERVER_API` to forward the same
+browser request to `GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. Verify the
+[log delivery tests](#logs-and-source-identity) with direct UI access denied before
+removing the Node reader and its temporary context exchange. Artifact, viewer,
+diagnostics and deployment work can proceed independently of [#15553].
 
 ### User Stories
 
@@ -454,12 +500,12 @@ test needs no registry.
 These milestones describe outcomes. Work on each capability and its tests can start
 immediately. Other teams can ship independently of the log work.
 
-**Milestone 1. Prove the API boundary.** Under [#15517] and the log portion of
-[#15520], demonstrate live and archived logs in Run Details through the authenticated
-backend. Remove the direct Node log reader and archive-context exchange. With UI
-access to Pods, Workflows and archive storage denied, verify authorized bytes,
-cross-tenant denial and cancellation in both deployment modes. Start the [#15521]
-test harness with these cases.
+**Milestone 1. Prove the API boundary.** Carry the run authorization and fallback
+rules from [#15553] through backend delivery ([#15517]) and Run Details ([#15520]).
+Use [#15521] to deny the UI direct access to Pods, Workflows and archive storage.
+Verify live and archived bytes and cancellation in both deployment modes, plus
+cross-tenant denial in multi-user mode. Once these checks pass, remove the direct
+Node log reader and `archive_context` exchange and repeat the checks.
 
 **Milestone 2. Migrate the remaining capabilities in parallel.** Pair each change
 with its browser and Node tests in [#15520].
