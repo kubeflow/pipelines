@@ -40,7 +40,9 @@ def lanes(job: dict) -> set[tuple[str, str]]:
 
 
 class FrontendQualificationWorkflowTest(unittest.TestCase):
-    def test_presubmit_bundles_after_validation_without_repeating_it(self) -> None:
+    def test_presubmit_bundles_after_validation_without_repeating_it(
+        self,
+    ) -> None:
         scripts = json.loads((ROOT / 'frontend/package.json').read_text())[
             'scripts'
         ]
