@@ -602,4 +602,4 @@ configured archive policy and never access live destination Pods. Current
 `readLog` permission must cover the original workflow name in the destination
 namespace. Missing namespace/workflow scope and foreign paths remain denied.
 No re-import or log copying is required for qualifying histories. See the
-[full log compatibility guidance](../../frontend/README.md#pod-log-access).
+[full log compatibility guidance](https://github.com/kubeflow/pipelines/blob/main/frontend/README.md#pod-log-access).
