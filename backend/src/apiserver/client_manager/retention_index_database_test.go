@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // Uses the existing production-database CI services. Every test owns and removes
@@ -161,14 +162,22 @@ func TestRetentionIndexesMySQLOnline(t *testing.T) {
 	t.Logf("262144 rows, sequential index preparation=%s, completed read/write cycles during each active build=%v, maximum cycle latency=%s, unchanged TABLE_ID=%d", elapsed, during, longest, before)
 }
 
+// Run probes on the test goroutine so fatal assertions stop the test immediately.
+// All attempts share a deadline and return before fixture cleanup starts.
+func pollRetentionDatabase(t *testing.T, timeout, interval time.Duration, probe func(context.Context) bool) {
+	t.Helper()
+	err := wait.PollUntilContextTimeout(t.Context(), interval, timeout, true, func(ctx context.Context) (bool, error) {
+		return probe(ctx), nil
+	})
+	require.NoError(t, err)
+}
+
 // A pgx timeout can return before PostgreSQL processes cancellation. Keep the
 // fixture's blocking transaction open until the builder releases ownership;
 // otherwise the interrupted CREATE can finish before cancellation arrives.
 func waitForRetentionPostgresBuilder(t *testing.T, db *sql.DB) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	require.Eventually(t, func() bool {
+	pollRetentionDatabase(t, 5*time.Second, 10*time.Millisecond, func(ctx context.Context) bool {
 		conn, err := db.Conn(ctx)
 		require.NoError(t, err)
 		defer conn.Close()
@@ -179,7 +188,7 @@ func waitForRetentionPostgresBuilder(t *testing.T, db *sql.DB) {
 		}
 		release()
 		return true
-	}, 5*time.Second, 10*time.Millisecond)
+	})
 }
 
 // Keep the writer open until the catalog confirms the build reached the
@@ -190,16 +199,16 @@ func interruptPostgresIndexBuild(t *testing.T, db *sql.DB, build func(context.Co
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- build(ctx) }()
-	require.Eventually(t, func() bool {
+	pollRetentionDatabase(t, 15*time.Second, 10*time.Millisecond, func(probeCtx context.Context) bool {
 		select {
 		case err := <-done:
 			t.Fatalf("index build exited before publishing its invalid index: %v", err)
 		default:
 		}
 		var invalid bool
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle') AND NOT indisvalid)`).Scan(&invalid))
+		require.NoError(t, db.QueryRowContext(probeCtx, `SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle') AND NOT indisvalid)`).Scan(&invalid))
 		return invalid
-	}, 15*time.Second, 10*time.Millisecond)
+	})
 	cancel()
 	select {
 	case err := <-done:
@@ -249,13 +258,13 @@ func TestRetentionIndexesDatabaseRecovery(t *testing.T) {
 			require.NoError(t, tx.Rollback())
 			// MySQL may finish tearing down the canceled server session after the
 			// client returns. Its retained advisory lock must prevent overlap.
-			require.Eventually(t, func() bool {
-				_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
+			pollRetentionDatabase(t, 10*time.Second, 100*time.Millisecond, func(ctx context.Context) bool {
+				_, err := prepareGarbageCollectorIndexes(ctx, db, dialect, time.Minute)
 				if err != nil {
 					require.Contains(t, err.Error(), "another replica")
 				}
 				return err == nil
-			}, 10*time.Second, 100*time.Millisecond)
+			})
 			changed, err := prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
 			require.NoError(t, err)
 			require.False(t, changed)
@@ -280,9 +289,19 @@ func TestRetentionIndexesDatabaseOwnership(t *testing.T) {
 			_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
 			require.ErrorContains(t, err, "another replica")
 			require.Less(t, time.Since(started), 5*time.Second)
+			query := "SELECT to_regclass($1) IS NOT NULL"
+			if engine == "mysql" {
+				query = "SELECT EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='run_details' AND index_name=?)"
+			}
+			for _, spec := range garbageCollectorRequiredIndexes {
+				var exists bool
+				require.NoError(t, db.QueryRow(query, spec.name).Scan(&exists))
+				require.False(t, exists, "rejected preparer created %s", spec.name)
+			}
 			release()
-			_, err = prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
+			changed, err := prepareGarbageCollectorIndexes(context.Background(), db, dialect, time.Minute)
 			require.NoError(t, err)
+			require.True(t, changed, "the next owner must build the missing indexes")
 		})
 	}
 }
@@ -359,20 +378,20 @@ func TestRetentionIndexesPostgresRecoveryWithWrites(t *testing.T) {
 		_, err := prepareGarbageCollectorIndexes(ctx, db, dialect, 10*time.Second)
 		done <- err
 	}()
-	activeRecovery := func() bool {
+	activeRecovery := func(probeCtx context.Context) bool {
 		select {
 		case err := <-done:
 			t.Fatalf("recovery ended before releasing the old snapshot: %v", err)
 		default:
 		}
 		var active bool
-		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE l.relation=to_regclass('run_details') AND a.state='active' AND a.query LIKE 'CREATE INDEX CONCURRENTLY%')`).Scan(&active)
+		err := db.QueryRowContext(probeCtx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE l.relation=to_regclass('run_details') AND a.state='active' AND a.query LIKE 'CREATE INDEX CONCURRENTLY%')`).Scan(&active)
 		require.NoError(t, err)
 		return active
 	}
-	require.Eventually(t, activeRecovery, 3*time.Second, 10*time.Millisecond)
+	pollRetentionDatabase(t, 3*time.Second, 10*time.Millisecond, activeRecovery)
 	for i := 0; i < 10; i++ {
-		require.True(t, activeRecovery(), "recovery must still be active before the write")
+		require.True(t, activeRecovery(ctx), "recovery must still be active before the write")
 		writeCtx, cancelWrite := context.WithTimeout(ctx, 5*time.Second)
 		_, err = db.ExecContext(writeCtx, `UPDATE run_details SET "FinishedAtInSec"="FinishedAtInSec"+1 WHERE "UUID"='writer'`)
 		cancelWrite()
@@ -380,7 +399,7 @@ func TestRetentionIndexesPostgresRecoveryWithWrites(t *testing.T) {
 		var finished int
 		require.NoError(t, db.QueryRow(`SELECT "FinishedAtInSec" FROM run_details WHERE "UUID"='writer'`).Scan(&finished))
 		require.Equal(t, i+2, finished)
-		require.True(t, activeRecovery(), "writes must complete while recovery is still active")
+		require.True(t, activeRecovery(ctx), "writes must complete while recovery is still active")
 	}
 	require.NoError(t, reader.Rollback())
 	require.NoError(t, <-done)
@@ -405,13 +424,13 @@ func TestRetentionIndexesPostgresExternalBuild(t *testing.T) {
 		done <- err
 	}()
 	var originalOID int64
-	require.Eventually(t, func() bool {
+	pollRetentionDatabase(t, 3*time.Second, 10*time.Millisecond, func(probeCtx context.Context) bool {
 		var oid sql.NullInt64
-		err := db.QueryRow(`SELECT to_regclass('idx_run_gc_lifecycle')::oid`).Scan(&oid)
+		err := db.QueryRowContext(probeCtx, `SELECT to_regclass('idx_run_gc_lifecycle')::oid`).Scan(&oid)
 		require.NoError(t, err)
 		originalOID = oid.Int64
 		return oid.Valid
-	}, 3*time.Second, 10*time.Millisecond)
+	})
 	_, err = prepareGarbageCollectorIndexes(ctx, db, sqldrv.NewDBDialect("pgx"), time.Minute)
 	require.ErrorContains(t, err, "database maintenance is active or waiting", "a manual builder does not hold the preparer's advisory lock and must still be preserved")
 	var oid int64
@@ -457,14 +476,12 @@ func TestRetentionIndexesPostgresInvalidConflicts(t *testing.T) {
 			})
 			// This external builder does not hold KFP's advisory lock. Wait for
 			// its actual backend to exit before releasing the blocking writer.
-			waitCtx, stopWaiting := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stopWaiting()
-			require.Eventually(t, func() bool {
+			pollRetentionDatabase(t, 5*time.Second, 10*time.Millisecond, func(waitCtx context.Context) bool {
 				var active bool
 				err := db.QueryRowContext(waitCtx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)", builderPID).Scan(&active)
 				require.NoError(t, err)
 				return !active
-			}, 5*time.Second, 10*time.Millisecond)
+			})
 			var before, after int64
 			var valid bool
 			require.NoError(t, db.QueryRow(`SELECT indexrelid, indisvalid FROM pg_index WHERE indexrelid=to_regclass('idx_run_gc_lifecycle')`).Scan(&before, &valid))
