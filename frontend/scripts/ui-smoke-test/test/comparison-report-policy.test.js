@@ -233,9 +233,7 @@ function globalVisualNormalizationEvidenceFor(role) {
 function writeCaptureManifest(directory, label, captureId, results, overrides = {}) {
   const now = Date.now();
   const revisionRole = path.basename(directory) === 'base' ? 'base' : 'head';
-  const semanticFullStack = results
-    .filter((result) => result.status === 'success' || result.status === 'degraded')
-    .every((result) => Boolean(getSemanticIdNormalizationContract(revisionRole, result.page)));
+  const semanticFullStack = overrides.mode === 'semantic-full-stack';
   const normalized = results.map((result) => {
     if (result.status !== 'success' && result.status !== 'degraded') return result;
     const contents = fs.readFileSync(path.join(directory, result.filename));
@@ -304,7 +302,7 @@ function writeCaptureManifest(directory, label, captureId, results, overrides = 
         inputs: overrides.inputs || {
           revisionRole,
           seedManifest: inputAttestation('seed', {
-            revisionRole,
+            ...(semanticFullStack ? { revisionRole } : {}),
             schemaVersion: 'ui-smoke-seed/v1',
           }),
           semanticManifest: semanticFullStack
@@ -350,7 +348,11 @@ function options(root, overrides = {}) {
   };
 }
 
-async function createPair(t, results) {
+function createBrowserPair(t, results) {
+  return createPair(t, results, 'disabled-browser-compatibility');
+}
+
+async function createPair(t, results, mode = 'semantic-full-stack') {
   const root = fixtureRoot(t);
   const baseDir = path.join(root, 'base');
   const headDir = path.join(root, 'head');
@@ -367,12 +369,14 @@ async function createPair(t, results) {
     'base-v1',
     'base-capture',
     results.map((result) => result.base),
+    { mode },
   );
   writeCaptureManifest(
     headDir,
     'head-v2',
     'head-capture',
     results.map((result) => result.head),
+    { mode },
   );
   return root;
 }
@@ -510,6 +514,43 @@ test('explicit base reuse validates independent source snapshots and byte-identi
   assert.throws(() => build(), /fingerprint/);
   fs.appendFileSync(head.inputs.sourceProvenance.path, ' ');
   assert.throws(() => build(), /attestation/);
+});
+
+test('full-stack comparison accepts ordinary pages alongside canonical scenarios', async (t) => {
+  const root = await createPair(
+    t,
+    ['pipelines', 'run-details-rich-graph'].map((page) => {
+      const filename = page + '-10x10.png';
+      return { base: captureResult(filename), head: captureResult(filename), headColor: '#111111' };
+    }),
+    'semantic-full-stack',
+  );
+  const run = await comparison.runComparison(options(root));
+  assert.equal(run.exitCode, 0, run.summary.fatalErrors.join('; '));
+  assert.equal(run.summary.results.length, 2);
+});
+
+test('browser compatibility requires matching seed digests and sizes', async (t) => {
+  const file = captureResult('pipelines-10x10.png');
+  const root = await createBrowserPair(t, [{ base: file, head: file }]);
+  const manifestPath = path.join(root, 'head', 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath));
+  const seed = manifest.inputs.seedManifest;
+  for (const override of [{ sha256: 'a'.repeat(64) }, { sizeBytes: seed.sizeBytes + 1 }]) {
+    manifest.inputs.seedManifest = { ...seed, ...override };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    assert.throws(
+      () => comparison.buildComparisonPlan(path.join(root, 'base'), path.join(root, 'head')),
+      /different seedManifest/,
+    );
+  }
+});
+
+test('managed outputs support twenty viewports across the canonical catalog on replay', (t) => {
+  const root = fixtureRoot(t);
+  const names = Array.from({ length: 21 * 20 * 5 }, (_, index) => index + '.png');
+  comparison.cleanComparisonOutputs(root, names);
+  comparison.cleanComparisonOutputs(root, names);
 });
 
 test('comparison accepts separately attested revision semantic manifests', async (t) => {
@@ -728,7 +769,7 @@ test('capability transitions and runtime text are not ordinary pixel failures', 
 
 test('scenario policy refuses a stale revision binding before comparison', async (t) => {
   const filename = 'runs-10x10.png';
-  const root = await createPair(t, [
+  const root = await createBrowserPair(t, [
     { base: captureResult(filename), head: captureResult(filename) },
   ]);
   const configPath = writeScenarioConfig(root, [{ semanticScenario: 'runs' }], {
@@ -1146,7 +1187,7 @@ test('incomplete capture records cannot claim valid capture validity', async (t)
   const filename = 'runs-10x10.png';
   for (const status of ['degraded', 'failed']) {
     await t.test(status, async () => {
-      const root = await createPair(t, [
+      const root = await createBrowserPair(t, [
         {
           base: captureResult(filename),
           head: captureResult(filename, { captureValidity: 'valid', status }),
@@ -1201,7 +1242,7 @@ test('bound policy enforces required semantic catalog completeness and classific
       required: true,
     },
   ];
-  const missingRoot = await createPair(t, [
+  const missingRoot = await createBrowserPair(t, [
     { base: captureResult(filename), head: captureResult(filename) },
   ]);
   assert.throws(
@@ -1228,7 +1269,7 @@ test('bound policy enforces required semantic catalog completeness and classific
     /Required semantic scenario runs is missing viewport 20x10/,
   );
 
-  const optionalRoot = await createPair(t, [
+  const optionalRoot = await createBrowserPair(t, [
     {
       base: captureResult(filename, { required: false }),
       head: captureResult(filename, { required: false }),
@@ -1610,7 +1651,7 @@ test('expected-removal claims fail closed unless a successful head proves the re
 test('degraded captures and invalid masks remain separate from pixel failures', async (t) => {
   const validFilename = 'runs-10x10.png';
   const degradedFilename = 'run-details-10x10.png';
-  const root = await createPair(t, [
+  const root = await createBrowserPair(t, [
     {
       base: captureResult(validFilename),
       head: captureResult(validFilename),
@@ -1885,7 +1926,9 @@ test('matching source attestations cannot bind a different head deployment', asy
 
 test('invalid replay keeps a prior successful report and images intact', async (t) => {
   const name = 'runs-10x10.png';
-  const root = await createPair(t, [{ base: captureResult(name), head: captureResult(name) }]);
+  const root = await createBrowserPair(t, [
+    { base: captureResult(name), head: captureResult(name) },
+  ]);
   const first = await comparison.runComparison(options(root, { failThreshold: null }));
   assert.equal(first.exitCode, 0);
   const before = [first.reportPath, first.summaryPath, path.join(root, 'comparison', name)].map(
@@ -1896,4 +1939,18 @@ test('invalid replay keeps a prior successful report and images intact', async (
   );
   assert.equal(invalid.exitCode, 1);
   for (const [file, bytes] of before) assert.deepEqual(fs.readFileSync(file), bytes);
+  const replay = (x) =>
+    comparison.runComparison(
+      options(root, {
+        failThreshold: null,
+        scenarioConfigPath: writeScenarioConfig(root, [
+          { semanticScenario: 'runs', masks: [{ x, y: x, width: 2, height: 2 }] },
+        ]),
+      }),
+    );
+  const invalidMask = await replay(9);
+  assert.equal(invalidMask.exitCode, 1);
+  assert.match(invalidMask.summary.fatalErrors.join(' '), /exceeds the 10x10 viewport/);
+  for (const [file, bytes] of before) assert.deepEqual(fs.readFileSync(file), bytes);
+  assert.equal((await replay(8)).exitCode, 0);
 });

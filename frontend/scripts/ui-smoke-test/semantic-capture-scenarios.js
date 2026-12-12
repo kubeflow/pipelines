@@ -186,7 +186,14 @@ function seededListReady() {
   return !hasError && !isLoading && hasRows;
 }
 
-function executionRedirectReady() {
+function executionRedirectReady(allowLegacy = false) {
+  if (allowLegacy && !/^#\/runs(?:[/?]|$)/.test(globalThis.location?.hash || '')) {
+    return (
+      !document.querySelector('[role="alert"]') &&
+      (document.querySelectorAll('[class*="tableRow"]').length > 0 ||
+        document.body.innerText.includes('No executions found.'))
+    );
+  }
   const unexpectedAlert = Array.from(document.querySelectorAll('[role="alert"]')).some(
     (alert) =>
       !(
@@ -381,20 +388,33 @@ const artifactVisualizationActions = (artifactKey, readyAction) => [
   readyAction,
 ];
 
-const baseComparisonSelection = (kind, ordinal, runIndex) => [
-  { type: 'click', selector: `button:has-text("Choose a ${ordinal} ${kind} artifact")` },
-  { type: 'hover', selector: 'ul[class*="dropdownMenu"] > li', index: runIndex },
-  { type: 'waitForSelector', selector: 'ul[class*="dropdownSubmenu"] > li' },
-  { type: 'click', selector: 'ul[class*="dropdownSubmenu"] > li' },
-];
+// The legacy submenu also has the dropdownMenu class. A hover can insert its
+// items between the top-level runs, so never select a run by DOM position.
+const baseComparisonSelection = (kind, ordinal, runLabel) => {
+  const run = `ul[class*="dropdownMenu"] > li:has(> span:text-is("${runLabel}"))`;
+  const artifact = `${run} > ul[class*="dropdownSubmenu"] > li`;
+  return [
+    { type: 'click', selector: `button:has-text("Choose a ${ordinal} ${kind} artifact")` },
+    { type: 'hover', selector: run },
+    { type: 'waitForSelector', selector: artifact },
+    { type: 'click', selector: artifact },
+    { type: 'waitForSelector', selector: `button:has-text("${runLabel}")` },
+  ];
+};
 
-const baseFileComparisonActions = (kind, readyAction) => [
+const comparisonReportsReady = (kind) => ({
+  type: 'waitForComparisonReports',
+  selector: kind === 'HTML' ? 'iframe' : '.markdown-viewer',
+  runLabels: ['UI Smoke Training Run 1', 'UI Smoke Training Run 2'],
+});
+
+const baseFileComparisonActions = (kind) => [
   { type: 'waitForFunction', predicate: seededListReady },
   { type: 'click', selector: tabSelector(kind) },
   waitForSelectedTab(kind),
-  ...baseComparisonSelection(kind, 'first', 0),
-  ...baseComparisonSelection(kind, 'second', 1),
-  { ...readyAction, minCount: 2 },
+  ...baseComparisonSelection(kind, 'first', 'UI Smoke Training Run 1'),
+  ...baseComparisonSelection(kind, 'second', 'UI Smoke Training Run 2'),
+  comparisonReportsReady(kind),
   ...collapseComparisonContext,
 ];
 
@@ -410,13 +430,13 @@ const headComparisonSelection = (label, runLabel) => [
   },
 ];
 
-const headFileComparisonActions = (kind, readyAction) => [
+const headFileComparisonActions = (kind) => [
   { type: 'waitForFunction', predicate: seededListReady },
   { type: 'click', selector: tabSelector(kind) },
   waitForSelectedTab(kind),
   ...headComparisonSelection('First', 'UI Smoke Training Run 1'),
   ...headComparisonSelection('Second', 'UI Smoke Training Run 2'),
-  { ...readyAction, minCount: 2 },
+  comparisonReportsReady(kind),
   ...collapseComparisonContext,
 ];
 
@@ -752,8 +772,16 @@ const SEMANTIC_SCENARIOS = Object.freeze([
                   ...headComparisonSelection('Second', 'UI Smoke Training Run 2'),
                 ]
               : [
-                  ...baseComparisonSelection('Confusion Matrix', 'first', 0),
-                  ...baseComparisonSelection('Confusion Matrix', 'second', 1),
+                  ...baseComparisonSelection(
+                    'Confusion Matrix',
+                    'first',
+                    'UI Smoke Training Run 1',
+                  ),
+                  ...baseComparisonSelection(
+                    'Confusion Matrix',
+                    'second',
+                    'UI Smoke Training Run 2',
+                  ),
                 ]),
             { type: 'waitForText', text: 'predicted-negative', minCount: 2 },
             { type: 'waitForFunction', predicate: comparisonMatricesReady },
@@ -864,20 +892,14 @@ const SEMANTIC_SCENARIOS = Object.freeze([
         routeExpectation: { kind: 'direct', path: '/compare?runlist={seed.compareRunlist}' },
         semanticIdNormalization: COMPARISON_RUN_ID_NORMALIZATION,
         waitFor: '#root',
-        actions: baseFileComparisonActions('HTML', {
-          type: 'waitForFrameText',
-          text: 'UI Smoke HTML Report',
-        }),
+        actions: baseFileComparisonActions('HTML'),
       },
       head: {
         path: '/#/compare?runlist={seed.compareRunlist}',
         routeExpectation: { kind: 'direct', path: '/compare?runlist={seed.compareRunlist}' },
         semanticIdNormalization: COMPARISON_RUN_ID_NORMALIZATION,
         waitFor: '#root',
-        actions: headFileComparisonActions('HTML', {
-          type: 'waitForFrameText',
-          text: 'UI Smoke HTML Report',
-        }),
+        actions: headFileComparisonActions('HTML'),
       },
     },
   },
@@ -893,20 +915,14 @@ const SEMANTIC_SCENARIOS = Object.freeze([
         routeExpectation: { kind: 'direct', path: '/compare?runlist={seed.compareRunlist}' },
         semanticIdNormalization: COMPARISON_RUN_ID_NORMALIZATION,
         waitFor: '#root',
-        actions: baseFileComparisonActions('Markdown', {
-          type: 'waitForText',
-          text: 'UI Smoke Markdown Report',
-        }),
+        actions: baseFileComparisonActions('Markdown'),
       },
       head: {
         path: '/#/compare?runlist={seed.compareRunlist}',
         routeExpectation: { kind: 'direct', path: '/compare?runlist={seed.compareRunlist}' },
         semanticIdNormalization: COMPARISON_RUN_ID_NORMALIZATION,
         waitFor: '#root',
-        actions: headFileComparisonActions('Markdown', {
-          type: 'waitForText',
-          text: 'UI Smoke Markdown Report',
-        }),
+        actions: headFileComparisonActions('Markdown'),
       },
     },
   },
@@ -1274,6 +1290,7 @@ function getSemanticIdNormalizationContract(
 
 module.exports = {
   comparisonCategory,
+  executionRedirectReady,
   EXPECTED_CHANGES,
   GLOBAL_VISUAL_NORMALIZATION_SCHEMA_VERSION,
   SCENARIO_CONTRACT_SCHEMA_VERSION,

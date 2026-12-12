@@ -1708,24 +1708,28 @@ test('base and head use graph Artifact visualization journeys for V2 seeded runs
 test('HTML and Markdown scenarios positively wait for deterministic rendered fixture text', () => {
   for (const role of ['base', 'head']) {
     const resolved = resolveSemanticScenarios(role, SEED_VALUES);
-    for (const key of ['run-details-html', 'compare-html']) {
-      const readiness = byKey(resolved, key).actions.find(
+    assert.ok(
+      byKey(resolved, 'run-details-html').actions.some(
         (action) => action.type === 'waitForFrameText' && action.text === 'UI Smoke HTML Report',
-      );
-      assert.ok(readiness);
-      if (key === 'compare-html') assert.equal(readiness.minCount, 2);
-    }
-    for (const key of ['run-details-markdown', 'compare-markdown']) {
-      const readiness = byKey(resolved, key).actions.find(
+      ),
+    );
+    assert.ok(
+      byKey(resolved, 'run-details-markdown').actions.some(
         (action) => action.type === 'waitForText' && action.text === 'UI Smoke Markdown Report',
-      );
-      assert.ok(readiness);
-      if (key === 'compare-markdown') assert.equal(readiness.minCount, 2);
-    }
+      ),
+    );
     for (const [key, tab] of [
       ['compare-html', 'HTML'],
       ['compare-markdown', 'Markdown'],
     ]) {
+      assert.deepEqual(
+        byKey(resolved, key).actions.find((action) => action.type === 'waitForComparisonReports'),
+        {
+          type: 'waitForComparisonReports',
+          selector: tab === 'HTML' ? 'iframe' : '.markdown-viewer',
+          runLabels: ['UI Smoke Training Run 1', 'UI Smoke Training Run 2'],
+        },
+      );
       assert.ok(
         byKey(resolved, key).actions.some(
           (action) =>
@@ -1738,11 +1742,22 @@ test('HTML and Markdown scenarios positively wait for deterministic rendered fix
   }
 
   const baseHtml = byKey(resolveSemanticScenarios('base', SEED_VALUES), 'compare-html');
-  assert.ok(baseHtml.actions.some((action) => action.type === 'hover'));
-  assert.deepEqual(
-    baseHtml.actions.filter((action) => action.type === 'hover').map((action) => action.index),
-    [0, 1],
-  );
+  for (const key of ['compare-html', 'compare-markdown', 'compare-confusion-matrix']) {
+    const actions = byKey(resolveSemanticScenarios('base', SEED_VALUES), key).actions;
+    const hovers = actions.filter((action) => action.type === 'hover');
+    assert.equal(hovers.length, 2);
+    for (const [index, action] of hovers.entries()) {
+      assert.ok(action.selector.includes(`UI Smoke Training Run ${index + 1}`));
+      assert.ok(
+        actions.some(
+          (item) =>
+            item.type === 'click' &&
+            item.selector.startsWith(action.selector) &&
+            item.selector.includes('dropdownSubmenu'),
+        ),
+      );
+    }
+  }
   assert.ok(
     baseHtml.actions.some(
       (action) => action.type === 'click' && action.selector.includes('second HTML artifact'),

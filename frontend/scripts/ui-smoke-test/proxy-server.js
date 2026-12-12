@@ -355,9 +355,13 @@ function proxyRequest(
     proxyReq.destroy(new Error('Backend request timed out'));
   }, timeoutMs);
   const clearDeadline = () => clearTimeout(deadline);
-  res.once('close', clearDeadline);
+  res.once('close', () => {
+    clearDeadline();
+    if (!res.writableFinished) proxyReq.destroy();
+  });
   res.once('finish', clearDeadline);
   proxyReq.on('error', (error) => {
+    if (res.destroyed) return;
     console.error(`Proxy request failed: ${error.message}`);
     if (!res.headersSent) {
       sendText(res, timedOut ? 504 : 502, timedOut ? 'Gateway timeout' : 'Bad gateway');

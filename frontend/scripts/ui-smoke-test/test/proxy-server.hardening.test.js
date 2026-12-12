@@ -250,6 +250,28 @@ test('capture proxy blocks backend mutations while allowing MLMD read RPCs', asy
   assert.equal(isReadOnlyBackendRequest('POST', '/apis/v2beta1/runs'), false);
 });
 
+test('disconnect after upload cancels the upstream request before headers arrive', async (t) => {
+  const { buildDir } = createFixture(t);
+  const upstream = new Writable({
+    autoDestroy: false,
+    write(_chunk, _encoding, done) {
+      done();
+    },
+  });
+  const handler = createRequestHandler(
+    proxyConfig(buildDir, 'http://backend.example.test', {
+      requestFactory: () => upstream,
+    }),
+  );
+  const response = new MockResponse('GET');
+  handler(createRequest({ url: '/apis/v2beta1/healthz' }), response);
+  await once(upstream, 'finish');
+  assert.equal(upstream.destroyed, false);
+  response.destroy();
+  await once(response, 'close');
+  assert.equal(upstream.destroyed, true);
+});
+
 test('proxy timeout is generic and listen binds to loopback', async (t) => {
   const { buildDir } = createFixture(t);
   const requestFactory = (_options, _callback) => {

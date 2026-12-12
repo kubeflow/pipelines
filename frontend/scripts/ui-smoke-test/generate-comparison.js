@@ -49,6 +49,13 @@ const MANAGED_STATIC_OUTPUTS = [COMPARISON_REPORT_FILENAME, COMPARISON_SUMMARY_F
 const SCENARIO_CONFIG_SCHEMA_VERSION = 'ui-smoke-comparison/v1';
 const SCENARIO_POLICY_SCHEMA_VERSION = 'ui-smoke-comparison-policy/v1';
 const MAX_SCENARIO_RULES = 500;
+const MAX_VIEWPORTS = 20;
+// Each requested viewport may also produce an expanded viewer capture.
+const MAX_MANAGED_PNGS =
+  MAX_SCENARIO_RULES *
+  MAX_VIEWPORTS *
+  2 *
+  Object.keys(comparisonArtifactFilenames('example.png')).length;
 const MAX_SCENARIO_CONFIG_BYTES = 1024 * 1024;
 const FRESHNESS_TOLERANCE_MS = 1000;
 const CAPTURE_STATUSES = new Set(['success', 'degraded', 'skipped', 'failed']);
@@ -715,9 +722,9 @@ function normalizeExpectedViewports(value, baseManifest, headManifest) {
   const source = value || baseManifest.viewports || headManifest.viewports;
   const entries =
     typeof source === 'string' ? source.split(',').map((item) => item.trim()) : source;
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 20) {
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_VIEWPORTS) {
     throw new ComparisonError(
-      'Expected viewports must contain between 1 and 20 entries.',
+      `Expected viewports must contain between 1 and ${MAX_VIEWPORTS} entries.`,
       'config',
     );
   }
@@ -2505,6 +2512,9 @@ function validateCapturePairProvenance(baseManifest, headManifest, reuseBaseComm
       'manifest',
     );
   }
+  if (!base.semanticManifest) {
+    assertMatchingPairInput(base.seedManifest, head.seedManifest, 'seedManifest');
+  }
   validateGlobalVisualNormalizationEvidence(baseManifest, 'base', Boolean(base.semanticManifest));
   validateGlobalVisualNormalizationEvidence(headManifest, 'head', Boolean(head.semanticManifest));
   if (base.semanticManifest) {
@@ -2929,7 +2939,10 @@ function buildComparisonPlan(mainDir, prDir, scenarioConfigPath = null, reuseBas
       head: prManifest.attestation,
     },
     mainLabel: mainManifest.label || 'main (base)',
-    outputFilenames: outputFilenames.sort(),
+    outputFilenames: validateManagedOutputFilenames(
+      outputFilenames,
+      'Comparison output list',
+    ).sort(),
     prLabel: prManifest.label || 'PR (head)',
     scenarioConfig,
     sourceMode: 'manifest',
@@ -3051,8 +3064,8 @@ function validateFreshCapture(record, filePath, side) {
 }
 
 function validateManagedOutputFilenames(filenames, label) {
-  if (!Array.isArray(filenames) || filenames.length > 1000) {
-    throw new Error(`${label} must contain an array of at most 1000 PNG filenames.`);
+  if (!Array.isArray(filenames) || filenames.length > MAX_MANAGED_PNGS) {
+    throw new Error(`${label} must contain an array of at most ${MAX_MANAGED_PNGS} PNG filenames.`);
   }
   const unique = new Set();
   for (const filename of filenames) {
@@ -3432,6 +3445,22 @@ async function runComparison(options, dependencies = {}) {
       captures = plan.captures;
       scenarioConfig = plan.scenarioConfig.attestation;
       applyScenarioPolicies(plan, options);
+      // On replay, validate masks against actual attested PNGs before discarding a prior report.
+      // Fresh comparisons retain per-pair diagnostics for malformed masks.
+      if (fs.readdirSync(options.outputDir).length) {
+        for (const pair of plan.pairs) {
+          if (!pair.policy.masks.length) continue;
+          for (const [record, file, side] of [
+            [pair.mainRecord, pair.mainPath, 'Base'],
+            [pair.prRecord, pair.prPath, 'Head'],
+          ]) {
+            const { width, height } = await sharp(
+              validateFreshCapture(record, file, side),
+            ).metadata();
+            validateMasksForImage(pair.policy.masks, width, height);
+          }
+        }
+      }
       cleanComparisonOutputs(options.outputDir, plan.outputFilenames);
       prepared = true;
       results.push(...plan.results);
@@ -3649,6 +3678,8 @@ module.exports = {
   validateSemanticNormalizationAgainstCatalog,
   validateSemanticIdNormalizationScenarioContracts,
   validateComparisonOptions,
+  validateRequiredScenarioCoverage,
+  normalizeExpectedViewports,
   validateDistinctDirectories,
   validateFreshCapture,
   validateGlobalVisualNormalizationEvidence,

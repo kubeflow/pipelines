@@ -7,13 +7,17 @@ const test = require('node:test');
 const { STORAGE_READINESS_SCRIPT } = require('../storage-readiness');
 
 function probe(t, mode) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-storage-probe-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke storage probe '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const log = path.join(root, 'requests');
   fs.writeFileSync(
     path.join(root, 'curl'),
-    `#!${process.execPath}
-const fs = require('node:fs');
+    '#!/bin/sh\nexec "$PROBE_NODE" "$PROBE_SCRIPT" "$@"\n',
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(root, 'curl.js'),
+    `const fs = require('node:fs');
 const args = process.argv.slice(2);
 const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET';
 fs.appendFileSync(process.env.PROBE_LOG, method + '\\n');
@@ -25,7 +29,6 @@ if (method === 'PUT') fs.writeFileSync(process.env.PROBE_LOG + '.body', args[arg
 if (method === 'GET') fs.writeFileSync(args[args.indexOf('--output')+1],process.env.PROBE_MODE === 'corrupt' ? 'wrong' : fs.readFileSync(process.env.PROBE_LOG + '.body','utf8')+(process.env.PROBE_MODE==='extra-newline'?'\\n':''));
 process.stdout.write(process.env.PROBE_MODE==='redirect'?'302':'200');
 `,
-    { mode: 0o755 },
   );
   fs.writeFileSync(path.join(root, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const result = spawnSync('sh', ['-c', STORAGE_READINESS_SCRIPT], {
@@ -37,6 +40,8 @@ process.stdout.write(process.env.PROBE_MODE==='redirect'?'302':'200');
       accesskey: 'test',
       secretkey: 'test',
       PROBE_LOG: log,
+      PROBE_NODE: process.execPath,
+      PROBE_SCRIPT: path.join(root, 'curl.js'),
       PROBE_MODE: mode,
     },
   });
