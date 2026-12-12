@@ -14,6 +14,9 @@
 - [Proposal](#proposal)
 - [Design Details](#design-details)
   - [API change inventory](#api-change-inventory)
+  - [Transport and compatibility](#transport-and-compatibility)
+  - [Identity and permissions](#shared-identity-authorization-and-error-contracts)
+  - [Diagnostics](#task-diagnostics-and-events)
   - [First milestone](#logs-and-source-identity)
   - [Artifacts](#artifact-content-api-and-storage-authority)
   - [Viewers](#viewer-lifecycle-and-proxy-sessions)
@@ -21,6 +24,7 @@
 - [Ownership and dependencies](#implementation-ownership-and-dependencies)
 - [Migration](#migration-strategy)
 - [Frontend](#frontend-considerations)
+  - [Route replacement matrix](#frontend-route-replacement-matrix)
 - [KFP Local](#kfp-local-considerations)
 - [Tests](#test-plan)
 - [Graduation](#graduation-criteria)
@@ -111,17 +115,86 @@ namespace, preserve the previous configuration for recovery and fail closed afte
 
 ### API change inventory
 
-| Existing operation | First change | Completion evidence |
-| --- | --- | --- |
-| Run/node logs | Qualify [#15553] under [#15517] using the existing log route. | Authorized bytes flow through the backend with direct UI log access denied. |
-| Artifact reads | Serve a registered producer preview by ID under [#14031]. | Both the API and receiver deny foreign objects. Repeat for every supported read. |
-| TensorBoard | Move existing operations, proxy and signing bootstrap under [#15518]. | Existing sessions and supported launch paths work without UI Kubernetes or signing privileges. |
-| Pod info and events | Inventory callers and decide each route under [#15520]. | Migrate supported callers or complete documented retirement. The new view in [#10740] is independent. |
-| Deployment metadata | Replace UI metadata lookups under [#15519]. | The UI starts with optional display values absent and no infrastructure lookup. |
+Review the operation and authorization boundaries here. API paths below are relative to
+`/apis/v2`. New names and field sketches are provisional. The [route replacement
+matrix](#frontend-route-replacement-matrix) maps each browser entry point to these
+contracts. Start with [#15553] on the existing log route.
 
-Use existing APIs where they meet these tests. For additions, review canonical v2
-bindings, compatibility for v2beta1 and generated clients with the first consumer.
-Document byte streams, cancellation and WebSocket behavior separately from typed controls.
+#### Existing operations
+
+| Binding | Proposed change | Authorization and owner |
+| --- | --- | --- |
+| `GET /runs/{run_id}/nodes/{node_id}/log` | Keep streaming text and `follow`. Bind live and archived reads to the run. Preserve the explicit missing-source result. | `runs.readLog` plus source membership [#15517] |
+| `GET /runs/{run_id}/nodes/{node_id}/artifacts/{artifact_name}:read` | Preserve streamed JSON with base64 `data`. Apply the content policy and protected headers before sending bytes. | `runs.readArtifact` plus object authority [#14031] |
+| `POST /runs` and `GET /runs/{run_id}` | Add output-only `Run.readability_warnings[]` for a known output the shared reader cannot serve. | Existing create/get checks and safe disclosure [#14031] |
+| `GET /runs/{run_id}/tasks/{task_id}` | Reuse current task state and warnings before proposing more diagnostics. | Existing run read permission [#15520] |
+| `GET /healthz` | Keep build, mode and optional store information compatible. Preserve UI build metadata. | Existing health policy, no caller-specific hints [#15519] |
+
+The [HTTP handlers][http-handlers] already serve log and legacy artifact bytes.
+The [Artifact service][artifact-api] exposes metadata and relationships. Adding content
+reads leaves `GetArtifact` and its access rules intact. Moving archive checks, credential
+selection, volume discovery, signature verification and key initialization into backend
+components requires no separate public credential or configuration API.
+
+#### New content operations
+
+| Proposed binding | Input and result | Required check |
+| --- | --- | --- |
+| `GET /artifacts/{artifact_id}/content:preview` | ID to bounded producer-sidecar JSON. First delivery. | Registered content and exact sidecar |
+| `GET /artifacts/{artifact_id}/content` | ID and optional relative entry to raw bytes. Support authorized ranges. | Registered content and selected object |
+| `GET /artifacts/{artifact_id}/entries` | Relative directory, page size and token to bounded entries and next token. | Registered content and directory membership |
+| `GET /artifacts/{artifact_id}/content:archive` | Authorized directory to streamed tar.gz attachment. | Registered content and every included entry |
+| `POST /artifacts:resolveContent` | Historical context, locator and requested operation to `content_ref` and `expires_at`. Only for sources without IDs. | Current content permission and verified allocation |
+
+[#14031] owns these operations. Registered content requires metadata access, proposed
+`artifacts.readArtifact` and the storage checks below. For historical data, bind the
+reference to caller, scope, canonical source and operation. Use the same supported read suffixes
+under `/artifactReferences/{content_ref}` and reauthorize every request. A reference
+is an opaque lookup key. Possession grants no access. Redact it from logs. Reject
+expired references and require fresh resolution. Never retry a denied ID as a locator.
+
+#### New viewer operations
+
+| Proposed binding | Input and result | Proposed viewer permission |
+| --- | --- | --- |
+| `POST /viewers` | Namespace, source set, approved profile and request ID to viewer ID and status. | `viewers.create` |
+| `GET /viewers/{viewer_id}` | ID to status, profile, selected image and version. | `viewers.get` |
+| `DELETE /viewers/{viewer_id}` | ID to idempotent teardown. Invalidate active sessions. | `viewers.delete` |
+| `POST /viewers/{viewer_id}:createSession` | ID to a caller-bound proxy path and expiry. | `viewers.connect` |
+
+[#15518] owns the controls and the separate HTTP and WebSocket proxy. Check source
+permissions on creation and access. Keep cleanup available to an authorized operator
+after source revocation without granting data access. Authorize session traffic on the
+backend. Node forwards upgrades and never signs a URL or selects an upstream Pod.
+
+#### Conditional additions
+
+| Candidate binding | Add only when | Required check and owner |
+| --- | --- | --- |
+| `GET /runs/{run_id}/tasks/{task_id}/diagnostics` | A supported caller needs status beyond `GetTask`. | Run access and `runs.readDiagnostics` [#15520] |
+| `GET /runs/{run_id}/tasks/{task_id}/events` | Existing warnings cannot meet a retained event consumer's needs. | Same task and diagnostics checks [#15520] |
+| `GET /system/info` | A concrete client choice requires information absent from health and operator configuration. | Authenticated caller and authorized namespace [#15519] |
+
+Inventory callers before adding these RPCs. Document retirement and notice for unused
+routes. Neither an expanded events UI nor a general discovery registry gates separation.
+
+### Transport and compatibility
+
+- Define typed controls in [canonical v2](../../backend/api/v2). Use protobuf and
+  grpc-gateway for viewer lifecycle and session creation, reference resolution, paged
+  entries and approved diagnostics or discovery. Regenerate OpenAPI and Go, Python
+  and TypeScript clients for changed definitions, including additive Run fields.
+- Serve log text, legacy base64 JSON, raw content, bounded preview JSON and archives
+  with explicit HTTP handlers. Publish media types, limits, error bodies and client
+  examples. Preserve cancellation, backpressure and safe response headers through Node.
+  Test `Range`, `If-Range`, `ETag`, `Content-Range`, 206 and 416 for raw bytes.
+  A generated archive cannot promise resumable offsets. Document viewer cookies,
+  origin checks, upgrade handling and session expiry separately from the typed RPCs.
+- Use the [existing compatibility layer][compat] for the `/apis/v2beta1` HTTP prefix
+  and registered gRPC aliases. Exercise the same authorization, status, body and
+  cancellation behavior on both prefixes. Keep the frozen descriptor unchanged.
+  An old client need not understand added fields. A new UI must establish backend
+  support before switching a route. An arbitrary 404 cannot establish lack of support.
 
 ### Shared identity, authorization and error contracts
 
@@ -157,7 +230,7 @@ cannot establish a task outcome. Keep Kubernetes details optional on new interfa
 | Registered content | Artifact metadata access and proposed `artifacts.readArtifact` plus object authority. |
 | Historical content | Check current content permission and object authority when resolving and reading. |
 | Retained diagnostics | Check run access and proposed `runs.readDiagnostics` for both status and events. |
-| Viewer | Check the corresponding viewer verb and every input on creation, open and renewal. |
+| Viewer | Check the viewer verb and source set on creation, inspection, open and renewal. Allow scoped cleanup after revocation. |
 
 Qualify read access for view, edit and admin roles and mutations for edit and admin.
 Map existing custom roles explicitly with opt-in bindings. Test metadata-only users and
@@ -190,7 +263,29 @@ and cache responses. Bound time, bytes, concurrency and buffering. For active co
 and log reads, test renewal at ten seconds against a 15-second authorization lease.
 Cancel stalled I/O and discard queued data on denial or expiry.
 
+### Task diagnostics and events
+
+If retained, accept `run_id`, `task_id` and optional `task_attempt_id`. An explicit
+attempt must match verified evidence. Without a filter, select the current accepted
+attempt or report unavailable identity. Never guess from a Pod name.
+
+| Response | Proposed fields |
+| --- | --- |
+| Diagnostics | Task and attempt IDs when known, execution state, availability, optional `observed_at`, bounded conditions with reason and safe message |
+| Events | Bounded events with time, type, reason and safe message, plus `next_page_token` |
+
+Distinguish current, stale and unavailable observations. Bind page tokens to caller,
+task, attempt and filters. Verify access on every page. An empty event list means
+the authorized query succeeded. Report a failed query separately.
+
 ### Logs and source identity
+
+Keep `node_id` compatible with the verified Pod name. Retain plain text and
+`follow=false` by default. Preserve configured container selection and timestamps.
+A non-main stream cannot fall back to the main archive. Retire the temporary
+`archive_context` exchange with the last Node reader. Inventory callers without
+`runid` and migrate them to a verified binding or document retirement. A namespace
+and Pod name alone cannot authorize an alternate log path.
 
 **Milestone 1: qualify [#15553].** The existing [Go reader][reader] checks the live
 Pod's run label, sends imported history directly to the archive and guards against
@@ -226,6 +321,21 @@ New source discovery, history and tail-and-follow can follow the existing read p
 Never infer an accepted attempt from a retry claim. Imported history may lack attempt IDs.
 
 ### Artifact content API and storage authority
+
+Use the following shapes to review [#14031] before selecting a storage mechanism.
+Field names describe the proposed wire contract.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| Preview | `artifact_id` | Existing Dataset or Model preview JSON. Select the exact producer sidecar on the backend. |
+| Resolve historical content | Authorized namespace and available run or producer context, locator, requested operation | Opaque `content_ref` and expiry, with no storage credentials or signed URL |
+| List entries | ID or reference, relative directory, `page_size`, `page_token` | Relative names, kinds, sizes when known and `next_page_token` |
+| Read content | ID or reference, optional relative entry and supported HTTP headers | Bytes, media type and validators when available |
+| Run warning | No caller-supplied fields | Safe reason, affected output when known and operator remedy. Clear on recovery. |
+
+Validate entry paths inside the allocation after decoding. Bind listing tokens to
+scope, directory and caller. A readability warning does not fail run creation or
+grant content access. Do not reveal credentials or private locations in warnings.
 
 Start with [the existing registered preview][preview]. Under [#14031], use the artifact ID
 to authorize the exact producer sidecar on the backend. Test both producer layouts,
@@ -264,9 +374,27 @@ Authorize the canonical key and actual endpoint, including redirects. Preserve
 admission independently of bulk transfers. [#14031] owns the proposed limits, range
 semantics, legacy JSON/base64 reads, raw and tar.gz downloads, supported volumes and
 historical locators. Use short-lived caller-bound references only where IDs are absent.
-Directory browsing and new archive formats can follow existing client needs.
+Add paged browsing when a consumer needs it. Preserve existing directory downloads
+without requiring a new browser. Additional archive formats can ship separately.
 
 ### Viewer lifecycle and proxy sessions
+
+For creation, supply `namespace`, `profile_id`, `request_id` and `sources[]`.
+Each source identifies authorized run/task, artifact or experiment context, or a
+verified historical reference. Resolve the exact permitted subset before launch.
+Persist stable bindings so expiry of an input reference cannot widen access.
+A retry with the same caller, scope, request ID and inputs returns the same viewer
+after reauthorization. Reject conflicting reuse.
+
+Return `viewer_id`, lifecycle state, profile and safe runtime details. A restart uses
+teardown and a fresh create request. Preserve the selected approved image. A session
+returns `proxy_path` and `expires_at`. Bind it to the authenticated caller and
+viewer. Reject stale sessions after replacement.
+
+For legacy lookup or deletion by `logdir`, resolve the permitted source and
+namespace to one viewer on the backend. Reject ambiguity. Preserve `proxyPath`,
+`tfVersion` and `image` for legacy lookup. The path opens the authenticated viewer
+flow. A GET must not implicitly perform a privileged mutation.
 
 Move supported create, inspect, delete and proxy operations to [#15518]. Bind each runtime
 to an immutable profile and exact authorized source set. Replace the runtime when inputs
@@ -284,6 +412,13 @@ rollback, rotation and mixed replicas. Move the signing-key Job and its scoped p
 out of the frontend image before pruning dependencies.
 
 ### Bootstrap, capabilities and rollout
+
+Reuse `commit_sha`, `tag_name`, `multi_user` and optional `pipeline_store` from
+the current health response where sufficient. If approved, `GetSystemInfo` takes
+a namespace and requested operation names. Return only the authorized operation
+versions, effective limits and safe availability reasons. Treat an absent capability
+as unknown. Use explicit deployment configuration for a compatible older server
+or disable the feature. Test the first log migration without discovery.
 
 Replace optional cluster and project metadata with operator-supplied display values.
 Omit unavailable values. Expose backend version, mode and only the capability information
@@ -327,16 +462,38 @@ UI policy and the database cutover have separate requirements.
 
 ## Frontend Considerations
 
-### Frontend server responsibility inventory
+### Frontend route replacement matrix
 
-| Surface | Required outcome |
-| --- | --- |
-| Browser and Node | Keep rendering, static/index serving, base paths, navigation, login, health, version and authenticated transport. Start without initializing infrastructure clients. |
-| Forwarding | Preserve CRUD, multipart uploads, remote URLs, pipeline specs and transfer bytes. Keep workflow routes denied and `/_proxy/*` returning 410, including decoded and prefixed paths. |
-| Log and artifact handlers | Forward protected responses. Remove Kubernetes access, storage SDKs, launcher parsing, credential selection and volume host-Pod lookup as backend readers take over. |
-| Pod info and events | Check external consumers of `/k8s/pod` and `/k8s/pod/events`. Preserve existing warnings. Migrate supported routes with run-bound checks or document deprecation, notice and retirement. |
-| Viewers and metadata | Forward viewer requests to the backend and remove metadata-service calls. |
-| Other image consumers | Relocate the profile controller's namespace receivers and the signing-key Job with separate images, configuration and scoped service accounts. |
+[#15520] owns the [Node routes][routes] and browser cutover. Test each supported
+path at the root and under a configured base path. Keep thin adapters for supported
+legacy callers until their migration or documented retirement.
+
+| Current entry point | Backend destination or disposition | Evidence before removing direct access |
+| --- | --- | --- |
+| `GET /k8s/pod/logs` | Map `runid` and `podname` to the run/node log route. Forward supported stream options. | Live, deleted Pod and imported reads work. A denied read causes no alternate request. |
+| `GET /artifacts/:artifactId/preview` | Registered `content:preview`. | Both producer layouts work with UI storage access denied. |
+| `GET /artifacts/get` | Content by ID or scoped historical reference. Preserve bounded text extraction and peek behavior in the backend. | Compare bytes, limits, encoding and errors on legacy inputs. |
+| `GET /artifacts/:source/:bucket/*` and `/artifacts/*` proxy | Content or archive operation through the authenticated backend and receiver. | Verify downloads, directory archives and cross-tenant denial at both hops. |
+| `GET`, `POST`, `DELETE /apps/tensorboard` | Map authorized source context to viewer lookup, creation or deletion. | Existing launch, lookup, restart and cleanup work with approved customization. |
+| `/apps/tensorboard/proxy/*` | Backend session proxy on the isolated viewer origin. | Existing links, HTTP, WebSocket and revocation work without a UI signing key. |
+| `GET /k8s/pod` and `GET /k8s/pod/events` | Use task state or scoped diagnostics and events for retained consumers. Otherwise retire with notice. | Inventory external users. Verify warnings and reject ambiguous Pod ownership. |
+| `GET /system/cluster-name` and `GET /system/project-id` | Optional operator values. Use scoped information only for a demonstrated client need. | Startup and navigation work with no metadata service or configured display values. |
+| Versioned `/healthz`, ordinary API traffic, uploads, specs and transfers | Preserve existing forwarding and UI build information. | Test multipart and streamed bodies, errors, cancellation and login. |
+| Workflow and scheduled-workflow paths, versioned `/_proxy/*` | Keep internal paths blocked and the retired proxy at 410. | Test encoded and prefixed paths without upstream traffic. |
+
+Pod endpoints currently return Kubernetes objects. A task summary has a different
+shape. For each retained adapter, prove the namespace and Pod map to one authorized
+run and task, and document the supported response fields. If parity is impossible,
+publish a migration path and retirement date before removing the old response.
+
+### Deployment changes without new public APIs
+
+Keep static assets, rendering, navigation, login and authenticated transport in the
+UI. Start it without infrastructure clients. Move storage SDKs, launcher parsing,
+credential selection and volume host-Pod lookup into backend readers. Move the
+profile controller's namespace receivers and the signing-key Job to separate images,
+configuration and scoped service accounts. [#15521] verifies the final deployment
+after the last consumer leaves each shared dependency.
 
 ## KFP Local Considerations
 
@@ -385,6 +542,7 @@ and denied egress in both installation modes.
 | Reviewers | Decision |
 | --- | --- |
 | [Backend](../../backend/OWNERS) and [frontend](../../frontend/OWNERS) | Agree on backend ownership, the log milestone and the availability results that allow fallback. |
+| Backend, frontend and [SDK](../../sdk/OWNERS) | Review the proposed bindings, response shapes, transport tests and generated clients with the first consumer of each operation. |
 | Backend and [manifests](../../manifests/OWNERS) | Evaluate grant representations using the preview and approve per-operation permissions before deployment. |
 | Frontend and deployment owners | Confirm route consumers, retirement notices, supported versions and upgrade evidence before each cutover. |
 
@@ -396,6 +554,7 @@ and denied egress in both installation modes.
 - 2026-12-11: Selected run-bound logs as the first milestone and narrowed the required work
   to existing operations, route disposition and privilege removal.
 - 2026-12-11: Separated core read tests from final deployment qualification.
+- 2026-12-12: Added operation contracts, compatibility checks and route replacements.
 
 ## Drawbacks
 
@@ -417,6 +576,9 @@ delivery schedules. The [November design notes][notes] retain candidate schemas 
 numerical defaults for comparison. The current issue for each operation owns its
 implementation decisions.
 
+[http-handlers]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/main.go#L642-L650
+[artifact-api]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/api/v2/artifact.proto
+[compat]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/api_compat.go
 [routes]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/server/app.ts#L246-L407
 [reader]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/resource/resource_manager.go#L1709-L1778
 [browser-logs]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L617-L699
