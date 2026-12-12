@@ -53,7 +53,7 @@ class ReleaseQueueDispatchTest(unittest.TestCase):
                     "startsWith(github.ref, 'refs/heads/gh-readonly-queue/')",
                     guard['if'])
                 self.assertEqual(guard['permissions'], {'contents': 'read'})
-        self.assertEqual(len(lanes), 36)
+        self.assertEqual(len(lanes), 37)
 
     def guard(self,
               branch='release-2.18',
