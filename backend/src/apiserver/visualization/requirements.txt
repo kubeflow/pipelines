@@ -30,7 +30,7 @@ bokeh==3.9.2
     # via -r requirements.in
 cachetools==5.5.2
     # via google-auth
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   -r requirements.in
     #   requests
@@ -68,7 +68,7 @@ google-api-core[grpc]==2.32.0
     #   google-cloud-core
     #   google-cloud-storage
     #   google-cloud-storage-control
-google-api-python-client==2.202.0
+google-api-python-client==2.203.0
     # via -r requirements.in
 google-auth==2.40.3
     # via
@@ -129,15 +129,15 @@ idna==3.15
     # via
     #   requests
     #   yarl
-ipykernel==7.1.0
+ipykernel==7.4.0
     # via -r requirements.in
-ipython==9.18.1
+ipython==9.19.1
     # via
     #   -r requirements.in
     #   ipykernel
 ipython-pygments-lexers==1.1.1
     # via ipython
-itables==2.9.1
+itables==2.9.2
     # via -r requirements.in
 jedi==0.19.2
     # via ipython
@@ -184,7 +184,7 @@ matplotlib-inline==0.1.7
     #   ipython
 mdurl==0.1.2
     # via markdown-it-py
-mistune==3.3.4
+mistune==3.4.0
     # via
     #   -r requirements.in
     #   nbconvert
@@ -210,7 +210,7 @@ nbformat==5.10.4
     #   -r requirements.in
     #   nbclient
     #   nbconvert
-nest-asyncio==1.6.0
+nest-asyncio2==1.7.4
     # via ipykernel
 numpy==1.26.4
     # via
@@ -276,9 +276,7 @@ protobuf==6.33.6
     #   tensorflow-metadata
     #   tensorflow-serving-api
 psutil==7.0.0
-    # via
-    #   ipykernel
-    #   ipython
+    # via ipython
 ptyprocess==0.7.0
     # via pexpect
 pure-eval==0.2.3
@@ -316,7 +314,7 @@ referencing==0.36.2
     # via
     #   jsonschema
     #   jsonschema-specifications
-requests==2.33.0
+requests==2.34.2
     # via
     #   gcsfs
     #   google-api-core

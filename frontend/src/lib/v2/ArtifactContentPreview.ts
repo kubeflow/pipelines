@@ -23,14 +23,11 @@ const MAX_MODEL_VALUE_DEPTH = 4;
 export type PreviewKind = 'dataset' | 'model';
 export type PreviewScalar = string | number | boolean | null;
 export type ModelPreviewValue =
-  | PreviewScalar
-  | ModelPreviewValue[]
-  | { [key: string]: ModelPreviewValue };
+  PreviewScalar | ModelPreviewValue[] | { [key: string]: ModelPreviewValue };
 
 /** v1 previews live inside the artifact directory; v2 sibling previews live beside it. */
 export type ArtifactPreviewDescriptor =
-  | { version: 1; path: '_kfp_preview.json' }
-  | { version: 2; storage: 'sibling' };
+  { version: 1; path: '_kfp_preview.json' } | { version: 2; storage: 'sibling' };
 
 export interface DatasetPreview {
   version: 1;

@@ -21,9 +21,9 @@ import qs from 'qs';
 // replace fresh advisory scans when qualifying a release.
 const tooling = {
   vite: '>=8.2.4 <9',
-  vitest: '>=4.1.12 <5',
-  '@vitest/mocker': '>=4.1.12 <5',
-  '@vitest/coverage-v8': '>=4.1.12 <5',
+  vitest: '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/mocker': '>=4.1.12 <5 || >=5.0.5 <6',
+  '@vitest/coverage-v8': '>=4.1.12 <5 || >=5.0.5 <6',
 };
 const scopes = {
   '../mock-backend/package-lock.json': {
@@ -40,7 +40,7 @@ const scopes = {
   '../package-lock.json': {
     ...tooling,
     qs: '>=6.16.1 <7',
-    storybook: '>=10.6.2 <11',
+    storybook: '>=10.6.2 <11 || >=11.0.2 <12',
     glob: '<9 || >=14.0.2 <15',
     minimatch: '<9 || >=11.0.1 <12',
     zod: '>=4.6.6 <5',
@@ -63,7 +63,10 @@ for (const [file, requirements] of Object.entries(scopes)) {
         const copies = Object.entries(lock.packages).filter(([path]) =>
           path.endsWith(`node_modules/${name}`),
         );
-        expect(copies.length).toBeGreaterThan(0);
+        // Storybook 11 removed glob from the frontend, but integration tests still use it.
+        if (file !== '../package-lock.json' || name !== 'glob') {
+          expect(copies.length).toBeGreaterThan(0);
+        }
         for (const [path, entry] of copies) {
           expect(semver.satisfies(entry.version, range), `${path}@${entry.version}`).toBe(true);
         }

@@ -122,6 +122,7 @@ jobs:
       - uses: ./.github/actions/profile-upgrade
         with:
           image-artifacts-ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image-artifact-receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           metadata-isolation: ${{ (inputs.enforce_profile_isolation || vars.KFP_ENFORCE_PROFILE_ISOLATION == 'true') && 'enforce' || 'report' }}
 
   upgrade-test:
@@ -165,6 +166,17 @@ jobs:
         run: |
           kubectl apply -k https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=${{ steps.get-tag.outputs.lastRelease }}
           kubectl apply -k https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=${{ steps.get-tag.outputs.lastRelease }}
+          # The 2.17.2 MySQL deployment has no readiness probe.
+          deadline=$((SECONDS + 240))
+          until result=$(timeout -k 2s 8s kubectl -n kubeflow exec deployment/mysql -c mysql -- \
+            mysql --no-defaults --protocol=TCP -h 127.0.0.1 -uroot --connect-timeout=3 -N -e 'SELECT 1') &&
+            [[ "$result" == 1 ]]; do
+            if (( SECONDS >= deadline )); then
+              echo 'MySQL did not answer the TCP readiness query. Check the upgrade MySQL diagnostics.' >&2
+              exit 1
+            fi
+            sleep 2
+          done
           source "./.github/resources/scripts/helper-functions.sh"
           EXIT_CODE=0
           wait_for_pods || EXIT_CODE=$?
@@ -219,6 +231,7 @@ jobs:
         id: deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
@@ -281,6 +294,26 @@ jobs:
           python_version: ${{ env.PYTHON_VERSION }}
           report_name: "Upgrade Verification"
 
+      - name: Collect upgrade MySQL diagnostics
+        if: failure() && steps.create-cluster.outcome == 'success'
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/upgrade-mysql"
+          mkdir -p "$evidence"
+          kubectl -n kubeflow get pods -l app=mysql -o json |
+            jq '[.items[] | {pod: .metadata.name, containers: [.status.containerStatuses[]? |
+              {name, imageID, restartCount, state, lastState}]}]' > "$evidence/status.json" || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --previous --tail=150 > "$evidence/previous.log" 2>&1 || true
+          kubectl -n kubeflow logs deployment/mysql -c mysql --tail=150 > "$evidence/current.log" 2>&1 || true
+
+      - name: Upload upgrade MySQL diagnostics
+        if: failure() && steps.create-cluster.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-mysql-${{ matrix.k8s_version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-mysql/
+          if-no-files-found: ignore
+          retention-days: 7
 
   readiness-schedules:
     needs: build
@@ -324,6 +357,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -390,6 +424,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -443,6 +478,7 @@ jobs:
       - uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-custom-roles
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -497,6 +533,7 @@ jobs:
         uses: ./.github/actions/deploy
         with:
           image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_artifact_receipt: ${{ needs.build.outputs.IMAGE_ARTIFACT_RECEIPT }}
           cluster_name: kfp-readiness
           image_path: images_${{ github.run_id }}
           image_tag: latest

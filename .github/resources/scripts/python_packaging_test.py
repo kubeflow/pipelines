@@ -15,6 +15,7 @@
 
 import fnmatch
 from pathlib import Path
+import re
 import shlex
 import unittest
 
@@ -26,6 +27,22 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class PythonPackagingTest(unittest.TestCase):
+
+    def test_backend_python_images_match_compiled_requirements(self):
+        backend = ROOT / 'backend'
+        for dockerfile, requirements in (
+            ('Dockerfile', 'requirements.txt'),
+            ('Dockerfile.tensorboard', 'src/tensorboard/requirements.txt'),
+            ('Dockerfile.visualization',
+             'src/apiserver/visualization/requirements.txt'),
+            ('metadata_writer/Dockerfile', 'metadata_writer/requirements.txt'),
+        ):
+            with self.subTest(dockerfile=dockerfile):
+                lock = (backend / requirements).read_text()
+                version = re.search(r'--python-version (\d+\.\d+)', lock)
+                self.assertIsNotNone(version)
+                self.assertIn(f'FROM python:{version.group(1)}-',
+                              (backend / dockerfile).read_text())
 
     def test_runtime_asn1_and_tornado_security_floors(self):
         for relative in ('backend', 'backend/src/apiserver/visualization',
@@ -46,16 +63,29 @@ class PythonPackagingTest(unittest.TestCase):
 
     def test_visualization_mistune_dos_security_floor(self):
         directory = ROOT / 'backend/src/apiserver/visualization'
+        specifiers = {}
         for filename in ('requirements.in', 'requirements.txt'):
-            with self.subTest(filename=filename):
-                requirements = [
-                    Requirement(line)
-                    for line in (directory / filename).read_text().splitlines()
-                    if line.startswith('mistune')
-                ]
-                self.assertEqual(len(requirements), 1)
-                self.assertNotIn(Version('3.3.3'), requirements[0].specifier)
-                self.assertIn(Version('3.3.4'), requirements[0].specifier)
+            requirements = [
+                Requirement(line)
+                for line in (directory / filename).read_text().splitlines()
+                if line.startswith('mistune')
+            ]
+            self.assertEqual(len(requirements), 1, filename)
+            specifiers[filename] = requirements[0].specifier
+
+        declared = specifiers['requirements.in']
+        floor = Version('3.3.4')
+        self.assertTrue(
+            any(
+                bound.operator in ('>=', '>', '==',
+                                   '~=') and Version(bound.version) >= floor
+                for bound in declared),
+            f'Mistune must require {floor} or newer: {declared}')
+        pin, = specifiers['requirements.txt']
+        self.assertEqual(pin.operator, '==')
+        locked = Version(pin.version)
+        self.assertGreaterEqual(locked, floor)
+        self.assertIn(locked, declared)
 
     def test_artifact_preview_torch_platform_wheels(self) -> None:
         lines = (ROOT / 'samples/core/artifact_previews/requirements.txt'
@@ -74,13 +104,13 @@ class PythonPackagingTest(unittest.TestCase):
                 ]
                 self.assertEqual(len(selected), 1)
                 versions[platform] = next(iter(selected[0].specifier)).version
-                if platform == 'linux':
+                if platform in ('linux', 'win32'):
                     self.assertTrue(versions[platform].endswith('+cpu'))
                 else:
                     self.assertNotIn('+', versions[platform])
         self.assertEqual(versions['linux'].removesuffix('+cpu'),
                          versions['darwin'])
-        self.assertEqual(versions['darwin'], versions['win32'])
+        self.assertEqual(versions['linux'], versions['win32'])
 
     def test_docs_requirements_are_independent_of_checkout_paths(self) -> None:
         # Dependabot evaluates /docs without the repository-root SDK checkout.
@@ -178,13 +208,14 @@ class PythonPackagingTest(unittest.TestCase):
             self) -> None:
         for path in ('sdk/python/requirements.in',
                      'sdk/python/requirements.txt',
+                     'kubernetes_platform/python/requirements.in',
                      'kubernetes_platform/python/requirements.txt'):
             requirements = [
                 Requirement(line)
                 for line in (ROOT / path).read_text().splitlines()
                 if line.startswith('google-api-core')
             ]
-            for version, expected in (('3.9', '2.30.3'), ('3.13', '2.44.0')):
+            for version, expected in (('3.9', '2.30.3'), ('3.13', '2.45.0')):
                 with self.subTest(path=path, python=version):
                     selected = [
                         r for r in requirements

@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Tests for pipeline_orchestrator.py."""
-import functools
 import io as stdlib_io
 import os
 import sys
@@ -28,33 +27,22 @@ from kfp.dsl import Model
 from kfp.dsl import Output
 from kfp.dsl import pipeline_task
 from kfp.local import testing_utilities
-import pytest
 
 ROOT_FOR_TESTING = './testing_root'
 
 _KFP_PACKAGE_PATH = os.getenv('KFP_PACKAGE_PATH')
 
 
-@pytest.fixture(autouse=True)
-def set_packages_for_test_classes(monkeypatch, request):
-    if request.cls and request.cls.__name__ in {
-            'TestRunLocalPipeline',
-            'TestFstringContainerComponent',
-    }:
-        root_dir = os.path.dirname(
-            os.path.dirname(
-                os.path.dirname(os.path.dirname(os.path.dirname(__file__)))))
-        kfp_pipeline_spec_path = os.path.join(root_dir, 'api', 'v2alpha1',
-                                              'python')
-        original_dsl_component = dsl.component
-        monkeypatch.setattr(
-            dsl, 'component',
-            functools.partial(
-                original_dsl_component,
-                packages_to_install=[kfp_pipeline_spec_path]))
+class TestRunLocalPipeline(testing_utilities.LocalPipelineSpecTestCase):
 
-
-class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
+    def test_pipeline_spec_build_directory_is_private(self):
+        # pip writes build/ and egg-info alongside setup.py. A writable
+        # checkout shared by pytest workers would race during component setup.
+        package_path, = dsl.component.keywords['packages_to_install']
+        self.assertEqual(
+            os.path.commonpath([package_path, self.isolated_kfp_dir]),
+            self.isolated_kfp_dir)
+        self.assertTrue(os.path.isfile(os.path.join(package_path, 'setup.py')))
 
     def assert_output_dir_contents(
         self,
@@ -1007,8 +995,8 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
                 local.DockerRunner)
 
 
-class TestFstringContainerComponent(
-        testing_utilities.LocalRunnerEnvironmentTestCase):
+class TestFstringContainerComponent(testing_utilities.LocalPipelineSpecTestCase
+                                   ):
 
     @classmethod
     def setUpClass(cls):

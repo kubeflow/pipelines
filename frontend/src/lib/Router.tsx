@@ -15,7 +15,7 @@
  */
 
 import * as React from 'react';
-import type { History, LocationDescriptor } from 'history';
+import type { History, Location as HistoryLocation, MemoryHistory } from 'history';
 import {
   Location,
   matchPath,
@@ -34,8 +34,13 @@ export interface match<Params = Record<string, string | undefined>> {
   isExact: boolean;
 }
 
+type LocationDescriptor = string | Partial<HistoryLocation>;
+
 export interface RouteComponentProps<Params = Record<string, string | undefined>> {
-  history: Pick<History, 'push' | 'replace' | 'length' | 'goBack'>;
+  history: Pick<MemoryHistory, 'index' | 'back'> & {
+    push(to: LocationDescriptor, state?: unknown): void;
+    replace(to: LocationDescriptor, state?: unknown): void;
+  };
   location: Location;
   match: match<Params>;
 }
@@ -47,7 +52,9 @@ interface RouteProps {
   children?: React.ReactNode | ((props: RouteComponentProps) => React.ReactNode);
 }
 
-const HistoryContext = React.createContext<History | null>(null);
+const HistoryContext = React.createContext<
+  (History & Partial<Pick<MemoryHistory, 'index'>>) | null
+>(null);
 
 const MatchContext = React.createContext<match | null>(null);
 
@@ -102,10 +109,10 @@ export function Route({ path, exact = false, render, children }: RouteProps) {
       });
     };
     return {
-      get length() {
-        return externalHistory?.length ?? window.history.length;
+      get index() {
+        return externalHistory?.index ?? window.history.length - 1;
       },
-      goBack: () => {
+      back: () => {
         void navigate(-1);
       },
       push: (to: LocationDescriptor, state?: unknown) => move(to, state, false),
@@ -136,8 +143,7 @@ export function Redirect({ to, push = false }: { to: LocationDescriptor; push?: 
   return <Navigate to={typeof to === 'string' ? to : target} state={state} replace={!push} />;
 }
 
-// Test utilities supply history v4 objects. Subscribe to that external history
-// while rendering the same router/context used by production HashRouter.
+// Subscribe to the supplied history while rendering the router context used by HashRouter.
 export function Router({ history, children }: { history: History; children: React.ReactNode }) {
   const subscribe = React.useCallback(
     (callback: () => void) => history.listen(callback),

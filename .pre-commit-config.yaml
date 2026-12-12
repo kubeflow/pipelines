@@ -50,7 +50,7 @@ repos:
         name: isort
         entry: isort --profile google
         language: python
-        additional_dependencies: ['isort==5.10.1']
+        additional_dependencies: ['isort==6.1.0']
         require_serial: true
         types_or: [cython, pyi, python]
         args: ['--filter-files']

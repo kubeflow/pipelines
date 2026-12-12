@@ -65,6 +65,9 @@ generate-from-source: fetch-dependencies .image-built hack/generator.sh $(API_VE
 .PHONY: generate-kfp-server-api-package
 generate-kfp-server-api-package:
 ifeq ($(USE_PREBUILT_IMAGE),true)
+	@${CONTAINER_ENGINE} image inspect "$(RELEASE_IMAGE)" >/dev/null 2>&1 || \
+		bash -c 'source ../../.github/resources/scripts/helper-functions.sh && retry 3 20 "$$@"' \
+		_ ${CONTAINER_ENGINE} pull "$(RELEASE_IMAGE)"
 	${CONTAINER_ENGINE} run --interactive --rm \
 		-e API_VERSION=$(API_VERSION) \
 		--user $$(id -u):$$(id -g) \

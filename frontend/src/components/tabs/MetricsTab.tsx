@@ -39,13 +39,11 @@ type MetricsTabProps = {
 export function MetricsTab({ execution, namespace }: MetricsTabProps) {
   let executionCompleted = false;
   const executionState = execution.getLastKnownState();
-  if (
-    !(
-      executionState === Execution.State.NEW ||
-      executionState === Execution.State.UNKNOWN ||
-      executionState === Execution.State.RUNNING
-    )
-  ) {
+  if (!(
+    executionState === Execution.State.NEW ||
+    executionState === Execution.State.UNKNOWN ||
+    executionState === Execution.State.RUNNING
+  )) {
     executionCompleted = true;
   }
 

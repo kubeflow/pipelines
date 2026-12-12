@@ -53,7 +53,7 @@ exports[`ConfusionMatrix > does not break on asymetric data 1`] = `
           </td>
           <td
             class="cell_f1i7lfy8"
-            style="background-color: rgba(41, 121, 255, 0.375); color: rgb(0, 0, 0);"
+            style="background-color: rgba(41, 121, 255, 0.376); color: rgb(0, 0, 0);"
           >
             <div
               class="overlay_fecblze"
@@ -230,7 +230,7 @@ exports[`ConfusionMatrix > renders a basic confusion matrix 1`] = `
           </td>
           <td
             class="cell_f1i7lfy8"
-            style="background-color: rgba(41, 121, 255, 0.375); color: rgb(0, 0, 0);"
+            style="background-color: rgba(41, 121, 255, 0.376); color: rgb(0, 0, 0);"
           >
             <div
               class="overlay_fecblze"
@@ -376,7 +376,7 @@ exports[`ConfusionMatrix > renders a small confusion matrix snapshot, with no la
           </td>
           <td
             class="cell_f1nqgcx2"
-            style="background-color: rgba(41, 121, 255, 0.375); color: rgb(0, 0, 0);"
+            style="background-color: rgba(41, 121, 255, 0.376); color: rgb(0, 0, 0);"
           >
             <div
               class="overlay_fecblze"
@@ -454,7 +454,7 @@ exports[`ConfusionMatrix > renders only one of the given list of configs 1`] = `
           </td>
           <td
             class="cell_f1i7lfy8"
-            style="background-color: rgba(41, 121, 255, 0.375); color: rgb(0, 0, 0);"
+            style="background-color: rgba(41, 121, 255, 0.376); color: rgb(0, 0, 0);"
           >
             <div
               class="overlay_fecblze"
