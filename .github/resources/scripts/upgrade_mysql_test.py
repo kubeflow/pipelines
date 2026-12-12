@@ -1,9 +1,9 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
 import subprocess
 import unittest
-from pathlib import Path
 
 import yaml
 
@@ -34,13 +34,14 @@ sleep() { SECONDS=$((SECONDS + 500)); }
 """
         for reply in ('0', '1'):
             with self.subTest(reply=reply):
-                result = subprocess.run(
-                    ['bash', '-eo', 'pipefail', '-c',
-                     mocks + deploy, 'deploy', reply],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    timeout=10)
+                result = subprocess.run([
+                    'bash', '-eo', 'pipefail', '-c', mocks + deploy, 'deploy',
+                    reply
+                ],
+                                        cwd=ROOT,
+                                        capture_output=True,
+                                        text=True,
+                                        timeout=10)
                 self.assertEqual(reply == '1', 'checking-pods' in result.stdout)
                 self.assertEqual(reply == '1', result.returncode == 0,
                                  result.stderr)
