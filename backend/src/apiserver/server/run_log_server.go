@@ -63,14 +63,14 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") == "true" // defaults to false
 
 	if err := s.authorize(r, runId); err != nil {
-		s.writeErrorToResponse(w, http.StatusForbidden, errors.New("Failed to authorize the request. Check if you have access to namespace logs."))
+		s.writeErrorToResponse(w, http.StatusForbidden, errors.New("failed to authorize the request. Check if you have access to namespace logs"))
 		return
 	}
 
 	if r.URL.Query().Get("archive_context") == "true" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(runId, nodeId)
 		if err != nil {
-			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("Run log context unavailable"))
+			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("run log context unavailable"))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -100,9 +100,9 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-KFP-Log-Source", "unavailable")
 			s.writeErrorToResponse(w, http.StatusNotFound, err)
 		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied), util.IsUserErrorCodeMatch(err, codes.FailedPrecondition):
-			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("Log access denied for this run"))
+			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("log access denied for this run"))
 		default:
-			s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("Failed to read run logs"))
+			s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to read run logs"))
 		}
 	}
 }

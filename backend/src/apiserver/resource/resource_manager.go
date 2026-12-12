@@ -1839,14 +1839,16 @@ func (r *ResourceManager) readRunLogFromArchive(ctx context.Context, workflowMan
 		return util.NewInternalServerError(err, "Failed to read logs from archive %v due error reading execution spec", nodeID)
 	}
 
-	logPath, err := r.logArchive.GetLogObjectKey(execSpec, nodeID)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to read logs from archive %v", nodeID)
-	}
-
+	var logPath string
 	if identity != nil {
-		if err := authorizeArchiveKey(logPath, nodeID, identity); err != nil {
+		logPath, err = scopedArchiveKey(execSpec, nodeID, identity)
+		if err != nil {
 			return err
+		}
+	} else {
+		logPath, err = r.logArchive.GetLogObjectKey(execSpec, nodeID)
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to read logs from archive %v", nodeID)
 		}
 	}
 

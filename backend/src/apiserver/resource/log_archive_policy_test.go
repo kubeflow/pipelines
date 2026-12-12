@@ -131,6 +131,40 @@ func TestMultiUserArchiveUsesNativeIdentity(t *testing.T) {
 	}
 }
 
+func TestArchiveFallbackUsesAuthorizedLayout(t *testing.T) {
+	identity := &RunLogArchiveContext{RunID: "run-a", Namespace: "tenant-a", WorkflowName: "workflow-a"}
+	for _, tc := range []struct {
+		name, format, key string
+		withDate          bool
+	}{
+		{"default", "", "private-artifacts/tenant-a/workflow-a/2026/01/02/pod-a/main.log", true},
+		{"custom", "logs/{{workflow.namespace}}/{{workflow.name}}/{{pod.name}}", "logs/tenant-a/workflow-a/pod-a/main.log", false},
+		{"missing namespace", "logs/{{workflow.name}}/{{pod.name}}", "", false},
+		{"missing date", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KFP_LOG_ARCHIVE_KEY_FORMAT", tc.format)
+			manifest := `{"metadata":{"namespace":"foreign","name":"wrong"}}`
+			if tc.withDate {
+				manifest = `{"metadata":{"namespace":"foreign","name":"wrong","creationTimestamp":"2026-01-02T00:01:00Z"}}`
+			}
+			objects := &readerOnlyObjectStore{files: map[string][]byte{tc.key: []byte("archived")}}
+			manager := &ResourceManager{objectStore: objects, logArchive: archive.NewLogArchive("/logs", "main.log")}
+			var dst bytes.Buffer
+			err := manager.readRunLogFromArchive(context.Background(), manifest, "pod-a", &dst, identity)
+			if tc.key == "" {
+				require.Error(t, err)
+				require.NotErrorIs(t, err, ErrLogSourceUnavailable)
+				require.Empty(t, objects.getFileReaderPaths)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.key}, objects.getFileReaderPaths)
+			require.Equal(t, "archived\n", dst.String())
+		})
+	}
+}
+
 func TestArchiveHintsDoNotReplaceNativeIdentity(t *testing.T) {
 	identity := &RunLogArchiveContext{RunID: "run-a", Namespace: "tenant-a", WorkflowName: "workflow-a"}
 	manifest := `{

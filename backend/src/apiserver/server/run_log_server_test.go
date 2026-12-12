@@ -287,11 +287,15 @@ func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
 		marker   string
 	}{
 		{"workflow-a", http.StatusNotFound, "unavailable"},
+		{"no-key", http.StatusNotFound, "unavailable"},
 		{"workflow-b", http.StatusForbidden, ""},
 	} {
 		t.Run(tc.workflow, func(t *testing.T) {
 			key := fmt.Sprintf("private-artifacts/tenant-a/%s/2026/11/12/pod-a/main.log", tc.workflow)
 			manifest := fmt.Sprintf(`{"status":{"nodes":{"pod-a":{"outputs":{"artifacts":[{"name":"main-logs","s3":{"key":%q}}]}}}}}`, key)
+			if tc.workflow == "no-key" {
+				manifest = `{"metadata":{"creationTimestamp":"2026-11-12T01:02:03Z"}}`
+			}
 			_, err := clients.DB().Exec(`UPDATE run_details SET ImportedFrom = ?, Namespace = ?, Name = ?, WorkflowRuntimeManifest = ? WHERE UUID = ?`, "source", "tenant-a", "workflow-a", manifest, run.UUID)
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodGet, "/log", nil)
@@ -341,7 +345,7 @@ func TestRunLogArchiveContextAuthorized(t *testing.T) {
 	server.ReadRunLog(response, req)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.NotContains(t, response.Body.String(), "workflowName")
-	assert.Contains(t, response.Body.String(), "Failed to authorize the request")
+	assert.Contains(t, response.Body.String(), "failed to authorize the request")
 }
 
 type importedLogNamedSAR struct {

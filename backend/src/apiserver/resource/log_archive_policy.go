@@ -88,6 +88,44 @@ func (r *ResourceManager) runLogArchiveContext(run *model.Run) (*RunLogArchiveCo
 	return &RunLogArchiveContext{RunID: run.UUID, Namespace: namespace, WorkflowName: run.K8SName, ArchiveOnly: run.ImportedFrom != ""}, nil
 }
 
+func logArchiveKeyFormat() string {
+	if format := os.Getenv("KFP_LOG_ARCHIVE_KEY_FORMAT"); format != "" {
+		return format
+	}
+	return defaultLogArchiveKeyFormat
+}
+
+// Only synthesize a key when history supplies none. An explicit key must pass
+// the same scope check, even when a valid configured fallback also exists.
+func scopedArchiveKey(workflow util.ExecutionSpec, pod string, identity *RunLogArchiveContext) (string, error) {
+	key := workflow.ExecutionStatus().FindObjectStoreArtifactKeyOrEmpty(pod, "main-logs")
+	if key == "" {
+		values := map[string]string{
+			"{{workflow.namespace}}": identity.Namespace,
+			"{{workflow.name}}":      identity.WorkflowName,
+			"{{pod.name}}":           pod,
+		}
+		// Leave unresolved date placeholders for the policy to reject. A
+		// date-free layout needs no timestamp, and SQL time is not a substitute.
+		if created := workflow.ExecutionObjectMeta().CreationTimestamp; !created.IsZero() {
+			values["{{workflow.creationTimestamp.Y}}"] = created.UTC().Format("2006")
+			values["{{workflow.creationTimestamp.m}}"] = created.UTC().Format("01")
+			values["{{workflow.creationTimestamp.d}}"] = created.UTC().Format("02")
+		}
+		segments := strings.Split(logArchiveKeyFormat(), "/")
+		for i, segment := range segments {
+			if value, ok := values[segment]; ok {
+				segments[i] = value
+			}
+		}
+		key = strings.Join(segments, "/") + "/main.log"
+	}
+	if err := authorizeArchiveKey(key, pod, identity); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
 // authorizeArchiveKey interprets only an operator-owned format. Tenant history
 // nominates a key, but cannot expand the namespace/name scope authorized by SAR.
 func authorizeArchiveKey(key, pod string, identity *RunLogArchiveContext) error {
@@ -97,10 +135,7 @@ func authorizeArchiveKey(key, pod string, identity *RunLogArchiveContext) error 
 	if identity == nil || len(kvalidation.IsDNS1123Label(identity.Namespace)) != 0 || len(kvalidation.IsDNS1123Subdomain(identity.WorkflowName)) != 0 || len(kvalidation.IsDNS1123Subdomain(pod)) != 0 {
 		return deny()
 	}
-	format := os.Getenv("KFP_LOG_ARCHIVE_KEY_FORMAT")
-	if format == "" {
-		format = defaultLogArchiveKeyFormat
-	}
+	format := logArchiveKeyFormat()
 	expected, actual := strings.Split(format+"/main.log", "/"), strings.Split(key, "/")
 	if len(expected) != len(actual) {
 		return deny()
