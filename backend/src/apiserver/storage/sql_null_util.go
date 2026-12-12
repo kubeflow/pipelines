@@ -55,6 +55,24 @@ func PointerToNullInt64(ip *int64) sql.NullInt64 {
 	}
 }
 
+func NullBoolToPointer(nb sql.NullBool) *bool {
+	if nb.Valid {
+		v := nb.Bool
+		return &v
+	}
+	return nil
+}
+
+func PointerToNullBool(bp *bool) sql.NullBool {
+	if bp == nil {
+		return sql.NullBool{}
+	}
+	return sql.NullBool{
+		Bool:  *bp,
+		Valid: true,
+	}
+}
+
 func largeTextToNullableSQL(lt *model.LargeText) *string {
 	if lt == nil || *lt == "" {
 		return nil

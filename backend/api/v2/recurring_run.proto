@@ -159,6 +159,35 @@ message RecurringRun {
   // Optional input. Plugin inputs to propagate to each triggered run.
   // Each triggered run will inherit these values in its plugins_input field.
   map<string, google.protobuf.Struct> plugins_input = 19;
+
+  // Output. Describes controller reconciliation progress for the recurring
+  // run's enable/disable mode. Unset when returned by older servers that do
+  // not track controller observation.
+  message Reconciliation {
+    enum State {
+      STATE_UNSPECIFIED = 0;
+      PENDING = 1;
+      RECONCILED = 2;
+    }
+
+    // Output. Whether the ScheduledWorkflow controller has observed and
+    // reconciled the latest desired mode change.
+    State state = 1;
+
+    // Output. The most recent enable/disable status observed by the
+    // controller, or STATUS_UNSPECIFIED before the controller's first
+    // observation of this resource.
+    Status observed_status = 2;
+
+    // Output. The Kubernetes ScheduledWorkflow generation corresponding to the
+    // latest desired mode change (0 when untracked or before creation).
+    int64 desired_generation = 3;
+
+    // Output. The highest ScheduledWorkflow metadata.generation observed and
+    // reported by the controller.
+    int64 observed_generation = 4;
+  }
+  Reconciliation reconciliation = 20;
 }
 
 message CreateRecurringRunRequest {

@@ -60,7 +60,9 @@ from kfp.server_api.models.predicate_long_values import PredicateLongValues
 from kfp.server_api.models.predicate_string_values import PredicateStringValues
 from kfp.server_api.models.protobuf_any import ProtobufAny
 from kfp.server_api.models.protobuf_null_value import ProtobufNullValue
+from kfp.server_api.models.reconciliation_state import ReconciliationState
 from kfp.server_api.models.recurring_run_mode import RecurringRunMode
+from kfp.server_api.models.recurring_run_reconciliation import RecurringRunReconciliation
 from kfp.server_api.models.run_service_update_tasks_bulk_body import RunServiceUpdateTasksBulkBody
 from kfp.server_api.models.v2_artifact import V2Artifact
 from kfp.server_api.models.v2_artifact_task import V2ArtifactTask

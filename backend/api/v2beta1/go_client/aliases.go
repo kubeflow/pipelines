@@ -125,6 +125,8 @@ type (
 	RecurringRun_PipelineSpec              = canonical.RecurringRun_PipelineSpec
 	RecurringRun_PipelineVersionId         = canonical.RecurringRun_PipelineVersionId
 	RecurringRun_PipelineVersionReference  = canonical.RecurringRun_PipelineVersionReference
+	RecurringRun_Reconciliation            = canonical.RecurringRun_Reconciliation
+	RecurringRun_Reconciliation_State      = canonical.RecurringRun_Reconciliation_State
 	RecurringRun_Status                    = canonical.RecurringRun_Status
 	ReportScheduledWorkflowRequest         = canonical.ReportScheduledWorkflowRequest
 	ReportServiceClient                    = canonical.ReportServiceClient
@@ -285,6 +287,9 @@ const (
 	RecurringRun_ENABLE                                           = canonical.RecurringRun_ENABLE
 	RecurringRun_ENABLED                                          = canonical.RecurringRun_ENABLED
 	RecurringRun_MODE_UNSPECIFIED                                 = canonical.RecurringRun_MODE_UNSPECIFIED
+	RecurringRun_Reconciliation_PENDING                           = canonical.RecurringRun_Reconciliation_PENDING
+	RecurringRun_Reconciliation_RECONCILED                        = canonical.RecurringRun_Reconciliation_RECONCILED
+	RecurringRun_Reconciliation_STATE_UNSPECIFIED                 = canonical.RecurringRun_Reconciliation_STATE_UNSPECIFIED
 	RecurringRun_STATUS_UNSPECIFIED                               = canonical.RecurringRun_STATUS_UNSPECIFIED
 	ReportService_ReportScheduledWorkflow_FullMethodName          = canonical.ReportService_ReportScheduledWorkflow_FullMethodName
 	ReportService_ReportWorkflow_FullMethodName                   = canonical.ReportService_ReportWorkflow_FullMethodName
@@ -373,6 +378,8 @@ var (
 	RecurringRunService_ServiceDesc                = canonical.RecurringRunService_ServiceDesc
 	RecurringRun_Mode_name                         = canonical.RecurringRun_Mode_name
 	RecurringRun_Mode_value                        = canonical.RecurringRun_Mode_value
+	RecurringRun_Reconciliation_State_name         = canonical.RecurringRun_Reconciliation_State_name
+	RecurringRun_Reconciliation_State_value        = canonical.RecurringRun_Reconciliation_State_value
 	RecurringRun_Status_name                       = canonical.RecurringRun_Status_name
 	RecurringRun_Status_value                      = canonical.RecurringRun_Status_value
 	RegisterArtifactServiceHandler                 = canonical.RegisterArtifactServiceHandler

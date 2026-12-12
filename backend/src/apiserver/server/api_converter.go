@@ -1088,6 +1088,27 @@ func toAPIRecurringRunStatus(s string) apiv2.RecurringRun_Status {
 	}
 }
 
+func toAPIRecurringRunReconciliation(j *model.Job) *apiv2.RecurringRun_Reconciliation {
+	observedStatus := apiv2.RecurringRun_STATUS_UNSPECIFIED
+	state := apiv2.RecurringRun_Reconciliation_PENDING
+	if j.ObservedEnabled != nil {
+		if *j.ObservedEnabled {
+			observedStatus = apiv2.RecurringRun_ENABLED
+		} else {
+			observedStatus = apiv2.RecurringRun_DISABLED
+		}
+		if *j.ObservedEnabled == j.Enabled && j.ObservedGeneration >= j.DesiredGeneration {
+			state = apiv2.RecurringRun_Reconciliation_RECONCILED
+		}
+	}
+	return &apiv2.RecurringRun_Reconciliation{
+		State:              state,
+		ObservedStatus:     observedStatus,
+		DesiredGeneration:  j.DesiredGeneration,
+		ObservedGeneration: j.ObservedGeneration,
+	}
+}
+
 // Converts recurring run's internal representation to its API counterpart.
 // Supports v2 API.
 func toAPIRecurringRun(j *model.Job) *apiv2.RecurringRun {
@@ -1161,6 +1182,7 @@ func toAPIRecurringRun(j *model.Job) *apiv2.RecurringRun {
 		// TODO(gkcalat): consider removing this as Mode is input
 		apiRecurringRunV2.Mode = apiv2.RecurringRun_DISABLE
 	}
+	apiRecurringRunV2.Reconciliation = toAPIRecurringRunReconciliation(j)
 	return apiRecurringRunV2
 }
 

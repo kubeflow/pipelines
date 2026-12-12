@@ -18,8 +18,10 @@ package model
 // of scheduling progress. It is populated lazily, without rewriting existing jobs.
 // There is deliberately no foreign key or association that migrates the jobs table.
 type RecurringRunReportState struct {
-	JobUUID    string `gorm:"column:JobUUID;primaryKey;type:varchar(191)"`
-	Generation int64  `gorm:"column:Generation;not null"`
+	JobUUID            string `gorm:"column:JobUUID;primaryKey;type:varchar(191)"`
+	Generation         int64  `gorm:"column:Generation;not null"`
+	ObservedGeneration int64  `gorm:"column:ObservedGeneration;not null;default:0"`
+	ObservedEnabled    *bool  `gorm:"column:ObservedEnabled;default:null"`
 }
 
 func (RecurringRunReportState) TableName() string {

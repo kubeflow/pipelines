@@ -286,6 +286,7 @@ func (s *ScheduledWorkflow) UpdateStatus(submitted bool,
 	conditions = append(conditions, condition)
 
 	s.Status.Conditions = conditions
+	s.Status.ObservedGeneration = s.Generation
 
 	// Sort and set inactive workflows.
 	sort.Slice(active, func(i, j int) bool {

@@ -799,10 +799,12 @@ func (c *Controller) updateStatus(
 	workHistoryWasUpdated := !equality.Semantic.DeepEqual(swf.Status.WorkflowHistory, swfCopy.Status.WorkflowHistory)
 	triggerWasUpdated := !equality.Semantic.DeepEqual(swf.Status.Trigger, swfCopy.Status.Trigger)
 	labelsWasUpdated := !equality.Semantic.DeepEqual(swf.Labels, swfCopy.Labels)
+	observedGenerationWasUpdated := swf.Status.ObservedGeneration != swfCopy.Status.ObservedGeneration
 	var updated = conditionsWasUpdated ||
 		workHistoryWasUpdated ||
 		triggerWasUpdated ||
-		labelsWasUpdated
+		labelsWasUpdated ||
+		observedGenerationWasUpdated
 
 	// Until #38113 is merged, we must use Update instead of UpdateStatus to
 	// update the Status block of the ScheduledWorkflow. UpdateStatus will not

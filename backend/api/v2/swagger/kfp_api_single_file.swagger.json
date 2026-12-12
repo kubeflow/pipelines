@@ -3051,6 +3051,15 @@
         }
       }
     },
+    "ReconciliationState": {
+      "type": "string",
+      "enum": [
+        "STATE_UNSPECIFIED",
+        "PENDING",
+        "RECONCILED"
+      ],
+      "default": "STATE_UNSPECIFIED"
+    },
     "RecurringRunMode": {
       "type": "string",
       "enum": [
@@ -3060,6 +3069,30 @@
       ],
       "default": "MODE_UNSPECIFIED",
       "description": "Required input.\nUser setting to enable or disable the recurring run.\nOnly used for creation of recurring runs. Later updates use enable/disable API.\n\n - DISABLE: The recurring run won't schedule any run if disabled."
+    },
+    "RecurringRunReconciliation": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/ReconciliationState",
+          "description": "Output. Whether the ScheduledWorkflow controller has observed and\nreconciled the latest desired mode change."
+        },
+        "observed_status": {
+          "$ref": "#/definitions/v2RecurringRunStatus",
+          "description": "Output. The most recent enable/disable status observed by the\ncontroller, or STATUS_UNSPECIFIED before the controller's first\nobservation of this resource."
+        },
+        "desired_generation": {
+          "type": "string",
+          "format": "int64",
+          "description": "Output. The Kubernetes ScheduledWorkflow generation corresponding to the\nlatest desired mode change (0 when untracked or before creation)."
+        },
+        "observed_generation": {
+          "type": "string",
+          "format": "int64",
+          "description": "Output. The highest ScheduledWorkflow metadata.generation observed and\nreported by the controller."
+        }
+      },
+      "description": "Output. Describes controller reconciliation progress for the recurring\nrun's enable/disable mode. Unset when returned by older servers that do\nnot track controller observation."
     },
     "v2CronSchedule": {
       "type": "object",
@@ -3238,6 +3271,9 @@
             "type": "object"
           },
           "description": "Optional input. Plugin inputs to propagate to each triggered run.\nEach triggered run will inherit these values in its plugins_input field."
+        },
+        "reconciliation": {
+          "$ref": "#/definitions/RecurringRunReconciliation"
         }
       }
     },
