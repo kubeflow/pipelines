@@ -54,14 +54,20 @@ unchanged and leave their data to the running processes. Preserve namespace-scop
 read access to Pods, Deployments and ReplicaSets. The handoff does not grant Pod
 patch access. Remove any obsolete Pod patch grants in custom overlays.
 
+Both service accounts can get and list all Pods in the installation namespace.
+Each can register claims for any Pod of its own role using that information.
+The handoff detects stale or misconfigured writers. It assumes both writer
+accounts are trusted and cannot protect against a compromised writer account.
+
 Finish the 2.18 handoff before upgrading. A 3.0 process recognizes existing 2.18
 Pod annotations with a matching runtime claim. A 2.18 process cannot read the
 new registrations and cannot re-register after the old Pod patch grant is removed.
 If a 2.18 writer restarts during the upgrade, finish replacing both writer
 Deployments with the 3.0 images. Do not leave the two versions running together
-indefinitely. An unregistered or stale writer blocks handoff until replaced,
-including a terminating Pod. A terminating writer with a valid claim can drain
-without delaying the handoff and does not count toward desired replicas.
+indefinitely. A terminating Pod does not count toward desired replicas. Its
+writer must still have a valid claim until Kubernetes reports that the writer
+container has terminated. A sidecar that continues draining after the writer
+exits does not block handoff.
 
 Every counted writer Pod must report `Ready=True`. The shipped controller has
 no HTTP readiness probe, so Kubernetes can mark it Ready while it waits for the
@@ -72,6 +78,22 @@ Each process caches its first successful handoff; a new process verifies the
 handoff again. The cached result assumes legacy writers will not be reintroduced
 into the running installation. A downgrade to legacy writers requires a separate
 coordinated rollback plan; it is not a supported live rolling downgrade.
+
+If a GitOps sync or a ConfigMap replacement clears the registry data, running
+processes that already completed handoff do not register again. New writers
+can then wait indefinitely for those peers. Stop replacing the registry data,
+restore both ConfigMaps and their permissions from the manifests, and restart
+both writer Deployments to repopulate the registries. For the default names:
+
+```sh
+kubectl -n kubeflow rollout restart deployment/ml-pipeline deployment/ml-pipeline-scheduledworkflow
+kubectl -n kubeflow rollout status deployment/ml-pipeline
+kubectl -n kubeflow rollout status deployment/ml-pipeline-scheduledworkflow
+```
+
+For custom installations, substitute the installation namespace and restart
+every configured writer Deployment. Verify that both roles finish handoff
+before retrying schedule writes.
 
 Retain `POD_NAME` and `POD_NAMESPACE` from the manifest's Kubernetes downward API.
 The controller exits on invalid Pod identity or denied handoff permissions rather

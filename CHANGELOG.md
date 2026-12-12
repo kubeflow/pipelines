@@ -33,16 +33,13 @@ Changelog
   builds with matching managed definitions recover automatically; conflicting
   definitions still require inspection. See
   [retention configuration](docs/operator-guides/server-config.md#run-retention-and-index-preparation).
-- **Recurring-run security:** multi-user recurring runs created before API-owned
-  scheduling state must be reviewed and recreated through the API. Otherwise they
-  stop submitting executions, even when shown as enabled. API startup logs now
-  enumerate affected jobs. See the [migration inventory and procedure](docs/operator-guides/scheduled-service-accounts.md#inventory-before-completing-the-upgrade).
-  Upgrade the API and controller together and apply the multi-user RBAC; generic
-  schedules alone do not replace an upgraded controller in multi-user mode.
-  Block recurring-run creation and recreation until all old API replicas and their
-  in-flight reports have drained. Schedules created during mixed-version API
-  operation also require review and recreation, even if they have scheduling
-  state and are omitted from the migration inventory.
+- **Recurring-run security:** Before upgrading a multi-user installation to
+  3.0, complete SQL adoption of all recurring runs, including disabled ones,
+  on a 2.18 build with the schedule recovery fix. The 3.0 API checks adoption
+  before database migrations and stops startup if trusted scheduling state is
+  missing or an adoption receipt is invalid. Healthy schedules do not need to
+  be recreated. Apply the complete API and controller manifests together.
+  See the [3.0 recurring-run prerequisite](docs/operator-guides/upgrade-3.0-schedules.md).
 - **Recurring-run parameters:** API-path schedules now expand scheduling macros
   inside nested list/struct parameters and support `[[Index]]`, matching embedded
   workflow scheduling. Review nested values containing literal `[[…]]` or
