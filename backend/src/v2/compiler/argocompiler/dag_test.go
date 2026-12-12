@@ -15,6 +15,7 @@
 package argocompiler
 
 import (
+	"strings"
 	"testing"
 
 	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -375,4 +376,28 @@ func TestDAGDriverTemplate_OmitsPipelineJobTimeArgs(t *testing.T) {
 	args := requireDriverPluginArgs(t, tmpl)
 	assert.NotContains(t, args, "pipeline_job_create_time_utc")
 	assert.NotContains(t, args, "pipeline_job_schedule_time_epoch_seconds")
+}
+
+// Generated names derive from user task names, so they can need both shortening
+// and a collision suffix. Neither may push them past Argo's 128-character limit
+// for template and DAG task names, and every allocated name must stay unique.
+func TestGeneratedNamesStayWithinArgoLimitWithCollisionSuffix(t *testing.T) {
+	base := strings.Repeat("n", 140)
+	c := &workflowCompiler{templates: map[string]*wfapi.Template{}}
+	usedTasks := map[string]bool{}
+	seenTemplates := map[string]bool{}
+	seenTasks := map[string]bool{}
+	// Twelve allocations reach two-digit suffixes.
+	for i := 0; i < 12; i++ {
+		tmpl := c.uniqueTemplateName(base)
+		assert.LessOrEqual(t, len(tmpl), 128, "template name %q", tmpl)
+		assert.False(t, seenTemplates[tmpl], "duplicate template name %q", tmpl)
+		seenTemplates[tmpl] = true
+		c.templates[tmpl] = &wfapi.Template{Name: tmpl}
+
+		task := uniqueSuffixedName(base, usedTasks)
+		assert.LessOrEqual(t, len(task), 128, "task name %q", task)
+		assert.False(t, seenTasks[task], "duplicate task name %q", task)
+		seenTasks[task] = true
+	}
 }
