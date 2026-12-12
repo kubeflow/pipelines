@@ -1,5 +1,6 @@
 """Verify the pinned MLMD upgrade lanes."""
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -148,7 +149,7 @@ class UpgradeWorkflowTest(unittest.TestCase):
             result.stdout.splitlines(),
         )
 
-    def test_pinned_deploy_requires_mysql_before_api_rollout(self):
+    def test_pinned_deploy_requires_mysql_before_api_rollout(self) -> None:
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/upgrade-test.yml').read_text()
         )
@@ -184,6 +185,61 @@ sleep() { SECONDS=$((SECONDS + 500)); }
                 )
                 if reply == '0':
                     self.assertIn('MySQL did not accept', result.stderr)
+
+    def test_upgrade_failure_retains_mysql_diagnostics(self) -> None:
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/upgrade-test.yml').read_text()
+        )
+        inspect = next(
+            step['run']
+            for step in workflow['jobs']['upgrade-test']['steps']
+            if step['name'] == 'Inspect upgrade failure'
+        )
+        container = {
+            'name': 'mysql',
+            'imageID': 'mysql@sha256:abc',
+            'restartCount': 1,
+            'state': {'running': {}},
+            'lastState': {'terminated': {'reason': 'OOMKilled'}},
+        }
+        pod = {
+            'metadata': {'name': 'mysql-abc'},
+            'status': {'containerStatuses': [container]},
+        }
+        mocks = """
+kubectl() {
+  case "$*" in
+    *'get pods -l app=mysql -o json'*) echo "$PODS" ;;
+    *'logs deployment/mysql -c mysql'*'--previous'*) echo unavailable >&2; return 1 ;;
+    *'logs deployment/mysql -c mysql'*) echo current ;;
+    *'logs deployment/ml-pipeline'*) echo api ;;
+  esac
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run(
+                ['bash', '-eo', 'pipefail', '-c', mocks + inspect],
+                env={
+                    **os.environ,
+                    'RUNNER_TEMP': temp,
+                    'PODS': json.dumps({'items': [pod]}),
+                },
+                check=True,
+            )
+            evidence = Path(temp) / 'mlmd-upgrade-evidence'
+            self.assertEqual(
+                json.loads((evidence / 'mysql-status.json').read_text()),
+                [{'pod': 'mysql-abc', 'containers': [container]}],
+            )
+            self.assertEqual(
+                (evidence / 'mysql-previous.log').read_text(), 'unavailable\n'
+            )
+            self.assertEqual(
+                (evidence / 'mysql-current.log').read_text(), 'current\n'
+            )
+            self.assertEqual(
+                (evidence / 'api-failure.log').read_text(), 'api\n'
+            )
 
     def test_both_upgrade_modes_run_the_pinned_fixture(self):
         workflow = yaml.safe_load(
