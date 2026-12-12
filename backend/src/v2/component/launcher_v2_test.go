@@ -1985,6 +1985,129 @@ func TestUploadOutputArtifacts_PreservesCustomSchemaTitle(t *testing.T) {
 	assert.Equal(t, "google.VertexModel", artifact.GetMetadata()[artifactSchemaTitleMetadataKey].GetStringValue())
 }
 
+func TestUploadOutputArtifacts_QueuesValidOutputsBeforeRejectingNonNumericMetrics(t *testing.T) {
+	launcher := &LauncherV2{
+		executorInput: &pipelinespec.ExecutorInput{
+			Outputs: &pipelinespec.ExecutorInput_Outputs{
+				Artifacts: map[string]*pipelinespec.ArtifactList{
+					"metrics": {
+						Artifacts: []*pipelinespec.RuntimeArtifact{{
+							Name: "metrics",
+							Uri:  "s3://bucket/output/metrics",
+							Type: &pipelinespec.ArtifactTypeSchema{
+								Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Metrics"},
+							},
+						}},
+					},
+					"dataset": {
+						Artifacts: []*pipelinespec.RuntimeArtifact{{
+							Name: "dataset",
+							Uri:  "oci://registry.domain.local/org/dataset:v1",
+							Type: &pipelinespec.ArtifactTypeSchema{
+								Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Dataset"},
+							},
+						}},
+					},
+				},
+			},
+		},
+		options: LauncherV2Options{
+			Namespace: "default",
+			Run:       &apiv2.Run{RunId: "run-1"},
+			Task:      &apiv2.PipelineTask{TaskId: "task-1"},
+		},
+		batchUpdater: NewBatchUpdater(),
+		objectStore:  NewMockObjectStoreClient(),
+	}
+
+	// Metrics.log_metric does not validate its value, so a component can
+	// emit bools, strings or nulls next to numeric metrics.
+	err := launcher.uploadOutputArtifacts(context.Background(), &pipelinespec.ExecutorOutput{
+		Artifacts: map[string]*pipelinespec.ArtifactList{
+			"metrics": {
+				Artifacts: []*pipelinespec.RuntimeArtifact{{
+					Name: "metrics",
+					Uri:  "s3://bucket/output/metrics",
+					Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+						"accuracy":  structpb.NewNumberValue(0.9),
+						"converged": structpb.NewBoolValue(true),
+						"model":     structpb.NewStringValue("xgboost"),
+						"auc":       structpb.NewNullValue(),
+					}},
+				}},
+			},
+		},
+	})
+	require.Error(t, err)
+
+	// Valid outputs are queued before the error so finalization persists them.
+	queued := map[string]float64{}
+	for _, a := range launcher.batchUpdater.artifacts {
+		queued[a.request.GetProducerKey()+"/"+a.request.GetArtifact().GetName()] = a.request.GetArtifact().GetNumberValue()
+	}
+	assert.Equal(t, map[string]float64{"metrics/accuracy": 0.9, "dataset/dataset": 0}, queued)
+
+	// One error names every rejected value, in a stable order.
+	assert.ErrorIs(t, err, errNonNumericMetric)
+	assert.Contains(t, err.Error(),
+		"metrics.auc (*structpb.Value_NullValue), metrics.converged (*structpb.Value_BoolValue), metrics.model (*structpb.Value_StringValue)")
+}
+
+func TestLauncherV2_Execute_NonNumericMetricFailsTaskButKeepsValidOutputs(t *testing.T) {
+	executorInput := &pipelinespec.ExecutorInput{
+		Outputs: &pipelinespec.ExecutorInput_Outputs{
+			OutputFile: "/tmp/kfp_outputs/output_metadata.json",
+			Artifacts: map[string]*pipelinespec.ArtifactList{
+				"metrics": {
+					Artifacts: []*pipelinespec.RuntimeArtifact{{
+						Name: "metrics",
+						Uri:  "s3://bucket/output/metrics",
+						Type: &pipelinespec.ArtifactTypeSchema{
+							Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Metrics"},
+						},
+					}},
+				},
+			},
+		},
+	}
+	// Shape written by the SDK executor for log_metric('accuracy', 0.97) and
+	// log_metric('converged', True).
+	outputMetadata := []byte(`{
+		"artifacts": {"metrics": {"artifacts": [{"name": "metrics", "metadata": {"accuracy": 0.97, "converged": true}}]}},
+		"parameterValues": {"score": 0.5}
+	}`)
+
+	launcher := newLauncherForPluginLifecycleTestWithIO(t, &recordingPluginDispatcher{}, nil, executorInput, outputMetadata)
+	execErr := launcher.Execute(context.Background())
+	require.Error(t, execErr)
+
+	task, err := launcher.clientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{
+		TaskId: launcher.options.Task.GetTaskId(),
+		RunId:  launcher.options.Run.GetRunId(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, apiv2.PipelineTask_FAILED, task.GetState())
+	assert.Contains(t, task.GetStatusMetadata().GetMessage(), "metrics.converged")
+
+	persisted := map[string]float64{}
+	for _, output := range task.GetOutputs().GetArtifacts() {
+		for _, artifact := range output.GetArtifacts() {
+			persisted[artifact.GetName()] = artifact.GetNumberValue()
+		}
+	}
+	assert.Equal(t, map[string]float64{"accuracy": 0.97}, persisted)
+
+	params := map[string]*structpb.Value{}
+	for _, param := range task.GetOutputs().GetParameters() {
+		params[param.GetParameterKey()] = param.GetValue()
+	}
+	assert.Contains(t, params, "score")
+	assert.InDelta(t, 0.5, params["score"].GetNumberValue(), 1e-9)
+
+	assert.ErrorIs(t, execErr, errNonNumericMetric)
+	assert.Contains(t, execErr.Error(), "metrics.converged (*structpb.Value_BoolValue)")
+}
+
 func TestUploadOutputArtifacts_DoesNotLetExecutorLogsOverwriteRetryQualifiedURI(t *testing.T) {
 	launcher := &LauncherV2{
 		executorInput: &pipelinespec.ExecutorInput{
