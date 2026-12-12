@@ -44,8 +44,10 @@ def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
         if found < 0:
             return False
         end = found + len(prefix)
-        if end == len(text) or text[end] == '/' or not (
-            text[end].isalnum() or text[end] in '-_.'
+        if (
+            end == len(text)
+            or text[end] == '/'
+            or not (text[end].isalnum() or text[end] in '-_.')
         ):
             return True
         start = found + 1

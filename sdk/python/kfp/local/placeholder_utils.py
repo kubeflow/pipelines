@@ -146,7 +146,10 @@ def _validate_authored_workspace_path(value: Any) -> None:
     defaults for this task.
     """
     if isinstance(value, str):
-        if _replace_workspace_path(value, raise_if_not_configured=True) != value:
+        if (
+            _replace_workspace_path(value, raise_if_not_configured=True)
+            != value
+        ):
             return
     elif isinstance(value, (list, tuple)):
         for item in value:
