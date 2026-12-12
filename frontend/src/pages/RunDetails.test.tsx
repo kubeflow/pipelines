@@ -116,7 +116,6 @@ describe('RunDetails', () => {
   let historyPushSpy: any;
   let getRunSpy: any;
   let getExperimentSpy: any;
-  let isCustomVisualizationsAllowedSpy: any;
   let getPodLogsSpy: any;
   let getPodInfoSpy: any;
   let pathsParser: any;
@@ -244,7 +243,6 @@ describe('RunDetails', () => {
     historyPushSpy = vi.fn();
     getRunSpy = vi.spyOn(Apis.runServiceApi, 'getRun');
     getExperimentSpy = vi.spyOn(Apis.experimentServiceApi, 'getExperiment');
-    isCustomVisualizationsAllowedSpy = vi.spyOn(Apis, 'areCustomVisualizationsAllowed');
     getPodLogsSpy = vi.spyOn(Apis, 'getPodLogs');
     getPodInfoSpy = vi.spyOn(Apis, 'getPodInfo');
     pathsParser = vi.spyOn(WorkflowParser, 'loadNodeOutputPaths');
@@ -270,7 +268,6 @@ describe('RunDetails', () => {
     getExperimentSpy.mockImplementation(() =>
       Promise.resolve({ id: 'some-experiment-id', name: 'some experiment' }),
     );
-    isCustomVisualizationsAllowedSpy.mockImplementation(() => Promise.resolve(false));
     getPodLogsSpy.mockImplementation(() => 'test logs');
     getPodInfoSpy.mockImplementation(() => ({ data: 'some data' }) as JSONObject);
     pathsParser.mockImplementation(() => []);
@@ -1114,19 +1111,6 @@ describe('RunDetails', () => {
       });
     },
   );
-
-  it('shows an error banner if the custom visualizations state API fails', async () => {
-    TestUtils.makeErrorResponseOnce(isCustomVisualizationsAllowedSpy, 'woops');
-    await renderRunDetails();
-    expect(updateBannerSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        additionalInfo: 'woops',
-        message:
-          'Error: Unable to enable custom visualizations. Click Details for more information.',
-        mode: 'error',
-      }),
-    );
-  });
 
   describe('logs tab', () => {
     it('switches to logs tab in side pane', async () => {

@@ -120,31 +120,13 @@ rm() { :; }
 
         self.assertEqual(configured_artifacts, expected_artifacts)
 
-    def test_visualization_runtime_has_native_arm64_coverage(self):
-        job = yaml.safe_load(
-            IMAGE_BUILDS_WORKFLOW.read_text())['jobs']['image-build']
-        entries = job['strategy']['matrix']['include']
-        visualization = [
-            entry for entry in entries
-            if entry['image'] == 'visualization-server'
-        ]
-        self.assertEqual(len(visualization), 2)
-        self.assertEqual(
-            {entry.get('runs_on', 'ubuntu-latest') for entry in visualization},
-            {'ubuntu-latest', 'ubuntu-24.04-arm'})
-        self.assertIn('matrix.runs_on', job['runs-on'])
-        self.assertIn('matrix.artifact_name', job['env']['ARTIFACT_NAME'])
-        artifacts = [
-            entry.get('artifact_name', entry['image']) for entry in entries
-        ]
-        self.assertEqual(len(artifacts), len(set(artifacts)))
-        for entry in visualization:
-            self.assertEqual(entry['dockerfile'],
-                             'backend/Dockerfile.visualization')
-        self.assertEqual(
-            sum(
-                entry.get('runs_on') == 'ubuntu-24.04-arm'
-                for entry in entries), 1)
+    def test_retired_visualization_image_is_not_built_or_published(self):
+        for name in ('image-builds.yml', 'image-builds-master.yml',
+                     'image-builds-release.yml'):
+            with self.subTest(workflow=name):
+                workflow = IMAGE_BUILDS_WORKFLOW.with_name(name).read_text()
+                self.assertNotIn('visualization-server', workflow)
+                self.assertNotIn('Dockerfile.visualization', workflow)
 
     def test_runtime_verification_propagates_container_failure(self):
         steps = yaml.safe_load(
@@ -158,33 +140,30 @@ rm() { :; }
         stub = """docker() {
           printf '%s\\n' "$*"
           case "$*" in
-            *test_runtime_image.py*|*unittest*) return "$SMOKE_EXIT" ;;
+            *unittest*) return "$SMOKE_EXIT" ;;
           esac
         }
 """
-        for image in ('visualization-server', 'metadata-writer'):
-            self.assertIn(image, verify['if'])
-            for status in (0, 31):
-                with self.subTest(image=image, status=status):
-                    result = subprocess.run(
-                        ['bash', '-eu', '-c', stub + verify['run']],
-                        env={
-                            **os.environ, 'RUNTIME_IMAGE': image,
-                            'SMOKE_EXIT': str(status),
-                            'ARTIFACTS_PATH': '/tmp/images',
-                            'ARTIFACT_NAME': image,
-                            'REGISTRY': 'test',
-                            'IMAGE_TAG': 'test'
-                        },
-                        text=True,
-                        capture_output=True)
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertIn('load --input', result.stdout)
-                    self.assertIn('ensurepip', result.stdout)
-                    self.assertIn(
-                        'test_runtime_image.py' if image
-                        == 'visualization-server' else 'unittest discover',
-                        result.stdout)
+        image = 'metadata-writer'
+        self.assertIn(image, verify['if'])
+        for status in (0, 31):
+            with self.subTest(image=image, status=status):
+                result = subprocess.run(
+                    ['bash', '-eu', '-c', stub + verify['run']],
+                    env={
+                        **os.environ, 'RUNTIME_IMAGE': image,
+                        'SMOKE_EXIT': str(status),
+                        'ARTIFACTS_PATH': '/tmp/images',
+                        'ARTIFACT_NAME': image,
+                        'REGISTRY': 'test',
+                        'IMAGE_TAG': 'test'
+                    },
+                    text=True,
+                    capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn('load --input', result.stdout)
+                self.assertIn('ensurepip', result.stdout)
+                self.assertIn('unittest discover', result.stdout)
 
     def test_merge_group_requires_exact_runtime_base_image_producer_sha(self):
         workflow = IMAGE_BUILDS_WORKFLOW.read_text(encoding='utf-8')

@@ -75,12 +75,6 @@ rules:
 - apiGroups:
   - pipelines.kubeflow.org
   resources:
-  - visualizations
-  verbs:
-  - create
-- apiGroups:
-  - pipelines.kubeflow.org
-  resources:
   - jobs
   verbs:
   - create

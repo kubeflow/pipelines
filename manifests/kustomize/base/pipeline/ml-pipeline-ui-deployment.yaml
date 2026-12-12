@@ -69,8 +69,6 @@ spec:
               secretKeyRef:
                 name: mlpipeline-minio-artifact
                 key: secretkey
-          - name: ALLOW_CUSTOM_VISUALIZATIONS
-            value: "false"
           - name: FRONTEND_SERVER_NAMESPACE
             valueFrom:
               fieldRef:
