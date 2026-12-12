@@ -304,8 +304,11 @@ log artifact and driver logs after a failed Pod request.
    `X-KFP-Log-Source: unavailable` for an authorized miss. Preserve that marker through
    the proxy. An unmarked 404, denial, outage, cancellation or partial transfer stops
    the sequence. If the executor has no Pod or its source is explicitly missing, try
-   an independently authorized log artifact or, if absent, a labeled driver source.
-   Stop on artifact read failure. Exercise these paths with direct UI access denied.
+   an independently authorized log artifact. If no artifact is recorded or the content
+   API confirms an authorized object miss before sending bytes, authorize the driver
+   separately and label its logs. Require the same explicit unavailable marker on the
+   log artifact response. Stop on every other artifact error, including an unknown
+   bucket or an unmarked 404. Test both outcomes with direct UI access denied.
 4. Deny direct UI Pod, Workflow and archive access for this flow. Prove successful
    live and archived reads, denied cross-tenant reads and cancellation from the browser.
    Remove the direct reader and record any shared privileges still needed elsewhere.
@@ -322,6 +325,13 @@ If trusted execution evidence is insufficient, restrict that path until the requ
 binding exists. [#15516] owns accepted attempt identity and early executor publication.
 New source discovery, history and tail-and-follow can follow the existing read path.
 Never infer an accepted attempt from a retry claim. Imported history may lack attempt IDs.
+
+For runs still active during a 2.18 upgrade, [#15516] must reconcile the persisted
+run and task with trusted execution records before adopting an attempt. Do not assume
+an attempt ID exists. Keep the verified run/node read available where the existing
+binding suffices. If the binding is ambiguous, report live logs unavailable and do
+not treat that result as a source miss. If the run finishes before reconciliation,
+allow only independently verified archive reads. Rehearse both outcomes before cutover.
 
 ### Artifact content API and storage authority
 
@@ -369,6 +379,14 @@ With the original Pods and Workflow gone, verify authorized historical reads thr
 the backend using durable evidence. Keep the installation's authorization services
 available. A replacement namespace inherits no access. Test explicit historical
 authorization and subsequent revocation. Deny any read whose scope cannot be proven.
+
+Review loss of the entire original cluster separately. Inventory which run records,
+allocation evidence, identity services and grant revocations survive outside it.
+With the original cluster offline, verify that missing authorization dependencies
+stop reads. After restoring current authority and durable evidence, repeat the allowed
+and revoked historical reads without contacting the old cluster. Record unsupported
+recovery cases. Review remote placement separately before enabling it. Local recovery
+does not establish support for remote execution.
 
 #### Serving behavior and proposed bounds
 
