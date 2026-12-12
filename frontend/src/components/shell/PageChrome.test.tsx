@@ -80,6 +80,24 @@ afterEach(() => {
 });
 
 describe('PageChrome', () => {
+  it('only navigates back when browser history has a previous entry', () => {
+    const navigate = vi.fn();
+    const historyLength = vi.spyOn(window.history, 'length', 'get').mockReturnValue(1);
+    const props = {
+      toolbarProps: {
+        ...defaults.toolbarProps,
+        navigate,
+        breadcrumbs: [{ displayName: 'Runs', href: '/runs' }],
+      },
+    };
+    const view = render(element(props));
+    const back = screen.getByRole('button', { name: 'Back' });
+    expect(back).toBeDisabled();
+    historyLength.mockReturnValue(2);
+    view.rerender(element(props));
+    fireEvent.click(back);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(-1);
+  });
   it('reserves an inert top-level header while breadcrumb metadata loads', () => {
     const emptyToolbar = { actions: {}, breadcrumbs: [], pageTitle: '' };
     const view = render(element({ toolbarProps: emptyToolbar, reserveBreadcrumbHeader: true }));

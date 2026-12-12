@@ -302,12 +302,12 @@ it('associates the sub-DAG title button with the tooltip content via aria-descri
     </ThemeProvider>,
   );
   const button = screen.getByRole('button', { name: 'Training, pod lifecycle warning' });
-  expect(button).not.toHaveAttribute('aria-describedby');
+  expect(button).toHaveAttribute('aria-describedby', 'group-status-description');
   await userEvent.tab();
   const tooltip = await screen.findByTestId('lifecycle-tooltip');
   const describedBy = button.getAttribute('aria-describedby');
   expect(describedBy).toBeTruthy();
-  expect(tooltip.id).toBe(describedBy);
+  expect(describedBy?.split(' ')).toEqual(['group-status-description', tooltip.id]);
   expect(tooltip).toHaveTextContent('Scheduling problem');
   expect(tooltip).toHaveTextContent('Insufficient cpu');
 });

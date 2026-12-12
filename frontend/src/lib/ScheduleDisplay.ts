@@ -35,7 +35,7 @@ export function describeCron(expression: string): string {
   ];
   let normalized = cron;
   if (!descriptors.includes(cron)) {
-    const fields = cron.split(/\s+/);
+    const fields = cron.replace(/\?/g, '*').split(/\s+/);
     if (fields.length < 5 || fields.length > 6 || /[^0-9a-zA-Z*?,/ -]/.test(cron))
       throw new Error('Use five or six cron fields, starting with seconds.');
     // Standard Unix five-field parsing would silently describe a different schedule.
@@ -90,7 +90,7 @@ export function describeCron(expression: string): string {
     normalized = fields.join(' ');
   }
   try {
-    return cronstrue.toString(normalized, { use24HourTimeFormat: true });
+    return cronstrue.toString(normalized, { use24HourTimeFormat: true, logicalAndDayFields: true });
   } catch {
     throw new Error('Enter a valid cron expression.');
   }

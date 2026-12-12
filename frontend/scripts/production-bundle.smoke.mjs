@@ -247,6 +247,18 @@ test(
   },
 );
 
+async function closeBrowser(browser, diagnostic) {
+  diagnostic.stage('browser-close');
+  try {
+    await browser?.close();
+  } catch (error) {
+    const alreadyFailed = Boolean(diagnostic.report.failure);
+    diagnostic.report.closeError = String(error);
+    diagnostic.fail(error);
+    if (!alreadyFailed) throw error;
+  }
+}
+
 // Vitest transforms imports differently from the production bundler. Load the
 // emitted bundle in a browser to catch startup failures such as Ace import order.
 test('production bundle renders the pipeline upload control', { timeout: 30000 }, async (t) => {
@@ -309,15 +321,12 @@ test('production bundle renders the pipeline upload control', { timeout: 30000 }
     await capture();
     throw error;
   } finally {
-    diagnostic.stage('browser-close');
     try {
-      await browser?.close();
-    } catch (error) {
-      diagnostic.fail(error);
-      throw error;
+      await closeBrowser(browser, diagnostic);
+    } finally {
+      t.signal.removeEventListener('abort', aborted);
     }
   }
-  t.signal.removeEventListener('abort', aborted);
   diagnostic.pass();
 });
 
@@ -364,12 +373,8 @@ test(
       diagnostic.fail(error);
       throw error;
     } finally {
-      diagnostic.stage('browser-close');
       try {
-        await browser?.close();
-      } catch (error) {
-        diagnostic.fail(error);
-        throw error;
+        await closeBrowser(browser, diagnostic);
       } finally {
         t.signal.removeEventListener('abort', aborted);
       }

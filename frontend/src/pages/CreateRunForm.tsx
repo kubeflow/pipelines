@@ -1000,6 +1000,7 @@ function PipelineVersionSelector(props: PipelineVersionSelectorProps) {
             columns={PIPELINE_VERSION_SELECTOR_COLUMNS}
             emptyMessage='No pipeline versions found. Select or upload a pipeline then try again.'
             initialSortColumn={PipelineVersionSortKeys.CREATED_AT}
+            selectionCleared={choice.reset}
             selectionChanged={choice.select}
             // TODO(jlyaoyuli): enable pipeline upload function in the selector dialog
           />
@@ -1122,6 +1123,7 @@ function ExperimentSelector(props: ExperimentSelectorProps) {
                 columns={EXPERIMENT_SELECTOR_COLUMNS}
                 emptyMessage='No experiments found. Create an experiment and then try again.'
                 initialSortColumn={ExperimentSortKeys.CREATED_AT}
+                selectionCleared={choice.reset}
                 selectionChanged={choice.select}
               />
             </div>

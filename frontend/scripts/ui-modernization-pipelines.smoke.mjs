@@ -207,22 +207,7 @@ async function withFixture(options, exercise) {
     uploadResponses.set(key, createResource);
     await route.continue();
   }
-  page.on('pageerror', (error) => fixture.errors.push(error.message));
-  await context.addInitScript(({ namespace }) => {
-    localStorage.setItem('kfp.theme', 'light');
-    if (namespace)
-      window.centraldashboard = {
-        CentralDashboardEventHandler: {
-          init(callback) {
-            const handler = {};
-            callback(handler);
-            handler.onNamespaceSelected(namespace);
-            window.selectFixtureNamespace = (value) => handler.onNamespaceSelected(value);
-          },
-        },
-      };
-  }, options);
-  await context.route('**/*', async (route) => {
+  async function handleRoute(route) {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
@@ -351,8 +336,25 @@ async function withFixture(options, exercise) {
       fixture.errors.push(error.message);
       return json({ message: error.message }, 500);
     }
-  });
+  }
+
   try {
+    page.on('pageerror', (error) => fixture.errors.push(error.message));
+    await context.addInitScript(({ namespace }) => {
+      localStorage.setItem('kfp.theme', 'light');
+      if (namespace)
+        window.centraldashboard = {
+          CentralDashboardEventHandler: {
+            init(callback) {
+              const handler = {};
+              callback(handler);
+              handler.onNamespaceSelected(namespace);
+              window.selectFixtureNamespace = (value) => handler.onNamespaceSelected(value);
+            },
+          },
+        };
+    }, options);
+    await context.route('**/*', handleRoute);
     await exercise(page, fixture);
     assert.equal(uploadResponses.size, 0, 'every routed upload must reach the native collector');
     assert.deepEqual(

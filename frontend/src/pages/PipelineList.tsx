@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
+import { NameTooltip } from 'src/components/CustomTableNameColumn';
+import { throwIfPaginationRestartRequired } from 'src/lib/Pagination';
 import { PageContainer } from 'src/components/layout/PageContainer';
+import { QueryClientContext } from '@tanstack/react-query';
 import * as React from 'react';
 import { Link } from 'react-router';
 import { V2Pipeline, V2ListPipelinesResponse } from 'src/apisv2/pipeline';
@@ -52,6 +55,8 @@ const descriptionCustomRenderer: React.FC<CustomRendererProps<string>> = (
 };
 
 class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
+  static contextType = QueryClientContext;
+  declare context: React.ContextType<typeof QueryClientContext>;
   private _tableRef = React.createRef<CustomTable>();
   private _loadGeneration = 0;
 
@@ -174,6 +179,8 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
 
   public async refresh(): Promise<void> {
     if (this._tableRef.current) {
+      // Row version queries expose their own pending and retry controls.
+      void this.context?.invalidateQueries({ queryKey: ['latest_pipeline_version'] });
       await this._tableRef.current.reload();
     }
   }
@@ -196,6 +203,11 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
       this.clearBanner();
       return response.next_page_token || '';
     } catch (err) {
+      if (request.isCurrent?.() === false) return '';
+      await throwIfPaginationRestartRequired(err);
+      request.onFailure?.();
+      if (request.isCurrent?.() === false) return '';
+
       const error = err instanceof Error ? err : new Error(await errorToMessage(err));
       if (!this._isMounted || generation !== this._loadGeneration) return '';
       this.setStateSafe({ loadError: true });
@@ -207,13 +219,15 @@ class PipelineList extends Page<{ namespace?: string }, PipelineListState> {
   private _nameCustomRenderer: React.FC<
     CustomRendererProps<{ display_name?: string; name: string }>
   > = (props) => (
-    <Link
-      onClick={(event) => event.stopPropagation()}
-      title={'Name: ' + (props.value?.name || '')}
-      to={RoutePageFactory.pipelineDetails(props.id)}
-    >
-      {props.value?.display_name || props.value?.name}
-    </Link>
+    <NameTooltip name={props.value?.name || props.value?.display_name || props.id}>
+      <Link
+        onClick={(event) => event.stopPropagation()}
+        title={'Name: ' + (props.value?.name || '')}
+        to={RoutePageFactory.pipelineDetails(props.id)}
+      >
+        {props.value?.display_name || props.value?.name}
+      </Link>
+    </NameTooltip>
   );
 
   private _selectionChanged(selectedIds: string[]): void {

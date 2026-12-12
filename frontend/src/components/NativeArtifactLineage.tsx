@@ -91,7 +91,12 @@ function RelationshipPages({
       {query.isError && (
         <Alert variant='warning'>
           Some relationships could not be loaded.
-          <Button variant='ghost' size='sm' onClick={() => query.refetch()}>
+          <Button
+            variant='ghost'
+            size='sm'
+            disabled={query.isFetching}
+            onClick={() => (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch())}
+          >
             Retry relationships
           </Button>
         </Alert>

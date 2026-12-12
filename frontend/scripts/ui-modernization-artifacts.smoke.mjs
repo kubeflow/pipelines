@@ -612,7 +612,15 @@ test('Artifact lineage bounds neighborhoods, preserves directed identity and his
     await page.getByText('Some relationships could not be loaded.', { exact: false }).waitFor();
     assert.equal(await input.isVisible(), true, 'loaded neighborhood survives a next-page failure');
     fixture.failRelationships = false;
-    await page.getByRole('button', { name: 'Retry relationships', exact: true }).click();
+    await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return response.ok() && url.pathname.endsWith('/apis/v2/artifact_tasks') &&
+          url.searchParams.get('artifact_ids') === targetId &&
+          url.searchParams.get('page_token') === 'related-next';
+      }),
+      page.getByRole('button', { name: 'Retry relationships', exact: true }).click(),
+    ]);
     await page
       .getByText('Some relationships could not be loaded.', { exact: false })
       .waitFor({ state: 'hidden' });

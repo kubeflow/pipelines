@@ -369,15 +369,18 @@ describe('mock backend routes', () => {
         { key: 'name', operation: 'IS_SUBSTRING', string_value: 'dataset' },
       ];
       const query = { filter: JSON.stringify({ predicates }), page_size: 1, sort_by: 'name desc' };
-      const first = await request.get(`/apis/v2/artifacts${buildQuery(query)}`).expect(200);
-      expect(first.body.total_size).toBe(3);
-      expect(first.body.artifacts[0].artifact_id).toBe('mock-artifact-3');
-      const next = await request
-        .get(`/apis/v2/artifacts${buildQuery({ ...query, page_token: 1 })}`)
-        .expect(200);
-      expect(next.body.total_size).toBe(3);
-      expect(next.body.artifacts[0].artifact_id).toBe('mock-artifact-2');
-      expect(next.body.next_page_token).toBeTruthy();
+      let token = '';
+      for (const id of ['mock-artifact-3', 'mock-artifact-2', 'mock-artifact-1']) {
+        const page = await request
+          .get(`/apis/v2/artifacts${buildQuery(token ? { ...query, page_token: token } : query)}`)
+          .expect(200);
+        expect(page.body.total_size).toBe(3);
+        expect(page.body.artifacts).toHaveLength(1);
+        expect(page.body.artifacts[0].artifact_id).toBe(id);
+        token = page.body.next_page_token;
+        if (id !== 'mock-artifact-1') expect(token).toBeTruthy();
+      }
+      expect(token).toBeFalsy();
     });
 
     it.each([
@@ -454,6 +457,17 @@ describe('mock backend routes', () => {
           type: 'TASK_OUTPUT_INPUT',
         }),
       ]);
+    });
+
+    it('includes trainer output lineage in unfiltered artifact tasks', async () => {
+      const response = await request.get('/apis/v2/artifact_tasks').expect(200);
+      expect(response.body.artifact_tasks).toContainEqual(
+        expect.objectContaining({
+          artifact_id: 'mock-model-1',
+          task_id: 'mock-task-trainer',
+          type: 'OUTPUT',
+        }),
+      );
     });
 
     it('lists v2 recurring runs filtered by experiment id', async () => {

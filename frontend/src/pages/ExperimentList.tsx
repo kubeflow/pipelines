@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { NameTooltip } from 'src/components/CustomTableNameColumn';
+import { throwIfPaginationRestartRequired } from 'src/lib/Pagination';
 import { PageContainer } from 'src/components/layout/PageContainer';
 import * as React from 'react';
 import { ResourceTable } from 'src/components/tables/ResourceTable';
@@ -165,17 +167,19 @@ export class ExperimentList extends Page<
     props: CustomRendererProps<string>,
   ) => {
     return (
-      <Link
-        className='kfp-workflow-link'
-        title={props.value || ''}
-        data-testid='experiment-name-link'
-        data-experiment-id={props.id}
-        data-experiment-name={props.value || ''}
-        onClick={(e) => e.stopPropagation()}
-        to={RoutePageFactory.experimentDetails(props.id)}
-      >
-        {props.value}
-      </Link>
+      <NameTooltip name={props.value || props.id}>
+        <Link
+          className='kfp-workflow-link'
+          title={props.value || ''}
+          data-testid='experiment-name-link'
+          data-experiment-id={props.id}
+          data-experiment-name={props.value || ''}
+          onClick={(e) => e.stopPropagation()}
+          to={RoutePageFactory.experimentDetails(props.id)}
+        >
+          {props.value}
+        </Link>
+      </NameTooltip>
     );
   };
 
@@ -214,6 +218,11 @@ export class ExperimentList extends Page<
       displayExperiments = response.experiments || [];
       displayExperiments.forEach((exp) => (exp.expandState = ExpandState.COLLAPSED));
     } catch (err) {
+      if (request.isCurrent?.() === false) return '';
+      await throwIfPaginationRestartRequired(err);
+      request.onFailure?.();
+      if (request.isCurrent?.() === false) return '';
+
       const error = err instanceof Error ? err : new Error(await errorToMessage(err));
       await this.showPageError('Error: failed to retrieve list of experiments.', error);
       // No point in continuing if we couldn't retrieve any experiments.
@@ -255,6 +264,7 @@ export class ExperimentList extends Page<
       }),
     );
 
+    if (request.isCurrent?.() === false) return '';
     this.setStateSafe({ displayExperiments });
     return response.next_page_token || '';
   }

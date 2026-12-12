@@ -330,6 +330,7 @@ describe('PipelineList', () => {
   it('has a Refresh button, clicking it refreshes the pipeline list', async () => {
     await mountWithNPipelines(1, { namespace: 'test-ns' });
     listPipelinesSpy.mockClear();
+    listPipelineVersionsSpy.mockClear();
     const refreshBtn = getToolbarActionFromInstance(ButtonKeys.REFRESH);
     expect(refreshBtn).toBeDefined();
     await act(async () => {
@@ -338,6 +339,7 @@ describe('PipelineList', () => {
     await waitFor(() => {
       expect(listPipelinesSpy).toHaveBeenCalledTimes(1);
     });
+    expect(listPipelineVersionsSpy).toHaveBeenCalled();
     expect(listPipelinesSpy).toHaveBeenLastCalledWith('test-ns', '', 20, 'created_at desc', '');
     expect(updateBannerSpy).toHaveBeenLastCalledWith({});
   });
@@ -361,6 +363,7 @@ describe('PipelineList', () => {
     await renderPipelineList();
     await waitForPipelinesLoad();
     listPipelinesSpy.mockClear();
+    listPipelineVersionsSpy.mockClear();
     const refreshBtn = getToolbarActionFromInstance(ButtonKeys.REFRESH);
     expect(refreshBtn).toBeDefined();
     TestUtils.makeErrorResponseOnce(listPipelinesSpy as any, 'bad stuff happened');

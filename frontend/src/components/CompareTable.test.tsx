@@ -118,8 +118,8 @@ it('distinguishes missing values, zero, and empty strings while announcing diffe
     />,
   );
   expect(screen.getByRole('cell', { name: '0' })).toBeInTheDocument();
-  expect(screen.getByLabelText('Not provided')).toHaveTextContent('—');
-  expect(screen.getByLabelText('Empty string')).toHaveTextContent('“”');
+  expect(screen.getByText('Not provided').closest('td')).toHaveTextContent('—');
+  expect(screen.getByText('Empty string').closest('td')).toHaveTextContent('“”');
   expect(
     screen.getByRole('rowheader', { name: 'value (values differ)' }).closest('tr'),
   ).toHaveAttribute('data-different', 'true');
@@ -132,7 +132,7 @@ it('renders an explicit empty string without requiring a missing-cell override',
   render(
     <CompareTable rows={[['', '0']]} xLabels={['Empty', 'Zero', 'Absent']} yLabels={['metric']} />,
   );
-  expect(screen.getByLabelText('Empty string')).toBeVisible();
-  expect(screen.getByLabelText('Not provided')).toBeVisible();
+  expect(screen.getByText('Empty string')).toBeVisible();
+  expect(screen.getByText('Not provided')).toBeVisible();
   expect(screen.getByRole('cell', { name: '0' })).toBeVisible();
 });

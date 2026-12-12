@@ -826,7 +826,7 @@ describe('ArtifactDetails', () => {
     });
     vi.mocked(Apis.artifactServiceApiV2.artifactTasks).mockImplementation(
       async (_taskIds, _runIds, _artifactIds, _type, _pageToken, pageSize) =>
-        pageSize === 10
+        pageSize === 20
           ? firstPage
           : {
               artifact_tasks: [
@@ -843,7 +843,7 @@ describe('ArtifactDetails', () => {
     await waitFor(() => expect(Apis.artifactServiceApiV2.artifactTasks).toHaveBeenCalledTimes(1));
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Rows per page' }), {
-      target: { value: '20' },
+      target: { value: '50' },
     });
     await screen.findByText('Consumed as newer-page-size');
 

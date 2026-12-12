@@ -101,6 +101,7 @@ export class UploadPipelineController extends Page<
   UploadPipelineControllerState
 > {
   private _creationPending = false;
+  private _urlPipeline?: { pipelineId: string; intent: UploadIntent };
   private _uploadedPipeline?: { pipelineId: string; intent: UploadIntent };
   private _activeUploadIntent?: UploadIntent;
   private _discoveryAbort?: AbortController;
@@ -128,6 +129,7 @@ export class UploadPipelineController extends Page<
         isPrivate,
         this.props.namespace,
         this.props.buildInfo?.apiServerMultiUser,
+        importMethod === ImportMethod.URL ? this.state.packageUrl : undefined,
       ]),
     };
   }
@@ -142,6 +144,8 @@ export class UploadPipelineController extends Page<
     if (this._activeUploadIntent && !this._sameUploadIntent(this._activeUploadIntent)) {
       this._discoveryAbort?.abort();
     }
+    if (this._urlPipeline && !this._sameUploadIntent(this._urlPipeline.intent))
+      this._urlPipeline = undefined;
     if (this._uploadedPipeline && !this._sameUploadIntent(this._uploadedPipeline.intent)) {
       this._uploadedPipeline = undefined;
     }
@@ -632,18 +636,22 @@ export class UploadPipelineController extends Page<
           if (controller.signal.aborted || !this._isMounted || !this._sameUploadIntent(intent))
             return;
         } else if (this.state.newPipeline && this.state.importMethod === ImportMethod.URL) {
-          const newPipeline: V2Pipeline = {
-            description: this.state.pipelineDescription,
-            display_name: this.state.pipelineName,
-            name: this.state.pipelineName,
-            namespace,
-          };
-          const createPipelineResponse =
-            await Apis.pipelineServiceApiV2.createPipeline(newPipeline);
-          this.setState({ pipelineId: createPipelineResponse.pipeline_id });
-          pipelineVersionResponse = await this._createPipelineVersion(
-            createPipelineResponse.pipeline_id!,
-          );
+          const submitted = this.state;
+          const intent = this._uploadIntent();
+          let pipelineId = this._urlPipeline?.pipelineId;
+          if (!pipelineId) {
+            const pipeline: V2Pipeline = {
+              description: submitted.pipelineDescription,
+              display_name: submitted.pipelineDisplayName || submitted.pipelineName,
+              name: submitted.pipelineName,
+              namespace,
+            };
+            pipelineId = (await Apis.pipelineServiceApiV2.createPipeline(pipeline)).pipeline_id;
+            if (!this._isMounted) return;
+            if (!pipelineId) throw new Error('Creation response did not include a pipeline ID.');
+            if (this._sameUploadIntent(intent)) this._urlPipeline = { pipelineId, intent };
+          }
+          pipelineVersionResponse = await this._createPipelineVersion(pipelineId, submitted);
         } else {
           pipelineVersionResponse = await this._createPipelineVersion(this.state.pipelineId!);
         }
@@ -688,28 +696,31 @@ export class UploadPipelineController extends Page<
     });
   }
 
-  private async _createPipelineVersion(pipelineId: string): Promise<V2PipelineVersion> {
-    if (this.state.importMethod === ImportMethod.LOCAL) {
-      if (!this.state.file) {
+  private async _createPipelineVersion(
+    pipelineId: string,
+    submitted = this.state,
+  ): Promise<V2PipelineVersion> {
+    if (submitted.importMethod === ImportMethod.LOCAL) {
+      if (!submitted.file) {
         throw new Error('File should be selected');
       }
       return Apis.uploadPipelineVersionV2(
-        this.state.pipelineVersionName,
-        this.state.pipelineVersionDisplayName,
+        submitted.pipelineVersionName,
+        submitted.pipelineVersionDisplayName,
         pipelineId,
-        this.state.file,
-        this.state.pipelineVersionDescription,
-        this.state.codeSourceUrl || undefined,
+        submitted.file,
+        submitted.pipelineVersionDescription,
+        submitted.codeSourceUrl || undefined,
       );
     } else {
-      // this.state.importMethod === ImportMethod.URL
+      // submitted.importMethod === ImportMethod.URL
       let newPipeline: V2PipelineVersion = {
         pipeline_id: pipelineId,
-        display_name: this.state.pipelineVersionDisplayName,
-        name: this.state.pipelineVersionName,
-        description: this.state.pipelineVersionDescription,
-        package_url: { pipeline_url: this.state.packageUrl },
-        code_source_url: this.state.codeSourceUrl || undefined,
+        display_name: submitted.pipelineVersionDisplayName,
+        name: submitted.pipelineVersionName,
+        description: submitted.pipelineVersionDescription,
+        package_url: { pipeline_url: submitted.packageUrl },
+        code_source_url: submitted.codeSourceUrl || undefined,
       };
       return Apis.pipelineServiceApiV2.createPipelineVersion(pipelineId, newPipeline);
     }
@@ -725,7 +736,7 @@ export class UploadPipelineController extends Page<
       this.state;
     try {
       if (newPipeline) {
-        if (!packageUrl && !fileName) {
+        if (this.state.importMethod === ImportMethod.URL ? !packageUrl?.trim() : !fileName) {
           throw new Error('Must specify either package url  or file in .yaml, .zip, or .tar.gz');
         }
         if (!pipelineName) {
@@ -755,7 +766,7 @@ export class UploadPipelineController extends Page<
             );
           }
         }
-        if (!packageUrl && !fileName) {
+        if (this.state.importMethod === ImportMethod.URL ? !packageUrl?.trim() : !fileName) {
           throw new Error('Please specify either package url or file in .yaml, .zip, or .tar.gz');
         }
       }

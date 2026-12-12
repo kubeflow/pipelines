@@ -60,6 +60,14 @@ class CompareTable extends React.PureComponent<CompareTableProps> {
     return (
       <div className='kfp-compare-table-scroll' role='region' aria-label={label} tabIndex={0}>
         <table className='kfp-compare-table' aria-label={label}>
+          {xParentLabels && parentLength === xLabels.length && (
+            <>
+              <colgroup span={1} />
+              {xParentLabels.map((parent, index) => (
+                <colgroup key={index} span={parent.colSpan} />
+              ))}
+            </>
+          )}
           <thead>
             {xParentLabels && parentLength === xLabels.length && (
               <tr>
@@ -99,9 +107,15 @@ class CompareTable extends React.PureComponent<CompareTableProps> {
                   {xLabels.map((_, column) => (
                     <td key={column}>
                       {absent(column) ? (
-                        <span aria-label='Not provided'>—</span>
+                        <>
+                          <span className='sr-only'>Not provided</span>
+                          <span aria-hidden>—</span>
+                        </>
                       ) : row[column] === '' ? (
-                        <span aria-label='Empty string'>“”</span>
+                        <>
+                          <span className='sr-only'>Empty string</span>
+                          <span aria-hidden>“”</span>
+                        </>
                       ) : (
                         row[column]
                       )}

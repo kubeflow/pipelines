@@ -382,7 +382,7 @@ export function RunComparisonView(props: RunComparisonViewProps) {
 
   useEffect(() => {
     updateComparisonToolbar();
-  }, []);
+  }, [runIds.length]);
 
   const showPageError = async (message: string, requestError: Error | undefined) => {
     const errorMessage = await errorToMessage(requestError);

@@ -1226,14 +1226,14 @@ test('Inspector resize preserves manual zoom and selected-node visibility', asyn
           document.querySelector('.react-flow__viewport').style.transform,
         );
         const selected = document
-          .querySelector('.react-flow__node.selected')
+          .querySelector('.react-flow__node.selected[data-id="task.prepare"]')
           ?.getBoundingClientRect();
         return {
           width: canvas.width,
           zoom: matrix.a,
           x: matrix.e,
           visible:
-            !selected ||
+            !!selected &&
             (selected.left >= canvas.left &&
               selected.right <= canvas.right &&
               selected.top >= canvas.top &&
@@ -1248,6 +1248,7 @@ test('Inspector resize preserves manual zoom and selected-node visibility', asyn
       (width) => document.querySelector('[data-testid="DagCanvas"]').clientWidth < width,
       before.width,
     );
+    await page.locator('.react-flow__node.selected[data-id="task.prepare"]').waitFor();
     const opened = await measure();
     assert.equal(opened.zoom, before.zoom);
     assert.ok(opened.visible);

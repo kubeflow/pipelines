@@ -32,6 +32,7 @@ export async function assertPageInsets(content) {
       right: box.right - child.right,
       paddingLeft: parseFloat(style.paddingLeft),
       paddingRight: parseFloat(style.paddingRight),
+      containerLeft: box.left,
       containerRight: box.right,
       viewport: document.documentElement.clientWidth,
     };
@@ -42,7 +43,7 @@ export async function assertPageInsets(content) {
   assert.ok(geometry.left >= geometry.paddingLeft - 1 &&
     geometry.right >= geometry.paddingRight - 1,
     `content must stay inside page gutters: ${JSON.stringify(geometry)}`);
-  assert.ok(geometry.containerRight <= geometry.viewport + 1,
+  assert.ok(geometry.containerLeft >= -1 && geometry.containerRight <= geometry.viewport + 1,
     `page container must fit the viewport: ${JSON.stringify(geometry)}`);
 }
 

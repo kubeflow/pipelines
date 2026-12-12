@@ -266,7 +266,14 @@ export default function ExecutionNode({ id, data, selected }: ExecutionNodeProps
             hasStatus ? getLifecycleStatusLabel(data.label, data.lifecycleCategory) : data.label
           }
           {...(message
-            ? { ...help.focusProps, onMouseEnter: help.onOpen, onMouseLeave: help.onClose }
+            ? {
+                ...help.focusProps,
+                'aria-describedby': [`${id}-status`, help.focusProps['aria-describedby']]
+                  .filter(Boolean)
+                  .join(' '),
+                onMouseEnter: help.onOpen,
+                onMouseLeave: help.onClose,
+              }
             : { 'aria-describedby': `${id}-status` })}
         >
           <Box

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { GitHubStarPrompt, recordGitHubStarPromptLoad } from './GitHubStarPrompt';
 import { PageContainer } from 'src/components/layout/PageContainer';
 import type { SnackbarProps, BannerProps, ToolbarProps } from 'src/lib/PageChromeTypes';
 import * as React from 'react';
@@ -459,6 +460,8 @@ class RoutedPage extends React.Component<
 
 export default Router;
 
+const showStarPrompt = KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT && recordGitHubStarPromptLoad();
+
 const ApplicationLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
   const items: AppShellNavItem[] = [
@@ -519,6 +522,7 @@ const ApplicationLayout: React.FC<{ children: React.ReactNode }> = ({ children }
   return (
     <ApplicationShell items={items} currentPath={pathname}>
       {children}
+      {showStarPrompt && <GitHubStarPrompt />}
     </ApplicationShell>
   );
 };

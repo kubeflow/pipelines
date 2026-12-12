@@ -75,14 +75,11 @@ function decodeFilter(value) {
 }
 
 function gate() {
-  let release, enter;
+  let release;
   const promise = new Promise((resolve) => {
     release = resolve;
   });
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  return { promise, release, entered, enter };
+  return { promise, release };
 }
 
 async function withFixture(options, exercise) {
@@ -162,7 +159,6 @@ async function withFixture(options, exercise) {
       if (path === '/apis/v2/healthz') return json({ apiServerTagName: 'fixture' });
       if (path === '/system/cluster-name' || path === '/system/project-id') {
         if (fixture.metadataGate) {
-          fixture.metadataGate.enter();
           await fixture.metadataGate.promise;
         }
         return route.fulfill({
@@ -232,7 +228,6 @@ async function withFixture(options, exercise) {
         );
         fixture.lists.push({ ...query, predicates });
         if (fixture.listGate) {
-          fixture.listGate.enter();
           await fixture.listGate.promise;
         }
         if (fixture.failNextList) {
@@ -745,8 +740,11 @@ test('Runs keeps columns, pagination and sidebar controls stable across held loa
   await withFixture({ metadata: true }, async (page, fixture) => {
     fixture.listGate = gate();
     fixture.metadataGate = gate();
-    await page.goto(`${origin}/#/runs`);
-    await fixture.listGate.entered;
+    const waitForList = () => page.waitForRequest(
+      (request) => request.method() === 'GET' && new URL(request.url()).pathname === '/apis/v2/runs',
+      { timeout: 10000 },
+    );
+    await Promise.all([waitForList(), page.goto(`${origin}/#/runs`)]);
     await page.getByRole('status').filter({ hasText: 'Loading runs…' }).waitFor();
     const geometry = async () => {
       await page.evaluate(() =>
@@ -799,8 +797,10 @@ test('Runs keeps columns, pagination and sidebar controls stable across held loa
       ['', 10],
     ]) {
       fixture.listGate = gate();
-      await page.getByRole('searchbox', { name: 'Search runs' }).fill(filter);
-      await fixture.listGate.entered;
+      await Promise.all([
+        waitForList(),
+        page.getByRole('searchbox', { name: 'Search runs' }).fill(filter),
+      ]);
       same(initial, await geometry());
       fixture.listGate.release();
       await ready(page, expected);

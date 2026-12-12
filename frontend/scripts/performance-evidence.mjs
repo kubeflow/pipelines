@@ -15,8 +15,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
@@ -120,7 +120,10 @@ export async function verifyBuild(directory, provenance, expectedSource) {
   const paths = [
     ...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)=["']([^"']+\.(?:js|css))["']/g),
   ].map((match) => match[1].replace(/^\/?(?:\.\/)?/, ''));
-  assert.ok(paths.length >= 2, 'Expected emitted entry JS and CSS');
+  assert.ok(
+    paths.some((path) => path.endsWith('.js')) && paths.some((path) => path.endsWith('.css')),
+    'Expected emitted entry JS and CSS',
+  );
   const entries = await Promise.all(
     [...new Set(paths)].map(async (path) => {
       assert.ok(
@@ -203,10 +206,9 @@ export function validateSample(record) {
   );
   if (record.kind === 'filter') {
     finite(record.filterStart, 'filter input event');
-    measurement(
-      record.filter?.measures?.filter((entry) => entry.name === 'filter-results'),
-      'filter',
-    );
+    const results = record.filter?.measures?.filter((entry) => entry.name === 'filter-results');
+    measurement(results, 'filter');
+    assert.ok(results[0].startTime >= record.filterStart, 'Results measured before filter input');
     assert.equal(record.filter?.after?.rows?.length, 1, 'Missing filtered result');
     assert.equal(record.filter.after.value, 'xgboost');
   }
@@ -245,20 +247,37 @@ export async function cleanupWithEvidence(steps, onError, save, timeoutMs = 1000
 export async function recordScalingTrial(progress, path, trial, operation) {
   const attempt = { trial, status: 'running', startedAt: new Date().toISOString() };
   progress.attempts.push(attempt);
-  const save = () => writeFile(path, `${JSON.stringify(progress, null, 2)}\n`);
+  const save = async () => {
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(progress, null, 2)}\n`);
+      await rename(temporary, path);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  };
+  let trialError;
   await save();
   try {
     await operation();
     attempt.status = 'measured';
     if (trial === progress.expectedSamples) progress.status = 'measured';
   } catch (error) {
+    trialError = error;
     attempt.status = 'failed';
     attempt.error = error.stack || String(error);
     progress.status = 'failed';
     throw error;
   } finally {
     attempt.finishedAt = new Date().toISOString();
-    await save();
+    try {
+      await save();
+    } catch (error) {
+      if (attempt.status === 'failed') {
+        throw new AggregateError([trialError, error], 'Scaling trial and checkpoint both failed');
+      }
+      throw error;
+    }
   }
 }
 

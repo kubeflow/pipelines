@@ -75,6 +75,13 @@ test('build evidence rejects wrong sources, changed assets and injected entry pa
       verifyBuild(directory, { sourceSha, assets: await inventory(directory) }, sourceSha),
       /Unknown entry/,
     );
+    for (const tag of ['<script src="/app.js"></script>', '<link href="/app.css">']) {
+      await writeFile(join(directory, 'index.html'), tag.repeat(2));
+      await assert.rejects(
+        verifyBuild(directory, { sourceSha, assets: await inventory(directory) }, sourceSha),
+        /entry JS and CSS/,
+      );
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -91,6 +98,18 @@ test('readiness rejects missing timestamps, failed APIs and incomplete interacti
     },
   };
   validateSample(base);
+  const filtered = {
+    ...base,
+    kind: 'filter',
+    filterStart: 120,
+    filter: {
+      measures: [{ name: 'filter-results', startTime: 120, duration: 10 }],
+      after: { rows: [{}], value: 'xgboost' },
+    },
+  };
+  validateSample(filtered);
+  filtered.filter.measures[0].startTime -= 1;
+  assert.throws(() => validateSample(filtered), /before filter input/);
   for (const change of [
     (sample) => {
       sample.observations.readiness.contentReadyMs = null;
@@ -257,6 +276,25 @@ test('later scaling failure preserves prior samples and the failing attempt on d
     );
     assert.match(retained.attempts[1].error, /second readiness failed/);
     assert.ok(retained.attempts.every((trial) => trial.startedAt && trial.finishedAt));
+    await assert.rejects(
+      recordScalingTrial(progress, path, 3, async () => {
+        progress.invalid = 1n;
+        throw new Error('trial failed');
+      }),
+      (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.match(error.errors[0].message, /trial failed/);
+        assert.match(error.errors[1].message, /BigInt/);
+        return true;
+      },
+    );
+    assert.deepEqual(JSON.parse(await readFile(path)), {
+      ...retained,
+      attempts: [
+        ...retained.attempts,
+        { trial: 3, status: 'running', startedAt: progress.attempts[2].startedAt },
+      ],
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -264,9 +302,7 @@ test('later scaling failure preserves prior samples and the failing attempt on d
 
 test('hosted readiness distinguishes initial font settling from loss after confirmation', async () => {
   const original = JSON.parse(
-    await readFile(
-      new URL('./fixtures/performance-protocol.json', import.meta.url),
-    ),
+    await readFile(new URL('./fixtures/performance-protocol.json', import.meta.url)),
   );
   const retained = JSON.stringify(original);
   const protocol = hostedReadinessProtocol(original);

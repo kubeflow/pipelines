@@ -352,7 +352,7 @@
   background: var(--accent);
 }
 .kfp-theme .kfp-column-filter:focus-visible {
-  outline: 2px solid var(--ring);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 .kfp-theme .kfp-column-filter[data-active='true']::after {

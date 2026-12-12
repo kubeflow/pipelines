@@ -473,6 +473,14 @@ class PipelineDetailsPage extends Page<{}, PipelineDetailsPageState> {
           logger.error('Cannot retrieve pipeline versions.', err);
           return;
         }
+        // A direct URL can select an older version beyond the newest page.
+        const selectedId = v2SelectedVersion.pipeline_version_id;
+        if (
+          selectedId &&
+          !v2Versions.some((version) => version.pipeline_version_id === selectedId)
+        ) {
+          v2Versions = [...v2Versions, v2SelectedVersion];
+        }
         templateString = await this._getTemplateString(v2SelectedVersion);
       }
 

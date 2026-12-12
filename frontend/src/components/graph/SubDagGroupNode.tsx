@@ -57,7 +57,19 @@ export default function SubDagGroupNode({
               render={<button type='button' />}
               delay={150}
               className='kfp-subdag-label'
-              {...(message ? help.focusProps : { 'aria-describedby': `${id}-status-description` })}
+              {...(message
+                ? {
+                    ...help.focusProps,
+                    'aria-describedby': [
+                      `${id}-status-description`,
+                      help.focusProps['aria-describedby'],
+                    ]
+                      .filter(Boolean)
+                      .join(' '),
+                    onMouseEnter: help.onOpen,
+                    onMouseLeave: help.onClose,
+                  }
+                : { 'aria-describedby': `${id}-status-description` })}
               aria-label={
                 hasStatus ? getLifecycleStatusLabel(data.label, data.lifecycleCategory) : data.label
               }

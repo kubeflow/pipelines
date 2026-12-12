@@ -25,13 +25,13 @@ from generate_ci_workflow_inventory import UniqueKeyLoader
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def workflow(name):
+def workflow(name: str) -> dict:
     return yaml.load(
         (ROOT / '.github/workflows' / name).read_text(), Loader=UniqueKeyLoader
     )
 
 
-def lanes(job):
+def lanes(job: dict) -> set[tuple[str, str]]:
     matrix = job['strategy']['matrix']
     excluded = {
         (row['os'], row['browser']) for row in matrix.get('exclude', [])
@@ -40,7 +40,7 @@ def lanes(job):
 
 
 class FrontendQualificationWorkflowTest(unittest.TestCase):
-    def test_presubmit_bundles_after_validation_without_repeating_it(self):
+    def test_presubmit_bundles_after_validation_without_repeating_it(self) -> None:
         scripts = json.loads((ROOT / 'frontend/package.json').read_text())[
             'scripts'
         ]
@@ -63,7 +63,7 @@ class FrontendQualificationWorkflowTest(unittest.TestCase):
         self.assertIn('vite build', scripts['build:bundle'])
         self.assertNotIn('npm run build', scripts['test:ci'])
 
-    def test_presubmit_runs_all_retained_node_check_suites(self):
+    def test_presubmit_runs_all_retained_node_check_suites(self) -> None:
         steps = workflow('frontend.yml')['jobs']['frontend-checks']['steps']
         commands = '\n'.join(step.get('run', '') for step in steps)
         scripts = json.loads((ROOT / 'frontend/package.json').read_text())[
@@ -74,7 +74,7 @@ class FrontendQualificationWorkflowTest(unittest.TestCase):
             with self.subTest(suite=suite.name):
                 self.assertIn(f'scripts/{suite.name}', commands)
 
-    def test_presubmit_runs_linux_chromium_against_shared_bundle(self):
+    def test_presubmit_runs_linux_chromium_against_shared_bundle(self) -> None:
         presubmit = workflow('frontend.yml')
         self.assertEqual(
             lanes(presubmit['jobs']['browser-tests']),

@@ -407,17 +407,17 @@ test('Comparison preserves selected URL order, encoded links, and absent versus 
       const epochs = parameters.getByRole('row').filter({
         has: page.getByRole('rowheader', { name: 'epochs (values differ)', exact: true }),
       });
-      assert.deepEqual(await epochs.getByRole('cell').allTextContents(), ['—', '0']);
-      assert.equal(await epochs.getByLabel('Not provided', { exact: true }).count(), 1);
+      assert.deepEqual(await epochs.getByRole('cell').allTextContents(), ['Not provided—', '0']);
+      assert.equal(await epochs.getByText('Not provided', { exact: true }).count(), 1);
       assert.deepEqual(
         await parameters
           .getByRole('row')
           .filter({ hasText: 'enabled' })
           .getByRole('cell')
           .allTextContents(),
-        ['—', 'false'],
+        ['Not provided—', 'false'],
       );
-      assert.equal(await parameters.getByLabel('Empty string', { exact: true }).count(), 1);
+      assert.equal(await parameters.getByText('Empty string', { exact: true }).count(), 1);
       const metrics = page.getByRole('table', {
         name: 'scalar metrics artifacts comparison',
         exact: true,
@@ -429,7 +429,7 @@ test('Comparison preserves selected URL order, encoded links, and absent versus 
           .filter({ hasText: 'Evaluate / accuracy' })
           .getByRole('cell')
           .allTextContents(),
-        ['—', '0'],
+        ['Not provided—', '0'],
       );
       assert.ok(fixture.requests.filter((item) => item.path.endsWith('/tasks')).length === 2);
       await screenshot(page, 'comparison-light');
@@ -674,6 +674,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
     };
     for (let sample = 1; sample <= count; sample++) {
       await recordScalingTrial(progress, progressPath, sample, async () => {
+        let measurement;
         await withFixture(async (page, fixture) => {
           const parameters = page.getByRole('table', {
             name: 'parameters comparison',
@@ -694,7 +695,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
               .filter({ hasText: 'Evaluate / accuracy' })
               .getByRole('cell')
               .allTextContents(),
-            ['—', '0'],
+            ['Not provided—', '0'],
           );
           assert.equal(fixture.requests.filter(({ path }) => path.endsWith('/tasks')).length, 2);
           await page.evaluate(() =>
@@ -764,16 +765,17 @@ if (process.env.KFP_SCALING_SAMPLES) {
               new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
           );
           const expandChartReadyMs = performance.now() - expandStarted;
-          samples.push({
+          measurement = {
             sample,
             contentReadyMs,
             chartReadyMs,
             addCurveReadyMs,
             expandChartReadyMs,
-          });
+          };
           for (const { path } of fixture.requests)
             if (path.startsWith('/static/')) assetPaths.add(path);
         });
+        samples.push(measurement);
       });
     }
     const assets = await Promise.all(

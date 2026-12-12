@@ -11,7 +11,8 @@ const mocked = vi.hoisted(() => ({
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   useReactFlow: () => mocked.viewport,
-  useStore: (selector: (state: typeof mocked.store) => unknown) => selector(mocked.store),
+  useOptionsStore: (selector: (state: typeof mocked.store) => unknown) => selector(mocked.store),
+  useViewportStore: (selector: (state: typeof mocked.store) => unknown) => selector(mocked.store),
 }));
 
 function props(): GraphControlsProps {

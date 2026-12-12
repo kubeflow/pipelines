@@ -92,6 +92,10 @@ function PipelineSelectionSession(props: PipelineSelectorDialogProps) {
         columns={props.pipelineSelectorColumns}
         emptyMessage='No pipelines found. Upload a pipeline and then try again.'
         initialSortColumn={PipelineSortKeys.CREATED_AT}
+        selectionCleared={() => {
+          selectionGeneration.current++;
+          setUnconfirmedSelectedPipeline(undefined);
+        }}
         selectionChanged={async (selectedId: string) => {
           const generation = ++selectionGeneration.current;
           setUnconfirmedSelectedPipeline(undefined);

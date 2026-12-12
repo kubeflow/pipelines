@@ -106,6 +106,10 @@ function makeRun(index, experiment = 'experiment-a') {
   };
 }
 async function withFixture(options, exercise) {
+  const selectedVersion = structuredClone(version);
+  for (const [key, value] of Object.entries(options.parameterDefaults || {})) {
+    selectedVersion.pipeline_spec.root.inputDefinitions.parameters[key].defaultValue = value;
+  }
   const context = await browser.newContext({
     viewport: { width: 1440, height: 960 },
     locale: 'en-US',
@@ -380,10 +384,10 @@ async function withFixture(options, exercise) {
       if (path === '/apis/v2/pipelines/pipeline-a/versions') {
         if (query.page_size === '1') assert.equal(query.sort_by, 'created_at desc');
         return json({
-          pipeline_versions: [latestVersion, version].slice(0, Number(query.page_size || 2)),
+          pipeline_versions: [latestVersion, selectedVersion].slice(0, Number(query.page_size || 2)),
         });
       }
-      if (path === '/apis/v2/pipelines/pipeline-a/versions/version-a') return json(version);
+      if (path === '/apis/v2/pipelines/pipeline-a/versions/version-a') return json(selectedVersion);
       if (path === '/apis/v2/pipelines/pipeline-a/versions/version-latest')
         return json(latestVersion);
       if (path === '/apis/v2/artifacts' || path === '/apis/v2/artifact_tasks')
@@ -476,9 +480,7 @@ async function waitMutation(page, action) {
   return received;
 }
 async function submit(page, path) {
-  const received = waitMutation(page, path);
-  await page.locator('#startNewRunBtn').click();
-  await received;
+  await Promise.all([waitMutation(page, path), page.locator('#startNewRunBtn').click()]);
 }
 function assertRunBody(body, name, versionId = 'version-a', experimentId = 'experiment-a') {
   assert.equal(body.display_name, name);
@@ -607,10 +609,8 @@ test('Recurring workflows: keyboard toggle failure/recovery, detail navigation a
     await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
     assert.equal(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), true);
     const checkedThumbPosition = await assertForcedColorSwitch(control);
-    const firstToggle = waitMutation(page, action);
     await control.focus();
-    await page.keyboard.press('Space');
-    await firstToggle;
+    await Promise.all([waitMutation(page, action), page.keyboard.press('Space')]);
     assert.equal(await control.isDisabled(), true);
     await page.keyboard.press('Space');
     assert.equal(mutation(fixture, action).length, 1);
@@ -675,9 +675,7 @@ test('New experiment: validation, held failure/retry, namespace and latest-versi
     const held = gate();
     fixture.held.set(`POST ${action}`, held);
     fixture.failNext.add(`POST ${action}`);
-    const request = waitMutation(page, action);
-    await next.click();
-    await request;
+    await Promise.all([waitMutation(page, action), next.click()]);
     assert.equal(await next.isDisabled(), true);
     await next.press('Enter');
     assert.equal(mutation(fixture, action).length, 1);
@@ -706,6 +704,31 @@ test('New experiment: validation, held failure/retry, namespace and latest-versi
       namespace: 'team-a',
     });
     assert.equal(fixture.mutations.filter((entry) => entry.path !== action).length, 0);
+  });
+});
+
+test('One-off creation submits explicit falsy edits over nonempty defaults', async () => {
+  const parameterDefaults = {count: 7, enabled: true, message: 'hello', choice: 'production'};
+  await withFixture({ namespace: 'team-a', parameterDefaults }, async (page, fixture) => {
+    await page.goto(`${origin}/#${runCreationPath}`);
+    await page.getByRole('textbox', { name: 'Run name', exact: true }).fill('Explicit edits');
+    for (const [label, previous, edited] of [
+      ['count - integer', '7', '0'],
+      ['enabled - boolean', 'true', 'false'],
+      ['message - string', 'hello', ''],
+    ]) {
+      const field = page.getByLabel(label, {exact:true});
+      assert.equal(await field.inputValue(), previous);
+      await field.fill(edited);
+    }
+    const choice = page.getByLabel('choice - string', {exact:true});
+    assert.equal(await choice.locator('option:checked').textContent(), 'production');
+    await choice.selectOption({label: 'Empty string'});
+    const path = '/apis/v2/runs';
+    await submit(page, path);
+    await page.waitForURL(/#\/runs\/details\/run-created$/);
+    assert.equal(mutation(fixture, path).length, 1);
+    assertRunBody(mutation(fixture, path)[0].body, 'Explicit edits');
   });
 });
 

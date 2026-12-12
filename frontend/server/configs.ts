@@ -72,7 +72,7 @@ function validateConfiguredEndpointPort(
   }
 }
 
-function parseAllowedArtifactEndpoints(value: string): string[] {
+function parseAllowedHttpOrigins(value: string, settingName: string): string[] {
   if (!value.trim()) {
     return [];
   }
@@ -95,9 +95,7 @@ function parseAllowedArtifactEndpoints(value: string): string[] {
         }
         return endpoint.origin;
       } catch {
-        throw new Error(
-          `ALLOWED_ARTIFACT_ENDPOINTS entry must be an absolute HTTP(S) origin: ${configured}`,
-        );
+        throw new Error(`${settingName} entry must be an absolute HTTP(S) origin: ${configured}`);
       }
     });
 }
@@ -197,6 +195,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     ALLOWED_ARTIFACT_DOMAIN_REGEX = '^.*$',
     /** Additional object-store origins allowed for artifact provider configs. */
     ALLOWED_ARTIFACT_ENDPOINTS = '',
+    /** Exact cross-origin HTTP artifact redirect destinations; domain regex still applies. */
+    ALLOWED_ARTIFACT_REDIRECT_ORIGINS = '',
     /** Exact GCS universe domains the shared UI server may contact. */
     ALLOWED_GCS_UNIVERSE_DOMAINS = 'googleapis.com',
     /**
@@ -253,6 +253,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * defaults to true if not explicitly set to false.
      */
     HIDE_SIDENAV,
+    /** Set to false to hide the dismissible prompt asking users to star the project on GitHub. */
+    SHOW_GITHUB_STAR_PROMPT = 'true',
     /**
      * A header user requests have when authenticated. It carries user identity information.
      * The default value works with Google Cloud IAP.
@@ -333,7 +335,14 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       allowOfficialAwsEndpoints: Boolean(configuredAwsEndpoint),
       streamLogsFromServerApi: asBool(STREAM_LOGS_FROM_SERVER_API),
       allowedDomain: ALLOWED_ARTIFACT_DOMAIN_REGEX,
-      allowedEndpoints: parseAllowedArtifactEndpoints(ALLOWED_ARTIFACT_ENDPOINTS),
+      allowedEndpoints: parseAllowedHttpOrigins(
+        ALLOWED_ARTIFACT_ENDPOINTS,
+        'ALLOWED_ARTIFACT_ENDPOINTS',
+      ),
+      allowedRedirectOrigins: parseAllowedHttpOrigins(
+        ALLOWED_ARTIFACT_REDIRECT_ORIGINS,
+        'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+      ),
       allowedGcsUniverseDomains: ALLOWED_GCS_UNIVERSE_DOMAINS.split(',')
         .map((domain) => domain.trim().toLowerCase())
         .filter(Boolean),
@@ -357,6 +366,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         HIDE_SIDENAV === undefined
           ? DEPLOYMENT_STR.toUpperCase() === Deployments.KUBEFLOW
           : asBool(HIDE_SIDENAV),
+      showGitHubStarPrompt: asBool(SHOW_GITHUB_STAR_PROMPT),
       port,
       staticDir,
       serverNamespace: FRONTEND_SERVER_NAMESPACE,
@@ -449,6 +459,7 @@ export interface ServerConfigs {
   apiVersion2Prefix: string;
   deployment: Deployments;
   hideSideNav: boolean;
+  showGitHubStarPrompt: boolean;
   // Namespace where the server is deployed
   serverNamespace: string;
 }
@@ -471,6 +482,7 @@ export interface UIConfigs {
     streamLogsFromServerApi: boolean;
     allowedDomain: string;
     allowedEndpoints: string[];
+    allowedRedirectOrigins: string[];
     allowedGcsUniverseDomains: string[];
     rateLimitDisabled: boolean;
   };

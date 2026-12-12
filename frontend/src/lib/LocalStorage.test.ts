@@ -74,15 +74,17 @@ describe('LocalStorage', () => {
 });
 
 it('keeps navigation usable when storage reads or writes are blocked', () => {
-  const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
     throw new Error('blocked');
   });
-  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
     throw new Error('quota');
   });
   try {
     expect(LocalStorage.isNavbarCollapsed()).toBe(false);
     expect(() => LocalStorage.saveNavbarCollapsed(true)).not.toThrow();
+    expect(read).toHaveBeenCalled();
+    expect(write).toHaveBeenCalled();
   } finally {
     read.mockRestore();
     write.mockRestore();
@@ -92,15 +94,17 @@ it('keeps navigation usable when storage reads or writes are blocked', () => {
 it.each([undefined, 'runs'])(
   'keeps page sizing usable when storage is blocked for %s',
   (pageId) => {
-    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const read = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('blocked');
     });
-    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new Error('quota');
     });
     try {
       expect(LocalStorage.getTablePageSize(pageId)).toBe(20);
       expect(() => LocalStorage.saveTablePageSize(50, pageId)).not.toThrow();
+      expect(read).toHaveBeenCalled();
+      expect(write).toHaveBeenCalled();
     } finally {
       read.mockRestore();
       write.mockRestore();

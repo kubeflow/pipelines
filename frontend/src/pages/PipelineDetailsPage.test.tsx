@@ -262,6 +262,23 @@ describe('PipelineDetails', () => {
     expect(tree.instance().state.selectedVersionIds).toEqual([]);
   });
 
+  it('keeps a linked older version selected and lets the user choose the newest version', async () => {
+    listV2PipelineVersionsSpy.mockResolvedValue({ pipeline_versions: [newTestV2PipelineVersion] });
+    tree = renderPipelineDetailsElement(
+      <PipelineDetailsPage {...generateProps(PIPELINE_VERSION_ID)} />,
+    );
+    await TestUtils.flushPromises();
+    render(<>{tree.instance().getInitialToolbarState().titleAccessory}</>);
+    const selector = screen.getByRole('combobox', { name: 'Version' });
+    expect(selector).toHaveDisplayValue('test-pipeline-version');
+    fireEvent.change(selector, { target: { value: newTestV2PipelineVersion.pipeline_version_id } });
+    await waitFor(() =>
+      expect(navigateSpy).toHaveBeenCalledWith(
+        { pathname: '/pipelines/details/test-pipeline-id/version/new-test-pipeline-version-id' },
+        { replace: true },
+      ),
+    );
+  });
   it('puts the version selector beside the title and deletion in overflow', async () => {
     tree = renderPipelineDetailsElement(
       <PipelineDetailsPage {...generateProps(PIPELINE_VERSION_ID)} />,

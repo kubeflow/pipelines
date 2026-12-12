@@ -605,9 +605,14 @@ describe('RuntimeNodeDetails', () => {
     });
   }
 
-  it.each([false, true])(
-    'cancels pending archived copy when the task changes (ClipboardItem: %s)',
-    async (modernClipboard) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'cancels pending archived copy when its source changes (ClipboardItem: %s, namespace: %s)',
+    async (modernClipboard, namespaceChange) => {
       let resolveLogs!: (value: string) => void;
       const pending = new Promise<string>((resolve) => {
         resolveLogs = resolve;
@@ -637,7 +642,14 @@ describe('RuntimeNodeDetails', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
       fireEvent.click(screen.getByRole('button', { name: 'Copy component · attempt 1 logs' }));
       if (modernClipboard) expect(write).toHaveBeenCalledTimes(1);
-      view.rerender(taskView(createTask({ task_id: 'different-task' })));
+      view.rerender(
+        namespaceChange
+          ? taskView(
+              { ...retryTask(), task_id: `pending-copy-${modernClipboard}` },
+              { namespace: 'other-team' },
+            )
+          : taskView(createTask({ task_id: 'different-task' })),
+      );
       await act(async () => {
         resolveLogs('old attempt output');
         await pending;
@@ -726,6 +738,59 @@ describe('RuntimeNodeDetails', () => {
     fireEvent.click(latest);
     expect(screen.getAllByTestId(TEST_LOG_VIEW_ID)).toHaveLength(1);
     expect(older).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('drops placeholder output when an archive changes without a pod change', async () => {
+    const task = (uri: string) =>
+      createTask({
+        task_id: 'archive-only',
+        pods: [],
+        outputs: {
+          artifacts: [{ artifact_key: 'executor-logs', artifacts: [{ artifact_id: 'same', uri }] }],
+        },
+      });
+    let release!: (output: string) => void;
+    const later = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Apis, 'readFile').mockImplementation((request) =>
+      request.peek
+        ? Promise.resolve('preview')
+        : JSON.stringify(request).includes('archive-a')
+          ? Promise.resolve('old archive text')
+          : later,
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const view = renderTask(task('s3://bucket/archive-a'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
+    await screen.findByTestId(TEST_LOG_VIEW_ID);
+    view.rerender(taskView(task('s3://bucket/archive-b')));
+    expect(screen.queryByTestId(TEST_LOG_VIEW_ID)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy component logs' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(writeText).not.toHaveBeenCalled();
+    release('new archive text');
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('new archive text'));
+  });
+  it('keeps earlier pods reachable when only the latest executor attempt has an archive', async () => {
+    vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('task output');
+    const task = retryTask();
+    task.outputs!.artifacts![0].artifacts!.splice(1);
+    renderTask({ ...task, state: PipelineTaskTaskState.FAILED });
+    fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
+    expect(screen.getByRole('button', { name: 'Component · Pod · earlier-pod' })).toBeVisible();
+  });
+
+  it('uses the executor archive if the run finishes before its final task observation', async () => {
+    vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('Pod removed'));
+    const readFile = vi.spyOn(Apis, 'readFile').mockResolvedValue('archive output');
+    renderTask({ ...retryTask(), state: PipelineTaskTaskState.RUNNING }, { sourceFinished: true });
+    fireEvent.click(screen.getByRole('tab', { name: 'Logs', exact: true }));
+    await screen.findByTestId(TEST_LOG_VIEW_ID);
+    expect(JSON.stringify(readFile.mock.calls)).toContain('executor-logs-1');
   });
 
   it('retains all archived attempts while a newer live pod runs', () => {

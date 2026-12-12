@@ -14,13 +14,26 @@
 const {workflowAttempts, publishedAttempts} = require('./ci_workflow_attempts');
 const {recoverPRGate} = require('./merge_queue_pr_gate_recovery');
 const {invalidRunMetadata} = require('./ci_expected_workflows');
-const {QUEUE_BRANCHES, loadPolicy, enabledBranches, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
+const {QUEUE_BRANCHES, loadPolicy, discoveryPolicy, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
 const {checkDependencyConflict} = require('./queue_dependency_conflicts');
-const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker} = require('./merge_queue_admission_status');
+const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker, WORKFLOW_PERMISSION_BLOCKER} = require('./merge_queue_admission_status');
 const SHA = /^[0-9a-f]{40}$/;
-const QUEUE = `query($owner:String!, $repo:String!, $branch:String!, $ref:String!) {
+const INCOMPLETE_PR = 'Incomplete or mismatched PR identity';
+const WAITING_FOR_CI = 'Waiting for current-head CI or eligible queue retry.';
+const WORKFLOW_PERMISSION_CONTEXT = 'queue-admission-workflow-blocker';
+const queueQuery = includeReview => `query($owner:String!, $repo:String!, $branch:String!, $ref:String!${includeReview ? ', $number:Int!' : ''}) {
   repository(owner:$owner, name:$repo) {
     nameWithOwner
+    ${includeReview ? `review: pullRequest(number:$number) {
+      id headRefOid baseRefName reviewDecision
+      commits(last:1) { nodes { commit { __typename oid status {
+        context(name:"merge-queue-admission") { context state description targetUrl }
+        gate: context(name:"ci-passed") { state }
+        blocker: context(name:"${WORKFLOW_PERMISSION_CONTEXT}") {
+          context state description createdAt targetUrl creator { __typename login }
+        }
+      } } } }
+    }` : ''}
     baseRef: ref(qualifiedName:$ref) { target { oid } }
     mergeQueue(branch:$branch) {
       entries(first:100) { totalCount pageInfo { hasNextPage } nodes {
@@ -38,7 +51,7 @@ function policyReason(pr, repository, branch) {
       pr.labels.some(label => typeof label?.name !== 'string' || !label.name) ||
       typeof pr.draft !== 'boolean' || typeof pr.merged !== 'boolean' ||
       typeof pr.user?.login !== 'string' || !pr.user.login || !['User', 'Bot'].includes(pr.user.type)) {
-    return 'Incomplete or mismatched PR identity';
+    return INCOMPLETE_PR;
   }
   if (pr.state !== 'open' || pr.merged === true || pr.draft) return 'PR is closed or draft';
   const labels = new Set(pr.labels.map(label => label.name));
@@ -66,9 +79,30 @@ async function readQueue(github, context, branch) {
   return (await readQueueSnapshot(github, context, branch)).entries;
 }
 
-async function readQueueSnapshot(github, context, branch) {
-  const response = await github.graphql(QUEUE, {...context.repo, branch, ref: `refs/heads/${branch}`});
-  return {base: response?.repository?.baseRef?.target?.oid, entries: queueEntries(response, context, branch)};
+async function readQueueSnapshot(github, context, branch, number) {
+  const variables = {...context.repo, branch, ref: `refs/heads/${branch}`};
+  let response;
+  try {
+    response = await github.graphql(queueQuery(number !== undefined), {
+      ...variables, ...(number === undefined ? {} : {number}),
+    });
+    if (response?.errors !== undefined) {
+      throw Object.assign(new Error('Incomplete merge queue membership'), {errors: response.errors});
+    }
+  } catch (error) {
+    // An optional PR-field error can null the whole response. Recover using
+    // queue-only evidence; never ignore a membership, transport or mixed error.
+    if (number === undefined || !Array.isArray(error.errors) || !error.errors.length ||
+        !error.errors.every(item => item?.path?.[0] === 'repository' && item.path[1] === 'review')) throw error;
+    response = await github.graphql(queueQuery(false), variables);
+  }
+  return {base: response?.repository?.baseRef?.target?.oid, entries: queueEntries(response, context, branch),
+    review: response?.repository?.review};
+}
+
+function changesRequested(pr, review) {
+  return review?.reviewDecision === 'CHANGES_REQUESTED' && review.id === pr.node_id &&
+    review.baseRefName === pr.base.ref && review.headRefOid === pr.head.sha;
 }
 
 function queueEntries(response, context, branch) {
@@ -96,7 +130,7 @@ function queueEntries(response, context, branch) {
   return entries.nodes;
 }
 
-async function readQueuePRs(github, context, entries) {
+async function readQueuePRs(github, context, entries, includeDiagnostics = false) {
   if (!entries.length) return [];
   // One fresh snapshot per validation boundary, not one REST request per PR.
   // Numbers were validated by readQueue before interpolation into field aliases.
@@ -106,14 +140,37 @@ async function readQueuePRs(github, context, entries) {
     author { __typename login }
     labels(first:100) { totalCount pageInfo { hasNextPage } nodes { name } }
   }`);
-  const response = await github.graphql(`query QueuePolicies($owner:String!, $repo:String!) {
-    repository(owner:$owner, name:$repo) { nameWithOwner ${fields.join('\n')} }
-  }`, context.repo);
+  // Read diagnostics from the upstream repository at the queued SHA, including
+  // for fork PRs. Only scheduled sweeps consume them, never admission or dispatch.
+  if (includeDiagnostics) {
+    for (const {pullRequest: pr} of entries) {
+      fields.push(`diagnostic${pr.number}: object(oid:"${pr.headRefOid}") {
+        __typename ... on Commit { oid status {
+          context(name:"merge-queue-admission") { context state description targetUrl }
+        } }
+      }`);
+    }
+  }
+  let response;
+  try {
+    response = await github.graphql(`query QueuePolicies($owner:String!, $repo:String!) {
+      repository(owner:$owner, name:$repo) { nameWithOwner ${fields.join('\n')} }
+    }`, context.repo);
+    if (response?.errors !== undefined) throw new Error('Incomplete queue policy snapshot');
+  } catch (error) {
+    // An optional status field can fail even when policy data is available.
+    if (includeDiagnostics) return readQueuePRs(github, context, entries);
+    throw error;
+  }
   const repo = response?.repository;
-  if (response?.errors !== undefined || repo?.nameWithOwner !== `${context.repo.owner}/${context.repo.repo}`) {
+  if (repo?.nameWithOwner !== `${context.repo.owner}/${context.repo.repo}`) {
     throw new Error('Incomplete queue policy snapshot');
   }
-  return entries.map(entry => queuePR(repo[`pr${entry.pullRequest.number}`], entry));
+  return entries.map(entry => {
+    const pr = queuePR(repo[`pr${entry.pullRequest.number}`], entry);
+    if (includeDiagnostics) pr.queuedDiagnostic = repo[`diagnostic${pr.number}`];
+    return pr;
+  });
 }
 
 function queuePR(pr, entry) {
@@ -212,11 +269,39 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     headCommit: entry.headCommit, baseCommit: entry.baseCommit,
     pullRequest: {number: entry.pullRequest.number, headRefOid: entry.pullRequest.headRefOid,
       baseRefName: entry.pullRequest.baseRefName}}));
-  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid,
-    policy: queueFingerprint(entries, policies, context, group)};
+  const policy = queueFingerprint(entries, policies, context, group);
+  // Recheck the front at every dispatch boundary, including immediate enqueue
+  // and after reservations. Multiple PRs may share that first candidate SHA.
+  if (entries[0].headCommit?.oid !== group.head) return null;
+  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid, policy};
 }
 
 const RETRY_COOLDOWN_MS = 15 * 60 * 1000;
+const WORKFLOW_PERMISSION_COOLDOWN_MS = 60 * 60 * 1000;
+
+// Keep the receipt separate from the high-volume diagnostic context and from
+// admission-attempt budgets. The status API binds it to the exact PR head.
+function workflowPermissionReceipt(context, pr, base) {
+  return {context: WORKFLOW_PERMISSION_CONTEXT, state: 'success',
+    description: `Recorded workflow permission rejection for #${pr.number} on ${pr.base.ref} at ${base}.`,
+    target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/pull/${pr.number}`};
+}
+
+function workflowPermissionCoolingDown(context, pr, base, review, now) {
+  const commits = review?.commits?.nodes;
+  if (!SHA.test(base || '') || review?.id !== pr.node_id || review.baseRefName !== pr.base.ref ||
+      review.headRefOid !== pr.head.sha || !Array.isArray(commits) || commits.length !== 1 ||
+      commits[0]?.commit?.oid !== pr.head.sha) return false;
+  const status = commits[0].commit.status;
+  const marker = status?.blocker;
+  if (status?.gate?.state !== 'SUCCESS' || marker?.context !== WORKFLOW_PERMISSION_CONTEXT ||
+      marker.state !== 'SUCCESS' || marker.creator?.__typename !== 'Bot' ||
+      !['github-actions', 'github-actions[bot]'].includes(marker.creator.login)) return false;
+  const receipt = workflowPermissionReceipt(context, pr, base);
+  const elapsed = now() - Date.parse(marker.createdAt);
+  return marker.description === receipt.description && marker.targetUrl === receipt.target_url &&
+    elapsed >= 0 && elapsed < WORKFLOW_PERMISSION_COOLDOWN_MS;
+}
 
 async function latestQueueEvent(github, context, pr) {
   const response = await github.graphql(`query RetryRemoval($owner:String!, $repo:String!, $number:Int!) {
@@ -374,17 +459,19 @@ async function dequeue(github, pr) {
 }
 
 async function reconcilePR({github, context, number, branch, root, core, now = () => Date.now(), onFailure,
-  expectedHead, expectedRepo, expectedRef, conflictCheck = checkDependencyConflict, cache = new Map()}) {
-  if (!await queueEnabled({github, context, branch, root})) return;
-  const initialQueue = await readQueueSnapshot(github, context, branch);
+  discovery, expectedHead, expectedRepo, expectedRef, conflictCheck = checkDependencyConflict, cache = new Map()}) {
+  if (!await queueEnabled({github, context, branch, root, discovery})) return;
+  const {review, ...initialQueue} = await readQueueSnapshot(github, context, branch, number);
   let entries = initialQueue.entries;
   const entry = entries.find(entry => entry.pullRequest.number === number);
+  // Existing members can be invalidated or dequeued even on a failed PR read.
+  if (entry && discovery && !await queueEnabled({github, context, branch, root})) return;
   let pr;
   let enqueueAttempted = false;
   let recordAcknowledgedAdmission;
   let enqueueConfirmed = false;
-  const report = (description, state = 'pending') => pr?.base?.ref === branch &&
-    publishAdmissionStatus({github, context, pr, core, description, state});
+  const report = (description, state = 'pending', queuedDiagnostic) => pr?.base?.ref === branch &&
+    publishAdmissionStatus({github, context, pr, core, description, state, queuedDiagnostic});
   try {
     pr = await readPR(github, context, number);
     if (expectedHead && (pr.head?.sha !== expectedHead ||
@@ -405,6 +492,17 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
       await report(reason);
       return;
     }
+    const reviewBlocker = 'Waiting for changes requested in review to be addressed.';
+    if (changesRequested(pr, review)) {
+      await report(reviewBlocker);
+      return;
+    }
+    // Reuse the initial snapshot before paging through the head's status history.
+    // A missing or changed marker falls through to normal gate recovery.
+    if (workflowPermissionCoolingDown(context, pr, initialQueue.base, review, now)) {
+      await report(WORKFLOW_PERMISSION_BLOCKER, 'pending', review.commits.nodes[0].commit);
+      return;
+    }
     const recoverFailure = onFailure || (async ({pr: failedPR}) => {
       const beforeRecovery = snapshot(failedPR);
       await recoverPRGate({github, context, pr: failedPR, now,
@@ -423,7 +521,7 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     const statuses = await readStatuses(github, context, pr);
     const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure});
     if (!admission) {
-      await report('Waiting for current-head CI or eligible queue retry.');
+      await report(WAITING_FOR_CI);
       return;
     }
     const unresolved = await unresolvedConversations(github, context, pr);
@@ -443,8 +541,12 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     if (!await queueEnabled({github, context, branch, root})) return;
     // Manual queue changes can race even an empty queue. Compare the live base,
     // ordered membership and candidate SHAs before reserving a retry or enqueuing.
-    const currentQueue = await readQueueSnapshot(github, context, branch);
+    const {review: currentReview, ...currentQueue} = await readQueueSnapshot(github, context, branch, number);
     if (JSON.stringify(currentQueue) !== JSON.stringify(initialQueue)) return;
+    if (changesRequested(pr, currentReview)) {
+      await report(reviewBlocker);
+      return;
+    }
     let reservation;
     if (admission.removal) {
       const {data} = await github.rest.repos.createCommitStatus({...context.repo, sha:pr.head.sha,
@@ -574,6 +676,14 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     const blocker = enqueueAttempted && !enqueueConfirmed && !removalRequired && errors.length === 1
       ? enqueueBlocker(error) : null;
     if (blocker) {
+      if (blocker === WORKFLOW_PERMISSION_BLOCKER) {
+        try {
+          await github.rest.repos.createCommitStatus({...context.repo, sha: pr.head.sha,
+            ...workflowPermissionReceipt(context, pr, initialQueue.base)});
+        } catch (receiptError) {
+          core?.warning?.(`PR #${number}: could not record workflow-permission cooldown: ${receiptError.message}`);
+        }
+      }
       await report(blocker);
       core?.info?.(`PR #${number}: ${blocker}`);
       return;
@@ -642,7 +752,48 @@ async function eventTargets(github, context) {
     expectedRepo:run.head_repository.full_name, expectedRef:run.head_branch}];
 }
 
-async function sweep({github, context, root, core, queueOnly = false, now, onFailure, conflictCheck}) {
+// Scheduled discovery can skip an unqueued PR only when its diagnostic already
+// describes the blocker. Any candidate for a write takes the normal fresh path.
+async function unchangedBlockers(github, context, branch, listed, core) {
+  const repository = `${context.repo.owner}/${context.repo.repo}`;
+  const unchanged = new Set();
+  const candidates = listed.map(pr => ({
+    pr, reason: policyReason({...pr, merged: false}, repository, branch),
+  })).filter(({reason}) => reason !== INCOMPLETE_PR);
+  for (let start = 0; start < candidates.length; start += 50) {
+    const batch = candidates.slice(start, start + 50);
+    // Both interpolated values have already passed the sweep's number and SHA checks.
+    const fields = batch.map(({pr}) => `pr${pr.number}: object(oid:"${pr.head.sha}") {
+      ... on Commit { oid status { ci: context(name:"ci-passed") { state }
+        diagnostic: context(name:"merge-queue-admission") { state description targetUrl } } }
+    }`);
+    try {
+      const result = await github.graphql(`query AdmissionDiscovery($owner:String!, $repo:String!) {
+        repository(owner:$owner, name:$repo) { nameWithOwner ${fields.join('\n')} }
+      }`, context.repo);
+      if (result?.errors || result?.repository?.nameWithOwner !== repository) continue;
+      for (const {pr, reason} of batch) {
+        const commit = result.repository[`pr${pr.number}`];
+        const status = commit?.status;
+        if (commit?.oid !== pr.head.sha || !status) continue;
+        // Failure needs gate recovery. Success needs full attempt/retry evidence.
+        if (status.ci !== null) {
+          const gate = status.ci?.state;
+          if (!['EXPECTED', 'PENDING', 'SUCCESS', 'FAILURE', 'ERROR'].includes(gate)) continue;
+          if (!reason && !['EXPECTED', 'PENDING'].includes(gate)) continue;
+        }
+        const diagnostic = status.diagnostic;
+        if (diagnostic?.state === 'PENDING' && diagnostic.description === (reason || WAITING_FOR_CI) &&
+            diagnostic.targetUrl === `https://github.com/${repository}/pull/${pr.number}`) unchanged.add(pr.number);
+      }
+    } catch (error) {
+      core.info(`Admission discovery on ${branch} fell back to individual reads: ${error.message}`);
+    }
+  }
+  return unchanged;
+}
+
+async function sweep({github, context, root, core, discovery, queueOnly = false, now, onFailure, conflictCheck}) {
   const cache = new Map();
   if (context.eventName !== 'schedule') {
     if (!loadPolicy(root).enabled_branches.length) return [];
@@ -653,12 +804,12 @@ async function sweep({github, context, root, core, queueOnly = false, now, onFai
     }
     return candidates;
   }
-  const branches = await enabledBranches({github, context, root});
+  discovery ??= discoveryPolicy({github, context, root});
   const failures = [];
-  for (const branch of branches) {
+  for (const branch of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
-      if (!await queueEnabled({github, context, branch, root})) continue;
+      await discovery.verifyRule(branch);
       const entries = await readQueue(github, context, branch);
       const listed = await github.paginate(github.rest.pulls.list, {
         ...context.repo, base: branch, state: 'open', per_page: 100,
@@ -675,7 +826,7 @@ async function sweep({github, context, root, core, queueOnly = false, now, onFai
       }
       let policies;
       try {
-        policies = await readQueuePRs(github, context, entries);
+        policies = await readQueuePRs(github, context, entries, true);
       } catch (error) {
         await invalidateQueue(github, context, entries);
         throw error;
@@ -683,17 +834,21 @@ async function sweep({github, context, root, core, queueOnly = false, now, onFai
       const healthy = new Set(entries.filter((entry, index) =>
         !policyReason(policies[index], `${context.repo.owner}/${context.repo.repo}`, branch) &&
         policies[index].head.sha === entry.pullRequest.headRefOid).map(entry => entry.pullRequest.number));
+      const queued = new Set(entries.map(entry => entry.pullRequest.number));
+      const unchanged = await unchangedBlockers(github, context, branch,
+        listed.filter(pr => numbers.has(pr.number) && !queued.has(pr.number)), core);
       for (const number of numbers) {
+        if (unchanged.has(number)) continue;
         // Healthy queued members cannot be newly admitted. Invalid members retain
         // the existing fresh read and fail-closed invalidation/dequeue path.
         if (healthy.has(number)) {
           const pr = policies[entries.findIndex(entry => entry.pullRequest.number === number)];
-          await publishAdmissionStatus({github, context, pr, core, state: 'success',
+          await publishAdmissionStatus({github, context, pr, core, queuedDiagnostic: pr.queuedDiagnostic, state: 'success',
             description: 'Queued; awaiting merge-group checks.'});
           continue;
         }
         try {
-          await reconcilePR({github, context, number, branch, root, core, now, onFailure, conflictCheck, cache});
+          await reconcilePR({github, context, number, branch, discovery, root, core, now, onFailure, conflictCheck, cache});
         } catch (error) {
           failures.push(`#${number}: ${error.message}`);
         }

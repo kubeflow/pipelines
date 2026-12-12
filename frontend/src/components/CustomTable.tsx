@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { PaginationRestartRequired } from '../lib/Pagination';
 import * as React from 'react';
 import { ListRequest } from '../lib/Apis';
 import { LocalStorage } from '../lib/LocalStorage';
@@ -108,6 +109,8 @@ interface CustomTableProps {
 }
 
 interface CustomTableState {
+  paginationNotice?: string;
+  paginationRestartFailed?: boolean;
   currentPage: number;
   filterString: string;
   filterStringEncoded: string;
@@ -151,7 +154,12 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
   }
 
   private selectAll(checked: boolean): void {
-    if (this.props.disableSelection) return;
+    if (
+      this.props.disableSelection ||
+      this.state.paginationRestartFailed ||
+      (checked && this.props.disableAdditionalSelection)
+    )
+      return;
     const selectedIds = checked ? this.props.rows.map((v) => v.id) : [];
     if (this.props.updateSelection) {
       this.props.updateSelection(selectedIds);
@@ -159,7 +167,7 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
   }
 
   private selectRow(id: string): void {
-    if (this.props.disableSelection === true) {
+    if (this.props.disableSelection || this.state.paginationRestartFailed) {
       return;
     }
 
@@ -207,9 +215,14 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
     const { filterString, pageSize, sortBy, sortOrder } = this.state;
     return (
       <>
+        {this.state.paginationNotice && (
+          <p role='status' aria-label='Pagination notice'>
+            {this.state.paginationNotice}
+          </p>
+        )}
         {this.props.renderTable({
           columns: this.props.columns,
-          rows: this.props.rows,
+          rows: this.state.paginationRestartFailed ? [] : this.props.rows,
           selectedIds: this.props.selectedIds || [],
           filter: filterString,
           filterActions: this.props.filterActions,
@@ -262,6 +275,7 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
       loadRequest,
     );
 
+    if (paging === 'reset') this._resetToFirstPage();
     const reloadGeneration = ++this._activeReloadGeneration;
     const refreshedPage = this.state.currentPage;
     let result: string;
@@ -278,26 +292,79 @@ export default class CustomTable extends React.Component<CustomTableProps, Custo
         request.sortBy += ' desc';
       }
 
-      result = await this.props.reload(request);
-      if (this._isMounted && reloadGeneration === this._activeReloadGeneration) {
-        if (paging === 'reset') {
-          this._resetToFirstPage(result);
-        } else if (paging === 'refresh') {
-          const tokenList = this.state.tokenList.slice(0, refreshedPage + 1);
-          if (result) tokenList.push(result);
-          this.setStateSafe({
-            tokenList,
-            maxPageIndex: result ? Number.MAX_SAFE_INTEGER : refreshedPage,
-          });
-        } else if (typeof paging === 'number') {
-          const tokenList = [...this.state.tokenList];
-          if (result && paging + 1 === tokenList.length) tokenList.push(result);
-          this.setStateSafe({
-            currentPage: paging,
-            maxPageIndex: result ? this.state.maxPageIndex : paging,
-            tokenList,
-          });
+      const isCurrent = () => this._isMounted && reloadGeneration === this._activeReloadGeneration;
+      // Callbacks may augment filters. Give every attempt a fresh copy so the
+      // retry preserves the original filter rather than appending predicates twice.
+      let requestFailed = false;
+      const attempt = (pageToken: string | undefined) => {
+        const attemptRequest = { ...request, pageToken };
+        requestFailed = false;
+        // Local lifecycle metadata must not become part of the API query.
+        Object.defineProperties(attemptRequest, {
+          isCurrent: { value: isCurrent },
+          onFailure: {
+            value: () => {
+              requestFailed = true;
+            },
+          },
+        });
+        return this.props.reload(attemptRequest);
+      };
+      try {
+        result = await attempt(request.pageToken);
+        if (isCurrent() && !requestFailed) {
+          this.setStateSafe({ paginationRestartFailed: false, paginationNotice: undefined });
         }
+      } catch (error) {
+        if (!(error instanceof PaginationRestartRequired)) throw error;
+        if (!isCurrent()) return '';
+        this._resetToFirstPage();
+        this.props.updateSelection?.([]);
+
+        this.setStateSafe({
+          paginationNotice:
+            'Pagination changed after an update. This list was restarted from page one.',
+          paginationRestartFailed: true,
+        });
+        if (!request.pageToken) {
+          this.setStateSafe({ paginationNotice: error.message });
+          return '';
+        }
+        try {
+          // Exactly one retry. A first-page rejection remains visible; it must
+          // never trigger another automatic restart during a mixed-version rollout.
+          result = await attempt('');
+          if (isCurrent()) {
+            this._resetToFirstPage(result);
+            this.setStateSafe({
+              paginationRestartFailed: requestFailed,
+              paginationNotice: requestFailed
+                ? 'Pagination changed, but the first page could not be loaded. Retry this listing.'
+                : 'Pagination changed after an update. This list was restarted from page one.',
+            });
+          }
+        } catch (retryError) {
+          if (isCurrent())
+            this.setStateSafe({
+              paginationNotice:
+                retryError instanceof PaginationRestartRequired
+                  ? retryError.message
+                  : 'Pagination changed, but the first page could not be loaded. Retry this listing.',
+            });
+          return '';
+        }
+        return result;
+      }
+      if (!isCurrent() || requestFailed) return '';
+      if (paging !== 'unchanged') {
+        const currentPage = paging === 'reset' ? 0 : paging === 'refresh' ? refreshedPage : paging;
+        const tokenList = this.state.tokenList.slice(0, currentPage + 1);
+        if (result) tokenList.push(result);
+        this.setStateSafe({
+          currentPage,
+          tokenList,
+          maxPageIndex: result ? Number.MAX_SAFE_INTEGER : currentPage,
+        });
       }
     } finally {
       if (this._isMounted && reloadGeneration === this._activeReloadGeneration) {

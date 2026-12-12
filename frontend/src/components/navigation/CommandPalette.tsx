@@ -157,6 +157,7 @@ function PaletteSession({
   }, [canSearch, request]);
 
   function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const links = Array.from(
       containerRef.current?.querySelectorAll<HTMLAnchorElement>('[data-palette-result]') || [],

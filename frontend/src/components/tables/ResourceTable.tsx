@@ -185,7 +185,7 @@ export function ResourceTable({
                         disabled={
                           !table.rows.length ||
                           table.isBusy ||
-                          (table.disableAdditionalSelection && visibleSelected > 0 && !allSelected)
+                          (table.disableAdditionalSelection && !allSelected)
                         }
                         onCheckedChange={table.onSelectAll}
                       />

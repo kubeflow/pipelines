@@ -81,4 +81,6 @@ it('reveals the full resource name for touch input', async () => {
   );
   fireEvent.pointerDown(screen.getByText('Short'), { pointerType: 'touch' });
   expect(await screen.findByRole('tooltip')).toHaveTextContent('Name: full-resource-name');
+  fireEvent.pointerCancel(screen.getByText('Short'), { pointerType: 'touch' });
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 });

@@ -282,10 +282,8 @@ export function getTaskLogSources(
 // Archives are the canonical history when present. The API does not identify which pod
 // belongs to which archive, so listing both would offer duplicate copies of attempts.
 function historicalLogSources(sources: TaskLogSource[], latestUri?: string): TaskLogSource[] {
-  const archives = sources.filter((source) => source.artifact);
-  return archives.length
-    ? archives.filter((source) => source.artifact?.uri !== latestUri)
-    : sources.filter((source) => source.pod);
+  const archives = sources.filter((source) => source.artifact && source.artifact.uri !== latestUri);
+  return archives.length ? archives : sources.filter((source) => source.pod);
 }
 
 function HistoricalLogSection({
@@ -311,22 +309,21 @@ function HistoricalLogSection({
     driver
       ? getTaskDriverLogsInfo(task, runId, namespace, source)
       : getLogsInfo(task, runId, namespace, source);
+  const sourceIdentity = JSON.stringify([
+    runId,
+    namespace,
+    source.key,
+    source.artifact?.uri,
+    source.artifact?.namespace,
+  ]);
   const { data, isError, error, refetch } = useQuery<Map<string, string>, Error>({
-    queryKey: driver
-      ? queryKeys.driverLogs(
-          task.task_id,
-          task.state,
-          namespace,
-          source.key + source.artifact?.uri,
-          true,
-        )
-      : queryKeys.taskLogs(
-          task.task_id,
-          task.state,
-          namespace,
-          source.key + source.artifact?.uri,
-          true,
-        ),
+    queryKey: (driver ? queryKeys.driverLogs : queryKeys.taskLogs)(
+      task.task_id,
+      task.state,
+      namespace,
+      sourceIdentity,
+      true,
+    ),
     queryFn: load,
     enabled: expanded && !namespacePending,
   });
@@ -347,6 +344,7 @@ function HistoricalLogSection({
           {label}
         </button>
         <CopyLogsButton
+          key={sourceIdentity}
           label={`${label} logs`}
           text={data?.get(LOGS_DETAILS)}
           disabled={namespacePending}
@@ -415,14 +413,17 @@ function TaskNodeDetail({
   // A running pod can be a newer attempt than every archive. Do not relabel or hide
   // the previous archive as its output; archives cannot be correlated to pods by the API.
   const liveSource: TaskLogSource | undefined =
-    executorPod?.name && task && !isTaskFinished(task.state)
+    executorPod?.name && task && !sourceFinished && !isTaskFinished(task.state)
       ? { key: `pod:${executorPod.uid || executorPod.name}`, label: 'Latest', pod: executorPod }
       : undefined;
-  const logsSourceIdentity = [
+  const logsSourceIdentity = JSON.stringify([
+    runId,
+    executorPod?.uid,
+    executorLogsArtifact?.namespace,
     executorPod?.name,
     executorLogsArtifact?.artifact_id,
     executorLogsArtifact?.uri,
-  ].join(':');
+  ]);
   const {
     data: logsInfo,
     isError: logsQueryFailed,
@@ -446,13 +447,12 @@ function TaskNodeDetail({
     // Preserve output only while refreshing the same pod. A newly discovered pod is a
     // different attempt and must never temporarily display the previous attempt's output.
     placeholderData: (previousLogs, previousQuery) => {
-      const previousTaskId = (previousQuery?.queryKey[1] as { taskId?: string } | undefined)
-        ?.taskId;
-      const previousSource = (previousQuery?.queryKey[1] as { sourceIdentity?: string } | undefined)
-        ?.sourceIdentity;
-      return previousSource?.split(':')[0] === (executorPod?.name || '') &&
-        task?.task_id &&
-        previousTaskId === task.task_id
+      const previous = previousQuery?.queryKey[1] as
+        ReturnType<typeof queryKeys.taskLogs>[1] | undefined;
+      return task?.task_id &&
+        previous?.taskId === task.task_id &&
+        previous.namespace === namespace &&
+        previous.sourceIdentity === logsSourceIdentity
         ? previousLogs
         : undefined;
     },
@@ -489,12 +489,20 @@ function TaskNodeDetail({
     ? `Component · ${latestRetry !== undefined ? `Attempt ${latestRetry + 1} · ` : ''}Latest`
     : 'Component';
   const hasDriverSource = !!driverLogUri || !!(runId && driverPod?.name);
+  const driverSourceIdentity = JSON.stringify([
+    driverLogUri,
+    driverSources[0]?.artifact?.namespace,
+    driverPod?.uid,
+    driverPod?.name,
+    runId,
+    namespace,
+  ]);
   const { data: driverLogsInfo, refetch: refetchDriverLogs } = useQuery({
     queryKey: queryKeys.driverLogs(
       task?.task_id,
       task?.state,
       namespace,
-      [driverLogUri, driverPod?.name, runId].join(':'),
+      driverSourceIdentity,
       sourceFinished,
     ),
     queryFn: () => getTaskDriverLogsInfo(task!, runId, namespace),
@@ -560,7 +568,7 @@ function TaskNodeDetail({
                     Driver
                   </button>
                   <CopyLogsButton
-                    key={`driver-${task?.task_id}-${runId}-${namespace}-${driverLogUri}-${driverPod?.name}`}
+                    key={`driver-${task?.task_id}-${driverSourceIdentity}`}
                     label='Driver logs'
                     text={driverLogsState?.get(LOGS_DETAILS)}
                     disabled={namespacePending || !task}
@@ -998,11 +1006,16 @@ export async function getTaskDriverLogsInfo(
   namespace?: string,
   source?: TaskLogSource,
 ): Promise<Map<string, string>> {
-  const uri = source
-    ? source.artifact?.uri
-    : getDriverLogUri(task) ||
-      getTaskLogSources(task, PipelineTaskTaskPodType.DRIVER)[0]?.artifact?.uri;
-  const artifactResult = uri ? await getDriverLogsInfo(uri, namespace) : undefined;
+  const archive = source
+    ? source.artifact
+    : getTaskLogSources(task, PipelineTaskTaskPodType.DRIVER)[0]?.artifact;
+  const uri = source ? archive?.uri : getDriverLogUri(task) || archive?.uri;
+  const artifactResult = uri
+    ? await getDriverLogsInfo(
+        uri,
+        namespace || (archive?.uri === uri ? archive.namespace : undefined),
+      )
+    : undefined;
   if (artifactResult?.has(LOGS_DETAILS)) return artifactResult;
   const pod = source ? source.pod : getLatestTaskPod(task, PipelineTaskTaskPodType.DRIVER);
   if (!runId || !pod?.name) return artifactResult ?? new Map(DRIVER_LOGS_UNAVAILABLE);

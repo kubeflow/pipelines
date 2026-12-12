@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { ResponseError } from 'src/generated/openapi/runtime';
 import userEvent from '@testing-library/user-event';
 import * as React from 'react';
 vi.mock('src/components/shell/ThemeProvider', () => ({
@@ -21,7 +22,7 @@ vi.mock('src/components/shell/ThemeProvider', () => ({
 }));
 
 import * as Utils from 'src/lib/Utils';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import RunList, { RunListProps } from './RunList';
 import TestUtils, { flushPromisesInAct } from 'src/TestUtils';
 import { produce } from 'immer';
@@ -414,6 +415,49 @@ describe('RunList', () => {
       true,
     );
     expect(props.onError).not.toHaveBeenCalled();
+  });
+
+  it('recovers a structured cursor rejection through the real list loader without changing its filter', async () => {
+    listRunsSpy.mockResolvedValue({
+      runs: [{ run_id: 'old', display_name: 'old page' }],
+      next_page_token: 'old-token',
+    });
+    const props = generateProps();
+    props.storageState = V2RunStorageState.ARCHIVED;
+    await renderRunList(props);
+    await waitForRunListLoad();
+    const initialQuery = listRunsSpy.mock.calls.at(-1)!;
+    listRunsSpy.mockClear().mockImplementation(async (_namespace, _experiment, token) => {
+      if (token)
+        throw new ResponseError(
+          new Response(
+            JSON.stringify({
+              code: 9,
+              details: [
+                {
+                  '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                  domain: 'kubeflow.org',
+                  reason: 'PAGINATION_RESTART_REQUIRED',
+                },
+              ],
+            }),
+            { status: 400 },
+          ),
+        );
+      return {
+        runs: [{ run_id: 'fresh', display_name: 'fresh page' }],
+        next_page_token: 'fresh-token',
+      };
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    });
+    await waitFor(() => expect(screen.getByText('fresh page')).toBeInTheDocument());
+    expect(listRunsSpy).toHaveBeenCalledTimes(2);
+    expect(listRunsSpy.mock.calls[1]).toEqual(initialQuery);
+    expect(screen.queryByText('old page')).not.toBeInTheDocument();
+    expect(props.onError).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled();
   });
 
   it('loads multiple runs', async () => {

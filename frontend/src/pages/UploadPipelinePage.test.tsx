@@ -589,7 +589,16 @@ describe('NewPipelineVersion', () => {
       fireEvent.submit(packageUrl.closest('form')!);
       expect(createPipelineSpy).toHaveBeenCalledTimes(1);
       expect(navigateSpy).not.toHaveBeenCalled();
+      fireEvent.change(packageUrl, { target: { value: 'https://example.com/different.yaml' } });
       await invokeAndFlush(() => resolveCreate(MOCK_PIPELINE));
+      await waitFor(() =>
+        expect(createPipelineVersionSpy).toHaveBeenCalledWith(
+          MOCK_PIPELINE.pipeline_id,
+          expect.objectContaining({
+            package_url: { pipeline_url: 'https://example.com/pipeline.yaml' },
+          }),
+        ),
+      );
       await waitFor(() => expect(createPipelineVersionSpy).toHaveBeenCalledOnce());
       expect(navigateSpy).toHaveBeenCalledOnce();
     });
@@ -642,6 +651,30 @@ describe('NewPipelineVersion', () => {
       log.mockRestore();
     });
 
+    it('retries only the missing version after URL pipeline creation succeeds', async () => {
+      createPipelineSpy.mockResolvedValue({ pipeline_id: 'already-created' });
+      createPipelineVersionSpy
+        .mockRejectedValueOnce(new Error('Version unavailable'))
+        .mockResolvedValue(MOCK_PIPELINE_VERSION);
+      await renderNewPipelineVersion();
+      fireEvent.change(screen.getByLabelText(/Pipeline Name/), {
+        target: { value: 'new pipeline' },
+      });
+      fireEvent.change(screen.getByLabelText(/Package Url/), {
+        target: { value: 'https://example.test/pipeline.yaml' },
+      });
+      const submit = screen.getByRole('button', { name: 'Create' });
+      await userEvent.click(submit);
+      await waitFor(() => expect(createPipelineVersionSpy).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(submit).toBeEnabled());
+      await userEvent.click(submit);
+      await waitFor(() => expect(createPipelineVersionSpy).toHaveBeenCalledTimes(2));
+      expect(createPipelineSpy).toHaveBeenCalledOnce();
+      expect(createPipelineVersionSpy).toHaveBeenLastCalledWith(
+        'already-created',
+        expect.objectContaining({ pipeline_id: 'already-created' }),
+      );
+    });
     it('uses the newly created pipeline ID for its URL-imported version', async () => {
       const createdId = 'new/pipeline%id';
       createPipelineSpy.mockResolvedValue({ pipeline_id: createdId });

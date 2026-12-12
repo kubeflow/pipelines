@@ -279,7 +279,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kfp-graph-state-icon {
+  .kfp-graph-state-icon[data-state='RUNNING'] {
     animation: none;
   }
 }

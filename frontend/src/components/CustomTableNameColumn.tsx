@@ -29,6 +29,10 @@ export function NameTooltip({ name, children }: { name: string; children: ReactE
         ref={setTrigger}
         render={children}
         closeOnClick={false}
+        onPointerCancel={() => setOpen(false)}
+        onPointerMove={(event) => {
+          if (event.pointerType === 'touch') setOpen(false);
+        }}
         onPointerDown={(event) => {
           if (event.pointerType === 'touch') setOpen(true);
         }}

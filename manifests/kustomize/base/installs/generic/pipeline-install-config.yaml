@@ -85,6 +85,10 @@ data:
   ## Include the full trusted path prefix, if needed; leave empty to disable HTTP
   ## artifacts. Shared UI and multi-user artifact proxies receive this same URL.
   HTTP_BASE_URL: ""
+  ## Exact HTTP(S) origins on other hosts permitted as redirect destinations for a
+  ## scheme-less HTTP_BASE_URL. Applies to the shared UI and namespace receivers.
+  ## Leave empty unless the gateway redirects to a trusted external origin.
+  ALLOWED_ARTIFACT_REDIRECT_ORIGINS: ""
   ## ALLOWED_ARTIFACT_ENDPOINTS: Comma-separated HTTP(S) origins that secret-backed
   ## S3-compatible provider configurations may contact in addition to the server's
   ## configured MinIO and AWS S3 origins. Required when bucketProviders use a custom
@@ -110,6 +114,10 @@ data:
   ARCHIVED_RUNS_RETENTION_TIME: ""
   ## RUNS_GC_INTERVAL: Poll interval for the run garbage collector.
   RUNS_GC_INTERVAL: "6h"
+  ## Positive duration per online retention index build.
+  RUNS_GC_INDEX_BUILD_TIMEOUT: "12h"
+  ## Prepare indexes without archiving or deleting runs.
+  RUNS_GC_INDEX_PREPARE_ONLY: "false"
   ## RUNS_GC_BATCH_SIZE: Maximum rows per GC batch (the collector drains all batches per tick).
   RUNS_GC_BATCH_SIZE: "100"
   ## Default security context for customer workload containers.

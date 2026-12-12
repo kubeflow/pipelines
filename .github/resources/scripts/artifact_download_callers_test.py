@@ -52,6 +52,7 @@ CALLERS = [
     ('.github/workflows/release-branch-image-scanning.yml', 'aggregate'),
     ('.github/workflows/release-branch-image-scanning.yml', 'upload'),
     ('.github/workflows/osv-scanner.yml', 'discover-images'),
+    ('.github/workflows/upgrade-test.yml', 'compare-mlmd-resume'),
 ]
 
 
@@ -185,6 +186,47 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
                         )
                         callers.append(location)
         self.assertCountEqual(callers, CALLERS)
+
+    def test_mlmd_resume_manifest_covers_every_comparison_input(self):
+        document = workflow('upgrade-test.yml')
+        upgrade = document['jobs']['upgrade-test']
+        upload = next(
+            step
+            for step in upgrade['steps']
+            if step['name'] == 'Retain migration verification evidence'
+        )
+        modes = upgrade['strategy']['matrix']['upgrade_mode']
+        for attempt in ('1', '17'):
+            with self.subTest(attempt=attempt):
+                context = {'github': {'run_attempt': attempt}}
+                expected = {
+                    render(
+                        upload['with']['name'],
+                        {
+                            **context,
+                            'matrix': {
+                                'upgrade_mode': mode,
+                                'scenario': scenario,
+                            },
+                        },
+                    )
+                    + '/'
+                    + filename
+                    for mode in modes
+                    for scenario in ('clean', 'resume')
+                    for filename in (
+                        'completion-evidence.json',
+                        'scale-summary.json',
+                    )
+                }
+                self.assertEqual(
+                    self.required_files(
+                        '.github/workflows/upgrade-test.yml',
+                        'compare-mlmd-resume',
+                        context,
+                    ),
+                    expected,
+                )
 
     def test_release_qualification_manifest_matches_attempt_bound_lane_artifacts(
         self,

@@ -36,7 +36,7 @@ import {
   ReactFlowInstance,
   useNodesInitialized,
   useReactFlow,
-  useStore,
+  useViewportStore,
   getViewportForBounds,
 } from '@xyflow/react';
 import 'src/components/graph/Graph.css';
@@ -490,7 +490,7 @@ function InitialGraphFit({
   // internals directly: the default cached readiness flag only updates on setNodes.
   // Collapsed descendants are omitted from this canvas, not hidden nodes.
   const nodesReady = useNodesInitialized({ includeHiddenNodes: true });
-  const viewportReady = useStore((store) => store.width > 0 && store.height > 0);
+  const viewportReady = useViewportStore((store) => store.width > 0 && store.height > 0);
   const fittedLayout = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (

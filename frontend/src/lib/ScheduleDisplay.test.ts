@@ -72,3 +72,8 @@ describe('backend cron semantics', () => {
     },
   );
 });
+
+it('keeps wildcard day steps conjunctive and treats question marks as wildcards', () => {
+  expect(describeCron('0 0 9 */2 * MON')).not.toMatch(/ or /i);
+  expect(describeCron('0 0 ? * * *')).toEqual(describeCron('0 0 * * * *'));
+});

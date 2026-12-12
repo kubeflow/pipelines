@@ -87,6 +87,33 @@ describe('third-party notices', () => {
     expect(notices).toContain('D3 copyright and ISC license.');
   });
 
+  it('supplements only the verified compiler runtime version', async () => {
+    const root = await fixture();
+    const name = 'react-compiler-runtime';
+    const runtime = path.join(root, 'node_modules', name);
+    const packages = new Map([[`${name}@1.0.0`, runtime]]);
+    await file(runtime, 'package.json', '{}');
+    await file(root, 'fonts/example/OFL.txt', 'Font copyright and OFL.');
+    await file(
+      root,
+      'third_party/react-compiler-runtime/1.0.0/LICENSE',
+      'Compiler runtime license.',
+    );
+    const inventory = (version) =>
+      file(
+        root,
+        '.vite/third-party-licenses.json',
+        JSON.stringify([{ name, version, identifier: 'MIT' }]),
+      );
+    await inventory('1.0.0');
+    await writeThirdPartyNotices(root, packages, root);
+    expect(await readFile(path.join(root, 'THIRD_PARTY_NOTICES.txt'), 'utf8')).toContain(
+      'Compiler runtime license.',
+    );
+    await inventory('1.0.1');
+    await expect(writeThirdPartyNotices(root, packages, root)).rejects.toThrow('No license text');
+  });
+
   it('fails the build with an actionable error if a bundled license is missing', async () => {
     const root = await fixture();
     await file(

@@ -22,6 +22,18 @@ export async function writeThirdPartyNotices(outputDirectory, packageDirectories
     'Licenses for dependencies distributed in this browser build.',
   ];
   for (const entry of entries) {
+    // The compiler runtime's npm tarball omits the repository license at
+    // https://github.com/facebook/react/blob/5c15c1cd3442f28044217703b5625f98c40042ee/LICENSE
+    if (
+      !entry.text?.trim() &&
+      entry.name === 'react-compiler-runtime' &&
+      entry.version === '1.0.0'
+    ) {
+      entry.text = await readFile(
+        path.join(frontendRoot, 'third_party/react-compiler-runtime/1.0.0/LICENSE'),
+        'utf8',
+      );
+    }
     if (!entry.text?.trim() && entry.name === 'victory-vendor' && entry.version === '37.3.6') {
       entry.text = await readFile(
         path.join(frontendRoot, 'third_party/victory-vendor/37.3.6/LICENSE'),

@@ -18,7 +18,11 @@ export enum LocalStorageKey {
   navbarCollapsed = 'navbarCollapsed',
   tablePageSize = 'tablePageSize',
   pipelineView = 'pipelineView',
+  githubStarPromptVisits = 'githubStarPromptVisits',
+  githubStarPromptNextVisit = 'githubStarPromptNextVisit',
 }
+
+const GITHUB_STAR_PROMPT_NEVER = 'never';
 
 export class LocalStorage {
   public static hasKey(key: LocalStorageKey): boolean {
@@ -125,5 +129,31 @@ export class LocalStorage {
     } catch {
       // Paging remains usable when browser policy or quota blocks storage.
     }
+  }
+
+  public static getGitHubStarPromptVisits(): number {
+    const parsed = Number(localStorage.getItem(LocalStorageKey.githubStarPromptVisits));
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  public static saveGitHubStarPromptVisits(value: number): void {
+    localStorage.setItem(LocalStorageKey.githubStarPromptVisits, value.toString());
+  }
+
+  /** Returns the visit on which the GitHub star prompt shows next, or null if never again. */
+  public static getGitHubStarPromptNextVisit(defaultVisit: number): number | null {
+    const value = localStorage.getItem(LocalStorageKey.githubStarPromptNextVisit);
+    if (value === GITHUB_STAR_PROMPT_NEVER) {
+      return null;
+    }
+    const parsed = Number(value);
+    return value !== null && Number.isInteger(parsed) ? parsed : defaultVisit;
+  }
+
+  public static saveGitHubStarPromptNextVisit(visit: number | null): void {
+    localStorage.setItem(
+      LocalStorageKey.githubStarPromptNextVisit,
+      visit === null ? GITHUB_STAR_PROMPT_NEVER : visit.toString(),
+    );
   }
 }

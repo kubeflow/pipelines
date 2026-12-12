@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { throwIfPaginationRestartRequired } from 'src/lib/Pagination';
 import { NavigationProps } from 'src/lib/Navigation';
 import CustomTable, { Column, CustomRendererProps, Row } from 'src/components/CustomTable';
 import * as React from 'react';
@@ -174,6 +175,11 @@ class PipelineVersionList extends React.PureComponent<
       this.props.onLoadSuccess?.();
       return response.next_page_token || '';
     } catch (err) {
+      if (request.isCurrent?.() === false) return '';
+      await throwIfPaginationRestartRequired(err);
+      request.onFailure?.();
+      if (request.isCurrent?.() === false) return '';
+
       const error = new Error(await errorToMessage(err));
       if (!this._isMounted || generation !== this._loadGeneration) return '';
       this.setState({ loadError: true });

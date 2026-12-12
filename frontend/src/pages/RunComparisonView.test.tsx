@@ -286,8 +286,8 @@ describe('CompareV2', () => {
     ]);
     expect(table?.missingCells).toEqual([[false, true]]);
     render(<CompareTable {...table!} />);
-    expect(screen.getByLabelText('Empty string')).toBeVisible();
-    expect(screen.getByLabelText('Not provided')).toBeVisible();
+    expect(screen.getByText('Empty string')).toBeVisible();
+    expect(screen.getByText('Not provided')).toBeVisible();
   });
 
   it('expands multi-key scalar metadata and retains a dash fallback', () => {
@@ -715,8 +715,8 @@ describe('CompareV2', () => {
     const optionalRow = within(table)
       .getByRole('rowheader', { name: 'optional (values differ)' })
       .closest('tr')!;
-    expect(within(optionalRow).getByLabelText('Not provided')).toBeVisible();
-    expect(within(optionalRow).getByLabelText('Empty string')).toBeVisible();
+    expect(within(optionalRow).getByText('Not provided')).toBeVisible();
+    expect(within(optionalRow).getByText('Empty string')).toBeVisible();
     expect(within(table).getByText('0')).toBeVisible();
   });
 

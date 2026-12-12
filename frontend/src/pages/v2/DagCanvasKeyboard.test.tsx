@@ -21,7 +21,7 @@ vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   useReactFlow: () => ({ ...viewport, viewportInitialized: readiness.instance }),
   useNodesInitialized: () => readiness.nodes,
-  useStore: () => readiness.viewport,
+  useViewportStore: () => readiness.viewport,
   MiniMap: () => null,
   Background: () => null,
   ReactFlow: ({ onInit, children, nodesFocusable, fitViewOptions, maxZoom }: ReactFlowProps) => {
@@ -140,14 +140,14 @@ it('enables keyboard node movement only while unlocked', () => {
   expect(node).toHaveAttribute('data-focusable', 'false');
 });
 
+const graph = () => (
+  <DagCanvas
+    elements={[{ id: 'task', position: { x: 0, y: 0 }, data: { label: 'Task' } }]}
+    layers={['root']}
+    onElementClick={vi.fn()}
+  />
+);
 it('applies the measured initial viewport immediately without queuing a later fit', async () => {
-  const graph = () => (
-    <DagCanvas
-      elements={[{ id: 'task', position: { x: 0, y: 0 }, data: { label: 'Task' } }]}
-      layers={['root']}
-      onElementClick={vi.fn()}
-    />
-  );
   const { rerender } = render(graph());
   const region = screen.getByRole('region', { name: 'Pipeline graph' });
   Object.defineProperty(region, 'clientWidth', { value: 1000 });
@@ -180,12 +180,15 @@ it('applies the measured initial viewport immediately without queuing a later fi
 });
 
 it('preserves a manual pan made while the graph is still initializing', async () => {
-  const { rerender } = render(canvas());
+  const { rerender } = render(graph());
+  const region = screen.getByRole('region', { name: 'Pipeline graph' });
+  Object.defineProperty(region, 'clientWidth', { value: 1000 });
+  Object.defineProperty(region, 'clientHeight', { value: 600 });
   fireEvent.keyDown(screen.getByRole('region', { name: 'Pipeline graph' }), { key: 'ArrowLeft' });
   readiness.nodes = true;
   readiness.viewport = true;
   readiness.instance = true;
-  rerender(canvas());
+  rerender(graph());
   await new Promise((resolve) => requestAnimationFrame(resolve));
   expect(viewport.fitView).not.toHaveBeenCalled();
   expect(viewport.setViewport).toHaveBeenCalledExactlyOnceWith({ x: 50, y: 20, zoom: 2 });
@@ -194,15 +197,19 @@ it('preserves a manual pan made while the graph is still initializing', async ()
 it.each(['Zoom in', 'Zoom out', 'Fit view'])(
   'preserves an early %s control action',
   async (label) => {
-    const { rerender } = render(canvas());
+    const { rerender } = render(graph());
+    const region = screen.getByRole('region', { name: 'Pipeline graph' });
+    Object.defineProperty(region, 'clientWidth', { value: 1000 });
+    Object.defineProperty(region, 'clientHeight', { value: 600 });
     fireEvent.click(screen.getByRole('button', { name: label }));
     const calls = viewport.fitView.mock.calls.length;
     readiness.nodes = true;
     readiness.viewport = true;
     readiness.instance = true;
-    rerender(canvas());
+    rerender(graph());
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(viewport.fitView).toHaveBeenCalledTimes(calls);
+    expect(viewport.setViewport).not.toHaveBeenCalled();
     if (label === 'Zoom in') expect(viewport.zoomIn).toHaveBeenCalledOnce();
     if (label === 'Zoom out') expect(viewport.zoomOut).toHaveBeenCalledOnce();
   },

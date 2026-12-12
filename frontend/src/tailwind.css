@@ -9,6 +9,7 @@
 @config '../tailwind.config.js';
 @source '../index.html';
 @source './';
+@source '../scripts/tailwind-compat.smoke.mjs';
 
 /* Preserve shared utility colors and focus treatment. */
 @theme {

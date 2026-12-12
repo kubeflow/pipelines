@@ -725,7 +725,7 @@ export default (app: express.Application) => {
           task[direction]?.artifacts?.flatMap(
             (group) =>
               group.artifacts?.map((artifact) => ({
-                id: `${task.task_id}-${direction}-${group.artifact_key}`,
+                id: `${task.task_id}-${direction}-${group.artifact_key}-${artifact.artifact_id}`,
                 artifact_id: artifact.artifact_id,
                 run_id: task.run_id,
                 task_id: task.task_id,

@@ -92,7 +92,7 @@
 }
 .kfp-viewer-select:focus-visible,
 .kfp-viewer-table-sort:focus-visible {
-  outline: 2px solid var(--ring);
+  outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
 .kfp-html-viewer {

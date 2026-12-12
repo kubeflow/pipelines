@@ -713,7 +713,7 @@ if (process.env.KFP_SCALING_SAMPLES) {
 
           // The large graph starts at minimum zoom; zoom in so Fit View must update it.
           const beforeZoom = await viewport(page);
-          await page.getByRole('button', { name: 'Zoom In', exact: true }).click();
+          await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
           await changedViewport(page, beforeZoom);
           await settledViewport(page);
           const beforeFit = await viewport(page);
@@ -835,10 +835,12 @@ test('late runtime loop layout preserves manual zoom and pan', async () => {
       await page.goto(`${origin}/#/runs/details/${runId}`);
       await page.locator('.react-flow__node').first().waitFor();
       await settledViewport(page);
+      const initial = await viewport(page);
       await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
       await page.getByRole('region', { name: 'Pipeline graph' }).press('ArrowRight');
       await settledViewport(page);
       const before = await viewport(page);
+      assert.notDeepEqual(before, initial, 'manual interaction must change the viewport');
       releaseTasks();
       await geometry(page, 15);
       await settledViewport(page);

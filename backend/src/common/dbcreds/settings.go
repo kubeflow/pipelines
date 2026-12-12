@@ -323,10 +323,7 @@ func Bootstrap(ctx context.Context, provider Provider, target Target, options Bo
 
 	quoted := options.QuoteIdentifier(options.DBName)
 	warning, err := EnsureDatabase(options.DBName, options.Timeout,
-		func() error {
-			_, execErr := bootstrap.Exec(fmt.Sprintf("CREATE DATABASE %s", quoted))
-			return execErr
-		},
+		func() error { return CreateDatabaseIfMissing(ctx, bootstrap, target.Driver, options.DBName, quoted) },
 		options.Tolerate,
 		func() error { return Probe(ctx, provider, bootstrapTarget, options.DBName) })
 	if err != nil {
@@ -356,4 +353,26 @@ func Bootstrap(ctx context.Context, provider Provider, target Target, options Bo
 		return nil, warning, err
 	}
 	return db, warning, nil
+}
+
+// CreateDatabaseIfMissing checks the MySQL catalog before issuing DDL. MySQL
+// can wait for a schema lock when CREATE DATABASE names an existing database.
+func CreateDatabaseIfMissing(ctx context.Context, db *sql.DB, driver, name, quotedName string) error {
+	if driver == DriverMySQL {
+		const query = `SELECT EXISTS (
+			SELECT 1 FROM information_schema.SCHEMATA
+			WHERE IF(@@lower_case_table_names = 0,
+				BINARY SCHEMA_NAME = BINARY ?,
+				BINARY LOWER(SCHEMA_NAME) = BINARY LOWER(?))
+		)`
+		var exists bool
+		if err := db.QueryRowContext(ctx, query, name, name).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+	}
+	_, err := db.Exec("CREATE DATABASE " + quotedName)
+	return err
 }

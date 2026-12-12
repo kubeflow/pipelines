@@ -295,13 +295,13 @@ describe('ExecutionNode', () => {
       />,
     );
     const button = screen.getByRole('button', { name: /stuck-step/ });
-    expect(button).not.toHaveAttribute('aria-describedby');
+    expect(button).toHaveAttribute('aria-describedby', 'exec-1-status');
     await userEvent.tab();
     expect(button).toHaveFocus();
     const tooltip = await screen.findByTestId('lifecycle-tooltip');
     const describedBy = button.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
-    expect(tooltip.id).toBe(describedBy);
+    expect(describedBy?.split(' ')).toEqual(['exec-1-status', tooltip.id]);
     expect(tooltip).toHaveTextContent('Image pull problem');
     expect(tooltip).toHaveTextContent('Back-off pulling image "nope:latest"');
   });

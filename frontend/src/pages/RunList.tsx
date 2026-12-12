@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { NameTooltip } from 'src/components/CustomTableNameColumn';
+import { throwIfPaginationRestartRequired } from 'src/lib/Pagination';
 import { NavigationProps } from 'src/lib/Navigation';
 import * as React from 'react';
 import CustomTable, { Column, Row, CustomRendererProps } from 'src/components/CustomTable';
@@ -303,17 +305,19 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
   ) => {
     return (
       <div className='kfp-runs-name'>
-        <Link
-          data-testid='run-name-link'
-          data-run-id={props.id}
-          data-run-name={props.value || ''}
-          title={props.value ? `${props.value} · ${props.id}` : props.id}
-          onClick={(event) => event.stopPropagation()}
-          to={RoutePageFactory.runDetails(props.id)}
-          state={{ fromExperimentId: this.props.experimentIdMask }}
-        >
-          {props.value || props.id}
-        </Link>
+        <NameTooltip name={props.value ? `${props.value} · ${props.id}` : props.id}>
+          <Link
+            data-testid='run-name-link'
+            data-run-id={props.id}
+            data-run-name={props.value || ''}
+            title={props.value ? `${props.value} · ${props.id}` : props.id}
+            onClick={(event) => event.stopPropagation()}
+            to={RoutePageFactory.runDetails(props.id)}
+            state={{ fromExperimentId: this.props.experimentIdMask }}
+          >
+            {props.value || props.id}
+          </Link>
+        </NameTooltip>
       </div>
     );
   };
@@ -348,14 +352,16 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
       );
     } else {
       return (
-        <Link
-          className='kfp-runs-resource-link'
-          title={props.value.displayName || ''}
-          onClick={(event) => event.stopPropagation()}
-          to={url}
-        >
-          {props.value.displayName}
-        </Link>
+        <NameTooltip name={props.value.displayName || props.id}>
+          <Link
+            className='kfp-runs-resource-link'
+            title={props.value.displayName || ''}
+            onClick={(event) => event.stopPropagation()}
+            to={url}
+          >
+            {props.value.displayName}
+          </Link>
+        </NameTooltip>
       );
     }
   };
@@ -369,9 +375,11 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
     }
     const url = RoutePageFactory.recurringRunDetails(props.value.id);
     return (
-      <Link className='kfp-runs-resource-link' onClick={(e) => e.stopPropagation()} to={url}>
-        {props.value.displayName || '[View config]'}
-      </Link>
+      <NameTooltip name={props.value.displayName || '[View config]'}>
+        <Link className='kfp-runs-resource-link' onClick={(e) => e.stopPropagation()} to={url}>
+          {props.value.displayName || '[View config]'}
+        </Link>
+      </NameTooltip>
     );
   };
 
@@ -383,13 +391,15 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
       return <div>-</div>;
     }
     return (
-      <Link
-        className='kfp-runs-resource-link'
-        onClick={(e) => e.stopPropagation()}
-        to={RoutePageFactory.experimentDetails(props.value.id)}
-      >
-        {props.value.displayName}
-      </Link>
+      <NameTooltip name={props.value.displayName || props.value.id}>
+        <Link
+          className='kfp-runs-resource-link'
+          onClick={(e) => e.stopPropagation()}
+          to={RoutePageFactory.experimentDetails(props.value.id)}
+        >
+          {props.value.displayName}
+        </Link>
+      </NameTooltip>
     );
   };
 
@@ -466,6 +476,11 @@ class RunList extends React.PureComponent<RunListProps, RunListState> {
         displayRuns = (response.runs || []).map((r) => ({ run: r }));
         nextPageToken = response.next_page_token || '';
       } catch (err) {
+        if (request.isCurrent?.() === false) return '';
+        await throwIfPaginationRestartRequired(err);
+        request.onFailure?.();
+        if (request.isCurrent?.() === false) return '';
+
         const error = new Error(await errorToMessage(err));
         if (this._isMounted && generation === this._loadGeneration) {
           this.setStateSafe({ loadError: true });
