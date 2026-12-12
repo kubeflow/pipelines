@@ -21,7 +21,6 @@ CONTROL_PLANE_IMAGE_ARTIFACTS=(
   "frontend"
   "metadata-writer"
   "viewer-crd-controller"
-  "visualization-server"
   "cache-deployer"
   "cache-server"
   "metadata-envoy"

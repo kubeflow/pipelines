@@ -20,7 +20,10 @@ import (
 	"testing"
 
 	specPB "github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
+	_ "github.com/kubeflow/pipelines/backend/api/v1beta1/go_client"
 	pb "github.com/kubeflow/pipelines/backend/api/v2beta1/go_client"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // This is the commit that contains the proto generated files
@@ -72,14 +75,6 @@ func TestExperiments(t *testing.T) {
 	})
 }
 
-func TestVisualization(t *testing.T) {
-	testOBJ(t, caseOpts[*pb.Visualization]{
-		message:          visualization,
-		expectedPBPath:   generatePath("visualization.pb"),
-		expectedJSONPath: generatePath("visualization.json"),
-	})
-}
-
 func TestRecurringRun(t *testing.T) {
 	testOBJ(t, caseOpts[*pb.RecurringRun]{
 		message:          recurringRun,
@@ -102,4 +97,15 @@ func TestPlatformSpec(t *testing.T) {
 		expectedPBPath:   generatePath("platform_spec.pb"),
 		expectedJSONPath: generatePath("platform_spec.json"),
 	})
+}
+
+func TestLegacyVisualizationServiceRemoved(t *testing.T) {
+	for _, pkg := range []protoreflect.FullName{"api", "kubeflow.pipelines.backend.api.v2beta1"} {
+		if _, err := protoregistry.GlobalFiles.FindDescriptorByName(pkg.Append("RunService")); err != nil {
+			t.Fatalf("missing run service in %s: %v", pkg, err)
+		}
+		if _, err := protoregistry.GlobalFiles.FindDescriptorByName(pkg.Append("VisualizationService")); err != protoregistry.NotFound {
+			t.Errorf("expected %s.VisualizationService to be absent, got %v", pkg, err)
+		}
+	}
 }

@@ -260,7 +260,7 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   that upgrade or change production manifests. The fixture restores its original
   controller template and records results in `reports/handoff-wait.json`.
 
-- `image-builds.yml` loads the built visualization-server and metadata-writer archives and runs their runtime smoke/helper tests in disposable containers before uploading them. It checks that pip and ensurepip are absent. Visualization runs on native AMD64 and ARM64 runners; the ARM64 build uses a separate artifact name. Tests do not run during production Docker builds or write test artifacts into published layers. `make test-backend-visualization` also exercises the dependency-light notebook smoke test.
+- `image-builds.yml` loads the metadata-writer archive and runs its tests in a disposable container before upload. It checks that pip and ensurepip are absent.
 - The legacy cache rolling-upgrade workflow runs helper-image OSV coverage in a separate job so a scanner outage does not skip functional upgrade validation. Keep its scanner version/checksum aligned with `osv-scanner.yml`; the CI-script test checks both. The helper uses the digest-identical Google-hosted Alpine mirror to avoid Docker Hub rate limits (#4099). Coverage derives the Alpine ecosystem from the inspected image and requires BusyBox and musl records.
 
 - Cache rolling-upgrade acceptance pulls published baseline and fixture images directly through the Kind node CRI runtime with bounded retries. Only the locally built candidate uses `kind load docker-image`; exporting published multi-platform images through host Docker can leave missing index content during containerd import.
@@ -349,8 +349,8 @@ selected native config. Missing, tampered, ambiguous or mismatched chains fail.
 ## Release Python dependency resolution
 
 The release pip inventory is split into four disjoint jobs: SDK (7 projects,
-3 open PRs), runtime (5 projects, 3 PRs), docs/release tooling (3 projects, 2 PRs),
-and tools/samples (5 projects, 2 PRs). Together they cover all 20 maintained
+3 open PRs), runtime (4 projects, 3 PRs), docs/release tooling (3 projects, 2 PRs),
+and tools/samples (5 projects, 2 PRs). Together they cover all 19 maintained
 projects with the existing aggregate limit of ten open PRs. Shared dependencies
 are grouped by name within each job; changes shared across jobs may produce
 separate PRs and still require compatibility review. Parent projects and their
@@ -373,7 +373,7 @@ selector is silently ignored. Dependabot then uses its available patch within
 that minor line. These files select dependency
 and local development tooling, not the package's supported Python range.
 
-The backend, metadata writer and visualization projects select Python 3.11,
+The backend and metadata writer projects select Python 3.11,
 matching their runtime images. SDK and Kubernetes platform development tooling
 also select 3.11. Their dev requirements pin docformatter 1.7.7 to match the
 repository hook and support the SDK formatting lane on Python 3.9.
@@ -396,7 +396,7 @@ with an explicitly supplied Python version bypasses the failure this test guards
 
 ### Release updater audit
 
-All 20 configured projects were checked with uv 0.13.5 against
+All 19 configured projects were checked with uv 0.13.5 against
 `x86_64-manylinux_2_39`. The table records the resolver interpreter, not the
 minimum supported product Python. Pass means the existing requirements resolve;
 it does not guarantee every future proposed upgrade or hosted updater run passes.
@@ -408,7 +408,6 @@ it does not guarantee every future proposed upgrade or hosted updater run passes
 | `api/v2alpha1/python` | 3.14 | Pass |
 | `backend` | 3.11 (explicit) | Pass, including immediate metadata-writer requirements separately |
 | `backend/metadata_writer` | 3.11 (explicit) | Pass |
-| `backend/src/apiserver/visualization` | 3.11 (explicit) | Pass |
 | `backend/src/tensorboard` | 3.14 | Pass |
 | `backend/src/v2/test` | 3.14 | Pass; local SDK path handled separately |
 | `components/google-cloud` | 3.14 | Pass, setup dependencies |

@@ -129,7 +129,6 @@ updates:
     directories:
       - "/backend"
       - "/backend/metadata_writer"
-      - "/backend/src/apiserver/visualization"
       - "/backend/src/tensorboard"
       - "/proxy"
     schedule:

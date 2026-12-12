@@ -535,13 +535,6 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 	apiv1beta1.RegisterTaskServiceServer(s, server.NewTaskServer(resourceManager))
 	apiv1beta1.RegisterReportServiceServer(s, ReportServerV1)
 
-	apiv1beta1.RegisterVisualizationServiceServer(
-		s,
-		server.NewVisualizationServer(
-			resourceManager,
-			common.GetStringConfig(cm.VisualizationServiceHost),
-			common.GetStringConfig(cm.VisualizationServicePort),
-		))
 	apiv1beta1.RegisterAuthServiceServer(s, server.NewAuthServer(resourceManager))
 
 	apiv2beta1.RegisterExperimentServiceServer(s, ExperimentServer)
@@ -587,7 +580,6 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 	register(apiv1beta1.RegisterRunServiceHandlerFromEndpoint, "RunService")
 	register(apiv1beta1.RegisterTaskServiceHandlerFromEndpoint, "TaskService")
 	register(apiv1beta1.RegisterReportServiceHandlerFromEndpoint, "ReportService")
-	register(apiv1beta1.RegisterVisualizationServiceHandlerFromEndpoint, "Visualization")
 	register(apiv1beta1.RegisterAuthServiceHandlerFromEndpoint, "AuthService")
 
 	// Create gRPC HTTP MUX and register services for v2beta1 api.

@@ -18,7 +18,6 @@ const proxyPaths = [
   '/k8s',
   '/ml_metadata',
   '/system',
-  '/visualizations',
 ];
 
 const proxy = proxyPaths.reduce<Record<string, { target: string; changeOrigin: boolean }>>(
