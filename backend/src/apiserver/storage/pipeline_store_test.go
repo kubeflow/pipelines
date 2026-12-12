@@ -2343,3 +2343,94 @@ func TestDeletePipelineAndVersions_RollbackOnPipelineDeleteFailure(t *testing.T)
 	require.Nil(t, err)
 	assert.Equal(t, versionTags, loadedVersionTags, "Version tags should survive the rollback")
 }
+
+// TestCreatePipelineVersionReady_AtomicRollbackAndRetry verifies that a
+// failed version-and-tag insertion leaves no partial SQL records and that
+// retrying with the same pipeline and version name succeeds.
+func TestCreatePipelineVersionReady_AtomicRollbackAndRetry(t *testing.T) {
+	db, testDialect := NewFakeDBOrFatal()
+	defer db.Close()
+
+	pipelineStore := NewPipelineStore(
+		db,
+		util.NewFakeTimeForEpoch(),
+		util.NewFakeUUIDGeneratorOrFatal(DefaultFakePipelineId, nil),
+		testDialect,
+	)
+
+	_, err := pipelineStore.CreatePipeline(
+		createPipeline("atomic-pipeline", "test pipeline", ""),
+	)
+	require.NoError(t, err)
+
+	pipelineStore.uuid = util.NewFakeUUIDGeneratorOrFatal(DefaultFakePipelineIdTwo, nil)
+
+	pipelineVersion := createPipelineVersion(
+		DefaultFakePipelineId,
+		"atomic-version",
+		"",
+		"",
+		"",
+		"",
+	)
+	pipelineVersion.Status = model.PipelineVersionCreating
+	pipelineVersion.Tags = map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+
+	// Fail tag insertion after the pipeline version row has been inserted.
+	_, err = db.Exec(`
+CREATE TRIGGER fail_pipeline_version_tag_insert
+BEFORE INSERT ON pipeline_version_tags
+BEGIN
+SELECT RAISE(ABORT, 'simulated tag insertion failure');
+END
+`)
+	require.NoError(t, err)
+
+	createdVersion, err := pipelineStore.CreatePipelineVersionReady(pipelineVersion)
+	require.Error(t, err)
+	assert.Nil(t, createdVersion)
+
+	// Verify directly in SQL that the failed transaction left no version.
+	var versionCount int
+	err = db.QueryRow(
+		`SELECT COUNT(*) FROM pipeline_versions WHERE PipelineId = ? AND Name = ?`,
+		DefaultFakePipelineId,
+		"atomic-version",
+	).Scan(&versionCount)
+	require.NoError(t, err)
+	assert.Equal(t, 0, versionCount)
+
+	// Verify directly in SQL that no tags were persisted either.
+	var tagCount int
+	err = db.QueryRow(
+		`SELECT COUNT(*) FROM pipeline_version_tags WHERE PipelineVersionId = ?`,
+		DefaultFakePipelineIdTwo,
+	).Scan(&tagCount)
+	require.NoError(t, err)
+	assert.Equal(t, 0, tagCount)
+
+	// Remove the failure trigger and retry with the same pipeline and version name.
+	_, err = db.Exec(`DROP TRIGGER fail_pipeline_version_tag_insert`)
+	require.NoError(t, err)
+
+	retriedVersion, err := pipelineStore.CreatePipelineVersionReady(pipelineVersion)
+	require.NoError(t, err)
+	require.NotNil(t, retriedVersion)
+
+	assert.Equal(t, DefaultFakePipelineIdTwo, retriedVersion.UUID)
+	assert.Equal(t, model.PipelineVersionReady, retriedVersion.Status)
+
+	expectedTags := map[string]string{
+		"team": "ml",
+		"env":  "test",
+	}
+	assert.Equal(t, expectedTags, retriedVersion.Tags)
+
+	// Verify the persisted tags through the SQL-backed store.
+	actualTags, err := pipelineStore.GetPipelineVersionTags(retriedVersion.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, expectedTags, actualTags)
+}

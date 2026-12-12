@@ -125,7 +125,7 @@ jobs:
       matrix:
         k8s_version: ["v1.36.1"]
         cache_enabled: ["true", "false"]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "v4.0.13", "v4.1.7" ]
         proxy: [ "false" ]
         # Automatic runs split the dominant Critical suite across two Kind
         # runners. Manual dispatch retains the historical unsharded labels.
@@ -167,7 +167,7 @@ jobs:
           # TODO: expand when additional standalone/postgresql/* overlays exist.
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
-            argo_version: "v4.1.6"
+            argo_version: "v4.1.7"
             proxy: "false"
             pod_to_pod_tls_enabled: "false"
             db_type: "pgx"
@@ -347,7 +347,7 @@ jobs:
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           cache_enabled: "false"
-          argo_version: "v4.1.6"
+          argo_version: "v4.1.7"
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
@@ -553,7 +553,7 @@ jobs:
 
       - name: Deploy MLflow with Kubernetes auth
         id: deploy-mlflow
-        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@a29d50819db0de097632829aa534427865c89e89
+        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@f4cb1822bc06094065d276a3b4362c7bc55699c6
         if: ${{ steps.create-cluster.outcome == 'success' && matrix.mlflow_auth_type == 'kubernetes' }}
         with:
           namespace: 'opendatahub'

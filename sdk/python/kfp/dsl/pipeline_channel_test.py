@@ -13,10 +13,16 @@
 # limitations under the License.
 """Tests for kfp.dsl.pipeline_channel."""
 
+import operator
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from typing import List
 
 from absl.testing import parameterized
+from google.protobuf import json_format
 
 from kfp import dsl
 from kfp.dsl import Artifact, Dataset, Output, pipeline_channel
@@ -457,6 +463,231 @@ class TestOneOfRequiresSameType(unittest.TestCase):
                 with dsl.Elif(flip_coin_task.output == 'tails'):
                     t2 = print_and_return(text='Got tails!')
                 print_and_return(text=dsl.OneOf(t1.output, t2.output))
+
+
+class TestOneOfInputValidation(unittest.TestCase):
+    def test_no_channels_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf requires at least one channel',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline() -> str:
+                return dsl.OneOf()
+
+    def test_channels_outside_condition_branches_raise(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline() -> str:
+                t1 = print_and_return(text='a')
+                t2 = print_and_return(text='b')
+                return dsl.OneOf(t1.output, t2.output)
+
+    def test_channel_from_lone_if_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(x: str) -> str:
+                with dsl.If(x == 'foo'):
+                    t1 = print_and_return(text='a')
+                return dsl.OneOf(t1.output)
+
+    def test_pipeline_parameter_channel_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+        ):
+
+            @dsl.pipeline
+            def my_pipeline(x: str) -> str:
+                return dsl.OneOf(x)
+
+    def test_mixed_branch_and_non_branch_channels_raise_in_any_order(self):
+        for branch_first in (True, False):
+            with self.subTest(branch_first=branch_first):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'dsl\.OneOf must be given outputs of tasks that are inside the branches',
+                ):
+
+                    @dsl.pipeline
+                    def my_pipeline(x: str) -> str:
+                        root = print_and_return(text='root')
+                        with dsl.If(x == 'foo'):
+                            t1 = print_and_return(text='a')
+                        with dsl.Else():
+                            print_and_return(text='b')
+                        if branch_first:
+                            return dsl.OneOf(t1.output, root.output)
+                        return dsl.OneOf(root.output, t1.output)
+
+    def test_valid_oneof_still_works(self):
+
+        @dsl.pipeline
+        def my_pipeline(x: str) -> str:
+            with dsl.If(x == 'foo'):
+                t1 = print_and_return(text='a')
+            with dsl.Else():
+                t2 = print_and_return(text='b')
+            return dsl.OneOf(t1.output, t2.output)
+
+        self.assertIsNotNone(my_pipeline.pipeline_spec)
+
+
+class TestConditionNoneOperand(unittest.TestCase):
+    OPERATORS = (
+        operator.eq,
+        operator.ne,
+        operator.lt,
+        operator.le,
+        operator.gt,
+        operator.ge,
+    )
+    MESSAGE = r'None is not a supported operand'
+
+    def test_pipeline_parameter_compared_to_none_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline(x: str):
+                        with dsl.If(op(x, None)):
+                            print_and_return(text='a')
+
+    def test_task_output_compared_to_none_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline():
+                        t = print_and_return(text='a')
+                        with dsl.If(op(t.output, None)):
+                            print_and_return(text='b')
+
+    def test_none_on_the_left_raises(self):
+        for op in self.OPERATORS:
+            with self.subTest(op=op.__name__):
+                with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+                    @dsl.pipeline
+                    def my_pipeline(x: str):
+                        with dsl.If(op(None, x)):
+                            print_and_return(text='a')
+
+    def test_elif_and_condition_raise(self):
+        with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+            @dsl.pipeline
+            def my_pipeline(x: str):
+                with dsl.If(x == 'a'):
+                    print_and_return(text='a')
+                with dsl.Elif(x == None):
+                    print_and_return(text='b')
+
+        with self.assertRaisesRegex(ValueError, self.MESSAGE):
+
+            @dsl.pipeline
+            def my_pipeline_condition(x: str):
+                with dsl.Condition(x != None):
+                    print_and_return(text='a')
+
+    def test_string_none_still_works(self):
+
+        @dsl.pipeline
+        def my_pipeline(x: str):
+            with dsl.If(x == 'None'):
+                print_and_return(text='a')
+
+        # the literal string 'None' must still reach the compiled condition
+        spec_json = json_format.MessageToJson(my_pipeline.pipeline_spec)
+        self.assertIn(
+            "inputs.parameter_values['pipelinechannel--x'] == 'None'",
+            spec_json,
+        )
+
+    def test_none_operand_raises_under_python_O(self):
+        # assert statements are stripped under -O, so the check must be a
+        # real raise. Run in a subprocess to exercise the -O interpreter.
+        # The script goes in a file because @dsl.component reads the
+        # source of the decorated function.
+        script = """
+import operator
+import sys
+
+# under -O asserts are stripped and __debug__ is False
+if __debug__:
+    sys.exit(2)
+
+from kfp import dsl
+
+
+@dsl.component
+def echo(text: str) -> str:
+    return text
+
+
+def raises_value_error(build):
+    try:
+        build()
+    except ValueError as e:
+        return 'None is not a supported operand' in str(e)
+    return False
+
+
+def param_case(op):
+    @dsl.pipeline
+    def p(x: str):
+        with dsl.If(op(x, None)):
+            echo(text='a')
+
+
+def output_case(op):
+    @dsl.pipeline
+    def p():
+        t = echo(text='a')
+        with dsl.If(op(t.output, None)):
+            echo(text='b')
+
+
+OPERATORS = (
+    operator.eq,
+    operator.ne,
+    operator.lt,
+    operator.le,
+    operator.gt,
+    operator.ge,
+)
+failures = []
+for op in OPERATORS:
+    for name, case in (('parameter', param_case), ('output', output_case)):
+        if not raises_value_error(lambda: case(op)):
+            failures.append(f'{name} {op.__name__}')
+if failures:
+    print('did not raise ValueError:', failures)
+    sys.exit(1)
+"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            script_path = os.path.join(tmp_dir, 'none_operand_script.py')
+            with open(script_path, 'w') as f:
+                f.write(script)
+            result = subprocess.run(
+                [sys.executable, '-O', script_path],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(
+            result.returncode, 0, msg=result.stdout + result.stderr
+        )
 
 
 if __name__ == '__main__':

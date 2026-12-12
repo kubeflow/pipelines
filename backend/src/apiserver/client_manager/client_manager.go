@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,9 +44,11 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	commonsql "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/dbcreds"
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
@@ -305,7 +308,7 @@ func (c *ClientManager) init(options *Options) error {
 	}
 	glog.Info("Initializing client manager")
 	glog.Info("Initializing DB client...")
-	db, backfillDB, dbDialect, gcIndexChecker := initDBClient(common.GetDurationConfig(initConnectionTimeout))
+	db, backfillDB, dbDialect, gcIndexChecker := initDBClient(options.Context, common.GetDurationConfig(initConnectionTimeout))
 	db.SetConnMaxLifetime(common.GetDurationConfig(dbConMaxLifeTime))
 	c.dbDialect = dbDialect
 	glog.Info("DB client initialized successfully")
@@ -425,9 +428,8 @@ func (status garbageCollectorIndexStatus) isReady(spec garbageCollectorIndexSpec
 }
 
 // validateGarbageCollectorIndexes only reads database catalog metadata. Index
-// creation is an explicit operator migration so API-server startup never runs
-// heavyweight DDL from every replica. All required indexes must be present
-// and usable.
+// preparation runs separately from startup and collection. All required indexes
+// must be present and usable before retention can process runs.
 func validateGarbageCollectorIndexes(db *gorm.DB, dialect sqldrv.DBDialect) (bool, error) {
 	for _, spec := range garbageCollectorRequiredIndexes {
 		ready, err := validateGarbageCollectorIndex(db, dialect, spec)
@@ -477,11 +479,19 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 			GROUP BY table_namespace.nspname, table_class.relname, index_class.relname,
 			         index_metadata.indisvalid, index_metadata.indisready`, garbageCollectorTableName, spec.name).Row()
 	case "mysql":
+		var version string
+		if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil {
+			return false, fmt.Errorf("read retention database version: %w", err)
+		}
+		visibility := "IS_VISIBLE = 'YES'"
+		if strings.Contains(strings.ToLower(version), "mariadb") {
+			visibility = "IGNORED = 'NO'"
+		}
 		row = db.Raw(`
 			SELECT DATABASE(), TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
 			       GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ','),
 			       TRUE, TRUE,
-			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE') = COUNT(*)
+			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE' AND `+visibility+`) = COUNT(*)
 			FROM information_schema.STATISTICS
 			WHERE TABLE_SCHEMA = DATABASE()
 			  AND TABLE_NAME = ?
@@ -512,11 +522,18 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 }
 
 func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialect, func() bool) {
-	pool, _, dbDialect, gcIndexChecker := initDBClient(initConnectionTimeout)
+	pool, _, dbDialect, gcIndexChecker := initDBClient(context.Background(), initConnectionTimeout)
 	return pool, dbDialect, gcIndexChecker
 }
 
-func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	return initDBClientWithMigration(ctx, initConnectionTimeout, mlmd.CutoverEnabled)
+}
+
+func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.Duration, allowCutover bool) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Allowed driverName values:
 	// 1) To use MySQL, use `mysql`
 	// 2) To use PostgreSQL, use `pgx`
@@ -556,19 +573,21 @@ func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldr
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	util.TerminateIfError(err)
 	dbDialect := sqldrv.NewDBDialect(driverName)
-
-	legacy, err := isLegacySchema(db)
-	if err != nil {
-		glog.Fatalf("failed to detect schema version: %v", err)
-	}
-	if legacy {
-		// Legacy schema (pre-2.15): run the one-time legacy upgrade to shrink columns,
-		// clean up legacy indexes/constraints, and perform backfills.
-		util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
-	} else {
-		// Non-legacy schema (>=2.15): run autoMigrate for both first-time installs and
-		// upgrades between >=2.15 versions.
-		util.TerminateIfError(autoMigrate(db))
+	sqlDB, err := db.DB()
+	util.TerminateIfError(err)
+	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
+	util.TerminateIfError(err)
+	if !bootstrapped {
+		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover))
+		legacy, err := isLegacySchema(db)
+		if err != nil {
+			glog.Fatalf("failed to detect schema version: %v", err)
+		}
+		if legacy {
+			util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
+		} else {
+			util.TerminateIfError(autoMigrate(db))
+		}
 	}
 
 	createExpressionIndexes(db, dbDialect)
@@ -586,8 +605,8 @@ func initDBClient(initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldr
 	}
 	if (common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0) && !gcIndexChecker() {
 		glog.Warning("Run GC paused: idx_run_gc_lifecycle and/or idx_run_gc_archived is missing or incompatible. " +
-			"Apply the online index migration in docs/agents/development.md; " +
-			"GC re-checks the index on every collection tick and starts automatically once it is ready.")
+			"The background index preparer will create missing indexes online; " +
+			"GC remains paused until preparation succeeds. See docs/agents/development.md for recovery guidance.")
 	}
 
 	newdb, err := db.DB()
@@ -660,7 +679,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 	// Refer to manifests/kustomize/third-party/postgresql/base/pg-secret.yaml
 	drvDialect := sqldrv.NewDBDialect(driverName)
 	operation = func() error {
-		_, err = db.Exec(fmt.Sprintf("CREATE DATABASE %s", drvDialect.QuoteIdentifier(dbName)))
+		err = dbcreds.CreateDatabaseIfMissing(context.Background(), db, driverName, dbName, drvDialect.QuoteIdentifier(dbName))
 		if ignoreAlreadyExistError(drvDialect, err) != nil {
 			return err
 		}
@@ -912,8 +931,31 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 
-	if err := db.AutoMigrate(model.AllModels()...); err != nil {
+	reconcileDB := db.Session(&gorm.Session{})
+	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
+	models := model.AllModels()
+	if db.Name() == "mysql" {
+		layout, err := transfer.InspectMySQLReceiptLayout(db)
+		if err != nil {
+			return err
+		}
+		if layout.SourceWidth != 0 {
+			// Both receipt layouts are usable. Reconciliation can rebuild the
+			// released table solely to match the native model's Source width.
+			models = slices.DeleteFunc(models, func(entry any) bool {
+				_, receipt := entry.(*model.TransferReceipt)
+				return receipt
+			})
+		}
+	}
+	if err := reconcileDB.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
+	}
+	if err := reconcileNativeCacheColumn(db); err != nil {
+		if errors.Is(err, errIncompatibleCacheColumn) {
+			return err
+		}
+		glog.Warningf("Native cached task column upgrade deferred: %v", err)
 	}
 
 	return nil
@@ -1319,8 +1361,8 @@ var expressionIndexes = []expressionIndexSpec{
 // and unique) exist. Only runs on PostgreSQL (pgx); other dialects are
 // no-ops.
 //
-// Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are left
-// to an explicit operator migration because run_details can be a very large,
+// Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are built
+// separately in the background because run_details can be a very large,
 // high-write table, these indexes track the number of pipelines/experiments,
 // not run history. Building them automatically on every startup is cheap, so
 // a best-effort self-heal here (see ensureExpressionIndex) is an acceptable

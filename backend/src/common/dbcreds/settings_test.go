@@ -18,6 +18,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -129,6 +130,23 @@ func (fakeConn) Begin() (driver.Tx, error) {
 }
 func (fakeConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
 	return driver.RowsAffected(0), nil
+}
+
+func (fakeConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &missingDatabaseRow{}, nil
+}
+
+type missingDatabaseRow struct{ read bool }
+
+func (*missingDatabaseRow) Columns() []string { return []string{"exists"} }
+func (*missingDatabaseRow) Close() error      { return nil }
+func (r *missingDatabaseRow) Next(values []driver.Value) error {
+	if r.read {
+		return io.EOF
+	}
+	r.read = true
+	values[0] = false
+	return nil
 }
 
 func TestSettingsWarnings(t *testing.T) {

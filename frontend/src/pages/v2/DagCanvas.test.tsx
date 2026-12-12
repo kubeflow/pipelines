@@ -42,6 +42,15 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+it('sets an explicit light palette on the DAG canvas', () => {
+  render(
+    <CommonTestWrapper>
+      <DagCanvas {...props()} />
+    </CommonTestWrapper>,
+  );
+  expect(screen.getByTestId('rf__wrapper')).toHaveClass('light');
+});
+
 it.each(['Expand all', 'Collapse all'])(
   'restores %s and individual choices after remount',
   (action) => {

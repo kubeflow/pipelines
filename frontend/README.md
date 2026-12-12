@@ -261,9 +261,13 @@ With `ARTIFACTS_SERVICE_PROXY_ENABLED=true`, HTTP(S) requests use the namespace
 artifact service and its `HTTP_BASE_URL` and HTTP credentials. Otherwise the shared
 UI serves them using its configuration. Configure each actual serving process;
 proxy mode does not require copying namespace HTTP credentials into the shared UI.
-Absolute HTTP bases confine every request/redirect to the approved origin and path.
-The scheme-less gateway form retains its domain-allowlisted redirect behavior and
-strips configured authentication when the origin changes. Redirects are no longer
+Absolute HTTP bases confine every request and redirect to the configured origin
+and path. Scheme-less gateways can upgrade to HTTPS on standard ports within
+the configured path. For a gateway that redirects to another hostname, add its
+exact origin to
+`ALLOWED_ARTIFACT_REDIRECT_ORIGINS` in `pipeline-install-config`. Every hop
+must also pass the domain regex. The server strips configured authentication
+when the origin changes. Redirects are no longer
 required to have a namespace-shaped path. Destination controls alone do not prove
 object ownership. See [HTTP serving configuration](../docs/operator-guides/server-config.md#http-artifact-serving-configuration).
 
