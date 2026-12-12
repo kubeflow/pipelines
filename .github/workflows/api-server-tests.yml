@@ -125,6 +125,8 @@ jobs:
       fail-fast: false # So that failure in 1 type of parameterized job does not cause other jobs to terminate prematurely
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
 
+    env:
+      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -195,8 +197,6 @@ jobs:
         uses: ./.github/actions/test-and-report
         if: ${{ steps.configure.outcome == 'success' }}
         id: test-run
-        env:
-          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.1.7' && matrix.k8s_version == 'v1.36.1' && matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
         with:
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
@@ -209,6 +209,14 @@ jobs:
           report_name: "Standalone_k8sVersion=${{ matrix.k8s_version }}_argoVersion=${{ matrix.argo_version }}_cacheEnabled=${{ matrix.cache_enabled }}_proxyEnabled=${{ matrix.proxy }}_dbType=${{ matrix.db_type }}_pipelineStore=${{ matrix.pipeline_store }}_tlsEnabled=${{ matrix.pod_to_pod_tls_enabled }}"
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
+
+      - name: Require KFP Argo compatibility results
+        if: >-
+          env.ARGO_COMPATIBILITY_TESTS == 'true' &&
+          (github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/'))
+        run: >-
+          python3 .github/resources/scripts/verify_migrated_specs.py
+          "${{ env.API_TESTS_DIR }}/reports/api.json" .github/resources/argo-compatibility-specs.json
 
 
   api-test-k8s-native:

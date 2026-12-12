@@ -61,7 +61,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 	BeforeEach(func() {
 		diagnosticRunID = ""
 		if os.Getenv(argoCompatibilityTestsEnvironmentVariable) != "true" {
-			Skip("Argo compatibility tests run only in the canonical Argo 4 API test job")
+			Skip("Argo compatibility tests run only in selected standalone API jobs")
 		}
 	})
 
@@ -71,7 +71,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		}
 	})
 
-	It("creates a disabled recurring run and its ScheduledWorkflow", func() {
+	It("creates a disabled recurring run and its ScheduledWorkflow", Label("ArgoRecurringRun"), func() {
 		pipelineFile := filepath.Join(testutil.GetValidPipelineFilesDir(), helloWorldPipelineFileName)
 		createdExperiment := createExperiment(experimentName)
 		createdPipeline := uploadAPipeline(pipelineFile, &testContext.Pipeline.PipelineGeneratedName)
@@ -141,8 +141,19 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		}, "30s", "1s").Should(Succeed())
 	})
 
-	It("retries a failed run through the run API", func() {
-		pipelineFile := filepath.Join(testutil.GetValidPipelineFilesDir(), "failing", "fail_v2.yaml")
+	It("recovers the same failed run through the KFP retry API", Label("ArgoRetryRun"), func() {
+		configMaps := k8Client.CoreV1().ConfigMaps(testutil.GetNamespace())
+		readiness, err := configMaps.Create(context.Background(), &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "kfp-retry-"},
+			Data:       map[string]string{"readiness": "blocked"},
+		}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			err := configMaps.Delete(context.Background(), readiness.Name, metav1.DeleteOptions{})
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		pipelineFile := filepath.Join(pipelineFilesRootDir, "argo_compatibility", "retry_run.yaml")
 		createdExperiment := createExperiment(experimentName)
 		createdPipeline := uploadAPipeline(pipelineFile, &testContext.Pipeline.PipelineGeneratedName)
 		createdPipelineVersion := testutil.GetLatestPipelineVersion(pipelineClient, &createdPipeline.PipelineID)
@@ -150,7 +161,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 			&createdPipeline.PipelineID,
 			&createdPipelineVersion.PipelineVersionID,
 			&createdExperiment.ExperimentID,
-			testutil.GetPipelineRunTimeInputs(pipelineFile),
+			map[string]interface{}{"config_map_name": readiness.Name},
 		)
 		diagnosticRunID = createdRun.RunID
 
@@ -164,21 +175,32 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		failedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
 		stateHistoryLengthBeforeRetry := len(failedRun.StateHistory)
 
-		err := runClient.Retry(&runparams.RunServiceRetryRunParams{RunID: createdRun.RunID})
+		expectRetryLog(createdRun.RunID, "readiness", "readiness=blocked")
+		producerUID := retryStagePod(createdRun.RunID, "producer").UID
+		Expect(producerUID).NotTo(BeEmpty())
+		readiness.Data["readiness"] = "ready"
+		_, err = configMaps.Update(context.Background(), readiness, metav1.UpdateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		err = runClient.Retry(&runparams.RunServiceRetryRunParams{RunID: createdRun.RunID})
 		Expect(err).NotTo(HaveOccurred())
 
 		testutil.WaitForRunToBeInState(
 			runClient,
 			&createdRun.RunID,
-			[]run_model.V2beta1RuntimeState{run_model.V2beta1RuntimeStateFAILED},
+			[]run_model.V2beta1RuntimeState{run_model.V2beta1RuntimeStateSUCCEEDED},
 			&retryTimeout,
 		)
 		retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
+		Expect(retriedRun.RunID).To(Equal(createdRun.RunID))
+		expectRetryLog(createdRun.RunID, "readiness", "readiness=ready")
+		Expect(retryStagePod(createdRun.RunID, "producer").UID).To(Equal(producerUID))
+		expectRetryLog(createdRun.RunID, "consumer", "consumed="+string(producerUID))
 		Expect(len(retriedRun.StateHistory)).To(BeNumerically(">", stateHistoryLengthBeforeRetry))
 		Expect(runtimeStateAppearsAfter(retriedRun.StateHistory, stateHistoryLengthBeforeRetry, run_model.V2beta1RuntimeStateRUNNING)).To(BeTrue())
 	})
 
-	It("writes execution and artifact metadata and serves archived logs after pod deletion", func() {
+	It("writes execution and artifact metadata and serves archived logs after pod deletion", Label("ArgoArtifactLogs"), func() {
 		pipelineFile := filepath.Join(pipelineFilesRootDir, "argo_compatibility", "fast_artifact.yaml")
 		mlmdClient, err := testutils.NewTestMlmdClient(
 			"127.0.0.1",
@@ -297,6 +319,26 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 		}, "90s", "3s").Should(ContainSubstring("input:  foo"))
 	})
 })
+
+func retryStagePod(runID, stage string) *corev1.Pod {
+	GinkgoHelper()
+	pods, err := k8Client.CoreV1().Pods(testutil.GetNamespace()).List(context.Background(), metav1.ListOptions{
+		LabelSelector: fmt.Sprintf("%s=%s,kfp-retry-stage=%s", commonutil.LabelKeyWorkflowRunId, runID, stage),
+	})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(pods.Items).To(HaveLen(1), "expected one %s pod for run %s", stage, runID)
+	return &pods.Items[0]
+}
+
+func expectRetryLog(runID, stage, expected string) {
+	GinkgoHelper()
+	pod := retryStagePod(runID, stage)
+	Eventually(func(g Gomega) {
+		logs, err := readArgoCompatibilityRunLog(runID, pod.Name)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(logs).To(ContainSubstring(expected))
+	}, 90*time.Second, 2*time.Second).Should(Succeed())
+}
 
 func collectArgoCompatibilityDiagnostics(runID string) string {
 	var report strings.Builder
