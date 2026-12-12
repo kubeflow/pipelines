@@ -105,9 +105,24 @@ Before upgrading, migrate direct API clients and V1 workflows that depend on
 server-generated TFX reports to component-generated HTML artifacts. V2 Run
 Details artifact viewers and TensorBoard use separate paths.
 
-After upgrading, remove the obsolete Deployment, Service, ServiceAccount and
-applicable Istio resources. Applying new manifests alone leaves these resources
-running. See the [HTML example and cleanup commands](../concepts/output-artifact.md#migrating-from-the-python-visualization-server).
+### Remove the old visualization server
+
+After migrating callers and confirming the API and UI rollouts, remove the old
+server. A plain `kubectl apply` leaves its Pods running. If your deployment tool
+already pruned these resources, the commands skip them. Replace `kubeflow`
+with your installation namespace.
+
+```bash
+kubectl -n kubeflow delete deployment,service,serviceaccount ml-pipeline-visualizationserver --ignore-not-found
+# Istio installations only
+kubectl -n kubeflow delete authorizationpolicy,destinationrule ml-pipeline-visualizationserver --ignore-not-found
+# Verify that no legacy Pods remain after termination
+kubectl -n kubeflow get pods -l app=ml-pipeline-visualizationserver
+```
+
+Check custom overlays and older per-profile deployments for additional copies.
+Keep the TensorBoard viewer controller and artifact proxy. See the
+[HTML example and per-profile cleanup instructions](../concepts/output-artifact.md#migrating-from-the-python-visualization-server).
 
 ## Database migration paths
 

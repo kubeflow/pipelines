@@ -1,5 +1,17 @@
 Changelog
 
+## Unreleased
+
+### Upgrade action required for 2.18.4
+
+KFP 2.18.4 removes the legacy Python visualization server. Before upgrading,
+migrate API callers and V1 workflows that generate TFX reports to component-produced
+HTML artifacts. After rollout, **delete the old `ml-pipeline-visualizationserver`
+resources** and verify that its Pods are gone. Applying the new manifests alone
+leaves the server running. Follow the [cleanup commands](https://github.com/kubeflow/pipelines/blob/2.18.4/docs/operator-guides/upgrade-2.18.md#remove-the-old-visualization-server),
+including the Istio step where applicable. V2 artifact viewers and TensorBoard
+continue to work independently. [#16390](https://github.com/kubeflow/pipelines/pull/16390)
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance
