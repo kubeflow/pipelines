@@ -5543,6 +5543,39 @@ class TestFanInTaskOutputs(unittest.TestCase):
             consumer_input(pipeline).WhichOneof('kind'), 'runtime_value'
         )
 
+        # A declared string item type is incompatible with a List[int] input
+        # in both spellings, so both keep placeholder lowering with a warning
+        # instead of compiling to a static list.
+        @dsl.component
+        def produce_strings_typing() -> List[str]:
+            return ['a']
+
+        def builtin_string_items_to_ints():
+            with dsl.ParallelFor(produce_strings().output) as item:
+                consume(values=[item])
+
+        def typing_string_items_to_ints():
+            with dsl.ParallelFor(produce_strings_typing().output) as item:
+                consume(values=[item])
+
+        for body in [
+            builtin_string_items_to_ints,
+            typing_string_items_to_ints,
+        ]:
+            with (
+                self.subTest(body=body.__name__),
+                self.assertWarnsRegex(
+                    UserWarning, 'compiled as a constant with pipeline channel'
+                ),
+            ):
+                pipeline = dsl.pipeline(name=body.__name__.replace('_', '-'))(
+                    body
+                )
+                self.assertEqual(
+                    consumer_input(pipeline).WhichOneof('kind'),
+                    'runtime_value',
+                )
+
     def test_constant_list_compilation_is_unchanged(self):
 
         @dsl.component
@@ -6751,6 +6784,8 @@ class TestPlatformConfig(unittest.TestCase):
                     name,
                     '/kfp-workspace-backup/x',
                     's3://bucket/kfp-workspace/x',
+                    'file:///kfp-workspace-backup/x',
+                    '-o/kfp-workspaces/x',
                 ]
             )
 
@@ -6826,6 +6861,74 @@ class TestPlatformConfig(unittest.TestCase):
         def bound(required: List[str], path: str = '/data/model'):
             list_default(paths=required)
             string_default(path=path)
+
+    def test_compile_fails_for_workspace_mount_path_in_file_uri_and_compact_flag(
+        self,
+    ):
+        """Tests that a scalar or list member that reaches the workspace mount
+        path through a file URI or a compact flag needs workspace config."""
+
+        @dsl.component
+        def uses_path(path: str):
+            print(path)
+
+        @dsl.component
+        def uses_paths(paths: List[str]):
+            print(paths)
+
+        def scalar_file_uri():
+            uses_path(path='file:///kfp-workspace/data/model')
+
+        def scalar_compact_flag():
+            uses_path(path='-o/kfp-workspace/data/model')
+
+        def list_file_uri():
+            uses_paths(paths=['file:///kfp-workspace/data/model'])
+
+        def list_compact_flag():
+            uses_paths(paths=['-o' + '/kfp-workspace/data/model'])
+
+        def list_placeholder_compact_flag():
+            uses_paths(paths=['-o' + dsl.WORKSPACE_PATH_PLACEHOLDER + '/model'])
+
+        # The backend driver checks path characters as ASCII bytes, so a
+        # non-ASCII character after the mount path is a boundary too.
+        def list_file_uri_non_ascii_suffix():
+            uses_paths(paths=['file:///kfp-workspaceé/x'])
+
+        def list_compact_flag_non_ascii_suffix():
+            uses_paths(paths=['-o/kfp-workspaceé/x'])
+
+        for pipeline_func in [
+            scalar_file_uri,
+            scalar_compact_flag,
+            list_file_uri,
+            list_compact_flag,
+            list_placeholder_compact_flag,
+            list_file_uri_non_ascii_suffix,
+            list_compact_flag_non_ascii_suffix,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'Workspace features are used \(e\.g\., dsl\.WORKSPACE_PATH_PLACEHOLDER\) but PipelineConfig\.workspace\.size is not set\.',
+                ):
+                    dsl.pipeline(pipeline_func)
+
+        # A tilde after the mount path is a path character in both the
+        # driver and the mount path pattern, so it needs no workspace.
+        def list_file_uri_tilde_suffix():
+            uses_paths(paths=['file:///kfp-workspace~x'])
+
+        def list_compact_flag_tilde_suffix():
+            uses_paths(paths=['-o/kfp-workspace~x'])
+
+        for pipeline_func in [
+            list_file_uri_tilde_suffix,
+            list_compact_flag_tilde_suffix,
+        ]:
+            with self.subTest(pipeline=pipeline_func.__name__):
+                dsl.pipeline(pipeline_func)
 
     def test_compile_fails_when_importer_download_to_workspace_without_workspace_config(
         self,

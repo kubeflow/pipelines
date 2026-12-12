@@ -148,6 +148,25 @@ def _is_static_parameter_member(
         return True
     if _has_guessed_type(member):
         return False
+    # verify_type_compatibility accepts any loop item typed 'String', which
+    # is the declared item type of a builtin list[str] output as well as the
+    # fallback for an untyped list. When the looped-over channel declares an
+    # item type, compare that declared type with the element type directly,
+    # so [item] from a list[str] output bound to a List[int] input keeps
+    # placeholder lowering, as the typing.List[str] spelling already does.
+    if isinstance(member, for_loop.LoopParameterArgument):
+        items = member.items_or_pipeline_channel
+        if isinstance(items, pipeline_channel.PipelineChannel):
+            declared_type = for_loop._get_loop_item_type(items.channel_type)
+            if (
+                declared_type is not None
+                and type_utils.get_parameter_type(declared_type) is not None
+                and not type_utils.check_parameter_type_compatibility(
+                    type_utils.get_parameter_type_name(declared_type),
+                    type_utils.get_parameter_type_name(item_spec.type),
+                )
+            ):
+                return False
     try:
         type_utils.verify_type_compatibility(
             given_value=member,

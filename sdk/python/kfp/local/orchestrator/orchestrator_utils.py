@@ -30,7 +30,19 @@ def _parse_json_string_value(value: Any) -> Any:
         def reject_constant(token: str) -> Any:
             raise ValueError(f'Invalid JSON number "{token}".')
 
-        return json.loads(value, parse_constant=reject_constant)
+        def parse_finite_float(token: str) -> float:
+            # json.loads converts an overflowing exponent such as 1e400 to
+            # infinity, which the backend's JSON parser rejects.
+            number = float(token)
+            if not math.isfinite(number):
+                raise ValueError(f'Invalid JSON number "{token}".')
+            return number
+
+        return json.loads(
+            value,
+            parse_constant=reject_constant,
+            parse_float=parse_finite_float,
+        )
     if value is None:
         raise ValueError('Cannot parse JSON from a null value.')
     if isinstance(value, float) and not math.isfinite(value):
@@ -381,6 +393,7 @@ class OrchestratorUtils:
                         input_spec.default_value
                     )
                 )
+
         return copied_dag_arguments
 
     @classmethod
@@ -478,9 +491,15 @@ class OrchestratorUtils:
                     input_spec.task_output_artifact.output_artifact_key,
                 )
             elif input_spec.HasField('component_input_artifact'):
-                task_arguments[input_name] = io_store.get_parent_input(
-                    input_spec.component_input_artifact
-                )
+                # An unset optional artifact resolves to None at the binding
+                # site instead of raising; a genuinely set binding (for
+                # example a loop item) is found by the walk-up lookup above.
+                try:
+                    task_arguments[input_name] = io_store.get_parent_input(
+                        input_spec.component_input_artifact
+                    )
+                except ValueError:
+                    task_arguments[input_name] = None
             elif input_spec.HasField('artifact_list'):
                 task_arguments[input_name] = cls._resolve_artifact_list(
                     input_name, input_spec, io_store
