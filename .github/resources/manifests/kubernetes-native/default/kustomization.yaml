@@ -6,6 +6,7 @@ resources:
   - ../../../../../manifests/kustomize/env/cert-manager/platform-agnostic-k8s-native
 
 components:
+  - ../../components/preloaded-storage-bootstrap
   - ../../components/preloaded-mysql
 
 images:

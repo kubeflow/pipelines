@@ -235,7 +235,7 @@
     {
       "path": ".github/workflows/ci-images.yml",
       "name": "Shared CI Images",
-      "header_sha256": "6f23bc9f8a16ad135fa1d03f06a109a07bff8cad48d762419d527fc8173f3198",
+      "header_sha256": "78e7d767fc3635aa368c04348913739abc86a522c45d22bc593726e01f511679",
       "pull_request": {
         "paths": [
           "**/pyproject.toml",
@@ -256,6 +256,8 @@
           ".github/resources/buildkitd.toml",
           ".github/resources/curl-retry/**",
           ".github/resources/scripts/**",
+          ".github/resources/scripts/artifact-files.sh",
+          ".github/resources/scripts/ci-image-artifacts.sh",
           ".github/workflows/api-server-tests.yml",
           ".github/workflows/arm64-presubmit.yml",
           ".github/workflows/ci-images.yml",
@@ -311,10 +313,14 @@
           "test/tensorboard/**",
           "hack/update_tensorboard_image.py",
           ".github/workflows/tensorboard-acceptance.yml",
-          ".github/resources/scripts/artifact-files.sh",
-          ".github/resources/scripts/ci-image-artifacts.sh",
           ".github/resources/scripts/load-tensorboard-image.sh",
           ".github/resources/scripts/shared_ci_images.py",
+          "manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/**",
+          "manifests/kustomize/third-party/seaweedfs/**",
+          "manifests/kustomize/third-party/argo/**",
+          ".github/resources/scripts/third_party_upgrade_*.py",
+          ".github/workflows/third-party-image-upgrades.yml",
+          "backend/src/agent/credentialrotation/**",
           "!**/*.md",
           "!**/OWNERS"
         ]
@@ -1408,14 +1414,25 @@
     {
       "path": ".github/workflows/third-party-image-upgrades.yml",
       "name": "Third-party Image Upgrade Checks",
-      "header_sha256": "f895c0c2c9da3b2f7158724486364d60a381be360db674e96ac1ed19cf1a490b",
+      "header_sha256": "f24a4146dbfeb24e9e57979b8cb0890ec8c213b8700314bfce658464e44dc045",
       "pull_request": {
         "paths": [
           "manifests/kustomize/base/installs/multi-user/pipelines-profile-controller/**",
           "manifests/kustomize/third-party/seaweedfs/**",
           "manifests/kustomize/third-party/argo/**",
           ".github/resources/scripts/third_party_upgrade_*.py",
-          ".github/workflows/third-party-image-upgrades.yml"
+          ".github/workflows/third-party-image-upgrades.yml",
+          ".github/workflows/shared-ci-images-ready.yml",
+          ".github/actions/shared-ci-images/**",
+          ".github/actions/download-artifact-with-retry/**",
+          ".github/resources/scripts/artifact-files.sh",
+          ".github/resources/scripts/ci-image-artifacts.sh",
+          "backend/src/agent/credentialrotation/**",
+          "backend/Dockerfile",
+          "go.mod",
+          "go.sum",
+          "!**/*.md",
+          "!**/OWNERS"
         ]
       },
       "merge_group": {

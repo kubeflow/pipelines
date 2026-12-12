@@ -379,6 +379,20 @@ class InventoryTests(unittest.TestCase):
                         {c['image'] for c in containers}
                     )
                 )
+                bootstrap = next(
+                    container
+                    for deployment in deployments
+                    if deployment['metadata']['name'] == 'seaweedfs'
+                    for container in deployment['spec']['template']['spec'][
+                        'initContainers'
+                    ]
+                    if container['name'] == 'prepare-storage-credentials'
+                )
+                self.assertEqual(bootstrap['image'], refs['kfp-api-server'])
+                self.assertEqual(
+                    bootstrap['imagePullPolicy'],
+                    'IfNotPresent' if mode == 'local' else 'Always',
+                )
                 api = next(
                     c
                     for c in containers

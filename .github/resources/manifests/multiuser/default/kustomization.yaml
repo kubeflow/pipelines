@@ -6,6 +6,7 @@ resources:
   - ../../base
 
 components:
+  - ../../components/preloaded-storage-bootstrap
   - ../../components/preloaded-mysql
 
 images:

@@ -49,6 +49,7 @@ class YqReleaseTest(unittest.TestCase):
             'base/pipeline/ml-pipeline-apiserver-deployment.yaml',
             PROFILE_PATH,
             *PLUGIN_PATHS,
+            'third-party/seaweedfs/base/kustomization.yaml',
         )
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
@@ -82,7 +83,7 @@ class YqReleaseTest(unittest.TestCase):
                 for path in paths:
                     self.assertEqual((root / path).stat().st_mode, modes[path])
                 expected = copy.deepcopy(before)
-                for path in (paths[0], PROFILE_PATH):
+                for path in (paths[0], PROFILE_PATH, paths[-1]):
                     for image in expected[path]['images']:
                         image['newTag'] = tag
                 expected[paths[1]]['data']['appVersion'] = tag
@@ -104,7 +105,7 @@ class YqReleaseTest(unittest.TestCase):
                     },
                     configuration['images'],
                 )
-                for path in paths[:4]:
+                for path in (*paths[:4], paths[-1]):
                     self.assertEqual(read_yaml(root / path), expected[path])
                 for path in PLUGIN_PATHS:
                     original = before[path]['data']['sidecar.container']

@@ -31,6 +31,7 @@ RUN go list -mod=readonly -m -f '{{.Version}}' github.com/argoproj/argo-workflow
 COPY . .
 RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/apiserver ./backend/src/apiserver
 RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/mlmd-migrate ./backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate
+RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/credential-rotation ./backend/src/agent/credentialrotation/cmd
 
 # 2. Compile preloaded pipeline samples
 FROM python:3.15-slim AS compiler
@@ -105,6 +106,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY backend/src/apiserver/config/ /config
 COPY --from=builder /bin/apiserver /bin/apiserver
 COPY --from=builder /bin/mlmd-migrate /bin/mlmd-migrate
+COPY --from=builder /bin/credential-rotation /bin/credential-rotation
 
 COPY --from=compiler /samples/ /samples/
 RUN chmod +x /bin/apiserver && /bin/mlmd-migrate --help

@@ -198,29 +198,23 @@ def overlay_spec(refs, base, mode='published'):
         {'patch': json.dumps(driver_plugin_patch(refs['kfp-driver']))},
     ]
     if mode == 'local':
-        patches.append(
-            {
-                'patch': json.dumps(
-                    {
-                        'apiVersion': 'apps/v1',
-                        'kind': 'Deployment',
-                        'metadata': {'name': 'ml-pipeline-viewer-crd'},
-                        'spec': {
-                            'template': {
-                                'spec': {
-                                    'containers': [
-                                        {
-                                            'name': 'ml-pipeline-viewer-crd',
-                                            'imagePullPolicy': 'IfNotPresent',
-                                        }
-                                    ]
-                                }
-                            }
-                        },
-                    }
-                )
+        for deployment, field, container in (
+            ('ml-pipeline-viewer-crd', 'containers', 'ml-pipeline-viewer-crd'),
+            ('seaweedfs', 'initContainers', 'prepare-storage-credentials'),
+        ):
+            pull_policy = {'name': container, 'imagePullPolicy': 'IfNotPresent'}
+            patch = {
+                'apiVersion': 'apps/v1',
+                'kind': 'Deployment',
+                'metadata': {'name': deployment},
+                'spec': {'template': {'spec': {field: [pull_policy]}}},
             }
-        )
+            patches.append(
+                {
+                    'target': {'kind': 'Deployment', 'name': deployment},
+                    'patch': json.dumps(patch),
+                }
+            )
     return {
         'apiVersion': 'kustomize.config.k8s.io/v1beta1',
         'kind': 'Kustomization',

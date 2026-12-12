@@ -23,6 +23,9 @@ configMapGenerator:
     literals:
       - postgresExtraParams={"sslmode":"disable"}
 
+components:
+  - ../../components/preloaded-storage-bootstrap
+
 images:
   - name: ghcr.io/kubeflow/kfp-api-server
     newName: kind-registry:5000/apiserver
