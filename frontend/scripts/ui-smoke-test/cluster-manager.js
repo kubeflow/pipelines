@@ -359,6 +359,32 @@ async function waitForTcp(port, timeout = 15000, options = {}) {
   return false;
 }
 
+async function waitForForward(child, port, timeout, probe) {
+  const started = Date.now();
+  let timer;
+  let pending = '';
+  let onData;
+  const listening = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), timeout);
+    onData = (chunk) => {
+      const lines = (pending + chunk).split(/\r?\n/);
+      pending = lines.pop();
+      if (lines.some((line) => line.startsWith(`Forwarding from 127.0.0.1:${port} -> `)))
+        resolve(true);
+    };
+    child.stdout.on('data', onData);
+  });
+  try {
+    return await waitForChildReadiness(child, async () => {
+      if (!(await listening)) return false;
+      return probe(port, Math.max(1, timeout - (Date.now() - started)), { child });
+    });
+  } finally {
+    clearTimeout(timer);
+    child.stdout.off('data', onData);
+  }
+}
+
 async function waitForChildReadiness(child, readiness) {
   if (child.exitCode !== null || child.signalCode !== null) {
     throw new Error(
@@ -507,7 +533,7 @@ function createKindStack(config = {}) {
   const ownedLocalImages = new Map();
   const builtMixedPlatformWorkloads = new Map();
   const loadedImages = new Set();
-  const ownedPreflightedImages = new Set();
+  const ownedPreflightedImages = new Map();
   const preflightedImageIds = new Map();
   const verifiedEmulationPlatforms = new Set();
   let frontendServerProcess = null;
@@ -776,21 +802,27 @@ function createKindStack(config = {}) {
     const runner = stackRunner(options);
     const imageArchive = imageArchivePath(`preflight-${stem}`, platform);
     const preflightKey = loadedImageKey(image, platform);
-    const imageExistedBeforePreflight = inspectLocalImageId(image, { runner }) !== null;
+    const imageExistedBeforePreflight = inspectOwnedImageId(image, runner) !== null;
     fs.mkdirSync(archiveDir, { recursive: true });
     try {
       pullImageForPlatform(image, platform, {
         nodePlatform: options.nodePlatform || platform,
         runner,
       });
+      const imageId = inspectOwnedImageId(image, runner);
+      if (!imageId) throw new Error(`Missing image identity after pulling ${image}.`);
+      if (!imageExistedBeforePreflight) {
+        ownedLocalImages.set(image, imageId);
+        ownedPreflightedImages.set(preflightKey, image);
+      }
       exportImageForPlatform(image, imageArchive, platform, {
         nodePlatform: options.nodePlatform || platform,
         runner,
       });
-      const imageId = inspectLocalImageId(image, { runner });
-      if (imageId) preflightedImageIds.set(preflightKey, imageId);
-      else preflightedImageIds.delete(preflightKey);
-      if (!imageExistedBeforePreflight && imageId) ownedPreflightedImages.add(preflightKey);
+      if (inspectLocalImageId(image, { runner }) !== imageId) {
+        throw new Error(`Cannot verify image identity after exporting ${image}.`);
+      }
+      preflightedImageIds.set(preflightKey, imageId);
     } finally {
       fs.rmSync(imageArchive, { force: true });
     }
@@ -881,6 +913,11 @@ function createKindStack(config = {}) {
         }
       }
       ownedLocalImages.delete(image);
+      for (const [key, ownedImage] of ownedPreflightedImages) {
+        if (ownedImage !== image) continue;
+        ownedPreflightedImages.delete(key);
+        preflightedImageIds.delete(key);
+      }
       builtImagePlatforms.delete(image);
       builtMixedPlatformWorkloads.delete(image);
     }
@@ -1767,6 +1804,7 @@ function createKindStack(config = {}) {
           runner('docker', ['image', 'rm', image], commandOptions()),
           `Failed to release pinned manifest image ${image} after loading it`,
         );
+        ownedLocalImages.delete(image);
         ownedPreflightedImages.delete(preflightKey);
         preflightedImageIds.delete(preflightKey);
       }
@@ -2209,9 +2247,18 @@ function createKindStack(config = {}) {
 
   function throwWithRollback(setupErrors, options = {}) {
     const runner = stackRunner(options);
-    const clusterMayExist = ownsCluster && (createdThisRun || isClusterRunning({ runner }));
     let rollbackError = null;
-    if (clusterMayExist) {
+    if (ownsCluster && !createdThisRun) {
+      const inventory = runner('kind', ['get', 'clusters']);
+      if (!inventory.success) {
+        throw new AggregateError(
+          [...setupErrors, new Error(inventory.error || 'Kind inventory failed')],
+          `Cannot confirm rollback for ${clusterName}. Cluster cleanup is still pending.`,
+        );
+      }
+      ownsCluster = inventory.output.split('\n').includes(clusterName);
+    }
+    if (ownsCluster) {
       log(`Rolling back failed Kind cluster setup for ${clusterName}...`, 'warn');
       try {
         requireSuccess(
@@ -2221,8 +2268,6 @@ function createKindStack(config = {}) {
       } catch (error) {
         rollbackError = error;
       }
-    } else {
-      ownsCluster = false;
     }
     if (rollbackError) {
       throw new AggregateError(
@@ -2241,7 +2286,27 @@ function createKindStack(config = {}) {
     if (!isKindInstalled({ runner })) throw new Error('kind is not installed');
     if (!isKubectlInstalled({ runner })) throw new Error('kubectl is not installed');
     if (!isDockerRunning({ runner })) throw new Error('Docker is not running');
-    if (isClusterRunning({ runner })) {
+    // Compatibility runs share a fixed name. Serialize the absence check, creation and rollback.
+    const lock = path.join(os.tmpdir(), `kfp-kind-${clusterName}.lock`);
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error(`Kind creation lock already exists: ${lock}`);
+      throw error;
+    }
+    try {
+      return createLockedCluster(runner);
+    } finally {
+      fs.rmdirSync(lock);
+    }
+  }
+
+  function createLockedCluster(runner) {
+    const inventory = requireSuccess(
+      runner('kind', ['get', 'clusters']),
+      'Failed to list Kind clusters',
+    );
+    if (inventory.output.split('\n').includes(clusterName)) {
       throw new Error(
         `Managed Kind cluster ${clusterName} already exists. Refusing to reuse potentially stale ` +
           'backend images or data; destroy that exact stack before comparing again.',
@@ -2250,12 +2315,14 @@ function createKindStack(config = {}) {
 
     fs.mkdirSync(path.dirname(kubeconfigPath), { recursive: true });
     log(`Creating Kind cluster ${clusterName}...`);
-    ownsCluster = true;
     const result = runner(
       'kind',
       ['create', 'cluster', '--name', clusterName, '--kubeconfig', kubeconfigPath],
       commandOptions({ timeout: 600000 }),
     );
+    // A Kind process outside this tool can still win the name race.
+    ownsCluster =
+      result.success || !/already exists?/i.test(`${result.error || ''} ${result.output || ''}`);
     if (!result.success) {
       throwWithRollback(
         [
@@ -2452,9 +2519,9 @@ function createKindStack(config = {}) {
         );
         if (!processes.includes(child)) processes.push(child);
         started.push(child);
-        const ready = await waitForChildReadiness(child, () =>
-          waitForTcpFn(forward.localPort, timeout, { child }),
-        );
+        // Keep kubectl's dual-stack localhost binding for SeaweedFS. A child listening on
+        // IPv6 alone cannot vouch for the IPv4 listener the TCP probe reaches.
+        const ready = await waitForForward(child, forward.localPort, timeout, waitForTcpFn);
         if (!ready || child.exitCode !== null || child.signalCode !== null) {
           throw new Error(`Port forward for ${forward.service} did not become ready.`);
         }

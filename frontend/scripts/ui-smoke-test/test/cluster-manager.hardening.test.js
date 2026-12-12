@@ -24,6 +24,7 @@ class FakeChild extends EventEmitter {
     this.exitCode = null;
     this.id = id;
     this.signalCode = null;
+    this.stdout = new EventEmitter();
     this.killedWith = null;
   }
 
@@ -42,6 +43,7 @@ function withBuiltImageIds(runner) {
   return (command, args, options) => {
     const result = runner(command, args, options);
     if (command !== 'docker') return result;
+    if (result.success && args[0] === 'pull') builtImages.set(args.at(-1), TEST_IMAGE_ID);
     if (result.success && args.includes('--tag')) {
       builtImages.set(args[args.indexOf('--tag') + 1], TEST_IMAGE_ID);
     }
@@ -786,6 +788,7 @@ test('seed runtime architecture is preflighted without creating or loading a clu
     [
       ['image', 'inspect', '--format'],
       ['pull', '--platform', 'linux/amd64'],
+      ['image', 'inspect', '--format'],
       ['save', '--platform', 'linux/amd64'],
       ['image', 'inspect', '--format'],
     ],
@@ -2269,7 +2272,11 @@ test('port forwarding uses each stack context, kubeconfig, and optional service 
   const calls = [];
   const spawnFn = (command, args, options) => {
     calls.push({ args, command, options });
-    return new FakeChild(`${command}-${calls.length}`);
+    const child = new FakeChild(`${command}-${calls.length}`);
+    queueMicrotask(() =>
+      child.stdout.emit('data', `Forwarding from 127.0.0.1:${args.at(-1).replace(':', ' -> ')}\n`),
+    );
+    return child;
   };
   const ready = async (_port, _timeout, { child }) => child.exitCode === null;
 
@@ -2312,6 +2319,10 @@ test('deployed UI forwarding targets the isolated stack service', async (t) => {
     portInUse: async () => false,
     spawnFn(command, args, options) {
       calls.push({ args, command, options });
+      queueMicrotask(() => {
+        child.stdout.emit('data', 'Forwarding from 127.0.');
+        child.stdout.emit('data', '0.1:3601 -> 80\n');
+      });
       return child;
     },
     waitForTcpFn: async (port, _timeout, options) => port === 3601 && options.child === child,
@@ -2793,4 +2804,90 @@ test('reusing a scoped tag invalidates the earlier Kind import exactly once', (t
     calls.filter(({ command, args }) => command === 'kind' && args[0] === 'load').length,
     2,
   );
+});
+
+test('preflight owns fresh images before export and requires a verified export identity', (t) => {
+  for (const failure of ['export', 'inspect', 'later setup']) {
+    let saved = false;
+    let removed = false;
+    const stack = createTestStack(t, {
+      runner(command, args) {
+        if (command === 'docker' && args[0] === 'save') {
+          saved = true;
+          if (failure === 'export') return { success: false, error: 'save failed' };
+        }
+        if (command === 'docker' && args[1] === 'inspect' && saved && failure === 'inspect') {
+          saved = false;
+          return { success: false, error: 'inspect failed' };
+        }
+        if (command === 'docker' && args[1] === 'rm') removed = true;
+        return success();
+      },
+    });
+    const preflight = () => stack.preflightSeedRuntimeImage({ platform: 'linux/amd64' });
+    if (failure === 'later setup') preflight();
+    else assert.throws(preflight, failure === 'inspect' ? /verify image identity/ : /save failed/);
+    stack.cleanupOwnedImages();
+    assert.equal(removed, true);
+  }
+});
+
+test('cluster creation locks inventory and never owns a conflicting cluster', async (t) => {
+  let competing;
+  const competitor = createTestStack(t, { runner: () => success() });
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'kind' && args[0] === 'create') {
+        competing = competitor.createCluster();
+        return {
+          success: false,
+          error: 'node(s) already exist for a cluster with the name "ui-smoke-base-test"',
+        };
+      }
+      if (command === 'kind' && args[0] === 'delete')
+        assert.fail('cannot delete a conflicting cluster');
+      return success();
+    },
+  });
+  await assert.rejects(stack.createCluster(), /Failed to create/);
+  await assert.rejects(competing, /creation lock already exists/);
+  assert.equal(stack.destroyOwnedCluster().skipped, true);
+  await competitor.createCluster();
+});
+
+test('failed inventory after partial creation leaves cleanup pending', async (t) => {
+  let gets = 0;
+  let deletes = 0;
+  const stack = createTestStack(t, {
+    runner(command, args) {
+      if (command === 'kind' && args[0] === 'get' && ++gets > 1)
+        return { success: false, error: 'inventory failed' };
+      if (command === 'kind' && args[0] === 'create')
+        return { success: false, error: 'partial creation' };
+      if (command === 'kind' && args[0] === 'delete') deletes++;
+      return success();
+    },
+  });
+  await assert.rejects(stack.createCluster(), /cleanup is still pending/);
+  assert.equal(stack.destroyOwnedCluster().success, true);
+  assert.equal(deletes, 1);
+});
+
+test('IPv6-only kubectl startup cannot claim another listener on IPv4', async (t) => {
+  const stack = createTestStack(t);
+  const child = new FakeChild();
+  await assert.rejects(
+    stack.ensureDeployedUiPortForwarding({
+      timeout: 15,
+      portInUse: async () => false,
+      spawnFn() {
+        queueMicrotask(() => child.stdout.emit('data', 'Forwarding from [::1]:3101 -> 80\n'));
+        return child;
+      },
+      waitForTcpFn: async () => true,
+    }),
+    /did not become ready/,
+  );
+  assert.equal(child.killedWith, 'SIGTERM');
+  assert.equal(child.stdout.listenerCount('data'), 0);
 });
