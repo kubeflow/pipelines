@@ -87,20 +87,26 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	require.True(t, measured, "must observe actual index construction before holding the final metadata switch")
 	t.Logf("sample before interruption request: %s, work %d/%d", stage, completed, estimated)
 
-	// After InnoDB has started building, retain a shared metadata lock on a
-	// separate session. This allows DML but keeps ALTER from publishing the
-	// index between the probe and cancellation (or the external crash).
+	// Commit the foreground update before holding any metadata lock. Once
+	// ALTER queues its final exclusive lock, a new UPDATE could otherwise
+	// wait behind ALTER while ALTER waits for our own read transaction.
+	probeCtx, stopProbe := context.WithTimeout(ctx, 3*time.Second)
+	defer stopProbe()
+	_, err = db.ExecContext(probeCtx, retentionProbeUpdate)
+	require.NoError(t, err)
+
+	// The verification read itself takes the shared metadata lock. Keep it
+	// through interruption, with no further run_details accesses before then.
 	hold, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer hold.Rollback()
-	var initial int64
-	require.NoError(t, hold.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&initial))
-	acknowledged, err := mysqlRetentionWriteRead(ctx, db)
-	require.NoError(t, err)
-	require.Equal(t, initial+1, acknowledged)
-	active, err := mysqlRetentionActiveBuild(ctx, db)
+	var acknowledged int64
+	require.NoError(t, hold.QueryRowContext(probeCtx, retentionProbeRead).Scan(&acknowledged))
+	require.Equal(t, int64(2), acknowledged, "the seeded value must have been incremented once")
+	active, err := mysqlRetentionActiveBuild(probeCtx, db)
 	require.NoError(t, err)
 	require.Contains(t, active, "idx_run_gc_lifecycle")
+	stopProbe()
 	interruptedAt := time.Now()
 	if readyFile == "" {
 		interrupt()
@@ -133,7 +139,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	}, 2*time.Minute, 100*time.Millisecond)
 	t.Logf("database reachable %s after interruption (includes server cancellation or crash/restart)", time.Since(interruptedAt))
 	var persisted int64
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&persisted))
+	require.NoError(t, db.QueryRowContext(ctx, retentionProbeRead).Scan(&persisted))
 	require.Equal(t, acknowledged, persisted, "the acknowledged pre-interruption write must survive recovery")
 	t.Log("interrupted idx_run_gc_lifecycle after an overlapping read/write cycle")
 
@@ -168,8 +174,7 @@ monitor:
 		active, err := mysqlRetentionActiveBuild(ctx, db)
 		require.NoError(t, err)
 		started := time.Now()
-		_, err = mysqlRetentionWriteRead(ctx, db)
-		require.NoError(t, err)
+		require.NoError(t, mysqlRetentionWriteRead(ctx, db))
 		if elapsed := time.Since(started); elapsed > longest {
 			longest = elapsed
 		}
@@ -205,13 +210,15 @@ func mysqlRetentionActiveBuild(ctx context.Context, db *sql.DB) (string, error) 
 	return active, err
 }
 
-func mysqlRetentionWriteRead(ctx context.Context, db *sql.DB) (int64, error) {
+const retentionProbeUpdate = "UPDATE run_details SET FinishedAtInSec=FinishedAtInSec+1 WHERE UUID=LPAD('0',36,'0')"
+const retentionProbeRead = "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')"
+
+func mysqlRetentionWriteRead(ctx context.Context, db *sql.DB) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, "UPDATE run_details SET FinishedAtInSec=FinishedAtInSec+1 WHERE UUID=LPAD('0',36,'0')"); err != nil {
-		return 0, err
+	if _, err := db.ExecContext(ctx, retentionProbeUpdate); err != nil {
+		return err
 	}
 	var finished int64
-	err := db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&finished)
-	return finished, err
+	return db.QueryRowContext(ctx, retentionProbeRead).Scan(&finished)
 }
