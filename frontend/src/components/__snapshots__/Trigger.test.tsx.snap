@@ -1258,7 +1258,7 @@ exports[`Trigger > renders all week days enabled 1`] = `
             disabled=""
             id="react-use-id-9"
             type="text"
-            value="0 0 0 ? *"
+            value="0 0 0 ? * *"
           />
           <fieldset
             aria-hidden="true"
