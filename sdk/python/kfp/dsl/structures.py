@@ -961,6 +961,15 @@ class ComponentSpec:
         return pipeline_spec
 
 
+_DURATION_UNIT_ALIASES = {
+    **dict.fromkeys(['s', 'sec', 'secs', 'second', 'seconds'], 's'),
+    **dict.fromkeys(['m', 'min', 'mins', 'minute', 'minutes'], 'm'),
+    **dict.fromkeys(['h', 'hr', 'hrs', 'hour', 'hours'], 'h'),
+    **dict.fromkeys(['d', 'day', 'days'], 'd'),
+    **dict.fromkeys(['w', 'week', 'weeks'], 'w'),
+}
+
+
 def normalize_time_string(duration: str) -> str:
     """Normalizes a time string.
 
@@ -973,6 +982,9 @@ def normalize_time_string(duration: str) -> str:
             - '0.5 hours' -> '0.5h'
     Args:
         duration (str): The unnormalized duration string.
+    Raises:
+        ValueError: If the string is malformed or the unit is not a supported
+            spelling of seconds, minutes, hours, days or weeks.
     Returns:
         str: The normalized duration string.
     """
@@ -987,8 +999,14 @@ def normalize_time_string(duration: str) -> str:
 
     value, unit = match.groups()
 
-    first_letter_of_unit = unit[0]
-    return value + first_letter_of_unit
+    normalized_unit = _DURATION_UNIT_ALIASES.get(unit)
+    if normalized_unit is None:
+        raise ValueError(
+            f"Unsupported duration unit: '{unit}' in '{duration}'. Use seconds "
+            f"('s', 'sec', 'second'), minutes ('m', 'min', 'minute'), hours "
+            f"('h', 'hr', 'hour'), days ('d', 'day') or weeks ('w', 'week')."
+        )
+    return value + normalized_unit
 
 
 def convert_duration_to_seconds(duration: str) -> int:
@@ -1005,10 +1023,6 @@ def convert_duration_to_seconds(duration: str) -> int:
     """
     duration = normalize_time_string(duration)
     seconds_per_unit = {'s': 1, 'm': 60, 'h': 3_600, 'd': 86_400, 'w': 604_800}
-    if duration[-1] not in seconds_per_unit.keys():
-        raise ValueError(
-            f"Unsupported duration unit: '{duration[-1]}' for '{duration}'."
-        )
     seconds = Decimal(duration[:-1]) * seconds_per_unit[duration[-1]]
     if seconds != seconds.to_integral_value():
         raise ValueError(
