@@ -433,7 +433,8 @@ still generates a process-local key. This supports local development, but URLs
 expire on process restart and replicas cannot share URLs. Configure a shared key
 before enabling multiple replicas or rolling updates in custom deployments.
 
-(enabling-rolling-ui-updates)=
+<a id="enabling-rolling-ui-updates"></a>
+
 #### Rolling UI updates and rollback options
 
 Rolling updates are the default on `main` after the required 2.18 upgrade.
@@ -450,7 +451,7 @@ printing the key material.
 ```bash
 kubectl -n kubeflow rollout status deployment/ml-pipeline-ui
 kubectl -n kubeflow get secret ml-pipeline-ui-tensorboard-proxy \
-  -o go-template='{{if index .data "signing-secret"}}present{{else}}missing{{end}}{{"\n"}}'
+  -o go-template='{{if and .data (index .data "signing-secret")}}present{{else}}missing{{end}}{{"\n"}}'
 ref='.containers[?(@.name=="ml-pipeline-ui")].env[?(@.name=="TENSORBOARD_PROXY_SIGNING_SECRET")].valueFrom.secretKeyRef'
 kubectl -n kubeflow get deployment ml-pipeline-ui \
   -o jsonpath="{.spec.template.spec${ref}}{'\n'}"

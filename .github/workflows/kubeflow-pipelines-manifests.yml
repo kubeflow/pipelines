@@ -34,6 +34,7 @@ on:
       - '.github/actions/setup-go/**'
       - '!**/*.md'
       - '!**/OWNERS'
+      - 'docs/operator-guides/server-config.md'
 
 
 concurrency:
