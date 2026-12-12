@@ -827,6 +827,9 @@ it('terminates the CLI if browser cleanup rejects with live handles', () => {
 describe('capture option validation', () => {
   it.each([
     'not-a-url',
+    'https://user:private@localhost:3000/',
+    'http://localhost:3000/pipeline/?',
+    'http://localhost:3000/pipeline/#',
     'file:///tmp/ui',
     'http://localhost:3000/#/runs',
     'http://localhost:3000/?query=x',
@@ -1024,4 +1027,36 @@ it('rejects case-insensitive manifest filename collisions', () => {
     }),
   );
   expect(() => captureInventory(root)).toThrow('duplicate filename');
+});
+
+it('records cleanup failures and proceeds with later routes', async () => {
+  saveRoutes([
+    { name: 'broken', path: '/broken' },
+    { name: 'ready', path: '/ready' },
+  ]);
+  const { browserType } = fakeBrowser();
+  const options = captureOptions(browserType);
+  fs.mkdirSync(path.join(options.outDir, 'broken-1280x720.png'), { recursive: true });
+  await expect(captureScreenshots(options)).rejects.toThrow('1 screenshot capture(s) failed');
+  const manifest = JSON.parse(fs.readFileSync(path.join(options.outDir, 'capture-results.json')));
+  expect(manifest.results.map(({ status }) => status)).toEqual(['error', 'ok']);
+  expect(manifest.results[0].error).toContain('cleanup failed');
+});
+
+it('requires the loaded consumer detail and fails on task API and page errors', async () => {
+  const task = baselineRoutes.find((route) => route.name === 'run-task');
+  expect(task.waitForSelector).toContain('Convert CSV to Apache Parquet');
+  expect(task.failOnPageErrors).toBe(true);
+  saveRoutes([task]);
+  const { browserType } = fakeBrowser({
+    events: [
+      {
+        name: 'response',
+        value: { url: () => 'http://localhost:3000/apis/v2/runs/example/tasks', status: () => 500 },
+      },
+    ],
+  });
+  await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
+    '1 screenshot capture(s) failed',
+  );
 });

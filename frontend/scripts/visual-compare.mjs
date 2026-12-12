@@ -301,11 +301,12 @@ export async function captureScreenshots({
   }
   if (
     !['http:', 'https:'].includes(parsedBaseUrl.protocol) ||
-    parsedBaseUrl.search ||
-    parsedBaseUrl.hash
+    parsedBaseUrl.username ||
+    parsedBaseUrl.password ||
+    /[?#]/.test(parsedBaseUrl.href)
   ) {
     throw new Error(
-      'base-url must be an HTTP or HTTPS URL without a query or fragment. Supply the frontend base path.',
+      'base-url must be an HTTP or HTTPS URL without credentials, a query or a fragment. Supply the frontend base path.',
     );
   }
   if (typeof defaultWaitMs !== 'number' || !Number.isFinite(defaultWaitMs) || defaultWaitMs < 0) {
@@ -368,8 +369,8 @@ export async function captureScreenshots({
         };
 
         // A failed recapture must never leave a previous screenshot looking current.
-        fs.rmSync(filePath, { force: true });
         try {
+          fs.rmSync(filePath, { force: true });
           // Isolate storage, query caches, and route state between captures.
           page = await browser.newPage({ viewport, ...contextOptions });
           observeCaptureErrors(
@@ -448,10 +449,14 @@ export async function captureScreenshots({
           status: captureError ? 'error' : 'ok',
         };
         if (captureError) {
-          fs.rmSync(filePath, { force: true });
           result.error = String(captureError);
+          try {
+            fs.rmSync(filePath, { force: true });
+          } catch (error) {
+            result.error += '; screenshot cleanup failed: ' + String(error);
+          }
           // eslint-disable-next-line no-console
-          console.error(`Failed to capture ${url}: ${captureError}`);
+          console.error(`Failed to capture ${url}: ${result.error}`);
         } else {
           // eslint-disable-next-line no-console
           console.log(`Captured ${url} -> ${filePath}`);
@@ -538,6 +543,8 @@ function escapeHtml(value) {
 }
 
 function writeReport({ reportPath, baselineDir, currentDir, diffDir, results }) {
+  const imageUrl = (file) =>
+    path.relative(path.dirname(reportPath), file).split(path.sep).map(encodeURIComponent).join('/');
   const rows = results
     .map((result) => {
       if (result.error) {
@@ -545,9 +552,9 @@ function writeReport({ reportPath, baselineDir, currentDir, diffDir, results }) 
       }
       if (result.added)
         return `<tr class="added"><td>${escapeHtml(result.name)}</td><td colspan="4">Added capture; no baseline comparison.</td></tr>`;
-      const baselineRel = path.relative(path.dirname(reportPath), result.baselinePath);
-      const currentRel = path.relative(path.dirname(reportPath), result.currentPath);
-      const diffRel = path.relative(path.dirname(reportPath), result.diffPath);
+      const baselineRel = imageUrl(result.baselinePath);
+      const currentRel = imageUrl(result.currentPath);
+      const diffRel = imageUrl(result.diffPath);
       const status = result.mismatchedPixels > 0 ? 'diff' : 'match';
       return `
         <tr class="${status}">
@@ -730,13 +737,13 @@ export function runDiff({
         error: `Cannot read ${name} captures at ${directory}: ${error.message}`,
       });
 
-      return new Map();
+      return null;
     }
   };
   const baselineFiles = readInventory(baselineDir, 'baseline');
-  const currentFiles = readInventory(currentDir, 'current');
+  const currentFiles = readInventory(currentDir, 'current') ?? new Map();
 
-  for (const fileName of baselineFiles.keys()) {
+  for (const fileName of baselineFiles?.keys() ?? []) {
     const baselinePath = baselineFiles.get(fileName)?.filePath;
     const currentPath = currentFiles.get(fileName)?.filePath;
     const diffPath = path.join(diffDir, fileName);
@@ -783,7 +790,7 @@ export function runDiff({
   }
 
   for (const [name, capture] of currentFiles) {
-    if (baselineFiles.has(name)) continue;
+    if (!baselineFiles || baselineFiles.has(name)) continue;
     try {
       if (capture.status !== 'ok') throw new Error(`Missing or failed current capture for ${name}`);
       PNG.sync.read(fs.readFileSync(capture.filePath));

@@ -250,6 +250,7 @@ describe('mock backend routes', () => {
     ])('returns 404 for unavailable task %s/%s', async (runId, taskId) => {
       await request
         .get(`/apis/v2/runs/${runId}/tasks/${taskId}`)
+        .expect('Content-Type', /^text\/plain/)
         .expect(404, `No task was found with ID: ${taskId} in run: ${runId}`);
     });
 
@@ -299,6 +300,7 @@ describe('mock backend routes', () => {
     it('returns 404 for an unknown native artifact', async () => {
       await request
         .get('/apis/v2/artifacts/does-not-exist')
+        .expect('Content-Type', /^text\/plain/)
         .expect(404, 'No artifact was found with ID: does-not-exist');
     });
 

@@ -184,7 +184,9 @@ it('escapes successful report rows, screenshot attributes, and directory headers
   const escapedFilename = 'run &quot;quoted&quot; &amp; &lt;tag&gt;.png';
   expect(result.report).toContain(`<p>Baseline: ${root}/${escapedDirectory}</p>`);
   expect(result.report).toContain(`<td>${escapedFilename}</td>`);
-  expect(result.report).toContain(`src="${escapedDirectory}/${escapedFilename}"`);
+  expect(result.report).toContain(
+    `src="${encodeURIComponent(directoryName)}/${encodeURIComponent(filename)}"`,
+  );
   expect(result.report).toContain(`alt="baseline ${escapedFilename}"`);
   expect(result.report).toContain(`alt="current ${escapedFilename}"`);
   expect(result.report).toContain(`alt="diff ${escapedFilename}"`);
@@ -288,3 +290,18 @@ it.each([
     );
   },
 );
+
+it('does not classify additions without a baseline inventory', async () => {
+  const { rawDir } = await comparisonFixture();
+  const result = diff(path.join(root, 'missing'), rawDir);
+  expect(result.status).toBe(1);
+  expect(result.report).not.toContain('class="added"');
+});
+it('escapes URL components in image references', async () => {
+  const { rawDir, baselineDir } = await comparisonFixture();
+  const moved = path.join(root, 'baseline #1');
+  fs.renameSync(baselineDir, moved);
+  const result = diff(moved, rawDir);
+  expect(result.status).toBe(0);
+  expect(result.report).toContain('src="baseline%20%231/');
+});

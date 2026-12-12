@@ -85,6 +85,13 @@ it.each([
   (_, baseline, current, diff, exit) => {
     const steps = path.join(root, 'steps');
     const report = path.join(root, 'frontend/.visual/report.html');
+    const inventories = ['baseline', 'current'].map((name) =>
+      path.join(root, 'frontend/.visual', name, 'capture-results.json'),
+    );
+    for (const inventory of inventories) {
+      fs.mkdirSync(path.dirname(inventory), { recursive: true });
+      fs.writeFileSync(inventory, 'stale');
+    }
     const result = spawnSync('/bin/bash', [wrapper, 'test-base'], {
       cwd: root,
       encoding: 'utf8',
@@ -104,6 +111,8 @@ it.each([
       },
     });
     expect(result.error).toBeUndefined();
+    for (const inventory of inventories) expect(fs.existsSync(inventory)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'frontend/.visual/.lock'))).toBe(false);
     expect(fs.readFileSync(steps, 'utf8')).toBe('baseline\ncurrent\ndiff\n');
     expect(fs.readFileSync(report, 'utf8')).toContain('comparison diagnostics');
     expect(result.status, result.stderr).toBe(exit);
@@ -240,3 +249,21 @@ it.each(['22.15.0', '24.1.0', 'not-a-version'])(
     expect(fs.existsSync(path.join(root, 'frontend/.visual'))).toBe(false);
   },
 );
+
+it('leaves an existing comparison lock and outputs untouched', () => {
+  const lock = path.join(root, 'frontend/.visual/.lock');
+  fs.mkdirSync(lock, { recursive: true });
+  const result = spawnSync('/bin/bash', [wrapper, 'test-base'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: bin + ':/usr/bin:/bin',
+      FNM_DIR: path.join(root, 'no-node-installation'),
+      BASE_WORKTREE: path.join(root, 'baseline'),
+    },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Comparison output locked');
+  expect(fs.existsSync(lock)).toBe(true);
+});

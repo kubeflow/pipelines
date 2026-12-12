@@ -599,6 +599,7 @@ export default (app: express.Application) => {
     if (!task) {
       res
         .status(404)
+        .type('text/plain')
         .send(`No task was found with ID: ${req.params.taskId} in run: ${req.params.rid}`);
       return;
     }
@@ -614,7 +615,10 @@ export default (app: express.Application) => {
       (candidate) => candidate.artifact_id === req.params.artifactId,
     );
     if (!artifact) {
-      res.status(404).send(`No artifact was found with ID: ${req.params.artifactId}`);
+      res
+        .status(404)
+        .type('text/plain')
+        .send(`No artifact was found with ID: ${req.params.artifactId}`);
       return;
     }
     res.json(artifact);
