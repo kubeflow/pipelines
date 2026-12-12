@@ -1,5 +1,6 @@
 [
   "ArgoRecurringRun",
   "ArgoRetryRun",
-  "ArgoArtifactLogs"
+  "ArgoArtifactLogs",
+  "ArgoParallelTermination"
 ]

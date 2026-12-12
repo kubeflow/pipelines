@@ -46,7 +46,10 @@ class ArgoCompatibilityTest(unittest.TestCase):
 
     def test_each_kfp_behavior_must_pass_once(self) -> None:
         required = json.loads((ROOT / MANIFEST).read_text())
-        labels = ['ArgoRecurringRun', 'ArgoRetryRun', 'ArgoArtifactLogs']
+        labels = [
+            'ArgoRecurringRun', 'ArgoRetryRun', 'ArgoArtifactLogs',
+            'ArgoParallelTermination'
+        ]
         self.assertCountEqual(required, labels)
         specs = [{
             'LeafNodeLabels': [label],

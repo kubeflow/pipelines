@@ -47,8 +47,8 @@ def consume(dataset: dsl.Input[dsl.Dataset]) -> dsl.ContainerSpec:
     )
 
 
-@dsl.pipeline(name='argo-compatibility-retry')
-def retry_run(config_map_name: str) -> None:
+@dsl.pipeline
+def nested_tasks(config_map_name: str) -> None:
     producer = produce().set_caching_options(False)
     kubernetes.use_field_path_as_env(producer, 'POD_UID', 'metadata.uid')
     kubernetes.add_pod_label(producer, 'kfp-retry-stage', 'producer')
@@ -64,6 +64,20 @@ def retry_run(config_map_name: str) -> None:
     consumer = consume(dataset=producer.output).after(task)
     consumer.set_caching_options(False)
     kubernetes.add_pod_label(consumer, 'kfp-retry-stage', 'consumer')
+
+
+@dsl.pipeline(name='argo-compatibility-retry')
+def retry_run(config_map_name: str) -> None:
+    # Fail the exit task too, so the retry must recover both the DAG and its hook.
+    cleanup = check_readiness().set_caching_options(False)
+    kubernetes.add_pod_label(cleanup, 'kfp-retry-stage', 'cleanup')
+    kubernetes.use_config_map_as_env(
+        cleanup,
+        config_map_name=config_map_name,
+        config_map_key_to_env={'readiness': 'READINESS'},
+    )
+    with dsl.ExitHandler(cleanup):
+        nested_tasks(config_map_name=config_map_name).set_caching_options(False)
 
 
 if __name__ == '__main__':
