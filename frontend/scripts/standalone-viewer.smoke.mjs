@@ -122,9 +122,10 @@ def pipeline():
       await edge.waitFor({ state: 'attached' });
       for (const colorScheme of ['dark', 'light']) {
         await offline.emulateMedia({ colorScheme });
-        assert.equal(
-          await edge.evaluate((path) => getComputedStyle(path).stroke),
-          'rgb(177, 177, 183)',
+        const expected = colorScheme === 'dark' ? 'rgb(51, 56, 70)' : 'rgb(211, 214, 223)';
+        await until(
+          async () => (await edge.evaluate((path) => getComputedStyle(path).stroke)) === expected,
+          `Graph edge did not adopt the ${colorScheme} theme border color`,
         );
       }
       assert.equal(await offline.locator('.react-flow__node-EXECUTION').count(), 4);
