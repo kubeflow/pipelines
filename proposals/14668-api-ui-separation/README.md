@@ -17,7 +17,7 @@
   - [Transport and compatibility](#transport-and-compatibility)
   - [Identity and permissions](#shared-identity-authorization-and-error-contracts)
   - [Diagnostics](#task-diagnostics-and-events)
-  - [First milestone](#logs-and-source-identity)
+  - [Log delivery](#logs-and-source-identity)
   - [Artifacts](#artifact-content-api-and-storage-authority)
   - [Viewers](#viewer-lifecycle-and-proxy-sessions)
   - [Deployment information](#bootstrap-capabilities-and-rollout)
@@ -41,14 +41,13 @@ when the production UI has no Kubernetes permissions, storage credentials or dir
 network path to those services. The browser and Node/Express server use authenticated
 KFP APIs. Backend services authorize each operation and resolve the resources it needs.
 
-The first milestone is run-bound log access in [#15553]. Test the entire path from
-Run Details to the returned bytes. Use the result to retire the UI log reader and
-repeat that process for other operations. Each migration includes its UI changes,
-compatibility tests and a record of privileges still needed by other consumers.
+First prove the API boundary with live and archived logs. A user can read both in
+Run Details while the UI has no direct access to Pods, Workflows or archive storage.
+The backend authorizes the caller and streams the bytes.
 
-Review this work against existing standalone and multi-user installations. First prove
-that core run views work with direct UI access denied. Then remove the last shared
-credentials and dependencies. Neither step requires a new execution platform.
+Other capabilities can migrate in parallel. Test each route with direct access denied
+in standalone and multi-user installations. Remove shared credentials and dependencies
+after their last consumer moves, then repeat the tests on the final images.
 
 ## Motivation
 
@@ -118,7 +117,7 @@ namespace, preserve the previous configuration for recovery and fail closed afte
 Review the operation and authorization boundaries here. API paths below are relative to
 `/apis/v2`. New names and field sketches are provisional. The [route replacement
 matrix](#frontend-route-replacement-matrix) maps each browser entry point to these
-contracts. Start with [#15553] on the existing log route.
+contracts. Each operation can proceed as its own backend and UI changes are ready.
 
 #### Existing operations
 
@@ -287,7 +286,7 @@ A non-main stream cannot fall back to the main archive. Retire the temporary
 `runid` and migrate them to a verified binding or document retirement. A namespace
 and Pod name alone cannot authorize an alternate log path.
 
-**Milestone 1: qualify [#15553].** The existing [Go reader][reader] checks the live
+The existing [Go reader][reader] checks the live
 Pod's run label, sends imported history directly to the archive and guards against
 fallback after writing bytes. The [Node server][routes] also has a direct reader and
 a `STREAM_LOGS_FROM_SERVER_API` proxy. The [browser][browser-logs] can try an executor
@@ -297,11 +296,11 @@ log artifact and driver logs after a failed Pod request.
    trusted live Pod identity. Bind archive keys to the operator-approved run scope.
    Imported history must never resolve a live Pod in the destination cluster. Exercise
    remapped IDs, reused names, missing Pods and custom archive layouts in two tenants.
-2. Treat the PR's archive-context response and Node reader as transitional.
+2. Treat the archive-context response and direct Node reader as transitional.
    Have the backend serve bytes through the existing run/node route. Keep archive policy
    in one backend implementation. Test standalone and multi-user modes, configured
    container names, Workflow and configured archive fallback, and legacy URL prefixes.
-3. For an attempted Pod read, [#15553] uses HTTP 404 with
+3. For an attempted Pod read, return HTTP 404 with
    `X-KFP-Log-Source: unavailable` for an authorized miss. Preserve that marker through
    the proxy. An unmarked 404, denial, outage, cancellation or partial transfer stops
    the sequence. If the executor has no Pod or its source is explicitly missing, try
@@ -311,9 +310,13 @@ log artifact and driver logs after a failed Pod request.
    live and archived reads, denied cross-tenant reads and cancellation from the browser.
    Remove the direct reader and record any shared privileges still needed elsewhere.
 
-The first step establishes the authorization baseline. Completing the log cutover
-requires all four steps. Test finite live and archived reads first. Qualify log artifacts
-when [#14031] serves those bytes. A registered preview alone cannot satisfy that test.
+The first milestone covers the live and archived run/node route, including the
+browser checks that failures stop the sequence. Test successful log-artifact fallback
+with [#14031] and [#15520] when the content reader serves those bytes. A registered
+preview alone cannot satisfy that test. Keep alternatives present in denial tests
+so an unexpected request fails the test. Require parity before switching the complete
+Run Details flow.
+
 Keep [archived JSON handling][json-fix] and backpressure tests.
 If trusted execution evidence is insufficient, restrict that path until the required
 binding exists. [#15516] owns accepted attempt identity and early executor publication.
@@ -430,24 +433,32 @@ test needs no registry.
 
 ## Implementation ownership and dependencies
 
-**Milestone 1. Run-bound authorization.** Qualify [#15553] under [#15517] and [#15520].
-Begin the denied-access harness in [#15521].
+These milestones describe outcomes. Work on each capability and its tests can start
+immediately. Other teams can ship independently of the log work.
 
-**Milestone 2. Core reads.** Test the finite log path while [#14031] qualifies
-a registered preview. Expand to supported reads and test log artifacts before
-completing the browser cutover.
-Use [#15520] and [#15521] to demonstrate run details, logs, artifacts and retained
-diagnostics with direct UI Kubernetes and storage access denied for those flows.
-Record any isolated legacy paths. Passing this test leaves [#14668] open.
+**Milestone 1. Prove the API boundary.** Under [#15517] and the log portion of
+[#15520], demonstrate live and archived logs in Run Details through the authenticated
+backend. Remove the direct Node log reader and archive-context exchange. With UI
+access to Pods, Workflows and archive storage denied, verify authorized bytes,
+cross-tenant denial and cancellation in both deployment modes. Start the [#15521]
+test harness with these cases.
 
-**Milestone 3. Complete separation.** Develop [#15518] in parallel. Activate each
-viewer source only after its authorization rules pass. [#15519] replaces discovery
-as consumers migrate. [#15520] accounts for every route and consumer. [#15521]
-removes remaining shared dependencies and verifies the graduation criteria below.
+**Milestone 2. Migrate the remaining capabilities in parallel.** Pair each change
+with its browser and Node tests in [#15520].
 
-The four backend issues gate completion of [#15520]. Pair each operation with its
-browser tests as it lands. Start [#15521] with those fixtures and finish it after
-[#15520]. Test the final images again after removing shared credentials.
+- [#14031] starts with a registered preview and expands to supported reads and downloads,
+  including log artifacts. Test the fallback paths before enabling them.
+- [#15518] can develop viewer lifecycle and sessions immediately. Activate each source
+  when its own authorization checks pass.
+- [#15519] replaces infrastructure discovery as its consumers migrate.
+- [#15520] migrates retained diagnostics and events or documents retirement. Record
+  the disposition and remaining privileges of every route.
+
+**Milestone 3. Remove infrastructure dependencies.** The log, content, viewer and
+metadata issues gate completion of [#15520]. Run [#15521] tests throughout the
+migration. After the last consumer moves, remove shared privileges, credentials,
+libraries and infrastructure egress. Repeat the combined tests on the final images
+and meet the graduation criteria before closing [#14668].
 
 ## Migration Strategy
 
@@ -551,10 +562,11 @@ and denied egress in both installation modes.
 - 2026-11-10: Proposed the initial inventory and API boundary.
 - 2026-11-11: Added frontend server and shared image responsibilities.
 - 2026-11-18: Separated [versioned task reads][tasks] and documented compatibility constraints.
-- 2026-12-11: Selected run-bound logs as the first milestone and narrowed the required work
-  to existing operations, route disposition and privilege removal.
+- 2026-12-11: Selected [#15553] as the first implementation PR for run-bound log
+  authorization. Its temporary Node reader still needs direct infrastructure access.
 - 2026-12-11: Separated core read tests from final deployment qualification.
 - 2026-12-12: Added operation contracts, compatibility checks and route replacements.
+- 2026-12-12: Defined the first milestone by backend log delivery with UI access denied.
 
 ## Drawbacks
 
