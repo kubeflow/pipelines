@@ -20,6 +20,7 @@ const {
   PHASES: UPGRADE_PHASES,
   assessUpgradeCapabilities,
   createResultWriteFailure,
+  immutableSnapshot,
   orchestrateUpgrade,
   validateOperations: validateUpgradeOperations,
   validateRequest: validateUpgradeRequest,
@@ -1083,6 +1084,32 @@ function formatSourceRevision(provenance, fallbackCommit) {
   return label ? `HEAD@${fallbackCommit} (${label})` : `HEAD@${fallbackCommit}`;
 }
 
+// A clean filter can map different build inputs to the same index blob.
+// Reject such snapshots so the attested tree identifies the bytes on disk.
+function verifyMaterializedTree(root, git) {
+  const entries = git(['ls-files', '--stage', '-z'], root, { encoding: 'buffer' });
+  for (const entry of parseNullDelimitedGitPaths(entries)) {
+    const tab = entry.indexOf('\t');
+    const [mode, oid] = entry.slice(0, tab).split(' ');
+    const name = validateSnapshotRelativePath(entry.slice(tab + 1));
+    const file = path.join(root, name);
+    const stat = fs.lstatSync(file);
+    const actualMode = stat.isSymbolicLink() ? '120000' : stat.mode & 0o100 ? '100755' : '100644';
+    if ((!stat.isFile() && !stat.isSymbolicLink()) || mode !== actualMode)
+      throw new Error('Unsupported or mismatched snapshot mode for ' + name);
+    const bytes = stat.isSymbolicLink()
+      ? fs.readlinkSync(file, { encoding: 'buffer' })
+      : fs.readFileSync(file);
+    const blob = crypto
+      .createHash(oid.length === 40 ? 'sha1' : 'sha256')
+      .update('blob ' + bytes.length + '\0')
+      .update(bytes)
+      .digest('hex');
+    if (blob !== oid)
+      throw new Error('Materialized snapshot bytes differ from the staged blob for ' + name);
+  }
+}
+
 function materializeTrustedHeadSnapshot(sourceRoot, targetRoot, options = {}) {
   const { addWorktree = addDetachedWorktree, git = gitOutput } = options;
   const firstCapture = captureWorkingTreeOverlay(sourceRoot, git);
@@ -1114,6 +1141,7 @@ function materializeTrustedHeadSnapshot(sourceRoot, targetRoot, options = {}) {
   }
 
   git(['add', '--all', '--', '.'], targetRoot);
+  verifyMaterializedTree(targetRoot, git);
   const tree = git(['write-tree'], targetRoot).trim().toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(tree)) {
     throw new Error('Could not compute the trusted source snapshot tree.');
@@ -2067,6 +2095,9 @@ async function runUpgradeComparison({
   const resultPath = path.join(run.runDir, 'upgrade-result.json');
   const request = {
     artifactRoot: run.runDir,
+    baseCommitSha,
+    viewports: options.viewports,
+    scenarioCatalog: require('./semantic-capture-scenarios').getSemanticScenarioCatalog(),
     baseRevision: `${changes.baseRef}@${baseCommitSha}`,
     headRevision: formatSourceRevision(sourceProvenance, expectedHeadSha),
     runId: run.runId,
@@ -2183,6 +2214,7 @@ async function runUpgradeComparison({
     }
   }
   const adapterWriteResult = adapterOperations.writeResult;
+  let stagedResult;
   let result;
   let orchestrationError = null;
   let cleanupError = null;
@@ -2191,33 +2223,9 @@ async function runUpgradeComparison({
       capabilities,
       operations: {
         ...adapterOperations,
+        // The runner publishes only after owned environment cleanup finishes.
         async writeResult(value) {
-          let adapterError = null;
-          if (typeof adapterWriteResult === 'function') {
-            try {
-              await adapterWriteResult(value);
-            } catch (error) {
-              adapterError = error;
-            }
-          }
-          const persistedValue = adapterError
-            ? createResultWriteFailure(value, adapterError)
-            : value;
-          try {
-            services.writeJson(resultPath, persistedValue);
-          } catch (localError) {
-            const message = adapterError
-              ? `Adapter and local result persistence failed: ${adapterError.message}; ${localError.message}`
-              : `Local result persistence failed: ${localError.message}`;
-            throw new Error(message);
-          }
-          if (adapterError) {
-            const error = new Error(
-              `Upgrade adapter result persistence failed: ${adapterError.message}`,
-            );
-            error.persistedResult = persistedValue;
-            throw error;
-          }
+          stagedResult = value;
         },
       },
       removedResources: capabilities.removedResources,
@@ -2262,15 +2270,6 @@ async function runUpgradeComparison({
       ],
       request: result?.request || request,
     };
-    try {
-      services.writeJson(resultPath, result);
-    } catch (writeError) {
-      log(
-        `Upgrade cleanup failed and the result could not be rewritten: ${serializedCleanupError.message}; ${writeError.message}`,
-        'error',
-      );
-      return false;
-    }
   } else if (orchestrationError) {
     return persistSetupFailure(
       orchestrationError,
@@ -2279,6 +2278,26 @@ async function runUpgradeComparison({
     );
   }
 
+  const finalResult = cleanupError ? result : stagedResult;
+  if (!finalResult) {
+    log('The orchestrator did not stage an upgrade result.', 'error');
+    return false;
+  }
+  let value = finalResult;
+  if (typeof adapterWriteResult === 'function') {
+    try {
+      await adapterWriteResult(immutableSnapshot(finalResult));
+    } catch (error) {
+      result = createResultWriteFailure(finalResult, error);
+      value = result;
+    }
+  }
+  try {
+    services.writeJson(resultPath, value);
+  } catch (error) {
+    log('Could not persist upgrade result: ' + error.message, 'error');
+    return false;
+  }
   let persistedResult;
   try {
     const resultStat = fs.lstatSync(resultPath);
@@ -2740,10 +2759,23 @@ async function runComparison(options, run, overrides = {}) {
   const baseCommitSha =
     pinnedBaseCommit ||
     services.fullSha(resolveBaseRef(options.compareRef, { cwd: comparisonRoot }), comparisonRoot);
-  const detectedChanges = services.detectChanges(baseCommitSha, headRef, {
-    cwd: comparisonRoot,
-    includeWorkingTree: !options.prNumber,
-  });
+  const expectedHeadSha = services.fullSha(headRef, comparisonRoot);
+  const publishLocalBrowser =
+    options.comment && !options.prNumber && !options.fullStack && !options.upgrade;
+  if (publishLocalBrowser) {
+    if (services.gitOutput(['status', '--porcelain'], comparisonRoot))
+      throw new Error('Refusing to publish a local comparison from a dirty working tree.');
+    services.addDetachedWorktree(headWorktree, expectedHeadSha, comparisonRoot);
+    headRoot = headWorktree;
+  }
+  const detectedChanges = services.detectChanges(
+    baseCommitSha,
+    publishLocalBrowser ? expectedHeadSha : headRef,
+    {
+      cwd: comparisonRoot,
+      includeWorkingTree: !options.prNumber && !publishLocalBrowser,
+    },
+  );
 
   const changes = exactBaseRelease
     ? {
@@ -2759,7 +2791,6 @@ async function runComparison(options, run, overrides = {}) {
         }
       : detectedChanges;
   logChanges(changes);
-  const expectedHeadSha = services.fullSha(headRef, comparisonRoot);
   if (sourceProvenance && sourceProvenance.revision.commit !== expectedHeadSha) {
     throw new Error('Trusted source provenance does not match the materialized snapshot HEAD.');
   }
@@ -2863,14 +2894,13 @@ async function runComparison(options, run, overrides = {}) {
   ]);
   if (conflicts.length > 0) throw portConflictError(conflicts);
 
-  const setup = await managedCluster.ensureCluster(baseWorktree, {
+  services.registerCleanup('destroy owned compatibility cluster', () =>
+    requireStackDestroyed(managedCluster),
+  );
+  services.registerCleanup('stop cluster-managed local processes', () => managedCluster.cleanup());
+  await managedCluster.ensureCluster(baseWorktree, {
     fixtureRequirements: SEED_FIXTURE_RUNTIME_REQUIREMENTS,
   });
-  if (setup.created)
-    services.registerCleanup('destroy owned compatibility cluster', () =>
-      requireStackDestroyed(managedCluster),
-    );
-  services.registerCleanup('stop cluster-managed local processes', () => managedCluster.cleanup());
 
   await managedCluster.ensurePortForwarding();
   await managedCluster.startFrontendServer(baseWorktree, { skipBuild: false });
@@ -2920,7 +2950,13 @@ async function runComparison(options, run, overrides = {}) {
     seedManifestPath,
     normalizationMode: SEMANTIC_ID_NORMALIZATION_MODES.BROWSER_COMPATIBILITY,
   });
-  const success = await finishComparison(options, services, results, headRoot, expectedHeadSha);
+  const success = await finishComparison(
+    options,
+    services,
+    results,
+    publishLocalBrowser ? comparisonRoot : headRoot,
+    expectedHeadSha,
+  );
 
   log(`Run artifacts: ${run.runDir}`);
   log(`Comparison report: ${results.comparisonDir}`);

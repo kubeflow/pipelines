@@ -173,7 +173,10 @@ PVC and fixture evidence. The runner validates its logical fixture set against t
 binds each capture to its own deployment. Upgrade mode rejects `--comment` and `--scenario-policy`.
 Adapter paths cannot escape the selected checkout. The adapter factory must be side-effect-free,
 and the adapter must provide `cleanupEnvironment`; the runner registers cleanup before invoking
-any deployment operation. A cleanup failure invalidates an otherwise successful result.
+any deployment operation. The base deployment must record the pinned commit in
+`deployments.base.revision.commit`. The runner verifies required scenarios at the requested
+viewports and rechecks highlighted PNGs before accepting the report. Cleanup runs before either
+writer receives the verdict. A cleanup failure invalidates an otherwise successful result.
 
 PR #13986 does not yet contain the MLMD-to-native migration or startup gate tracked by #14029.
 Against that head, upgrade mode writes `upgrade-result.json` with

@@ -834,7 +834,10 @@ test('full commit resolution uses an option-safe verified Git ref', () => {
 
 function runGit(args, cwd, options = {}) {
   const encoding = options.encoding === 'buffer' ? 'buffer' : 'utf8';
-  const output = execFileSync('git', args, { cwd, encoding });
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
+  );
+  const output = execFileSync('git', args, { cwd, encoding, env });
   if (Buffer.isBuffer(output)) return output;
   return options.trim === false ? output : output.trim();
 }
@@ -2128,7 +2131,8 @@ test('an incomplete base capture tears down its stack before any head build begi
               record('cleanupOwnedImages');
             },
             async collectDiagnostics() {
-              record('collectDiagnostics');
+              await new Promise((resolve) => setImmediate(resolve));
+              record('diagnosticsWritten');
               return { clusterName: configuration.clusterName, collected: true, role };
             },
             async createCluster() {
@@ -2211,8 +2215,8 @@ test('an incomplete base capture tears down its stack before any head build begi
     .filter((item) => item.role === 'base')
     .map((item) => item.operation);
   assert.ok(
-    events.includes('collectDiagnostics') &&
-      events.indexOf('collectDiagnostics') < events.indexOf('destroyCluster'),
+    events.includes('diagnosticsWritten') &&
+      events.indexOf('diagnosticsWritten') < events.indexOf('destroyCluster'),
   );
   assert.equal(activeClusters, 0);
   assert.deepEqual(
@@ -2904,11 +2908,13 @@ test('upgrade adapter setup failures persist before lifecycle mutation', async (
   }
 });
 
-test('cleanup failure rewrites an optimistic upgrade result as failed', async (t) => {
+test('cleanup failure is published to both writers without first reporting success', async (t) => {
   let cleanupCalls = 0;
   const operations = Object.fromEntries(
     REQUIRED_OPERATIONS.map((name) => [name, async () => ({ success: true })]),
   );
+  const published = [];
+  operations.writeResult = async (value) => published.push(value);
   operations.cleanupEnvironment = async () => {
     cleanupCalls++;
     throw new Error('cluster cleanup failed');
@@ -2964,6 +2970,7 @@ test('cleanup failure rewrites an optimistic upgrade result as failed', async (t
   assert.equal(success, false);
   assert.equal(cleanupCalls, 1);
   const result = JSON.parse(fs.readFileSync(path.join(run.runDir, 'upgrade-result.json'), 'utf8'));
+  assert.deepEqual(published, [result]);
   assert.equal(result.complete, false);
   assert.equal(result.captureValidity, 'infrastructure_failure');
   assert.equal(result.error.category, 'cleanup_failure');
@@ -3039,11 +3046,12 @@ test('upgrade result persistence failures are recorded locally and force a faile
 });
 
 test('upgrade success requires a persisted, valid comparison that passes its threshold', async (t) => {
-  for (const [comparisonPassed, expected] of [
+  for (const [comparisonPassed, expected, tamper = false] of [
+    [true, false, true],
     [true, true],
     [false, false],
   ]) {
-    await t.test(`comparisonPassed=${comparisonPassed}`, async (t) => {
+    await t.test(`comparisonPassed=${comparisonPassed} tamper=${tamper}`, async (t) => {
       const operations = Object.fromEntries(
         REQUIRED_OPERATIONS.map((name) => [name, async () => ({ success: true })]),
       );
@@ -3052,6 +3060,11 @@ test('upgrade success requires a persisted, valid comparison that passes its thr
         t,
         { backendChanged: true },
         {
+          writeJson(file, value) {
+            if (tamper && file.endsWith('upgrade-result.json'))
+              value = { ...value, comparisonPassed: false };
+            fs.writeFileSync(file, JSON.stringify(value));
+          },
           loadUpgradeAdapter() {
             return {
               async createOperations() {
@@ -3233,4 +3246,64 @@ test('rejects blank thresholds and unsupported upgrade flags', () => {
     );
   for (const extra of [['--comment'], ['--scenario-policy', 'policy.json']])
     assert.throws(() => parseCli(['--upgrade', '--compare', '2.17.1', ...extra]), /cannot apply/);
+});
+
+test('source snapshot rejects a clean filter hiding differing build bytes', (t) => {
+  const { root, sourceRoot } = initializeSnapshotRepository(t);
+  runGit(['config', 'filter.normalize.clean', 'sed s/green/canonical/g'], sourceRoot);
+  fs.writeFileSync(path.join(sourceRoot, '.gitattributes'), 'filter.txt filter=normalize\n');
+  fs.writeFileSync(path.join(sourceRoot, 'filter.txt'), 'green\n');
+  assert.throws(
+    () =>
+      materializeTrustedHeadSnapshot(sourceRoot, path.join(root, 'snapshot'), {
+        git: runGit,
+        addWorktree: (target, ref, cwd) =>
+          runGit(['worktree', 'add', '--detach', target, ref], cwd),
+      }),
+    /Materialized snapshot bytes differ.*filter.txt/,
+  );
+});
+
+test('publishable local browser builds use a detached head and retain PR verification', async (t) => {
+  const { run, calls, services } = orchestrationHarness(t);
+  await runComparison(
+    comparisonOptions({ comment: true, prNumber: null, displayPrNumber: '42' }),
+    run,
+    services,
+  );
+  const target = path.join(run.runDir, 'worktrees', 'head');
+  assert.deepEqual(calls.worktrees[0], { gitRef: 'b'.repeat(40), target });
+  assert.equal(calls.buildTrusted[1], target);
+  assert.equal(calls.provenance[0].expectedSha, 'b'.repeat(40));
+});
+
+test('compatibility setup failure leaves a registered cleanup for owned resources', async (t) => {
+  const { run, calls, services } = orchestrationHarness(
+    t,
+    {},
+    {
+      clusterManager: {
+        async ensureCluster() {
+          throw new Error('setup interrupted');
+        },
+      },
+    },
+  );
+  await assert.rejects(runComparison(comparisonOptions(), run, services), /setup interrupted/);
+  await calls.cleanupRegistrations
+    .find((entry) => entry.label === 'destroy owned compatibility cluster')
+    .action();
+  assert.equal(calls.destroyed, true);
+});
+
+test('fixture Git ignores repository selectors inherited from hooks', (t) => {
+  const { sourceRoot } = initializeSnapshotRepository(t);
+  const original = process.env.GIT_DIR;
+  try {
+    process.env.GIT_DIR = path.join(sourceRoot, 'missing');
+    assert.equal(runGit(['rev-parse', '--is-inside-work-tree'], sourceRoot), 'true');
+  } finally {
+    if (original === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = original;
+  }
 });

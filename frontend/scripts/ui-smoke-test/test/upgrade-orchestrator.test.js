@@ -62,6 +62,8 @@ function canonicalGlobalVisualNormalization(role) {
 }
 
 const semanticManifestFixture = strictSemanticFixtureManifest();
+const pinnedBase = '3487bc4c1ab141e76b2f8d9bba71f2b1d54a964f';
+semanticManifestFixture.deployments.base.revision = { commit: pinnedBase, role: 'base' };
 function writeCaptureInput(directory, filename, value) {
   const inputPath = path.join(directory, filename);
   const contents = Buffer.from(`${JSON.stringify(value)}\n`);
@@ -215,6 +217,10 @@ function canonicalSemanticIdNormalization(role, page = 'artifact-details') {
 const baseCaptureFixture = createCaptureFixture('base');
 const headCaptureFixture = createCaptureFixture('head');
 
+const fixtureDiff = fs.readFileSync(
+  path.join(path.dirname(baseCaptureFixture.manifestPath), baseCaptureFixture.filename),
+);
+fs.writeFileSync(path.join(artifactRoot, baseCaptureFixture.filename), fixtureDiff);
 function comparisonSummary(overrides = {}) {
   return {
     schemaVersion: 2,
@@ -235,6 +241,13 @@ function comparisonSummary(overrides = {}) {
     results: [
       {
         filename: baseCaptureFixture.filename,
+        artifacts: {
+          highlightedDiff: {
+            filename: baseCaptureFixture.filename,
+            sha256: sha256(fixtureDiff),
+            sizeBytes: fixtureDiff.length,
+          },
+        },
         page: 'run-details-rich-graph',
         status: 'success',
       },
@@ -251,7 +264,10 @@ fs.writeFileSync(comparisonReportPath, '<!doctype html><title>comparison</title>
 function request() {
   return {
     artifactRoot,
-    baseRevision: '3487bc4c1ab141e76b2f8d9bba71f2b1d54a964f',
+    baseRevision: pinnedBase,
+    baseCommitSha: pinnedBase,
+    viewports: '1280x800',
+    scenarioCatalog: [{ semanticScenario: 'run-details-rich-graph', required: true }],
     headRevision: 'e92f2e2982e22e28bcd491d7a8358071d8e51662',
     runId: 'upgrade-test-run',
     sourceProvenance: sourceProvenanceFixture,
@@ -849,6 +865,7 @@ test('upgrade capture validation binds normalization evidence to the semantic ca
       revisionRole: 'head',
       semanticIdNormalization: canonicalSemanticIdNormalization('head'),
     });
+    fs.writeFileSync(path.join(artifactRoot, canonicalBase.filename), fixtureDiff);
     const summaryPath = writeJsonArtifact('catalog-canonical-summary.json', {
       captures: {
         base: {
@@ -867,6 +884,13 @@ test('upgrade capture validation binds normalization evidence to the semantic ca
       results: [
         {
           filename: canonicalBase.filename,
+          artifacts: {
+            highlightedDiff: {
+              filename: canonicalBase.filename,
+              sha256: sha256(fixtureDiff),
+              sizeBytes: fixtureDiff.length,
+            },
+          },
           page: 'artifact-details',
           status: 'success',
         },
@@ -896,7 +920,10 @@ test('upgrade capture validation binds normalization evidence to the semantic ca
     const result = await orchestrateUpgrade({
       capabilities: capabilities(),
       operations,
-      request: request(),
+      request: {
+        ...request(),
+        scenarioCatalog: [{ semanticScenario: 'artifact-details', required: true }],
+      },
     });
 
     assert.equal(result.complete, true);
@@ -1750,4 +1777,37 @@ test('observed head bindings are validated independently of the base seed', asyn
   });
   assert.equal(bound, true, result.error?.message);
   assert.match(result.error.message, /observed both bindings/);
+});
+
+test('upgrade refuses a different base or missing requested mobile evidence', async () => {
+  for (const [override, reason] of [
+    [{ baseCommitSha: 'f'.repeat(40) }, /pinned base commit/],
+    [{ viewports: '1280x800,390x844' }, /390x844/],
+  ]) {
+    const { operations } = harness();
+    const result = await orchestrateUpgrade({
+      capabilities: capabilities(),
+      operations,
+      request: { ...request(), ...override },
+    });
+    assert.equal(result.complete, false);
+    assert.match(result.error.message, reason);
+  }
+});
+
+test('writers receive immutable copies of the verified comparison verdict', async () => {
+  let snapshot;
+  const { operations } = harness({
+    async writeResult(value) {
+      snapshot = value;
+      assert.equal(Reflect.set(value, 'comparisonPassed', false), false);
+    },
+  });
+  const result = await orchestrateUpgrade({
+    capabilities: capabilities(),
+    operations,
+    request: request(),
+  });
+  assert.notEqual(snapshot, result);
+  assert.equal(result.comparisonPassed, true);
 });

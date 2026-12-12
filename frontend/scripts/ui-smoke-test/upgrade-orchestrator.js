@@ -13,6 +13,8 @@ const { combineRevisionSemanticManifests } = require('./semantic-manifest');
 const fs = require('fs');
 const path = require('path');
 const {
+  normalizeExpectedViewports,
+  validateRequiredScenarioCoverage,
   normalizeSemanticIdNormalizationAttestation,
   validateGlobalVisualNormalizationEvidence,
   validateSemanticNormalizationAgainstCatalog,
@@ -251,8 +253,16 @@ function validateRequest(request) {
   if (!isRecord(request.sourceProvenance)) {
     throw new Error('request.sourceProvenance must be an object.');
   }
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.baseCommitSha))
+    throw new Error('request.baseCommitSha must be a pinned commit.');
+  if (
+    !Array.isArray(request.scenarioCatalog) ||
+    !request.scenarioCatalog.some((entry) => entry.required)
+  )
+    throw new Error('request.scenarioCatalog must identify required scenarios.');
   return Object.freeze({
     ...request,
+    viewports: normalizeExpectedViewports(request.viewports, {}, {}),
     artifactRoot,
     baseRevision: requireNonEmptyString(request.baseRevision, 'request.baseRevision'),
     headRevision: requireNonEmptyString(request.headRevision, 'request.headRevision'),
@@ -264,6 +274,8 @@ function requestEvidence(request) {
   if (!isRecord(request)) return null;
   return immutableSnapshot({
     artifactRoot: typeof request.artifactRoot === 'string' ? request.artifactRoot : null,
+    baseCommitSha: request.baseCommitSha,
+    viewports: request.viewports,
     baseRevision: typeof request.baseRevision === 'string' ? request.baseRevision : null,
     headRevision: typeof request.headRevision === 'string' ? request.headRevision : null,
     runId: typeof request.runId === 'string' ? request.runId : null,
@@ -742,7 +754,8 @@ function requireCaptureArtifactsUnchanged(capture, artifactRoot, role) {
   }
 }
 
-function requireValidComparisonArtifacts(result, artifactRoot, baseCapture, headCapture) {
+function requireValidComparisonArtifacts(result, request, baseCapture, headCapture) {
+  const { artifactRoot, scenarioCatalog, viewports } = request;
   requireSuccessfulResult(result, 'compareCaptures');
   if (result.captureValidity !== CAPTURE_VALIDITY.VALID) {
     throw new Error(`compareCaptures.captureValidity must be ${CAPTURE_VALIDITY.VALID}.`);
@@ -801,8 +814,36 @@ function requireValidComparisonArtifacts(result, artifactRoot, baseCapture, head
     throw new Error('Comparison summary does not contain the exact required filename set.');
   }
   validateCaptureBindings(summary, baseCapture, headCapture, baseRequired);
+  const identity = (capture) => ({
+    manifest: readArtifact(capture.manifestPath, artifactRoot, 'capture manifest', { json: true })
+      .value,
+  });
+  validateRequiredScenarioCoverage(
+    identity(baseCapture),
+    identity(headCapture),
+    new Map(scenarioCatalog.map((entry) => [entry.semanticScenario, entry])),
+    viewports,
+  );
+  const comparisonImages = summary.results.map((comparison) => {
+    const { filename } = comparison;
+    const diff = comparison.artifacts?.highlightedDiff;
+    const image = readArtifact(
+      path.join(path.dirname(summary.sourceSummary?.path || summaryPath), filename),
+      artifactRoot,
+      'highlighted diff ' + filename,
+    );
+    if (
+      diff?.filename !== filename ||
+      image.sha256 !== diff.sha256 ||
+      image.sizeBytes !== diff.sizeBytes ||
+      !image.contents.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+    )
+      throw new Error('Highlighted diff does not match attestation for ' + filename);
+    return { path: image.path, sha256: image.sha256, sizeBytes: image.sizeBytes };
+  });
   return {
     ...result,
+    comparisonImages,
     comparisonPassed: summary.passed,
     reportPath,
     reportSha256,
@@ -991,6 +1032,7 @@ function writeUpgradeComparisonArtifacts({
     ...sourceSummary.value,
     results: requiredResults,
     sourceSummary: {
+      path: sourceSummary.path,
       sha256: sourceSummary.sha256,
       sizeBytes: sourceSummary.sizeBytes,
     },
@@ -1145,7 +1187,7 @@ async function persistResult(operations, result) {
     );
   }
   try {
-    await operations.writeResult(result);
+    await operations.writeResult(immutableSnapshot(result));
     return result;
   } catch (error) {
     if (
@@ -1246,6 +1288,11 @@ async function orchestrateUpgrade({
       throw new Error('seedBase must return a semanticManifest object.');
     }
 
+    if (
+      state.seed.semanticManifest.deployments?.base?.revision?.commit !==
+      normalizedRequest.baseCommitSha
+    )
+      throw new Error('Base deployment does not match the pinned base commit.');
     state.baseCapture = requireValidCaptureArtifact(
       await runPhase(PHASES.CAPTURE_BASE, 'captureBase', {
         environmentId,
@@ -1380,7 +1427,7 @@ async function orchestrateUpgrade({
         headCapture: state.headCapture,
         semanticManifest: combined,
       }),
-      normalizedRequest.artifactRoot,
+      normalizedRequest,
       state.baseCapture,
       state.headCapture,
     );
@@ -1443,6 +1490,7 @@ module.exports = {
   UPGRADE_CAPABILITY_CONTRACT,
   assessUpgradeCapabilities,
   createResultWriteFailure,
+  immutableSnapshot,
   orchestrateUpgrade,
   validateOperations,
   validateRequest,
