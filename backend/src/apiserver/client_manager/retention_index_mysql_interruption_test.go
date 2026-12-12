@@ -67,8 +67,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	}()
 	var stage string
 	var completed, estimated uint64
-	interrupted := false
-	var interruptedAt time.Time
+	measured := false
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		select {
@@ -82,34 +81,43 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 			continue
 		}
 		require.NoError(t, err)
-		// Activity on both sides proves this cycle completed before cancellation,
-		// while index construction was still active.
-		active, err := mysqlRetentionActiveBuild(ctx, db)
-		require.NoError(t, err)
-		require.NoError(t, mysqlRetentionWriteRead(ctx, db))
-		stillActive, err := mysqlRetentionActiveBuild(ctx, db)
-		require.NoError(t, err)
-		if strings.Contains(active, "idx_run_gc_lifecycle") && strings.Contains(stillActive, "idx_run_gc_lifecycle") {
-			interruptedAt = time.Now()
-			if readyFile == "" {
-				interrupt()
-			} else {
-				require.NoError(t, os.WriteFile(readyFile, []byte("actual index work and overlapping write observed\n"), 0600))
-			}
-			interrupted = true
-			break
-		}
+		measured = true
+		break
 	}
-	require.True(t, interrupted, "must interrupt actual index construction, not metadata-lock acquisition")
+	require.True(t, measured, "must observe actual index construction before holding the final metadata switch")
 	t.Logf("sample before interruption request: %s, work %d/%d", stage, completed, estimated)
+
+	// After InnoDB has started building, retain a shared metadata lock on a
+	// separate session. This allows DML but keeps ALTER from publishing the
+	// index between the probe and cancellation (or the external crash).
+	hold, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer hold.Rollback()
+	var initial int64
+	require.NoError(t, hold.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&initial))
+	acknowledged, err := mysqlRetentionWriteRead(ctx, db)
+	require.NoError(t, err)
+	require.Equal(t, initial+1, acknowledged)
+	active, err := mysqlRetentionActiveBuild(ctx, db)
+	require.NoError(t, err)
+	require.Contains(t, active, "idx_run_gc_lifecycle")
+	interruptedAt := time.Now()
+	if readyFile == "" {
+		interrupt()
+	} else {
+		require.NoError(t, os.WriteFile(readyFile, []byte("actual index work and overlapping write observed\n"), 0600))
+	}
 	var buildErr error
 	select {
 	case buildErr = <-done:
 	case <-ctx.Done():
 		t.Fatalf("original builder did not return after interruption: %v", ctx.Err())
 	}
-	// The server can finish this index after the progress sample. The
-	// production DDL error identifies the actual interrupted statement.
+	// Release the hold only once the original builder returns. A server
+	// crash already closed this session, so rollback may report a lost connection.
+	if err := hold.Rollback(); readyFile == "" {
+		require.NoError(t, err)
+	}
 	require.ErrorContains(t, buildErr, "online creation of retention index idx_run_gc_lifecycle failed")
 	if readyFile == "" {
 		require.ErrorIs(t, buildErr, context.Canceled)
@@ -126,7 +134,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	t.Logf("database reachable %s after interruption (includes server cancellation or crash/restart)", time.Since(interruptedAt))
 	var persisted int64
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&persisted))
-	require.GreaterOrEqual(t, persisted, int64(2), "the acknowledged pre-interruption write must survive recovery")
+	require.Equal(t, acknowledged, persisted, "the acknowledged pre-interruption write must survive recovery")
 	t.Log("interrupted idx_run_gc_lifecycle after an overlapping read/write cycle")
 
 	// No cleanup SQL: retry the same production preparer after server-side
@@ -160,7 +168,8 @@ monitor:
 		active, err := mysqlRetentionActiveBuild(ctx, db)
 		require.NoError(t, err)
 		started := time.Now()
-		require.NoError(t, mysqlRetentionWriteRead(ctx, db))
+		_, err = mysqlRetentionWriteRead(ctx, db)
+		require.NoError(t, err)
 		if elapsed := time.Since(started); elapsed > longest {
 			longest = elapsed
 		}
@@ -196,10 +205,13 @@ func mysqlRetentionActiveBuild(ctx context.Context, db *sql.DB) (string, error) 
 	return active, err
 }
 
-func mysqlRetentionWriteRead(ctx context.Context, db *sql.DB) error {
+func mysqlRetentionWriteRead(ctx context.Context, db *sql.DB) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	if _, err := db.ExecContext(ctx, "UPDATE run_details SET FinishedAtInSec=FinishedAtInSec+1 WHERE UUID=LPAD('0',36,'0')"); err != nil {
-		return err
+		return 0, err
 	}
 	var finished int64
-	return db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&finished)
+	err := db.QueryRowContext(ctx, "SELECT FinishedAtInSec FROM run_details WHERE UUID=LPAD('0',36,'0')").Scan(&finished)
+	return finished, err
 }
