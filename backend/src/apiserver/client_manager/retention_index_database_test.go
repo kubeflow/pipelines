@@ -80,6 +80,20 @@ func retentionDatabase(t *testing.T, engine string) *sql.DB {
 	return db
 }
 
+// Both engines expose the clustered table ID, but use different metadata views.
+func retentionTableID(t *testing.T, ctx context.Context, db *sql.DB) uint64 {
+	t.Helper()
+	var version string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version))
+	view := "INNODB_TABLES"
+	if strings.Contains(strings.ToLower(version), "mariadb") {
+		view = "INNODB_SYS_TABLES"
+	}
+	var id uint64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT TABLE_ID FROM information_schema."+view+" WHERE NAME=CONCAT(DATABASE(),'/run_details')").Scan(&id))
+	return id
+}
+
 func TestRetentionIndexesMySQLOnline(t *testing.T) {
 	db := retentionDatabase(t, "mysql")
 	_, err := db.Exec("INSERT INTO run_details VALUES (LPAD('0',36,'0'),'AVAILABLE',1,0,REPEAT('a',1024))")
@@ -88,8 +102,7 @@ func TestRetentionIndexesMySQLOnline(t *testing.T) {
 		_, err = db.Exec("INSERT INTO run_details SELECT LPAD(CAST(CAST(UUID AS UNSIGNED)+? AS CHAR),36,'0'),StorageState,FinishedAtInSec,ArchivedAtInSec,payload FROM run_details", n)
 		require.NoError(t, err)
 	}
-	var before, after uint64
-	require.NoError(t, db.QueryRow("SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(),'/run_details')").Scan(&before))
+	before := retentionTableID(t, context.Background(), db)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -145,7 +158,7 @@ func TestRetentionIndexesMySQLOnline(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoError(t, buildErr)
 	require.True(t, changed)
-	require.NoError(t, db.QueryRow("SELECT TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME=CONCAT(DATABASE(),'/run_details')").Scan(&after))
+	after := retentionTableID(t, context.Background(), db)
 	require.Equal(t, before, after, "secondary index preparation must not copy/rebuild the clustered table")
 	for _, spec := range garbageCollectorRequiredIndexes {
 		require.Positive(t, during[spec.name], "writes must complete while %s is still building", spec.name)
