@@ -1510,7 +1510,7 @@ func (r *ResourceManager) RetryRun(ctx context.Context, runId string) error {
 		if rollbackErr := r.runStore.RollbackRetryClaim(runId, originalState, originalConditions, originalFinishedAtInSec, claimGeneration); rollbackErr != nil {
 			glog.Errorf("Failed to roll back retry claim for run %s after task reset failure: %v", runId, rollbackErr)
 		}
-		return util.NewInternalServerError(err, "Failed to retry run %s due to error resetting task attempt state", runId)
+		return util.Wrapf(err, "Failed to retry run %s due to error resetting task attempt state", runId)
 	}
 	newExecSpec, err = r.updateOrCreateRetryWorkflow(ctx, namespace, runId, newExecSpec)
 	if err != nil {
