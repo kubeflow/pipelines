@@ -276,7 +276,7 @@ class PipelineParameterChannel(PipelineChannel):
           ValueError: If both task_name and value are set.
           TypeError: If the channel type is not a parameter type.
         """
-        if task_name and value:
+        if task_name and value is not None:
             raise ValueError('task_name and value cannot be both set.')
 
         if not type_utils.is_parameter_type(channel_type):
