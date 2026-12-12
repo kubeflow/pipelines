@@ -576,7 +576,7 @@ case "$1" in
     printf '%s\n' '{"items":[{"metadata":{"name":"old","deletionTimestamp":"soon"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}},{"metadata":{"name":"chosen"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}}]}'
     ;;
   exec)
-    [[ "$2 $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
+    [[ "${2#pod/} $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
     if [[ "$*" == *mysqldump* ]]; then
       [[ "$*" != *connect-timeout* ]]
       printf 'backup\n'
