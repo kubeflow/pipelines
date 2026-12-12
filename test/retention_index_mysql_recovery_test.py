@@ -17,12 +17,12 @@ HARNESS = Path(__file__).with_name('retention-index-mysql-recovery.py')
 
 @unittest.skipUnless(os.name == 'posix', 'requires process groups')
 class CrashCleanupTest(unittest.TestCase):
-    def test_stops_child_before_database_removal(self):
+    def test_stops_child_before_database_removal(self) -> None:
         for exited in (False, True):
             with self.subTest(parent_exited=exited):
                 self.check_cleanup(exited)
 
-    def check_cleanup(self, exited):
+    def check_cleanup(self, exited: bool) -> None:
         # Model the go driver and its test binary. The child ignores TERM and
         # holds stdout open until it exits, even if the driver has exited.
         child = (
@@ -35,35 +35,45 @@ class CrashCleanupTest(unittest.TestCase):
             f'subprocess.Popen([sys.executable, "-c", {child!r}]); '
             + ('sys.exit(1)' if exited else 'time.sleep(15)')
         )
-        driver = None
-        child_pid = None
+        driver: subprocess.Popen[str] | None = None
+        child_pid: int | None = None
         removed = False
 
-        def launch(command, **options):
+        def launch(
+            command: list[str],
+            *,
+            cwd: Path,
+            env: dict[str, str],
+            start_new_session: bool = False,
+        ) -> subprocess.Popen[str]:
             nonlocal driver, child_pid
             driver = subprocess.Popen(
                 [sys.executable, '-c', parent],
                 stdout=subprocess.PIPE,
                 text=True,
-                **options,
+                cwd=cwd,
+                env=env,
+                start_new_session=start_new_session,
             )
+            assert driver.stdout is not None
             child_pid = int(driver.stdout.readline())
             if exited:
                 driver.wait(timeout=5)
             else:
-                Path(
-                    options['env']['KFP_RETENTION_MYSQL_CRASH_READY_FILE']
-                ).touch()
+                Path(env['KFP_RETENTION_MYSQL_CRASH_READY_FILE']).touch()
             return driver
 
-        def docker(command, **kwargs):
+        def docker(command: list[str], **kwargs: object) -> str:
             if command[1] == 'kill':
                 raise RuntimeError('simulated crash failure')
             return 'fixture'
 
-        def run(command, **kwargs):
+        def run(
+            command: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[bytes]:
             nonlocal removed
             if command[:2] == ['docker', 'rm']:
+                assert driver is not None
                 removed = True
                 try:
                     driver.communicate(timeout=1)
@@ -90,6 +100,7 @@ class CrashCleanupTest(unittest.TestCase):
             if driver is not None:
                 if driver.poll() is None:
                     driver.kill()
+                assert driver.stdout is not None
                 if child_pid and not driver.stdout.closed:
                     with contextlib.suppress(ProcessLookupError):
                         os.kill(child_pid, signal.SIGKILL)
