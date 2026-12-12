@@ -1,6 +1,5 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
-
 """Check the crash harness's process cleanup without a database."""
 
 import contextlib

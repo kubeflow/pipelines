@@ -347,7 +347,7 @@
     {
       "path": ".github/workflows/ci-scripts-tests.yml",
       "name": "CI Scripts Tests",
-      "header_sha256": "bd9c95720ac01f73c22e96995d0dac2e80489f6dfc96bd289d6e3c3456b2796e",
+      "header_sha256": "79094b2abbce4ba06f90e0bd546fe023dbfc399e738d0ab72ddb9ea0f4b5afd5",
       "pull_request": {
         "paths": [
           ".github/dependabot.yml",
@@ -377,6 +377,8 @@
           ".github/resources/legacy-v2-service-account-specs.json",
           "test/artifact-proxy/test-artifact-proxy.sh",
           "test/presubmit-backend-test.sh",
+          "test/retention-index-mysql-recovery.py",
+          "test/retention_index_mysql_recovery_test.py",
           "hack/update-all-requirements.sh",
           ".github/workflows/**",
           ".github/scripts/*.py",

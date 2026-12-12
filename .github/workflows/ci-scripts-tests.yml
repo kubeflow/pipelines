@@ -58,6 +58,8 @@ on:
       - '.github/resources/legacy-v2-service-account-specs.json'
       - 'test/artifact-proxy/test-artifact-proxy.sh'
       - 'test/presubmit-backend-test.sh'
+      - 'test/retention-index-mysql-recovery.py'
+      - 'test/retention_index_mysql_recovery_test.py'
       - 'hack/update-all-requirements.sh'
       # Any trigger change must update the expected-workflow inventory.
       - '.github/workflows/**'
@@ -195,6 +197,9 @@ jobs:
       - name: Run Python resource script unit tests
         working-directory: .github/resources/scripts
         run: python3 -m unittest discover -v -p '*_test.py'
+      - name: Verify retention crash harness cleanup
+        working-directory: test
+        run: python3 -m unittest -v retention_index_mysql_recovery_test
       - name: Run release image scanning and qualification tests
         env:
           PYTHONPATH: release
