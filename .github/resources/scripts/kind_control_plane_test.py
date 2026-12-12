@@ -1,6 +1,7 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime as dt
 import json
 import os
 import subprocess
@@ -14,11 +15,20 @@ import yaml
 from artifact_workflow_test_support import evaluate
 
 ROOT = Path(__file__).resolve().parents[3]
+NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 STALL = '{"level":"warn","msg":"slow fdatasync","took":"2.1s"}\n'
 
 
 class KindHealthTest(unittest.TestCase):
-    def probe(self, first=3, second=2, restarts=1, ready='ok', mode='initial'):
+    def probe(
+        self,
+        first: int = 3,
+        second: int = 2,
+        restarts: int = 1,
+        ready: str | subprocess.SubprocessError = 'ok',
+        mode: str = 'initial',
+        pod_error: subprocess.SubprocessError | None = None,
+    ) -> tuple[str, bool]:
         scheduler = {'name': 'kube-scheduler', 'restartCount': restarts}
         pod = {'status': {'containerStatuses': [scheduler]}}
         pods = json.dumps({'items': [pod]})
@@ -33,32 +43,47 @@ class KindHealthTest(unittest.TestCase):
             with (
                 patch.dict(os.environ, env),
                 patch.object(
+                    health.time,
+                    'time',
+                    side_effect=[NOW.timestamp(), NOW.timestamp() + 5],
+                ),
+                patch.object(
                     health,
                     'kubectl',
                     side_effect=[
-                        STALL * first + 'unstructured slow fdatasync\n',
-                        pods,
+                        ('2025-12-31T23:59:59Z ' + STALL) * first
+                        + 'unstructured slow fdatasync\n',
+                        pod_error or pods,
                         ready,
-                        STALL * second,
+                        ('2026-01-01T00:00:05.000000001Z ' + STALL) * second,
                     ],
                 ) as cli,
                 patch.object(health.time, 'sleep') as sleep,
             ):
                 health.main()
+            self.assertIn(
+                '--since-time=2025-12-31T23:58:30+00:00',
+                cli.call_args_list[0].args,
+            )
+            if pod_error:
+                self.assertIn('--raw=/readyz', cli.call_args_list[2].args)
             if sleep.called:
                 sleep.assert_called_once_with(30)
-                self.assertEqual(cli.call_args.args[-1], '--since=30s')
+                self.assertIn(
+                    '--since-time=2026-01-01T00:00:05+00:00', cli.call_args.args
+                )
+                self.assertIn('--timestamps', cli.call_args.args)
             return output.read_text(), sleep.called
 
-    def test_healthy_or_unconfirmed_burst_does_not_delay_tests(self):
+    def test_healthy_or_unconfirmed_burst_does_not_delay_tests(self) -> None:
         self.assertEqual(self.probe(first=0), ('', False))
         self.assertEqual(self.probe(first=2), ('', False))
         self.assertEqual(self.probe(restarts=0), ('', False))
 
-    def test_recovery_after_import_keeps_runner(self):
+    def test_recovery_after_import_keeps_runner(self) -> None:
         self.assertEqual(self.probe(second=1), ('', True))
 
-    def test_sustained_stalls_require_one_replacement(self):
+    def test_sustained_stalls_require_one_replacement(self) -> None:
         self.assertEqual(self.probe(), ('retry=true\n', True))
         timeout = subprocess.TimeoutExpired('kubectl', 15)
         self.assertEqual(
@@ -67,7 +92,36 @@ class KindHealthTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'replacement runner'):
             self.probe(mode='replacement')
 
-    def test_unavailable_logs_never_request_retry(self):
+    def test_pod_timeout_does_not_hide_readiness_failure(self) -> None:
+        timeout = subprocess.TimeoutExpired('kubectl', 15)
+        self.assertEqual(
+            self.probe(pod_error=timeout, ready=timeout), ('retry=true\n', True)
+        )
+        self.assertEqual(self.probe(pod_error=timeout), ('', False))
+
+    def test_delayed_log_read_uses_fixed_window(self) -> None:
+        logs = ''.join(
+            stamp + ' ' + STALL
+            for stamp in [
+                '2025-12-31T23:59:59.999999999Z',
+                '2026-01-01T00:00:00Z',
+                '2026-01-01T00:00:29.999999999Z',
+                '2026-01-01T00:00:30Z',
+                '2026-01-01T00:00:36Z',
+                'invalid',
+            ]
+        )
+        with patch.object(health, 'kubectl', return_value=logs + STALL) as cli:
+            self.assertEqual(
+                health.slow_syncs('node', NOW, NOW + dt.timedelta(seconds=30)),
+                2,
+            )
+        self.assertIn(
+            '--since-time=2026-01-01T00:00:00+00:00', cli.call_args.args
+        )
+        self.assertIn('--timestamps', cli.call_args.args)
+
+    def test_unavailable_logs_never_request_retry(self) -> None:
         with (
             patch.dict(os.environ, {'CLUSTER_NAME': 'kfp'}),
             patch.object(
@@ -80,7 +134,7 @@ class KindHealthTest(unittest.TestCase):
 
 
 class NestedWorkflowTest(unittest.TestCase):
-    def test_automatic_matrix_preserves_nested_coverage(self):
+    def test_automatic_matrix_preserves_nested_coverage(self) -> None:
         jobs = yaml.safe_load(
             (ROOT / '.github/workflows/e2e-test.yml').read_text()
         )['jobs']
@@ -110,7 +164,7 @@ class NestedWorkflowTest(unittest.TestCase):
                 enabled,
             )
 
-    def test_only_preflight_can_hand_off_to_one_fresh_runner(self):
+    def test_only_preflight_can_hand_off_to_one_fresh_runner(self) -> None:
         jobs = yaml.safe_load(
             (ROOT / '.github/workflows/e2e-nested.yml').read_text()
         )['jobs']
@@ -151,7 +205,7 @@ class NestedWorkflowTest(unittest.TestCase):
                 signal != 'true',
             )
 
-    def test_probe_precedes_deployment_and_is_opt_in(self):
+    def test_probe_precedes_deployment_and_is_opt_in(self) -> None:
         action = yaml.safe_load(
             (ROOT / '.github/actions/deploy/action.yml').read_text()
         )
