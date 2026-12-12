@@ -48,8 +48,7 @@ def main():
     )
     if failures:
         raise SystemExit(
-            f'Required specs did not each pass exactly once: {failures}'
-        )
+            f'Required specs did not each pass exactly once: {failures}')
     print('All required specs executed and passed.')
 
 

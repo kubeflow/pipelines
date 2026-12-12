@@ -126,7 +126,8 @@ jobs:
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
 
     env:
-      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
+      # Older Kubernetes include entries omit proxy and TLS. Deployment defaults both to disabled.
+      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' && matrix.pod_to_pod_tls_enabled != 'true' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
