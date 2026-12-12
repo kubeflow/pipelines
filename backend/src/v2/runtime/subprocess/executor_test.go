@@ -758,6 +758,11 @@ func TestExecutor_AfterAWorkerRestart(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, runtime.TerminationConfirmed, cancellation.State)
 		require.Eventually(t, func() bool { return !groupAlive(process.PID) }, 10*time.Second, 20*time.Millisecond)
+		// A worker that restarted has no predecessor left. Here the
+		// predecessor is this test process, and it records the outcome of the
+		// process that was just ended: that is waited for, so that it does
+		// not write into the directory while the cleanup removes it.
+		<-fixture.executor.started(fixture.identity).done
 		require.NoError(t, restarted.Cleanup(ctx, reference))
 	})
 
