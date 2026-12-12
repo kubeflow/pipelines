@@ -17,6 +17,7 @@ import {
   PodLogAccessError,
   PodLogSourceUnavailable,
   errorStatus,
+  readRunLogArchive,
 } from '../helpers/authorized-pod-logs.js';
 import {
   createPodLogsArtifactReadRequest,
@@ -69,37 +70,36 @@ export function getPodLogsHandler(
     ...(argoOptions.artifactRepositoryEndpoints || []),
     ...(artifactsOptions.allowedEndpoints || []),
   ].filter((endpoint): endpoint is string => endpoint !== undefined);
-  const getPodLogsStreamFromWorkflow = createPodLogsStreamFromWorkflow(trustedEndpoints);
 
   const getLiveLogs = (podName: string, createdAt: string, namespace?: string) =>
     getPodLogsStreamFromK8s(podName, createdAt, namespace, podLogContainerName);
 
-  const getPodLogsStreamFromArchive = toGetPodLogsStream(
-    createPodLogsArtifactReadRequest(
-      archiveArtifactory === 'minio' ? artifactsOptions.minio : artifactsOptions.aws,
-      archiveBucketName,
-      keyFormat,
-      artifactRepositoriesLookup,
-    ),
+  const configuredArchive = createPodLogsArtifactReadRequest(
+    archiveArtifactory === 'minio' ? artifactsOptions.minio : artifactsOptions.aws,
+    archiveBucketName,
+    keyFormat,
+    artifactRepositoriesLookup,
   );
 
   // The legacy standalone route without a run ID retains its existing fallback policy.
   // For a run-scoped read, only an explicitly missing source permits another lookup.
-  function standaloneReader(canFallBack?: (error: unknown) => boolean) {
+  function standaloneReader(runScoped: boolean) {
+    const readObject = runScoped ? readRunLogArchive : undefined;
+    const canFallBack = (error: unknown) =>
+      !runScoped || (podLogContainerName === 'main' && error instanceof PodLogSourceUnavailable);
+    const workflowArchive = createPodLogsStreamFromWorkflow(trustedEndpoints, readObject);
     const getArchive =
       archiveLogs && archiveBucketName
         ? composePodLogsStreamHandler(
-            getPodLogsStreamFromWorkflow,
-            getPodLogsStreamFromArchive,
+            workflowArchive,
+            toGetPodLogsStream(configuredArchive, readObject),
             canFallBack,
           )
-        : getPodLogsStreamFromWorkflow;
+        : workflowArchive;
     return composePodLogsStreamHandler(getLiveLogs, getArchive, canFallBack);
   }
-  const getPodLogsStream = standaloneReader();
-  const getStandaloneRunLogs = standaloneReader(
-    (error) => podLogContainerName === 'main' && error instanceof PodLogSourceUnavailable,
-  );
+  const getPodLogsStream = standaloneReader(false);
+  const getStandaloneRunLogs = standaloneReader(true);
 
   const authorizedReader =
     apiServerAddress && apiPrefix
@@ -111,11 +111,12 @@ export function getPodLogsHandler(
           podLogContainerName,
           authEnabled
             ? undefined
-            : (req) =>
+            : (req, signal) =>
                 getStandaloneRunLogs(
                   decodeURIComponent(req.query.podname as string),
                   decodeURIComponent((req.query.createdat as string) || ''),
                   decodeURIComponent((req.query.podnamespace as string) || '') || undefined,
+                  signal,
                 ),
         )
       : undefined;
@@ -182,15 +183,19 @@ export function getPodLogsHandler(
       }
     }
 
+    const controller = new AbortController();
+    const cancelRead = () => controller.abort();
+    if (res.destroyed || res.writableEnded) return;
+    res.once('close', cancelRead);
     try {
       if (requiresContext && !authorizedReader) {
         throw new PodLogAccessError(503, 'Run log authorization is not configured');
       }
       const stream =
         requiresContext && authorizedReader
-          ? await authorizedReader(req)
-          : await getPodLogsStream(podName, createdAt, podNamespace);
-      if (res.destroyed || res.writableEnded) {
+          ? await authorizedReader(req, controller.signal)
+          : await getPodLogsStream(podName, createdAt, podNamespace, controller.signal);
+      if (controller.signal.aborted || res.destroyed || res.writableEnded) {
         stream.destroy();
         return;
       }
@@ -235,6 +240,7 @@ export function getPodLogsHandler(
         }
         settled = true;
         cleanup();
+        controller.abort();
         stream.destroy();
       };
       stream.once('error', failOnce);
@@ -254,7 +260,9 @@ export function getPodLogsHandler(
       }
       stream.pipe(res, { end: false });
     } catch (err) {
-      sendLogError(err);
+      if (!controller.signal.aborted && !res.destroyed) sendLogError(err);
+    } finally {
+      res.off('close', cancelRead);
     }
   };
 }

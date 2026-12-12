@@ -14,6 +14,7 @@ import { PassThrough, Readable } from 'node:stream';
 import type { ArgoConfigs, MinioConfigs, AWSConfigs } from '../configs.js';
 import { getAuthorizedPodLogs, getPodForLogAuthorization } from '../k8s-helper.js';
 import {
+  type ArtifactReadRequest,
   createS3ArtifactStore,
   getObjectStream,
   getArtifactStoreOrigin,
@@ -73,9 +74,10 @@ export function createAuthorizedPodLogsReader(
   argo: ArgoConfigs,
   artifacts: { minio: MinioConfigs; aws: AWSConfigs },
   containerName = 'main',
-  nativeStandaloneReader?: (req: Request) => Promise<Readable>,
+  nativeStandaloneReader?: (req: Request, signal?: AbortSignal) => Promise<Readable>,
 ) {
-  return async (req: Request) => {
+  return async (req: Request, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const runId = req.query.runid;
     const podName = req.query.podname;
     if (
@@ -99,9 +101,14 @@ export function createAuthorizedPodLogsReader(
         headers.set(name, Array.isArray(value) ? value.join(', ') : value);
       }
     }
+    const timeout = AbortSignal.timeout(30000);
     const response = await fetch(
       `${apiServerAddress.replace(/\/$/, '')}/${apiPrefix}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(podName)}/log?archive_context=true`,
-      { headers, redirect: 'manual', signal: AbortSignal.timeout(30000) },
+      {
+        headers,
+        redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      },
     );
     if (!response.ok) {
       await response.body?.cancel();
@@ -125,6 +132,7 @@ export function createAuthorizedPodLogsReader(
     } catch {
       throw new PodLogAccessError(502, 'Invalid run log context response');
     }
+    signal?.throwIfAborted();
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new PodLogAccessError(502, 'Invalid run log context response');
     }
@@ -140,7 +148,7 @@ export function createAuthorizedPodLogsReader(
     if (context.runId !== runId) {
       throw new PodLogAccessError(403, 'Run log context does not match the requested run');
     }
-    if (nativeStandaloneReader && !context.archiveOnly) return nativeStandaloneReader(req);
+    if (nativeStandaloneReader && !context.archiveOnly) return nativeStandaloneReader(req, signal);
     const identityProbe = `private-artifacts/${context.namespace}/${context.workflowName}/2000/01/01/${podName}/main.log`;
     if (!validateLogArchiveKey(identityProbe, podName, context, DEFAULT_LOG_ARCHIVE_KEY_FORMAT)) {
       throw new PodLogAccessError(403, 'Run log context is missing a valid run identity');
@@ -148,16 +156,20 @@ export function createAuthorizedPodLogsReader(
     if (!context.archiveOnly) {
       try {
         const pod = await getPodForLogAuthorization(podName, context.namespace);
+        signal?.throwIfAborted();
         if (
           pod.metadata?.namespace !== context.namespace ||
           pod.metadata?.labels?.['pipeline/runid'] !== runId
         ) {
           throw new PodLogAccessError(403, 'Pod does not belong to the authorized run');
         }
+        const logs = await getAuthorizedPodLogs(podName, context.namespace, containerName);
+        signal?.throwIfAborted();
         const stream = new PassThrough();
-        stream.end(await getAuthorizedPodLogs(podName, context.namespace, containerName));
+        stream.end(logs);
         return stream;
       } catch (error) {
+        signal?.throwIfAborted();
         if (errorStatus(error) !== 404) throw error;
       }
     }
@@ -226,13 +238,19 @@ export function createAuthorizedPodLogsReader(
       throw new PodLogAccessError(403, 'Archived log key is outside the authorized run layout');
     }
     const store = await createS3ArtifactStore(options, 's3', argo.archiveBucketName);
-    try {
-      return await getObjectStream({ store, key });
-    } catch (error) {
-      if (error instanceof Error && error.name === 'NoSuchKey' && errorStatus(error) === 404) {
-        throw new PodLogSourceUnavailable('Archived log not found');
-      }
-      throw error;
-    }
+    signal?.throwIfAborted();
+    return readRunLogArchive({ store, key, signal });
   };
+}
+
+/** Only an object-level miss on an authorized log read permits fallback. */
+export async function readRunLogArchive(request: ArtifactReadRequest) {
+  try {
+    return await getObjectStream(request);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'NoSuchKey' && errorStatus(error) === 404) {
+      throw new PodLogSourceUnavailable('Archived log not found');
+    }
+    throw error;
+  }
 }

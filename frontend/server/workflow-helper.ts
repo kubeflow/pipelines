@@ -79,6 +79,8 @@ export interface SecretSelector {
   name: string;
 }
 
+type PodLogArgs = [podName: string, createdAt: string, namespace?: string, signal?: AbortSignal];
+
 /**
  * Compose a pod logs stream handler - i.e. a stream handler returns a stream
  * containing the pod logs.
@@ -87,16 +89,18 @@ export interface SecretSelector {
  * fails.
  */
 export function composePodLogsStreamHandler<T = Stream>(
-  handler: (podName: string, createdAt: string, namespace?: string) => Promise<T>,
-  fallback?: (podName: string, createdAt: string, namespace?: string) => Promise<T>,
+  handler: (...args: PodLogArgs) => Promise<T>,
+  fallback?: (...args: PodLogArgs) => Promise<T>,
   canFallBack: (error: unknown) => boolean = () => true,
 ) {
-  return async (podName: string, createdAt: string, namespace?: string) => {
+  return async (...args: PodLogArgs) => {
     try {
-      return await handler(podName, createdAt, namespace);
+      return await handler(...args);
     } catch (err) {
+      const [, , , signal] = args;
+      signal?.throwIfAborted();
       if (fallback && canFallBack(err)) {
-        return await fallback(podName, createdAt, namespace);
+        return fallback(...args);
       }
       throw err;
     }
@@ -135,10 +139,21 @@ export async function getPodLogsStreamFromK8s(
  * workflow status (uses k8s api to retrieve the workflow and secrets).
  * @param trustedEndpoints object-store origins configured by the server operator.
  */
-export function createPodLogsStreamFromWorkflow(trustedEndpoints: string[]) {
+export function createPodLogsStreamFromWorkflow(
+  trustedEndpoints: string[],
+  readObject = getObjectStream,
+) {
   const configuredEndpoints = [...trustedEndpoints];
-  return toGetPodLogsStream((podName, createdAt, namespace) =>
-    getPodLogsArtifactReadRequestFromWorkflow(podName, createdAt, namespace, configuredEndpoints),
+  return toGetPodLogsStream(
+    (podName, createdAt, namespace, signal) =>
+      getPodLogsArtifactReadRequestFromWorkflow(
+        podName,
+        createdAt,
+        namespace,
+        configuredEndpoints,
+        signal,
+      ),
+    readObject,
   );
 }
 
@@ -151,15 +166,15 @@ export function createPodLogsStreamFromWorkflow(trustedEndpoints: string[]) {
  */
 export function toGetPodLogsStream(
   getArtifactReadRequest: (
-    podName: string,
-    createdAt: string,
-    namespace?: string,
+    ...args: PodLogArgs
   ) => Promise<ArtifactReadRequest & { bucket: string }>,
+  readObject = getObjectStream,
 ) {
-  return async (podName: string, createdAt: string, namespace?: string) => {
-    const request = await getArtifactReadRequest(podName, createdAt, namespace);
+  return async (podName: string, createdAt: string, namespace?: string, signal?: AbortSignal) => {
+    const request = await getArtifactReadRequest(podName, createdAt, namespace, signal);
+    signal?.throwIfAborted();
     console.log(`Getting logs for pod, ${podName}, from ${request.bucket}/${request.key}.`);
-    return await getObjectStream(request);
+    return readObject({ ...request, signal });
   };
 }
 
@@ -246,9 +261,11 @@ export function createPodLogsArtifactReadRequest(
     podName: string,
     createdAt: string,
     namespace: string = '',
+    signal?: AbortSignal,
   ): Promise<ArtifactReadRequest & { bucket: string }> => {
     // Resolve a fresh store for each archive request.
     const store = await createS3ArtifactStore(storeOptions, 's3', bucket);
+    signal?.throwIfAborted();
     const createdAtArray = createdAt.split('-');
 
     // If artifactRepositoriesLookup is enabled, try to extract they keyformat
@@ -312,6 +329,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
   _createdAt?: string,
   namespace?: string,
   trustedEndpoints: string[] = [],
+  signal?: AbortSignal,
 ): Promise<ArtifactReadRequest & { bucket: string }> {
   let workflow: PartialArgoWorkflow;
   // We should probably parameterize this replace statement. It's brittle to
@@ -324,6 +342,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     throw new Error(`Unable to retrieve workflow status: ${err}.`, { cause: err });
   }
 
+  signal?.throwIfAborted();
   // archiveLogs can be set globally for the workflow as a whole and / or for
   // each individual task. The compiler sets it globally so we look for it in
   // the global field, which is documented here:
@@ -397,14 +416,14 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     // Explicit server-namespace run (including multi-user runs whose namespace is
     // the server namespace): read the Secret and use whatever it yields, exactly
     // as before.
-    ({ accessKey, secretKey } = await getArtifactStoreSecrets(s3Artifact, namespace));
+    ({ accessKey, secretKey } = await getArtifactStoreSecrets(s3Artifact, namespace, signal));
   } else if (!namespace && serverNamespace) {
     // Standalone run with an omitted namespace: read the workflow-referenced
     // Secret from the server namespace, falling back to the frontend's configured
     // env credentials only when the artifact repository does not reference a
     // Secret (getArtifactStoreSecrets returns no credentials).
     const { accessKey: readAccessKey = undefined, secretKey: readSecretKey = undefined } =
-      await getArtifactStoreSecrets(s3Artifact, serverNamespace);
+      await getArtifactStoreSecrets(s3Artifact, serverNamespace, signal);
     accessKey = readAccessKey || process.env.MINIO_ACCESS_KEY || 'minio';
     secretKey = readSecretKey || process.env.MINIO_SECRET_KEY || 'minio123';
   } else {
@@ -414,6 +433,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     secretKey = process.env.MINIO_SECRET_KEY || 'minio123';
   }
 
+  signal?.throwIfAborted();
   const store = await createS3ArtifactStore(
     {
       accessKey,
@@ -439,11 +459,13 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
 async function getArtifactStoreSecrets(
   { accessKeySecret, secretKeySecret }: S3Artifact,
   namespace?: string,
+  signal?: AbortSignal,
 ) {
   if (!accessKeySecret || !secretKeySecret) {
     return {};
   }
   const accessKey = await getK8sSecret(accessKeySecret.name, accessKeySecret.key, namespace);
+  signal?.throwIfAborted();
   const secretKey = await getK8sSecret(secretKeySecret.name, secretKeySecret.key, namespace);
   return { accessKey, secretKey };
 }

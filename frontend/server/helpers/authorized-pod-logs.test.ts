@@ -8,14 +8,24 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-import type { Request } from 'express';
+import express, { type Request, type Response as ExpressResponse } from 'express';
+import requests from 'supertest';
+import { getPodLogsHandler } from '../handlers/pod-logs.js';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAuthorizedPodLogs, getPodForLogAuthorization } from '../k8s-helper.js';
+import {
+  getArgoWorkflow,
+  getPodLogs,
+  getAuthorizedPodLogs,
+  getPodForLogAuthorization,
+} from '../k8s-helper.js';
 import { createS3ArtifactStore, getObjectStream } from '../artifact-store.js';
 import { createAuthorizedPodLogsReader } from './authorized-pod-logs.js';
 
 vi.mock('../k8s-helper.js', () => ({
+  getArgoWorkflow: vi.fn(),
+  getServerNamespace: vi.fn(),
+  getPodLogs: vi.fn(),
   getAuthorizedPodLogs: vi.fn(),
   getPodForLogAuthorization: vi.fn(),
 }));
@@ -115,11 +125,12 @@ describe('authorized pod logs', () => {
     native.end('NATIVE_STANDALONE_LOG');
     const fallback = vi.fn().mockResolvedValue(native);
     const req = request();
-    const stream = await reader('main', fallback)(req);
+    const { signal } = new AbortController();
+    const stream = await reader('main', fallback)(req, signal);
     let content = '';
     for await (const chunk of stream) content += chunk.toString();
     expect(content).toBe('NATIVE_STANDALONE_LOG');
-    expect(fallback).toHaveBeenCalledWith(req);
+    expect(fallback).toHaveBeenCalledWith(req, signal);
     expect(api).toHaveBeenCalled();
     expect(getPodForLogAuthorization).not.toHaveBeenCalled();
     expect(getObjectStream).not.toHaveBeenCalled();
@@ -387,4 +398,138 @@ describe('authorized pod logs', () => {
     await expect(reader()(req)).rejects.toMatchObject({ statusCode: 400 });
     expect(api).not.toHaveBeenCalled();
   });
+});
+
+describe('run-scoped log requests', () => {
+  const handler = (multiUser = false) =>
+    getPodLogsHandler(
+      {
+        archiveLogs: true,
+        archiveBucketName: 'logs',
+        archiveArtifactory: 'minio',
+        keyFormat: 'configured/{{pod.name}}',
+        artifactRepositoriesLookup: false,
+      },
+      { minio: options, aws: { ...options, region: 'test' } },
+      'main',
+      vi.fn(),
+      multiUser,
+      'http://api.example',
+      'apis/v2',
+    );
+
+  const missing = Object.assign(new Error('missing'), {
+    name: 'NoSuchKey',
+    $metadata: { httpStatusCode: 404 },
+  });
+  beforeEach(() => {
+    vi.mocked(getPodLogs).mockRejectedValue({ code: 404 });
+    vi.mocked(getArgoWorkflow).mockResolvedValue({
+      status: {
+        artifactRepositoryRef: {
+          artifactRepository: {
+            archiveLogs: true,
+            s3: { bucket: 'logs', endpoint: 'store.example:9000', insecure: true, key: '' },
+          },
+        },
+        nodes: {
+          'pod-a': {
+            outputs: { artifacts: [{ name: 'main-logs', s3: { key: 'workflow/main.log' } }] },
+          },
+        },
+      },
+    });
+  });
+
+  it('uses the configured standalone archive after a missing Workflow object', async () => {
+    vi.mocked(getObjectStream).mockRejectedValueOnce(missing);
+    await requests(express().get('/', handler()))
+      .get('/?runid=run-a&podname=pod-a')
+      .expect(200, 'SYNTHETIC_HISTORICAL_LOG\n');
+    expect(vi.mocked(getObjectStream).mock.calls.map(([r]) => r.key)).toEqual([
+      'workflow/main.log',
+      'configured/pod-a/main.log',
+    ]);
+  });
+
+  it.each([
+    ['NoSuchKey', 404, 404],
+    ['NoSuchKey', 403, 403],
+    ['NoSuchBucket', 404, 500],
+    ['ServiceUnavailable', 503, 500],
+  ] as const)('classifies standalone %s/%s before fallback', async (name, status, expected) => {
+    const error = Object.assign(new Error('storage'), {
+      name,
+      $metadata: { httpStatusCode: status },
+    });
+    vi.mocked(getObjectStream).mockRejectedValue(error);
+    const response = await requests(express().get('/', handler()))
+      .get('/?runid=run-a&podname=pod-a')
+      .expect(expected);
+    expect(getObjectStream).toHaveBeenCalledTimes(expected === 404 ? 2 : 1);
+    expect(response.headers['x-kfp-log-source']).toBe(expected === 404 ? 'unavailable' : undefined);
+  });
+
+  it('leaves legacy standalone archive misses unmarked without a run ID', async () => {
+    vi.mocked(getObjectStream).mockRejectedValue(missing);
+    const response = await requests(express().get('/', handler()))
+      .get('/?podname=pod-a')
+      .expect(500);
+    expect(response.headers['x-kfp-log-source']).toBeUndefined();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  function responseMock() {
+    const res = new PassThrough() as PassThrough & ExpressResponse;
+    res.setHeader = vi.fn();
+    res.type = vi.fn(() => res);
+    res.status = vi.fn(() => res);
+    res.send = vi.fn(() => res);
+    return res;
+  }
+
+  it('aborts context fetch before a disconnected caller can start a Pod read', async () => {
+    const res = responseMock();
+    api.mockImplementationOnce(async () => {
+      res.emit('close');
+      return { ok: true, json: async () => context };
+    });
+    await handler(true)(request(), res, vi.fn());
+    expect(api.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(getPodForLogAuthorization).not.toHaveBeenCalled();
+    expect(getObjectStream).not.toHaveBeenCalled();
+    expect(res.send).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'stops after a disconnected Pod miss (multiUser=%s)',
+    async (multiUser) => {
+      const res = responseMock();
+      const disconnect = async () => {
+        res.emit('close');
+        throw Object.assign(new Error('missing pod'), { code: 404 });
+      };
+      if (multiUser) vi.mocked(getPodForLogAuthorization).mockImplementationOnce(disconnect);
+      else vi.mocked(getPodLogs).mockImplementationOnce(disconnect);
+      await handler(multiUser)(request(), res, vi.fn());
+      expect(getArgoWorkflow).not.toHaveBeenCalled();
+      expect(getObjectStream).not.toHaveBeenCalled();
+      expect(res.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'aborts pending storage reads without retrying (multiUser=%s)',
+    async (multiUser) => {
+      const res = responseMock();
+      vi.mocked(getObjectStream).mockImplementationOnce(async () => {
+        res.emit('close');
+        throw missing;
+      });
+      await handler(multiUser)(request(), res, vi.fn());
+      expect(getObjectStream).toHaveBeenCalledOnce();
+      expect(vi.mocked(getObjectStream).mock.calls[0][0].signal?.aborted).toBe(true);
+      expect(res.send).not.toHaveBeenCalled();
+    },
+  );
 });
