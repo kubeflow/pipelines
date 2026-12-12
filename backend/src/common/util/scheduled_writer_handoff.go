@@ -289,6 +289,20 @@ func RegisterManagedScheduleWriter(ctx context.Context, client kubernetes.Interf
 	return nil
 }
 
+// A draining sidecar can keep the Pod running after the writer has exited.
+// A previous exit or a waiting container does not establish that the writer is gone.
+func terminatingWriterExited(pod *corev1.Pod, containerName string) bool {
+	if pod.DeletionTimestamp == nil {
+		return false
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == containerName {
+			return status.State.Terminated != nil
+		}
+	}
+	return false
+}
+
 // ManagedScheduleWritersReady fences the standard installation's old writers.
 // APIs may serve ordinary traffic while this returns an error. This does not
 // discover other installations or processes sharing the same database.
@@ -354,6 +368,9 @@ func ManagedScheduleWritersReady(ctx context.Context, client kubernetes.Interfac
 		writer, err := config.ownedIdentity(ctx, client, namespace, &pod, deployments)
 		if err != nil {
 			return err
+		}
+		if terminatingWriterExited(&pod, writer.Container) {
+			continue
 		}
 		// A 2.18 process may still have its Pod annotation. New writers
 		// never mutate Pods and can only register in their own role's map.

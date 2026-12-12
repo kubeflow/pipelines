@@ -508,3 +508,43 @@ func TestManagedScheduleWritersTerminatingPeer(t *testing.T) {
 	old.Annotations = nil
 	require.Error(t, ManagedScheduleWritersReady(context.Background(), handoffClient(deployments, pods), "kubeflow"))
 }
+
+func TestManagedScheduleWritersExitedPeer(t *testing.T) {
+	deployments, pods := handoffFixtures()
+	now := metav1.Now()
+	for _, writer := range pods {
+		t.Run(writer.Name, func(t *testing.T) {
+			old := writer.DeepCopy()
+			old.Name = "draining-" + writer.Name
+			old.UID = types.UID(old.Name)
+			old.Annotations = nil
+			old.DeletionTimestamp = &now
+			old.Status.Conditions = nil
+			old.Status.Phase = corev1.PodRunning
+			old.Spec.Containers = append(old.Spec.Containers, corev1.Container{Name: "istio-proxy"})
+			old.Status.ContainerStatuses = append(old.Status.ContainerStatuses, corev1.ContainerStatus{
+				Name: "istio-proxy", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			})
+			check := func() error {
+				client := handoffClient(deployments, append(pods, old))
+				return ManagedScheduleWritersReady(context.Background(), client, "kubeflow")
+			}
+
+			// Only the writer's current state proves it cannot write.
+			exited := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+			sidecar := &old.Status.ContainerStatuses[1]
+			sidecar.State = exited
+			require.Error(t, check())
+			sidecar.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+			status := &old.Status.ContainerStatuses[0]
+			status.LastTerminationState = exited
+			require.Error(t, check())
+			status.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+			require.Error(t, check())
+			status.State = exited
+			require.NoError(t, check())
+			old.DeletionTimestamp = nil
+			require.Error(t, check())
+		})
+	}
+}
