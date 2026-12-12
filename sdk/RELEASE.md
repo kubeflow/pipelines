@@ -196,6 +196,12 @@
   the comparison is written, instead of failing with `AssertionError: None`
   during compilation. Comparisons with the string `"None"` are unchanged.
 
+* `Client` methods that submit `.zip`, `.tar.gz`, or `.tgz` pipeline packages
+  now accept `.yml` pipeline spec files in addition to `.yaml`, while still
+  preferring `pipeline.yaml` when multiple YAML files are present. When
+  multiple YAML files are found without `pipeline.yaml`, the `ValueError`
+  lists the discovered filenames.
+
 # 2.15.2
 
 ## Bug fixes and other changes
