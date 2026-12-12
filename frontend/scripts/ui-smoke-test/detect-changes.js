@@ -208,25 +208,17 @@ function getChangedFiles(baseRef, headRef = 'HEAD', options = {}) {
     throw new Error('Working-tree changes can only be included when headRef is HEAD.');
   }
 
+  const range = options.compareEndpoints ? `${baseRef}..${headRef}` : `${baseRef}...${headRef}`;
   try {
     const committed = parseNullDelimitedFileList(
-      git(
-        [
-          'diff',
-          '--no-renames',
-          '--name-only',
-          '-z',
-          '--diff-filter=ACMRTD',
-          `${baseRef}...${headRef}`,
-        ],
-        cwd,
-        { trim: false },
-      ),
+      git(['diff', '--no-renames', '--name-only', '-z', '--diff-filter=ACMRTD', range], cwd, {
+        trim: false,
+      }),
     );
     const dirty = includeWorkingTree ? getWorkingTreeFiles({ cwd }) : [];
     return [...new Set([...committed, ...dirty])].sort();
   } catch (error) {
-    throw new Error(`Failed to diff ${baseRef}...${headRef}: ${error.message}`);
+    throw new Error(`Failed to diff ${range}: ${error.message}`);
   }
 }
 
@@ -236,6 +228,9 @@ function isBackendBuildInput(file) {
     file.startsWith('api/') ||
     file.startsWith('kubernetes_platform/') ||
     file.startsWith('samples/') ||
+    file.startsWith('sdk/python/') ||
+    file === 'pyproject.toml' ||
+    file === 'uv.lock' ||
     file.startsWith('third_party/metadata_envoy/') ||
     file === 'third_party/license.txt' ||
     file === 'go.mod' ||
@@ -249,7 +244,13 @@ function detectChanges(baseRef, headRef = 'HEAD', options = {}) {
   const { cwd = process.cwd(), includeWorkingTree = false } = options;
   const resolved = resolveBaseRef(baseRef, { cwd });
   const changedFiles = getChangedFiles(resolved, headRef, { cwd, includeWorkingTree });
-  const backendChanged = changedFiles.some(isBackendBuildInput);
+  // Attribute changes to the PR, but check the actual pair of runtimes we will compare.
+  const runtimeFiles = getChangedFiles(resolved, headRef, {
+    cwd,
+    includeWorkingTree,
+    compareEndpoints: true,
+  });
+  const backendChanged = runtimeFiles.some(isBackendBuildInput);
 
   return {
     baseRef: resolved,
@@ -257,9 +258,9 @@ function detectChanges(baseRef, headRef = 'HEAD', options = {}) {
     changedFiles,
     components: backendChanged ? [...COMPONENTS] : [],
     frontendChanged: changedFiles.some((file) => file.startsWith('frontend/')),
-    serverChanged: changedFiles.some((file) => file.startsWith('frontend/server/')),
+    serverChanged: runtimeFiles.some((file) => file.startsWith('frontend/server/')),
     backendChanged,
-    manifestsChanged: changedFiles.some((file) => file.startsWith('manifests/')),
+    manifestsChanged: runtimeFiles.some((file) => file.startsWith('manifests/')),
   };
 }
 

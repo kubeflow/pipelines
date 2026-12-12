@@ -9,7 +9,7 @@ const sharp = require('sharp');
 
 const capture = require('../capture-screenshots.js');
 const comparison = require('../generate-comparison.js');
-const { strictSemanticFixtureManifest } = require('./semantic-fixture.js');
+const { strictSemanticFixtureManifest, sourceProvenanceFixture } = require('./semantic-fixture.js');
 const { semanticIdToken } = require('../semantic-id-normalization.js');
 
 test('artifact ID normalization preserves full and abbreviated presentation and rejects ambiguity', async (t) => {
@@ -176,7 +176,6 @@ function writeCaptureManifest(directory, results, label, overrides = {}) {
         inputs: overrides.inputs || {
           revisionRole,
           seedManifest: inputAttestation('seed', {
-            revisionRole,
             schemaVersion: 'ui-smoke-seed/v1',
           }),
           semanticManifest: null,
@@ -574,15 +573,33 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
     global.document = originalDocument;
     global.NodeFilter = originalNodeFilter;
   });
+  const row = {
+    parentElement: {
+      parentElement: {
+        previousElementSibling: { children: [{ title: 'Run name' }, { title: 'Start time' }] },
+      },
+    },
+  };
+  row.children = [0, 1].map(() => ({
+    parentElement: row,
+    closest: (selector) => (selector === '[data-testid="table-row"]' ? row : null),
+  }));
   const nodes = [
-    { nodeValue: '9/5/2026, 11:01:00\u202fAM' },
+    {
+      nodeValue: '9/5/2026, 11:01:00\u202fAM',
+      parentElement: { previousElementSibling: { textContent: 'Created at' } },
+    },
     { nodeValue: 'UI Smoke Training Run 1 — accuracy 0.95' },
-    { nodeValue: 'Sat Sep 05 2026 11:01:00 GMT+0000 (Coordinated Universal Time)' },
+    {
+      nodeValue: 'Sat Sep 05 2026 11:01:00 GMT+0000 (Coordinated Universal Time)',
+      parentElement: { previousElementSibling: { textContent: 'Start time' } },
+    },
     { nodeValue: '2026-09-05T11:01:00Z duration 00:01:22' },
     {
       nodeValue: '00:02:33',
       parentElement: { previousElementSibling: { textContent: 'Duration' } },
     },
+    ...row.children.map((parentElement) => ({ nodeValue: '2026-09-05T11:01:00Z', parentElement })),
   ];
   let index = 0;
   global.NodeFilter = { SHOW_TEXT: 4 };
@@ -594,8 +611,10 @@ test('timestamp normalization accepts Intl nonbreaking spaces without masking fi
   assert.equal(nodes[0].nodeValue, '1/2/2030, 3:04:05 AM');
   assert.equal(nodes[1].nodeValue, 'UI Smoke Training Run 1 — accuracy 0.95');
   assert.equal(nodes[2].nodeValue, new Date('2030-01-02T03:04:05.000Z').toString());
-  assert.equal(nodes[3].nodeValue, '2030-01-02T03:04:05.000Z duration 00:01:22');
+  assert.equal(nodes[3].nodeValue, '2026-09-05T11:01:00Z duration 00:01:22');
   assert.equal(nodes[4].nodeValue, '00:00:42');
+  assert.equal(nodes[5].nodeValue, '2026-09-05T11:01:00Z');
+  assert.equal(nodes[6].nodeValue, '2030-01-02T03:04:05.000Z');
 });
 
 test('timestamp normalization preserves split semantic time layout without masking artifact names', async (t) => {
@@ -981,6 +1000,16 @@ test('capture cleanup removes only files listed in its ownership marker', (t) =>
   );
 });
 
+test('cleanup validates every output before removing the first one', (t) => {
+  const dir = fixtureDirectory(t);
+  const image = 'runs-1280x800.png';
+  capture.cleanCaptureOutputs(dir, [image]);
+  fs.writeFileSync(path.join(dir, image), 'retained');
+  fs.mkdirSync(path.join(dir, 'manifest.json'));
+  assert.throws(() => capture.cleanCaptureOutputs(dir, [image]), /not a file/);
+  assert.equal(fs.readFileSync(path.join(dir, image), 'utf8'), 'retained');
+});
+
 test('capture cleanup rejects non-empty unowned and malformed managed directories', (t) => {
   const unowned = fixtureDirectory(t);
   fs.writeFileSync(path.join(unowned, 'pipelines-1280x800.png'), 'keep-me');
@@ -1174,18 +1203,76 @@ test('list-page readiness accepts exact empty states without accepting loading o
 
   for (const [pageName, emptyState] of emptyStates) {
     const page = capture.PAGES.find((candidate) => candidate.name === pageName);
-    const predicate = page.actions.find((action) => action.type === 'waitForFunction').predicate;
+    const { predicate, argument } = page.actions.find(
+      (action) => action.type === 'waitForFunction',
+    );
     global.document = {
       body: { innerText: emptyState },
       querySelector: () => null,
       querySelectorAll: () => [],
     };
-    assert.equal(predicate(), true, `${pageName} should accept its exact empty state`);
+    assert.equal(predicate(argument), true, `${pageName} should accept its exact empty state`);
     global.document.body.innerText = 'Loading...';
-    assert.equal(predicate(), false, `${pageName} should not accept loading text`);
+    assert.equal(predicate(argument), false, `${pageName} should not accept loading text`);
     global.document.body.innerText = `Error: ${emptyState}`;
     global.document.querySelector = () => ({ role: 'alert' });
-    assert.equal(predicate(), false, `${pageName} should reject an error alongside empty text`);
+    assert.equal(
+      predicate(argument),
+      false,
+      `${pageName} should reject an error alongside empty text`,
+    );
+  }
+});
+
+test('ordinary executions accepts the native redirect only when Runs is ready', (t) => {
+  const { document, location } = global;
+  t.after(() => {
+    global.document = document;
+    global.location = location;
+  });
+  const action = capture.PAGES.find((page) => page.name === 'executions').actions[0];
+  global.location = { hash: '#/runs?from=executions' };
+  const notice = {
+    matches: () => true,
+    textContent: 'Execution pages have moved to Runs and task details.',
+  };
+  const rows = [];
+  global.document = {
+    querySelectorAll: (selector) =>
+      selector === '[role="alert"]' ? [notice] : selector.includes('table-row') ? rows : [],
+  };
+  assert.equal(action.predicate(action.argument), false);
+  rows.push({});
+  assert.equal(action.predicate(action.argument), true);
+  notice.textContent = 'Unexpected error';
+  assert.equal(action.predicate(action.argument), false);
+});
+
+test('comparison reports require the expected label in each panel', async () => {
+  for (const selector of ['iframe', '.markdown-viewer']) {
+    const runLabels = ['first', 'second'];
+    for (const labels of [runLabels, ['second', 'first'], ['first', 'first']]) {
+      const panel = (index) => ({
+        getByText: (label, options) => ({
+          waitFor: async () => {
+            assert.ok(options.exact);
+            if (labels[index] !== label) throw new Error('wrong report');
+          },
+        }),
+      });
+      const page = {
+        locator: () => ({
+          first: () => null,
+          nth: (index) =>
+            selector === 'iframe' ? { contentFrame: () => panel(index) } : panel(index),
+        }),
+      };
+      const result = capture.executeActions(page, [
+        { type: 'waitForComparisonReports', selector, runLabels },
+      ]);
+      if (labels === runLabels) await result;
+      else await assert.rejects(result, /wrong report/);
+    }
   }
 });
 
@@ -1316,7 +1403,11 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
                 }
                 events.push(source.includes('document.fonts') ? 'fonts' : 'css');
               },
-              locator: () => ({ count: async () => 0 }),
+              locator: () => ({
+                count: async () => 0,
+                first: () => ({ click: async () => events.push('click') }),
+                filter: () => ({ evaluate: async () => true }),
+              }),
               waitForFunction: async () => events.push('action'),
               waitForSelector: async () => events.push('selector'),
               waitForTimeout: async () => events.push('settled'),
@@ -1338,9 +1429,12 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
   const seedManifestPath = path.join(root, 'seed.json');
   const semanticManifestPath = path.join(root, 'semantic.json');
   const sourceProvenancePath = path.join(root, 'source.json');
-  fs.writeFileSync(seedManifestPath, JSON.stringify({ defaults: {}, resources: {} }));
+  fs.writeFileSync(
+    seedManifestPath,
+    JSON.stringify({ defaults: { pipelineId: 'fixture-pipeline' }, resources: {} }),
+  );
   fs.writeFileSync(semanticManifestPath, JSON.stringify(strictSemanticFixtureManifest()));
-  fs.writeFileSync(sourceProvenancePath, JSON.stringify({ schemaVersion: 'ui-smoke-source/v1' }));
+  fs.writeFileSync(sourceProvenancePath, JSON.stringify(sourceProvenanceFixture));
   const options = {
     baseUrl: 'https://example.test/kfp',
     label: 'fixture',
@@ -1425,6 +1519,23 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
     JSON.parse(fs.readFileSync(path.join(options.outputDir, 'manifest.json'))).captureId,
     success.manifest.captureId,
   );
+  for (const invalid of [
+    { schemaVersion: sourceProvenanceFixture.schemaVersion },
+    { ...sourceProvenanceFixture, fingerprint: 'invalid' },
+  ]) {
+    fs.writeFileSync(sourceProvenancePath, JSON.stringify(invalid));
+    await assert.rejects(capture.captureScreenshots(options), /Capture provenance is invalid/);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(options.outputDir, 'manifest.json'))).captureId,
+      success.manifest.captureId,
+    );
+  }
+  fs.writeFileSync(sourceProvenancePath, JSON.stringify(sourceProvenanceFixture));
+  const mismatch = strictSemanticFixtureManifest();
+  mismatch.deployments.head.revision.commit = '0'.repeat(40);
+  fs.writeFileSync(semanticManifestPath, JSON.stringify(mismatch));
+  await assert.rejects(capture.captureScreenshots(options), /Head semantic revision/);
+  fs.writeFileSync(semanticManifestPath, JSON.stringify(strictSemanticFixtureManifest()));
   const browserOnly = await capture.captureScreenshots(
     {
       ...options,
@@ -1457,11 +1568,14 @@ test('capture flow uses browser sandbox defaults, stabilizes rendering, and enfo
         const result = await capture.captureScreenshots(parsed, {
           chromium: makeChromium(200, []),
         });
-        assert.ok(result.manifest.results.length);
-        assert.ok(
-          result.manifest.results.every((row) =>
-            capture.ORDINARY_REVISION_AWARE_PAGE_NAMES.has(row.page),
-          ),
+        assert.equal(
+          result.exitCode,
+          0,
+          JSON.stringify(result.manifest.results.filter((row) => row.status !== 'success')),
+        );
+        assert.deepEqual(
+          new Set(result.manifest.results.map((row) => row.page)),
+          capture.ORDINARY_REVISION_AWARE_PAGE_NAMES,
         );
       },
     });
@@ -1487,7 +1601,7 @@ test('revision-aware capture fails malformed or missing seed manifests before br
   const semanticManifestPath = path.join(root, 'semantic.json');
   fs.writeFileSync(semanticManifestPath, JSON.stringify({ schemaVersion: 'ui-smoke-semantic/v3' }));
   const sourceProvenancePath = path.join(root, 'source.json');
-  fs.writeFileSync(sourceProvenancePath, JSON.stringify({ schemaVersion: 'ui-smoke-source/v1' }));
+  fs.writeFileSync(sourceProvenancePath, JSON.stringify(sourceProvenanceFixture));
   const malformedSeedPath = path.join(root, 'malformed-seed.json');
   fs.writeFileSync(malformedSeedPath, '{not-json');
   let launchCalls = 0;

@@ -46,10 +46,22 @@ test('uses merge-base semantics and excludes base-only commits', (t) => {
   commit(repo, 'feature');
 
   git(repo, 'checkout', 'main');
+  assert.equal(detectChanges('main', 'feature', { cwd: repo }).backendChanged, false);
+  write(repo, 'frontend/server/example.ts', 'export const value = true;');
   write(repo, 'backend/src/base-only.go', 'package base\n');
   commit(repo, 'base advancement');
 
-  assert.deepEqual(getChangedFiles('main', 'feature', { cwd: repo }), ['frontend/src/feature.ts']);
+  const result = detectChanges('main', 'feature', { cwd: repo });
+  assert.deepEqual(result.changedFiles, ['frontend/src/feature.ts']);
+  assert.equal(result.serverChanged, true);
+  assert.equal(result.backendChanged, true);
+});
+
+test('includes the API compiler and locked build inputs', () => {
+  for (const file of ['sdk/python/kfp/compiler/compiler.py', 'pyproject.toml', 'uv.lock']) {
+    assert.ok(isBackendBuildInput(file), file);
+  }
+  assert.equal(isBackendBuildInput('frontend/src/example.ts'), false);
 });
 
 test('optionally includes staged, unstaged, and untracked working-tree files', (t) => {

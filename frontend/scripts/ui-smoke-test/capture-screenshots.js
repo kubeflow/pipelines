@@ -11,8 +11,10 @@
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const { validateSourceSnapshot } = require('./source-snapshot');
 const {
   SCENARIO_CONTRACT_SCHEMA_VERSION,
+  executionRedirectReady,
   getGlobalVisualNormalizationContract,
   globalExpectedChangeAnnotation,
   resolveSemanticScenarios,
@@ -319,10 +321,6 @@ function loadAttestedJsonInput(filePath, description) {
     },
     value,
   };
-}
-
-function attestJsonInput(filePath, description) {
-  return loadAttestedJsonInput(filePath, description)?.attestation || null;
 }
 
 function seedValuesFromManifest(manifest) {
@@ -1937,7 +1935,14 @@ async function executeActions(page, actions) {
           if (typeof action.predicate !== 'function') {
             throw new Error('waitForFunction requires a predicate function');
           }
-          await page.waitForFunction(action.predicate, undefined, { timeout });
+          await page.waitForFunction(action.predicate, action.argument, { timeout });
+          break;
+        case 'waitForComparisonReports':
+          for (const [index, label] of action.runLabels.entries()) {
+            const report = locator.nth(index);
+            const scope = action.selector === 'iframe' ? report.contentFrame() : report;
+            await scope.getByText(label, { exact: true }).waitFor({ timeout });
+          }
           break;
         case 'waitForSelectedTab':
           await page.waitForFunction(
@@ -2484,10 +2489,8 @@ const PAGES = [
     actions: [
       {
         type: 'waitForFunction',
-        predicate: () =>
-          !document.querySelector('[role="alert"]') &&
-          (document.querySelectorAll('[class*="tableRow"]').length > 0 ||
-            document.body.innerText.includes('No executions found.')),
+        predicate: executionRedirectReady,
+        argument: true,
       },
     ],
   },
@@ -2641,7 +2644,6 @@ function cleanCaptureOutputs(outputDir, managedFilenames) {
         if (!stat.isFile() && !stat.isSymbolicLink()) {
           throw new Error(`Managed capture output is not a file: ${target}`);
         }
-        fs.unlinkSync(target);
         removed.push(filename);
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
@@ -2649,6 +2651,7 @@ function cleanCaptureOutputs(outputDir, managedFilenames) {
     }
   }
 
+  for (const filename of removed) fs.unlinkSync(path.join(outputDir, filename));
   fs.writeFileSync(
     ownerPath,
     `${JSON.stringify(
@@ -2813,7 +2816,8 @@ async function normalizeDynamicText(page) {
         // a valid semantic timestamp; don't erase date-looking artifact names or report data.
         const timeElement = node.parentElement?.closest?.('time[datetime]');
         const timestamp = timeElement?.getAttribute?.('datetime');
-        if (timestamp && !Number.isNaN(Date.parse(timestamp))) {
+        const nativeTimestamp = timestamp && !Number.isNaN(Date.parse(timestamp));
+        if (nativeTimestamp) {
           value = value.replace(/^\d{1,2}\/\d{1,2}\/\d{4}$/, '1/2/2030');
           value = value.replace(/^\d{1,2}:\d{2}:\d{2}\s+[AP]M$/, '3:04:05 AM');
         }
@@ -2829,9 +2833,25 @@ async function normalizeDynamicText(page) {
             (_, severity, source) => `${severity}0102 03:04:05.000000 1 ${source}:0]`,
           );
         }
-        value = value.replace(dateTimePatterns[0], fixedDateTime);
-        value = value.replace(dateTimePatterns[1], fixedDate);
-        value = value.replace(dateTimePatterns[2], new Date(fixedDateTime).toString());
+        // Legacy CustomTable aligns its row cells with the titled header cells.
+        const row = node.parentElement?.closest?.('[data-testid="table-row"]');
+        let cell = node.parentElement;
+        while (row && cell && cell.parentElement !== row) cell = cell.parentElement;
+        const headers = row?.parentElement?.parentElement?.previousElementSibling?.children;
+        const column =
+          headers && cell ? headers[Array.from(row.children).indexOf(cell)]?.title : '';
+        const field = node.parentElement?.previousElementSibling?.textContent?.trim();
+        const dateLabel =
+          /^(?:created(?: at| on)?|start time|end time|last updated|last run time|finished at):?$/i;
+        if (
+          nativeTimestamp ||
+          (globalThis.top === globalThis.window &&
+            (dateLabel.test(column) || dateLabel.test(field)))
+        ) {
+          value = value.replace(dateTimePatterns[0], fixedDateTime);
+          value = value.replace(dateTimePatterns[1], fixedDate);
+          value = value.replace(dateTimePatterns[2], new Date(fixedDateTime).toString());
+        }
         if (
           node.parentElement?.previousElementSibling?.textContent?.trim() === 'Duration' &&
           globalThis.top === globalThis.window
@@ -3267,7 +3287,11 @@ async function captureScreenshots(options, dependencies = {}) {
       inputs.seedManifest = seedManifestInput.attestation;
     }
     inputs.semanticManifest = semanticManifestInput?.attestation || null;
-    inputs.sourceProvenance = attestJsonInput(options.sourceProvenancePath, 'Source provenance');
+    const source = loadAttestedJsonInput(options.sourceProvenancePath, 'Source provenance');
+    if (source) {
+      validateSourceSnapshot(source.value, options.revisionRole, semanticManifestInput?.value);
+      inputs.sourceProvenance = source.attestation;
+    }
   } catch (error) {
     fatalErrors.push(`Capture provenance is invalid: ${error.message}`);
   }
@@ -3301,7 +3325,8 @@ async function captureScreenshots(options, dependencies = {}) {
 
   if (
     fatalErrors.length &&
-    fs.existsSync(path.join(options.outputDir, CAPTURE_MANIFEST_FILENAME))
+    (fs.existsSync(path.join(options.outputDir, CAPTURE_MANIFEST_FILENAME)) ||
+      fs.existsSync(path.join(options.outputDir, CAPTURE_OWNER_FILENAME)))
   ) {
     throw new Error(fatalErrors.join('; '));
   }

@@ -8,6 +8,7 @@
  * Usage: node generate-comparison.js --main ./screenshots/main --pr ./screenshots/pr --output ./screenshots/comparison
  */
 
+const { validateSourceSnapshot } = require('./source-snapshot');
 const looksSame = require('looks-same');
 const sharp = require('sharp');
 const crypto = require('crypto');
@@ -2473,42 +2474,10 @@ function validateReusableBaseSources(
       manifest.inputs.sourceProvenance,
       `${role} sourceProvenance`,
     );
-    const revision = source.revision;
-    if (
-      source.schemaVersion !== 'ui-smoke-source/v1' ||
-      !/^[a-f0-9]{40,64}$/.test(revision?.commit || '') ||
-      !/^[a-f0-9]{40,64}$/.test(revision?.tree || '')
-    ) {
-      throw new ComparisonError(
-        `${role} source provenance has an invalid snapshot revision.`,
-        'manifest',
-      );
-    }
-    const hash = crypto.createHash('sha256');
-    for (const value of [source.schemaVersion, revision.commit, revision.tree]) {
-      hash.update(`${Buffer.byteLength(value)}:`);
-      hash.update(value);
-    }
-    if (source.fingerprint !== `sha256:${hash.digest('hex')}`) {
-      throw new ComparisonError(
-        `${role} source provenance fingerprint does not match its snapshot.`,
-        'manifest',
-      );
-    }
-    // Source provenance describes the HEAD snapshot, even in a base capture. A reused base
-    // retains that original input; only its own semantic manifest identifies its deployed SHA.
-    if (role === 'head') {
-      const deployed = headSemantic.deployments?.head?.revision;
-      if (
-        deployed?.commit !== revision.commit ||
-        deployed?.tree !== revision.tree ||
-        deployed?.sourceFingerprint !== source.fingerprint
-      ) {
-        throw new ComparisonError(
-          'Head semantic revision does not match its source snapshot.',
-          'manifest',
-        );
-      }
+    try {
+      validateSourceSnapshot(source, role, headSemantic);
+    } catch (error) {
+      throw new ComparisonError(error.message, 'manifest');
     }
   }
 }
