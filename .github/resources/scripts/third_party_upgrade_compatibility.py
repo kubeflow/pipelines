@@ -19,8 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from contextlib import contextmanager
 import copy
