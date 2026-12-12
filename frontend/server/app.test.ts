@@ -876,20 +876,16 @@ describe('UIServer apis', () => {
       const workflowId = 'a-random-workflow-id';
       await request
         .post(`/apis/v2/workflows/${workflowId}`)
-        .expect(
-          403,
-          '/apis/v2/workflows/a-random-workflow-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('rejects reportScheduledWorkflow because it is not public kfp api', async () => {
       const swf = 'a-random-swf-id';
       await request
         .post(`/apis/v2/scheduledworkflows/${swf}`)
-        .expect(
-          403,
-          '/apis/v2/scheduledworkflows/a-random-swf-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('does not reject similar apis', async () => {
@@ -905,6 +901,7 @@ describe('UIServer apis', () => {
     describe.each(['', '/pipeline'])('with base path "%s"', (prefix) => {
       it.each([
         '/apis/v2/workflows',
+        '/apis/v2/workflows/example?marker=private-query',
         '/apis/v2/scheduledworkflows',
         '/apis/v2/workflows/a-random-workflow-id',
         '/apis/v2/scheduledworkflows/a-random-swf-id',
@@ -912,7 +909,8 @@ describe('UIServer apis', () => {
       ])('rejects internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 
@@ -924,7 +922,8 @@ describe('UIServer apis', () => {
       ])('rejects encoded internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 

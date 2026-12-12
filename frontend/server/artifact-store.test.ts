@@ -2293,16 +2293,20 @@ describe('artifact-store', () => {
     const tarGzBuffer = Buffer.from(tarGzBase64, 'base64');
     const tarBuffer = zlib.gunzipSync(tarGzBuffer);
 
-    it('return the content for the 1st file inside a tarball', async () => {
+    it('returns only the first member when the archive spans multiple writes', async () => {
       const stream = new PassThrough();
       const maybeTar = stream.pipe(maybeTarball());
-      stream.end(tarBuffer);
-      await new Promise<void>((resolve) => {
-        stream.on('end', () => {
-          expect(maybeTar.read().toString()).toBe('hello world\n');
-          resolve();
-        });
+      const result = new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        maybeTar.on('data', (chunk) => chunks.push(chunk));
+        maybeTar.on('error', reject);
+        maybeTar.on('end', () => resolve(Buffer.concat(chunks).toString()));
       });
+      // Repeat the first header and padded file, splitting inside its contents.
+      stream.write(tarBuffer.subarray(0, 518));
+      stream.write(tarBuffer.subarray(518, 1024));
+      stream.end(tarBuffer);
+      expect(await result).toBe('hello world\n');
     });
 
     it('return the content normal if is not a tarball', async () => {

@@ -18,10 +18,23 @@ if you use that integration. Existing 2.x releases are unchanged.
 > install. See the [releases page](https://github.com/kubeflow/pipelines/releases)
 > for available versions.
 
-Before upgrading a multi-user installation to 3.0, read the
-[recurring-run upgrade prerequisite](upgrade-3.0-schedules.md). Completing that
-prerequisite does not establish readiness for the separate MLMD migration or
-restore support for V1 pipelines.
+## Upgrading existing installations
+
+Existing installations must upgrade through **2.18** before moving to 3.0 or the `main` development branch.
+Complete the [2.18 upgrade and verification steps](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/upgrade-2.18.md),
+including recurring-run adoption where applicable and the UI shared signing-key
+rollout. Do not apply manifests from `main` directly to an older installation.
+
+Before upgrading a multi-user installation, verify the
+[3.0 recurring-run prerequisite](upgrade-3.0-schedules.md) on 2.18. This check
+does not establish readiness for the separate MLMD migration or restore
+support for V1 pipelines.
+
+The 2.18 UI uses `Recreate` for first signing-key adoption. After that rollout
+completes, the 3.0 manifests use rolling UI updates with the same Secret. Preserve the
+Secret across the upgrade and allow capacity for one additional UI Pod; see
+[UI signing-key configuration](server-config.md#tensorboard-proxy-signing-secret).
+Fresh installations do not need to install 2.18 first.
 
 ## Deploying Kubeflow Pipelines
 

@@ -272,6 +272,52 @@ def storage_emulators() -> list[dict]:
     return objects
 
 
+# Deployment name (also the Service's app selector), container and auth flag.
+AUTH_TARGETS = {
+    'ml-pipeline': ('ml-pipeline-api-server', 'MULTIUSER'),
+    'ml-pipeline-ui': ('ml-pipeline-ui', 'ENABLE_AUTHZ'),
+}
+IDENTITY_ENV = {
+    'KUBEFLOW_USERID_HEADER': 'kubeflow-userid',
+    'KUBEFLOW_USERID_PREFIX': '',
+}
+
+
+def auth_pods_ready() -> bool:
+    """Require every selectable API and UI Pod to use the fixture identity."""
+    selector = 'app in (' + ','.join(AUTH_TARGETS) + ')'
+    pods = json.loads(
+        kube('-n', 'kubeflow', 'get', 'pods', '-l', selector, '-o', 'json')
+    )['items']
+    seen = set()
+    for pod in pods:
+        metadata = pod['metadata']
+        name = metadata['name']
+        app = metadata['labels']['app']
+        if metadata.get('deletionTimestamp'):
+            raise RuntimeError(f'{name} is still terminating')
+        if not any(
+            condition['type'] == 'Ready' and condition['status'] == 'True'
+            for condition in pod.get('status', {}).get('conditions', [])
+        ):
+            raise RuntimeError(f'{name} is not Ready')
+        container, flag = AUTH_TARGETS[app]
+        containers = {c['name']: c for c in pod['spec']['containers']}
+        env = {
+            entry['name']: entry.get('value', '')
+            for entry in containers[container].get('env', [])
+            if 'valueFrom' not in entry
+        }
+        for key, value in {flag: 'true', **IDENTITY_ENV}.items():
+            if env.get(key) != value:
+                raise RuntimeError(f'{name} has not applied {key}')
+        seen.add(app)
+    missing = AUTH_TARGETS.keys() - seen
+    if missing:
+        raise RuntimeError(f'No Pods for {sorted(missing)}')
+    return True
+
+
 def enable_multiuser_authz() -> None:
     """Enable production viewer watches and fixture SAR checks."""
     # Use the production multi-user viewer grants and watch configuration.
@@ -312,27 +358,17 @@ def enable_multiuser_authz() -> None:
         '--timeout=180s',
     )
     # Use the real KFP AuthService and Kubernetes SAR, with trusted fixture users.
-    kube(
-        '-n',
-        'kubeflow',
-        'set',
-        'env',
-        'deployment/ml-pipeline',
-        'MULTIUSER=true',
-        'KUBEFLOW_USERID_HEADER=kubeflow-userid',
-        'KUBEFLOW_USERID_PREFIX=',
-    )
-    kube(
-        '-n',
-        'kubeflow',
-        'set',
-        'env',
-        'deployment/ml-pipeline-ui',
-        'ENABLE_AUTHZ=true',
-        'KUBEFLOW_USERID_HEADER=kubeflow-userid',
-        'KUBEFLOW_USERID_PREFIX=',
-    )
-    for name in ['ml-pipeline', 'ml-pipeline-ui']:
+    for name, (_, flag) in AUTH_TARGETS.items():
+        kube(
+            '-n',
+            'kubeflow',
+            'set',
+            'env',
+            'deployment/' + name,
+            flag + '=true',
+            *(f'{key}={value}' for key, value in IDENTITY_ENV.items()),
+        )
+    for name in AUTH_TARGETS:
         kube(
             '-n',
             'kubeflow',
@@ -341,6 +377,9 @@ def enable_multiuser_authz() -> None:
             'deployment/' + name,
             '--timeout=300s',
         )
+    # Rollout status can succeed while kubectl port-forward still sees an
+    # old standalone UI Pod or the UI can still reach an old API Pod.
+    poll('API and UI authorization rollout', auth_pods_ready)
 
 
 def setup() -> None:

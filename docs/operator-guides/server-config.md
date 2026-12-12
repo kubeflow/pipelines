@@ -42,6 +42,48 @@ that installation setting.
 See [Dataset and Model previews](../user-guides/data-handling/artifacts.md#dataset-and-model-previews)
 for supported formats, pipeline/component privacy settings, and the file contract.
 
+## Run retention and index preparation
+
+Retention is disabled unless `RUNS_RETENTION_TIME` (archive) or
+`ARCHIVED_RUNS_RETENTION_TIME` (delete) is configured. When enabled, the API server
+prepares the required database indexes in the background before collection;
+API startup does not wait for these builds. If retention was already configured
+but paused because indexes were missing, upgrading can now start preparation and
+subsequent archival/deletion automatically. Use prepare-only across all replicas
+to review that backlog before allowing catch-up.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `RUNS_GC_INDEX_BUILD_TIMEOUT` | `12h` | Positive Go duration for each sequential online build attempt; metadata-lock waits stay bounded at five seconds. Server cleanup may continue after cancellation. |
+| `RUNS_GC_INDEX_PREPARE_ONLY` | `false` | When true, prepare indexes but never archive/delete runs. Works with retention disabled so indexes can be prepared ahead of activation. |
+| `RUNS_GC_INTERVAL` | `6h` | Collection interval; a new leader, completed build or recovery waits a full interval before catch-up. |
+| `RUNS_GC_BATCH_SIZE` | `100` | Maximum rows per existing collection batch; catch-up may drain many batches. |
+
+On PostgreSQL, the five-second lock timeout also applies while a concurrent
+index build waits for older snapshots, including a long-running transaction
+on an unrelated table. Repeated timeouts can leave an invalid index that the
+next attempt must rebuild. Check for long-lived snapshots before retrying.
+
+A leadership change or a failed index check restarts the full collection
+interval once both indexes are ready. Frequent leadership changes or repeated
+readiness failures can postpone collection indefinitely, even with existing
+indexes. Check leader stability and database connectivity if the backlog grows.
+
+Use prepare-only consistently across all API replicas and installations sharing
+the database. It cannot pause an old leader before its configuration is updated.
+For first adoption, leave retention disabled, prepare the indexes, then enable
+the desired windows and clear prepare-only when ready for catch-up. Invalid
+prepare-only/timeout values fail configuration validation.
+
+Build failures pause GC, not API availability, and retry with bounded backoff.
+Interrupted PostgreSQL builds with the exact managed index definition recover
+automatically using concurrent drop/rebuild. Active DDL defers recovery; conflicting
+definitions require inspection. Coordinate manual changes to managed indexes by
+stopping preparation across all replicas first.
+Online DDL can still consume substantial resources and briefly delay writes at
+metadata locks. Review the [preparation and recovery procedure](https://github.com/kubeflow/pipelines/blob/master/docs/agents/development.md#run-garbage-collection-database-migration)
+for capacity planning, PostgreSQL invalid-index recovery and staged activation.
+
 ## API Server workflow service-account checks
 
 By default, the API server enforces the service-account policy for all identities
@@ -322,11 +364,12 @@ The frontend signs scoped TensorBoard proxy paths with
 `TENSORBOARD_PROXY_SIGNING_SECRET`. The default Kustomize installation initializes
 a dedicated random key in the `ml-pipeline-ui-tensorboard-proxy` Secret and
 injects its `signing-secret` field into every UI replica. The UI uses
-`Recreate` by default so the first upgrade cannot serve requests through old and
-new UI pods with incompatible signing keys. During Deployment upgrades,
-[Kubernetes waits for old pods to terminate before creating replacements](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#recreate-deployment).
-After adopting the shared key, operators can
-[enable rolling UI updates](#enabling-rolling-ui-updates).
+`RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, keeping ready replicas
+serving while a replacement starts. Allow capacity for one additional UI Pod.
+Existing installations must first complete the upgrade through **2.18**, which
+adopts the shared key using `Recreate`; do not upgrade directly from an older
+release to these manifests. See [upgrade prerequisites](installation.md#upgrading-existing-installations)
+and [rolling UI updates](#enabling-rolling-ui-updates).
 
 A separate initialization Job generates the key only if the field is absent.
 It preserves existing keys, including operator-provided keys, and concurrent
@@ -376,8 +419,8 @@ Do not reuse `MINIO_SECRET_KEY` or another application credential. The frontend
 refuses to start if the configured signing secret is shorter than 32 UTF-8 bytes
 or matches `MINIO_SECRET_KEY`.
 
-**Upgrade and rotation:** the first upgrade from a storage-derived or
-process-local key briefly interrupts the UI and invalidates existing TensorBoard
+**Upgrade and rotation:** the initial upgrade to 2.18 from a storage-derived or
+process-local key interrupts the Pipelines UI and invalidates existing TensorBoard
 proxy URLs. Wait for the upgrade to complete, then reopen TensorBoard from the
 UI to obtain a new URL. Subsequent UI restarts and rolling updates keep URLs
 valid while the shared key remains unchanged. Deliberately replacing or losing
@@ -392,45 +435,51 @@ before enabling multiple replicas or rolling updates in custom deployments.
 
 #### Enabling rolling UI updates
 
-Adopt the shared key and enable rolling updates in two separate apply or GitOps
-sync phases. Keep the same shared-key revision throughout both phases.
+Rolling updates are the default on `main` after the required 2.18 upgrade.
+During first adoption, old and new UI Pods can use different keys and reject
+each other's TensorBoard URLs. The 2.18 manifests retain `Recreate` to avoid that
+mixed-key window; this interrupts all Pipelines pages because the TensorBoard
+proxy runs in the same Deployment. The separate Kubeflow central dashboard is
+not restarted by that change.
 
-First, remove any existing rolling-update overrides and apply the shared-key
-revision with `Recreate`. If `spec.strategy.rollingUpdate` was explicitly
-configured, remove that field as well or replace the entire strategy with
-`{type: Recreate}`. Wait for the rollout to complete for your installation's UI
-Deployment and namespace; for the default `kubeflow` installation:
+Complete the 2.18 rollout before applying the `main` manifests. For the default
+namespace and Deployment:
 
 ```bash
 kubectl -n kubeflow rollout status deployment/ml-pipeline-ui
 ```
 
-Only after that command succeeds and every UI pod uses the shared key, add this
-override to your installation's `kustomization.yaml` and apply the same revision
-again:
+Verify that every UI Pod uses the shared signing Secret and preserve that Secret
+through the upgrade. Fresh installations initialize the same key for all UI Pods
+and do not need an intermediate 2.18 installation.
 
-```yaml
-patches:
-  - target:
-      group: apps
-      version: v1
-      kind: Deployment
-      name: ml-pipeline-ui
-    patch: |-
-      - op: replace
-        path: /spec/strategy
-        value:
-          type: RollingUpdate
-          rollingUpdate:
-            maxUnavailable: 0
-            maxSurge: 1
+Remove any custom `Recreate` override when adopting the `main` default. The
+manifest sets `maxUnavailable: 0` and `maxSurge: 1`, so provide capacity for one
+additional UI Pod. Keep the key unchanged during rolling updates; replacing it
+requires a coordinated restart and invalidates existing TensorBoard URLs.
+
+While old and new Pods overlap, a browser can load the page HTML from one
+version and request its JavaScript or CSS from the other. Each image serves
+its own build. If the asset names changed, the page can fail to load even
+when both Pods are ready. Wait for the rollout to finish, then reload the page.
+The shared signing key preserves TensorBoard signatures across replicas.
+
+To check a specific pair of images before upgrading, forward a separate local
+port to one UI Pod of each version. With the old UI on port 3000 and the new
+UI on port 3001, run this from the repository root:
+
+```bash
+python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
 ```
 
-For GitOps, complete the first sync and wait for the UI rollout before starting
-the second sync with this override. Do not combine the phases or enable rolling
-updates while adoption is in progress: old and shared-key UI pods must not
-overlap during the first migration. Keep the override for future upgrades and
-allow capacity for one additional UI pod.
+The check compares the entry scripts and styles served by both UI Pods. In a
+multi-user deployment, it skips the root script `/dashboard_lib.bundle.js`,
+which the central dashboard supplies. A missing or different Pod-served asset
+causes the check to exit nonzero. Lazy-loaded chunks and API compatibility
+require separate validation.
+
+Operators remaining on 2.18 can optionally enable rolling updates after adoption
+using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).
 
 ## Proxy
 
