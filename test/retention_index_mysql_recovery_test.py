@@ -22,13 +22,22 @@ class CrashCleanupTest(unittest.TestCase):
             with self.subTest(parent_exited=exited):
                 self.check_cleanup(exited)
 
-    def check_cleanup(self, exited: bool) -> None:
+    def test_stops_child_on_shutdown(self) -> None:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum=signum):
+                previous = signal.getsignal(signum)
+                self.check_cleanup(False, signum)
+                self.assertEqual(signal.getsignal(signum), previous)
+
+    def check_cleanup(
+        self, exited: bool, signum: signal.Signals | None = None
+    ) -> None:
         # Model the go driver and its test binary. The child ignores TERM and
         # holds stdout open until it exits, even if the driver has exited.
         child = (
             'import os, signal, time; '
             'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
-            'print(os.getpid(), flush=True); time.sleep(15)'
+            'print(os.getpid(), flush=True); time.sleep(60)'
         )
         parent = (
             'import subprocess, sys, time; '
@@ -65,6 +74,11 @@ class CrashCleanupTest(unittest.TestCase):
 
         def docker(command: list[str], **kwargs: object) -> str:
             if command[1] == 'kill':
+                if signum is not None:
+                    # Don't send a fatal signal to an unprotected test runner.
+                    if not callable(signal.getsignal(signum)):
+                        self.fail('harness did not register a shutdown handler')
+                    signal.raise_signal(signum)
                 raise RuntimeError('simulated crash failure')
             return 'fixture'
 
@@ -72,6 +86,10 @@ class CrashCleanupTest(unittest.TestCase):
             command: list[str], **kwargs: object
         ) -> subprocess.CompletedProcess[bytes]:
             nonlocal removed
+            if command[:2] == ['docker', 'logs'] and signum is not None:
+                # A repeated shutdown request must not prevent removal.
+                self.assertEqual(signal.getsignal(signum), signal.SIG_IGN)
+                signal.raise_signal(signum)
             if command[:2] == ['docker', 'rm']:
                 assert driver is not None
                 removed = True
@@ -90,7 +108,9 @@ class CrashCleanupTest(unittest.TestCase):
             with (
                 mock.patch.dict(sys.modules, {'subprocess': commands}),
                 mock.patch.object(sys, 'argv', [str(HARNESS)]),
-                self.assertRaisesRegex(
+                self.assertRaisesRegex(SystemExit, f'^{128 + signum}$')
+                if signum is not None
+                else self.assertRaisesRegex(
                     RuntimeError, 'exited before|simulated crash'
                 ),
             ):

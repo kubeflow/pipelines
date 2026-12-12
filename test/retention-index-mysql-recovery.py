@@ -30,6 +30,13 @@ import time
 import uuid
 from contextlib import suppress
 from pathlib import Path
+from types import FrameType
+
+SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+def exit_on_signal(signum: int, _frame: FrameType | None) -> None:
+    raise SystemExit(128 + signum)
 
 
 def main() -> None:
@@ -175,6 +182,9 @@ def main() -> None:
                 raise RuntimeError('Crash recovery test failed')
             process = None
     finally:
+        # A second shutdown request must not interrupt group or database cleanup.
+        for signum in SHUTDOWN_SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
         if process is not None:
             # The go test driver can exit before its binary. The isolated
             # process group still has the driver's PID as its group ID.
@@ -193,4 +203,12 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    # The isolated process group no longer receives the harness's signals.
+    previous = {
+        sig: signal.signal(sig, exit_on_signal) for sig in SHUTDOWN_SIGNALS
+    }
+    try:
+        main()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
