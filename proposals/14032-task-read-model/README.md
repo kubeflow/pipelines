@@ -106,13 +106,11 @@ If a requirement is deferred, record its owner and the evidence that would
 reopen the decision. The remaining versioned API and storage sections describe
 a candidate for that review.
 
-**Execution identity review.** Before adopting persistent revisions, agree with the
-[control plane proposal](https://github.com/jeffspahr/jeffspahr-pipelines/pull/1)
-on how the backend authenticates the reporting target, matches the immutable run
-binding and rejects late observations from a previous execution or retry generation.
-Use the stable local binding for legacy runs. Preserve unknown identity for imports.
-A journal revision orders accepted changes. It cannot establish their origin or
-prove that an observation is current.
+**Execution identity review.** Before adopting persistent revisions, define how the
+backend authenticates reports and rejects writes from superseded attempts using
+[#15516]. Preserve unknown identity for imports. A revision orders accepted changes.
+It cannot establish their origin or prove that an observation is current. This
+review can use local execution evidence and simulated failures.
 
 Define how clients see the last accepted observation time and distinguish stale or
 unavailable observations from a terminal task result. Keep authorized history readable
@@ -155,8 +153,11 @@ mixed-version tests exist.
 ### Proposed summary and change APIs
 
 The combined candidate uses two unary RPCs and JSON HTTP bindings. A snapshot-only
-design would omit the change endpoint and cursor. The initial graph experiment
-must not advertise either guarantee.
+design omits the change endpoint, changes cursor and replay journal. Keep snapshot
+page tokens and refresh by starting a new pinned walk. Publish the replacement only
+when all pages succeed. Test expiry, concurrent writes and consistent detail revisions
+for both designs. Change replay, tombstone retention and incremental polling budgets
+apply only to the combined design. The initial graph experiment promises neither.
 
 | Proposed operation | HTTP binding | Response |
 | --- | --- | --- |
@@ -176,7 +177,8 @@ response. Today the [task store hydrates artifact relationships](https://github.
 and the [handler separately loads child tasks](https://github.com/kubeflow/pipelines/blob/bdd0cbda294590bb962dfb32cdebf3fcf454fb62/backend/src/apiserver/server/run_server.go#L676-L696).
 Read the task, hydrated I/O, child list and revision in one short consistent
 transaction for the revisioned response. A selected detail can be newer than the
-graph. Label it as current and refresh the graph through its change API.
+graph. Label it as current. Refresh through changes when supported or start
+a new pinned walk.
 
 #### Snapshot pagination
 
@@ -270,10 +272,11 @@ Use the shared opaque `run_attempt_id` and `task_attempt_id` contract owned by
 establishes a new accepted execution epoch and a revisioned reset before accepting
 its task writes. Automatic task retries create a new `task_attempt_id` within the
 existing `run_attempt_id`. They do not reset the whole run snapshot. Earlier
-run-epoch writers are fenced transactionally. An otherwise valid retained cursor
-that crosses a run reset receives an attempt-reset record and restarts its
-snapshot. An expired cursor follows the normal
-expiration path.
+run-epoch writers are fenced transactionally. An in-progress pinned walk stays at
+its original revision or expires explicitly.
+A change reader crossing a run reset discards staged changes and starts a new
+snapshot. A valid change cursor receives a reset record even if no new tasks
+exist. An expired cursor follows the normal expiration path.
 
 A failed retry claim can advance `RetryGeneration`. Keep this private fence
 separate from public attempt identity. [#14322](https://github.com/kubeflow/pipelines/issues/14322)
@@ -322,8 +325,8 @@ catch-up. Use only short watermark/finalization barriers, never a whole-run scan
 while holding the run lock. Captured deletion/reset tombstones must defeat stale
 bootstrap upserts. Retain capture history throughout bootstrap or explicitly
 restart if compaction overtakes it. Publish a completed baseline watermark and
-serve only revisions at or after it. Prove that baseline gap-free before
-advertising snapshot capability.
+serve only revisions at or after it. Verify continuity before serving that run.
+Namespace support can be advertised before every run is ready.
 
 Capture has a persistent epoch identifying one uninterrupted history. It is
 independent of the accepted execution attempt. Disabling public snapshot reads
@@ -338,7 +341,9 @@ New history in [#14981](https://github.com/kubeflow/pipelines/issues/14981) is n
 blanket prerequisite for this contract or basic backend log access.
 
 Use an independent, operator-controlled capability, provisionally
-`task_snapshots.v1`. The optional [namespace capability registry](https://github.com/kubeflow/pipelines/issues/15519)
+`task_snapshots.v1`. Advertise change replay separately if implemented.
+A snapshot-only client must never require a changes cursor. The optional
+[namespace capability registry](https://github.com/kubeflow/pipelines/issues/15519)
 advertises support, version and limits for the caller and namespace. The first
 authorized summary read determines readiness for that run. An incomplete baseline
 returns `FAILED_PRECONDITION` with `ErrorInfo.reason=SNAPSHOT_NOT_READY` and a
@@ -495,7 +500,7 @@ tests apply only if that design proceeds. Aggregate coverage remains unmeasured.
 
 Exercise a retry with delayed reports and two simulated targets with identical Pod names.
 Reject reports from the wrong target or generation without changing the task or advancing
-its journal. Disconnect the bound target during pagination. Verify that readers retain
+its revision. Disconnect the bound target during pagination. Verify that readers retain
 the last accepted state with a freshness indication and never infer completion from
 silence. Retire the target and repeat authorized and denied historical reads without
 contacting it.
@@ -527,8 +532,9 @@ and error-contract tests.
    evaluate snapshots alone or pursue snapshots with incremental reads.
 2. **Selected design ready for implementation.** Review only the schemas,
    authorization, limits and migration work needed for the chosen option.
-   A journal requires evidence for incremental reads, agreed attempt and
-   finalization semantics, and a feasible nonblocking capture plan.
+   Both versioned options require reviewed attempt and finalization semantics.
+   A journal additionally requires evidence for incremental reads and a feasible
+   nonblocking capture plan.
 3. **Capability enabled.** Pass the applicable isolation, consistency, upgrade,
    rollback and scale tests. Verify published limits and readiness.
 4. **Frontend adoption complete.** Verify the agreed latency and resource budgets
