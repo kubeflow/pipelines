@@ -328,7 +328,7 @@ func (c *ClientManager) init(options *Options) error {
 	c.jobStore = jobStore
 	if common.IsMultiUserMode() {
 		if err := reportRecurringRunMigration(jobStore, glog.Warningf); err != nil {
-			glog.Errorf("recurring_run_migration inventory_failed: %v; run the operator-guide inventory before enabling recurring runs", err)
+			glog.Errorf("recurring_run_migration inventory_failed: %v; verify 2.18 SQL adoption as described in docs/operator-guides/upgrade-3.0-schedules.md", err)
 		}
 	}
 	c.taskStore = storage.NewTaskStore(db, c.time, c.uuid, c.dbDialect)
@@ -573,24 +573,8 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	util.TerminateIfError(err)
 	dbDialect := sqldrv.NewDBDialect(driverName)
-	sqlDB, err := db.DB()
-	util.TerminateIfError(err)
-	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
-	util.TerminateIfError(err)
-	if !bootstrapped {
-		util.TerminateIfError(migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover))
-		legacy, err := isLegacySchema(db)
-		if err != nil {
-			glog.Fatalf("failed to detect schema version: %v", err)
-		}
-		if legacy {
-			util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
-		} else {
-			util.TerminateIfError(autoMigrate(db))
-		}
-	}
 
-	createExpressionIndexes(db, dbDialect)
+	util.TerminateIfError(migrateDatabaseOnStartup(ctx, db, driverName, dbDialect, allowCutover, common.IsMultiUserMode()))
 
 	// gcIndexChecker re-reads the catalog on demand; the gorm handle shares
 	// the connection pool with the returned *sql.DB. The GC loop calls
@@ -614,6 +598,43 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 		glog.Fatalf("Failed to retrieve *sql.DB from gorm.DB. Error: %v", err)
 	}
 	return newdb, db, dbDialect, gcIndexChecker
+}
+
+// Check the upgrade source before any schema or data migration, including
+// the native bootstrap and MLMD cutover. A failed check must leave SQL intact.
+func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName string, dbDialect sqldrv.DBDialect, allowCutover, multiUser bool) error {
+	if multiUser {
+		if err := requireCompletedRecurringRunAdoption(db.WithContext(ctx)); err != nil {
+			return err
+		}
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
+	if err != nil {
+		return err
+	}
+	if !bootstrapped {
+		if err := migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover); err != nil {
+			return err
+		}
+		legacy, err := isLegacySchema(db)
+		if err != nil {
+			return fmt.Errorf("failed to detect schema version: %w", err)
+		}
+		if legacy {
+			err = runLegacyUpgradeFlow(db, dbDialect)
+		} else {
+			err = autoMigrate(db)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	createExpressionIndexes(db, dbDialect)
+	return nil
 }
 
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
