@@ -366,7 +366,7 @@ class QueueRecoveryTest(unittest.TestCase):
             ['main', 'release-2.18'],
         )
 
-    def test_scheduled_writer_discovers_without_publishing_status(self):
+    def test_scheduled_writer_discovers_without_publishing_status(self) -> None:
         result = dispatch(method='reconcileQueue', runs=[good_run()])
         self.assertNotIn('error', result, result)
         routes = [r['route'] for r in result['requests']]
@@ -374,7 +374,9 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertIn('pulls', routes)
         self.assertNotIn('ci-passed', [w['context'] for w in result['writes']])
 
-    def test_status_discovery_is_read_only_and_binds_the_exact_ref(self):
+    def test_status_discovery_is_read_only_and_binds_the_exact_ref(
+        self,
+    ) -> None:
         result = dispatch(method='statusCandidates')
         self.assertNotIn('error', result, result)
         self.assertEqual(result['writes'], [])
@@ -875,7 +877,7 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'], [])
 
-    def test_ambiguous_head_does_not_strand_its_sibling(self):
+    def test_ambiguous_head_does_not_strand_its_sibling(self) -> None:
         fixture = {
             'queues': [
                 queue(

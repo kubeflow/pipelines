@@ -15,6 +15,7 @@ import json
 import re
 import unittest
 from pathlib import Path
+from typing import Any
 
 import yaml
 from artifact_workflow_test_support import evaluate, render
@@ -36,8 +37,10 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         cls.job = cls.writer['jobs']['reconcile']
 
-    def test_scheduled_status_recovery_is_independent_of_admission(self):
-        def workflow(name):
+    def test_scheduled_status_recovery_is_independent_of_admission(
+        self,
+    ) -> None:
+        def workflow(name: str) -> dict[str, Any]:
             return yaml.load(
                 (ROOT / '.github/workflows' / name).read_text(),
                 Loader=yaml.BaseLoader,
