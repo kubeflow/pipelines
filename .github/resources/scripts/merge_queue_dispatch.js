@@ -65,7 +65,7 @@ async function hasDispatchBudget(github) {
 }
 
 const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
-const deferred = id => `Queue history read failed before dispatch for run ${id}.`;
+const deferred = id => `Queue recovery stopped before dispatch for run ${id}.`;
 
 // Only an explicit, trusted pre-POST failure can reopen a reserved retry.
 // Keep the original receipt for identity checks and consume the final slot.
@@ -125,6 +125,12 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   }
   const failures = [];
   const originalRuns = new Map();
+  const deferRecovery = async original => {
+    if (original?.attempt === 2) {
+      await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
+        context: original.statusContext, state: 'error', description: deferred(original.run.id)});
+    }
+  };
   const stillOriginal = async (workflow, original) => {
     const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
     return latest.length === 1 && latest[0].id === original.id && latest[0].run_attempt === original.run_attempt &&
@@ -232,6 +238,10 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     // wave. A hold or rebuild during the first wave must stop the second.
     for (let i = 0; i < reserved.length; i += DISPATCH_CONCURRENCY) {
       if (!await current()) {
+        // Only unsent recoveries may reclaim their reserved dispatch.
+        for (const {workflow} of reserved.slice(i)) {
+          await deferRecovery(originalRuns.get(workflow));
+        }
         if (reservationError) throw reservationError;
         return;
       }
@@ -245,10 +255,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
               if (!await stillOriginal(workflow, original.run)) return;
             } catch (error) {
               // Never reopen the receipt on a dispatch error: the POST may have succeeded.
-              if (original.attempt === 2) {
-                await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
-                  context: original.statusContext, state: 'error', description: deferred(original.run.id)});
-              }
+              await deferRecovery(original);
               throw error;
             }
           }

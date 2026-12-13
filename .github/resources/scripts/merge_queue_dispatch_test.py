@@ -1396,6 +1396,55 @@ class QueueDispatchTest(unittest.TestCase):
             comparison=dict(status='ahead', behind_by=0, ahead_by=3),
         )
 
+    def test_base_moves_between_recovery_waves(self) -> None:
+        # Only a recovery in the unsent wave can reclaim its reservation.
+        for position in (0, 4):
+            with self.subTest(position=position):
+                lanes = [
+                    lane(path=f'.github/workflows/lane-{i}.yml')
+                    for i in range(4)
+                ]
+                lanes.insert(position, lane())
+                result = dispatch(
+                    **self.stale_guard_fixture(),
+                    lanes=lanes,
+                    refs={'heads/master': [BASE, BASE, BASE, 'd' * 40]},
+                )
+                self.assertNotIn('error', result, result)
+                dispatched = [
+                    item['workflow_id'] for item in result['dispatches']
+                ]
+                self.assertEqual(len(dispatched), 4)
+                self.assertEqual('frontend.yml' in dispatched, position == 0)
+                deferred = [
+                    item['context']
+                    for item in result['writes']
+                    if item['state'] == 'error'
+                ]
+                self.assertEqual(
+                    deferred,
+                    ['ci-queue-dispatch/frontend.yml'] if position == 4 else [],
+                )
+
+    def test_base_moves_after_recovery_reservation(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        moved = dispatch(
+            **fixture, refsAfterReservation={'heads/master': ['d' * 40]}
+        )
+        self.assertEqual(moved['dispatches'], [])
+        self.assertEqual(len(moved['writes']), 2)
+        history = [
+            dict(w, creator=receipt['creator'])
+            for w in reversed(moved['writes'])
+        ]
+        fixture['statuses'] = history + [receipt]
+        resumed = dispatch(**fixture, refs={'heads/master': ['d' * 40]})
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['dispatches'][0]['inputs']['queue_base_sha'], 'd' * 40
+        )
+
     def test_history_failure_can_resume_only_before_dispatch(self) -> None:
         fixture = self.stale_guard_fixture()
         receipt = fixture['statuses'][0]
@@ -1437,7 +1486,7 @@ class QueueDispatchTest(unittest.TestCase):
             [
                 dict(
                     history[0],
-                    description='Queue history read failed before dispatch for run 101.',
+                    description='Queue recovery stopped before dispatch for run 101.',
                 ),
                 *history[1:],
             ],

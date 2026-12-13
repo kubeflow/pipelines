@@ -336,19 +336,32 @@ def environment_identity(environ=None, checkout=True):
     return value
 
 
-def same_source(producer, consumer):
+def same_source(producer, consumer, api=None):
     validate_identity(producer)
     validate_identity(consumer)
     for field in ('repository', 'repository_id', 'source_sha', 'ref', 'pr'):
         require(
             producer[field] == consumer[field], f'Producer {field} mismatch'
         )
-    require(
-        producer.get('merge_group') == consumer.get('merge_group'),
-        'Producer merge group mismatch',
-    )
     events = source_events(consumer)
     require(producer['event'] in events, 'Producer event mismatch')
+    old = producer.get('merge_group')
+    new = consumer.get('merge_group')
+    if old == new:
+        return
+    # A prior entry can merge while this exact queue commit stays live.
+    # Verify both immutable bases, including on imported readiness outputs.
+    require(
+        api is not None
+        and queue_identity(producer)
+        and queue_identity(consumer)
+        and old
+        and new
+        and dict(old, base_sha=new['base_sha']) == new
+        and api.contains(old['base_sha'], consumer['source_sha'])
+        and api.contains(new['base_sha'], consumer['source_sha']),
+        'Producer merge group mismatch',
+    )
 
 
 def validate_run(run, identity, *, check_conclusion=True):
@@ -444,6 +457,7 @@ class GitHub:
         self.polling = False
         self.pages = {}
         self.run_cache = {}
+        self.ancestors = set()
         # Job-local file that lets a later step revalidate this step's run read.
         self.revalidation = revalidation
         self.accounting = RequestAccounting()
@@ -592,6 +606,32 @@ class GitHub:
                 'Incomplete retry artifact inventory',
             )
         return result
+
+    def contains(self, base: str, head: str) -> bool:
+        require(
+            matches('[0-9a-f]{40}', base) and matches('[0-9a-f]{40}', head),
+            'Invalid comparison SHA',
+        )
+        if (base, head) not in self.ancestors:
+            # Ancestry is in the first response. Never follow commit-list links.
+            status, _, body = self.response(
+                f'compare/{base}...{head}?per_page=1'
+            )
+            require(status == 200, 'Missing queue comparison')
+            try:
+                result = json.loads(body)
+            except (ValueError, UnicodeError) as error:
+                raise InvalidEvidence('Malformed queue comparison') from error
+            if not (
+                isinstance(result, dict)
+                and result.get('status') == 'ahead'
+                and result.get('behind_by') == 0
+                and isinstance(result.get('merge_base_commit'), dict)
+                and result['merge_base_commit'].get('sha') == base
+            ):
+                return False
+            self.ancestors.add((base, head))
+        return True
 
     def runs(self, sha):
         require(matches('[0-9a-f]{40}', sha), 'Invalid lookup SHA')
@@ -972,7 +1012,7 @@ def candidate_runs(runs, consumer):
     return sorted(result, key=lambda run: run['id'], reverse=True)
 
 
-def validate_state(state, consumer, architecture):
+def validate_state(state, consumer, architecture, api=None):
     require(
         isinstance(state, dict)
         and set(state)
@@ -983,16 +1023,18 @@ def validate_state(state, consumer, architecture):
         state['consumer'] == consumer and state['architecture'] == architecture,
         'State consumer/architecture mismatch',
     )
-    same_source(state['identity'], consumer)
+    same_source(state['identity'], consumer, api)
     require(isinstance(state['sets'], dict), 'Malformed state sets')
     return state
 
 
-def load_state(path, consumer, architecture):
+def load_state(path, consumer, architecture, api=None):
     if not path.exists():
         return None
     require(not path.is_symlink(), 'Unsafe state path')
-    return validate_state(json.loads(path.read_text()), consumer, architecture)
+    return validate_state(
+        json.loads(path.read_text()), consumer, architecture, api
+    )
 
 
 def retry_age_seconds(timestamp, observed):
@@ -1107,7 +1149,7 @@ def import_ready_state(
     require(isinstance(state, dict), 'Malformed readiness state')
     previous = state.get('consumer')
     validate_identity(previous)
-    validate_state(state, previous, architecture)
+    validate_state(state, previous, architecture, api)
     expected = dict(consumer, run_attempt=previous['run_attempt'])
     require(
         previous == expected
@@ -1245,7 +1287,7 @@ def resolve_once(
                 identity = api.document(source, 'source.json')
                 validate_run(run, identity, check_conclusion=False)
                 try:
-                    same_source(identity, consumer)
+                    same_source(identity, consumer, api)
                 except InvalidEvidence:
                     # Only a valid, API-bound source proves this run unrelated.
                     # Missing or malformed provenance above must fail closed.
@@ -1333,7 +1375,7 @@ def resolve(
     require_bundle=False,
 ):
     require(timeout > 0 and poll > 0, 'Wait bounds must be positive')
-    state = load_state(path, consumer, architecture)
+    state = load_state(path, consumer, architecture, api)
     started = clock()
     deadline = started + timeout
     poll_delay = poll
@@ -1373,7 +1415,7 @@ def resolve(
                 write_json(path, state)
                 return state
             except (NotReady, APIError) as error:
-                state = load_state(path, consumer, architecture)
+                state = load_state(path, consumer, architecture, api)
                 if (
                     isinstance(error, NotReady)
                     and error.completed_producer != completed_producer
@@ -1433,7 +1475,7 @@ def resolve(
         if consumer['run_attempt'] > 1 and not error.name.startswith(
             'ci-image-source-'
         ):
-            pinned = load_state(path, consumer, architecture)
+            pinned = load_state(path, consumer, architecture, api)
             if pinned:
                 api.polling = False
                 confirmation_deadline = time.monotonic() + 15
@@ -1496,7 +1538,7 @@ def verify(api, state, consumer, directory, layout, kind=None):
     kind = kind or state['last_kind']
     identity, architecture = state['identity'], state['architecture']
     require(state['consumer'] == consumer, 'State consumer changed')
-    same_source(identity, consumer)
+    same_source(identity, consumer, api)
     records = []
     kinds = selected_kinds(kind)
     for selected in kinds:
@@ -1755,7 +1797,7 @@ def main():
             emit_outputs(args.output, state, args.kind)
         else:
             architecture = json.loads(args.state.read_text())['architecture']
-            state = load_state(args.state, identity, architecture)
+            state = load_state(args.state, identity, architecture, api)
             require(state is not None, 'Missing resolver state')
             api.revalidation = revalidation_path(args.state)
             verify(api, state, identity, args.directory, args.layout, args.kind)

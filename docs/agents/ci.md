@@ -850,11 +850,16 @@ Require a bot reservation dated no later than the run, a matching base marker, a
 first-attempt run, and proof that the exact candidate contains the current
 base. Recheck run history and queue policy before writing the second receipt.
 After reservations settle, recheck the run ID and attempt immediately before
-redispatch. If that history read throws before the POST, a bot status tied to
+redispatch. If that read fails or the queue snapshot changes before the POST, a bot status tied to
 the run records that no dispatch was sent. Only that explicit evidence allows
 the next sweep to use the third and final reservation. A lost dispatch response
 does not reopen the retry. A superseding run, cancellation, unmarked failure or failed test needs manual
 investigation. The aggregate still requires passing evidence on the candidate.
+
+When a queue producer and consumer share an exact candidate and refs but
+their base SHAs differ, require both bases to be ancestors of that candidate.
+Cache positive comparisons only within the API client. Identical bases require
+no extra calls. Retain this check on readiness imports and final verification.
 
 ### Queue failure observations
 

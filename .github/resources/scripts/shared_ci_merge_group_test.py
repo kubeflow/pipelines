@@ -82,6 +82,91 @@ class SharedQueueImagesTest(unittest.TestCase):
                 shared.verify(api, state, consumer, directory, 'flat')
                 self.assertEqual(state['identity'], source)
 
+    def test_queue_consumer_after_base_advance(self) -> None:
+        producer = queue_identity(branch='main', event='workflow_dispatch')
+        consumer = queue_identity(20, branch='main', event='workflow_dispatch')
+        consumer['merge_group']['base_sha'] = 'd' * 40
+        api = FakeAPI(producer)
+        api.current_run.update(
+            head_branch=producer['ref'].removeprefix('refs/heads/'),
+            status='completed',
+            conclusion='success',
+        )
+        client = shared.GitHub(producer['repository'])
+        api.contains = client.contains
+
+        def compare(path):
+            base = path.split('/')[1].split('...')[0]
+            return (
+                200,
+                {
+                    'link': '<https://api.github.com/repositories/100/compare/...>; rel="next"'
+                },
+                json.dumps(
+                    dict(
+                        status='ahead',
+                        behind_by=0,
+                        merge_base_commit=dict(sha=base),
+                    )
+                ),
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            mock.patch.object(
+                client, 'response', side_effect=compare
+            ) as lookup,
+        ):
+            directory = Path(root)
+            api.images('amd64', directory)
+            state = shared.resolve(
+                api,
+                consumer,
+                'amd64',
+                'images',
+                directory / 'state.json',
+                timeout=1,
+                poll=1,
+            )
+            self.assertEqual(state['identity'], producer)
+            ready = shared.import_ready_state(
+                json.dumps(state), consumer, 'amd64', 'images', api=api
+            )
+            shared.verify(api, ready, consumer, directory, 'flat')
+            self.assertEqual(
+                lookup.call_args_list,
+                [
+                    mock.call(
+                        f'compare/{base * 40}...{consumer["source_sha"]}?per_page=1'
+                    )
+                    for base in ('c', 'd')
+                ],
+            )
+            for missing in ['c' * 40, 'd' * 40]:
+                api.contains = lambda base, head: base != missing
+                with self.assertRaises(shared.InvalidEvidence):
+                    shared.verify(api, ready, consumer, directory, 'flat')
+                with self.assertRaises(shared.InvalidEvidence):
+                    shared.import_ready_state(
+                        json.dumps(state), consumer, 'amd64', 'images', api=api
+                    )
+
+    def test_queue_compare_rejects_unproven_ancestry(self) -> None:
+        client = shared.GitHub('upstream/pipelines')
+        for result in [
+            {},
+            dict(status='diverged', behind_by=1),
+            dict(
+                status='ahead',
+                behind_by=0,
+                merge_base_commit=dict(sha='e' * 40),
+            ),
+        ]:
+            with mock.patch.object(
+                client, 'response', return_value=(200, {}, json.dumps(result))
+            ):
+                self.assertFalse(client.contains('c' * 40, 'a' * 40))
+
     def test_dispatched_and_native_queue_sources_share_exact_candidate(self):
         for branch, producer_event, consumer_event in product(
             ['master', 'main'],
