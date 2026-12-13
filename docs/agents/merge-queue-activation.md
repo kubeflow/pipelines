@@ -137,7 +137,10 @@ An acknowledged enqueue that disappears before observation still records its
 admission attempt; it cannot bypass the retry cooldown or limit on the next
 sweep. The receipt retains GitHub’s enqueue timestamp so removal chronology
 does not depend on when the status write finishes; earlier-admission removals
-remain ineligible. Read failures after acknowledgment also attempt to record
+remain ineligible. The receipt also contains a hash of the queue entry ID.
+Repeated writes for one entry count once, even if a status response was lost.
+Older receipts without the ID still count individually.
+Read failures after acknowledgment also attempt to record
 consumption while retaining the independent cleanup path. A new sweep must recheck the queue and all admission
 requirements before retrying; the original admission budget is not reset.
 

@@ -11,6 +11,7 @@
 
 'use strict';
 
+const {createHash} = require('node:crypto');
 const {workflowAttempts, publishedAttempts} = require('./ci_workflow_attempts');
 const {recoverPRGate} = require('./merge_queue_pr_gate_recovery');
 const {invalidRunMetadata} = require('./ci_expected_workflows');
@@ -358,10 +359,11 @@ async function latestQueueEvent(github, context, pr) {
   return events[0];
 }
 
-async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
+function admissionReceipt(context, consumed, now, fingerprint) {
   const publishedAt = Date.parse(consumed.created_at);
   if (!Number.isFinite(publishedAt) || publishedAt > now()) return null;
   let admittedAt = publishedAt;
+  let entryId;
   if (consumed.target_url) {
     // Status publication can follow GitHub's removal. Use the server's actual
     // enqueue time from this trusted, fingerprint-bound admission receipt.
@@ -369,8 +371,11 @@ async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
     const marker = `#queue-admission-time=${fingerprint}:`;
     if (typeof consumed.target_url !== 'string' || consumed.creator?.type !== 'Bot' || consumed.creator.login !== 'github-actions[bot]' ||
         !consumed.target_url.startsWith(prefix)) return null;
-    const [run, encodedTime, ...extra] = consumed.target_url.slice(prefix.length).split(marker);
-    if (!/^[1-9][0-9]*$/.test(run) || !encodedTime || extra.length) return null;
+    const [run, payload, ...extra] = consumed.target_url.slice(prefix.length).split(marker);
+    if (!/^[1-9][0-9]*$/.test(run) || !payload || extra.length) return null;
+    const [encodedTime, identity, ...unexpected] = payload.split(':');
+    if (unexpected.length || (identity !== undefined && !/^[a-f0-9]{64}$/.test(identity))) return null;
+    entryId = identity;
     try {
       const timestamp = decodeURIComponent(encodedTime);
       if (encodeURIComponent(timestamp) !== encodedTime) return null;
@@ -379,11 +384,17 @@ async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
     if (admittedAt > publishedAt) return null;
   }
   if (!Number.isFinite(admittedAt) || admittedAt > now()) return null;
+  return {admittedAt, entryId};
+}
+
+async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
+  const receipt = admissionReceipt(context, consumed, now, fingerprint);
+  if (!receipt) return null;
   const event = await latestQueueEvent(github, context, pr);
   if (!event || event.__typename !== 'RemovedFromMergeQueueEvent' || event.reason !== 'failed_checks') return null;
   const removedAt = Date.parse(event.createdAt);
   if (typeof event.id !== 'string' || !event.id || !SHA.test(event.beforeCommit?.oid || '') ||
-      !Number.isFinite(removedAt) || removedAt < admittedAt || removedAt > now()) return null;
+      !Number.isFinite(removedAt) || removedAt < receipt.admittedAt || removedAt > now()) return null;
   return event;
 }
 
@@ -473,9 +484,14 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
   if (statuses.some(item => item.context === 'merge-queue-admission' && item.description === stopped)) return null;
   const event = await retryRemoval(github, context, pr, consumed, now, fingerprint);
   if (!event) return null;
-  // Compensating dequeues do not record an acknowledged admission.
-  const attempts = retry ? statuses.filter(item => item.context === consumed.context &&
-    item.description === consumed.description).length - 1 : 0;
+  // A lost status response can cause two writes for one acknowledged enqueue.
+  // Count legacy or unverifiable receipts individually to avoid granting extra retries.
+  const admissions = new Set();
+  for (const item of statuses) {
+    if (item.context !== consumed.context || item.description !== consumed.description) continue;
+    admissions.add(admissionReceipt(context, item, now, fingerprint)?.entryId ?? item);
+  }
+  const attempts = retry ? admissions.size - 1 : 0;
   if (retry && attempts < 1) return null;
   if (now() - Date.parse(event.createdAt) < (BACKOFF[attempts] || 0) * MINUTE) return null;
   if (!await retryPolicy({github, context, pr, event, now, attempts, notify:notify && stopped})) return null;
@@ -621,8 +637,9 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     }
     enqueueConfirmed = true;
     const enqueuedAt = enqueued?.enqueuePullRequest?.mergeQueueEntry?.enqueuedAt;
+    const entryId = createHash('sha256').update(enqueued.enqueuePullRequest.mergeQueueEntry.id).digest('hex');
     const admissionTime = typeof enqueuedAt === 'string' && Number.isFinite(Date.parse(enqueuedAt)) ?
-      `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}#queue-admission-time=${admission.fingerprint}:${encodeURIComponent(enqueuedAt)}` : undefined;
+      `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}#queue-admission-time=${admission.fingerprint}:${encodeURIComponent(enqueuedAt)}:${entryId}` : undefined;
     let admissionRecorded = false;
     recordAcknowledgedAdmission = async () => {
       if (admissionRecorded) return;

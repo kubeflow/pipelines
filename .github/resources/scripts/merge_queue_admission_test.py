@@ -245,7 +245,7 @@ const github = {{rest: {{
     }}
     if ('enqueueResponse' in f) return f.enqueueResponse;
     enqueued = Number(options.id.split('_')[1]);
-    return {{enqueuePullRequest:{{mergeQueueEntry:{{id:'ENTRY_7',headCommit:f.enqueuedHead ? {{oid:f.enqueuedHead}} : null,enqueuedAt:f.enqueuedAt || '2026-11-13T13:00:00Z'}}}}}};
+    return {{enqueuePullRequest:{{mergeQueueEntry:{{id:f.entryId || 'ENTRY_7',headCommit:f.enqueuedHead ? {{oid:f.enqueuedHead}} : null,enqueuedAt:f.enqueuedAt || '2026-11-13T13:00:00Z'}}}}}};
   }}
   if (query.includes('dequeuePullRequest')) {{
     writes.push({{route:'dequeue',options,query}}); enqueued = false; compensatingRemoval = true; return {{}};
@@ -2526,6 +2526,31 @@ class AutomaticRetryTest(unittest.TestCase):
                 receipt,
             ]
         return fixture
+
+    def test_duplicate_admission_writes_keep_the_same_backoff(self) -> None:
+        acknowledged = run_case(
+            **self.fixture(), enqueuedAt='2026-11-13T12:09:00Z'
+        )['writes'][-1]['options']
+        fixture = self.failed_candidate('Set up job', 1)
+        history = fixture['statuses'][0]
+        history[0]['target_url'] = acknowledged['target_url']
+        history.insert(0, dict(history[0], id=14))
+        now = '2026-11-13T13:00:00Z'
+        result = run_case(**fixture, now=now)
+        self.assertEqual(
+            [w['route'] for w in result['writes']],
+            ['status', 'enqueue', 'status'],
+            result,
+        )
+        # A separate queue entry at the same instant consumes a second retry.
+        history[0]['target_url'] = run_case(
+            **self.fixture(), enqueuedAt='2026-11-13T12:09:00Z', entryId='OTHER'
+        )['writes'][-1]['options']['target_url']
+        self.assertEqual(run_case(**fixture, now=now)['writes'], [])
+        # Legacy receipts without an entry identity must also count separately.
+        for item in history[:2]:
+            item['target_url'] = item['target_url'].rsplit(':', 1)[0]
+        self.assertEqual(run_case(**fixture, now=now)['writes'], [])
 
     def test_transient_backoff_and_limit(self) -> None:
         for retries, before, minute in [
