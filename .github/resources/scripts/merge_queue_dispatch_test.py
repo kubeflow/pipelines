@@ -659,9 +659,7 @@ class QueueRecoveryTest(unittest.TestCase):
                     heads[: len(expected)],
                 )
 
-    def test_sweep_dispatches_prepared_candidates_with_budget(
-        self,
-    ):
+    def two_candidate_sweep(self):
         front = 'gh-readonly-queue/master/pr-7-first'
         later = 'gh-readonly-queue/master/pr-8-second'
         options = dict(
@@ -684,6 +682,45 @@ class QueueRecoveryTest(unittest.TestCase):
             ],
             refs={'heads/' + front: [HEAD], 'heads/' + later: [OTHER]},
         )
+        return front, later, options
+
+    def test_follower_publishes_native_failure_despite_dispatch_error(self):
+        _, later, options = self.two_candidate_sweep()
+        healthy = {'limit': 15000, 'remaining': 12000}
+        for fault, message in [
+            ({'dispatchError': True}, 'Dispatch response lost'),
+            (
+                {'statusWriteErrorContext': 'ci-queue-dispatch/backend.yml'},
+                'Status write failed',
+            ),
+        ]:
+            with self.subTest(fault=fault):
+                result = dispatch(
+                    **options,
+                    **fault,
+                    budget={'core': healthy, 'graphql': healthy},
+                    lanes=[lane(), lane('.github/workflows/backend.yml')],
+                    runs=[
+                        good_run(
+                            head_branch=later,
+                            head_sha=OTHER,
+                            conclusion='failure',
+                        )
+                    ],
+                )
+                self.assertIn(OTHER, result['error'])
+                self.assertIn(message, result['error'])
+                self.assertEqual(
+                    [
+                        w['state']
+                        for w in result['writes']
+                        if w['sha'] == OTHER and w['context'] == 'ci-passed'
+                    ],
+                    ['failure'],
+                )
+
+    def test_sweep_dispatches_prepared_candidates_with_budget(self):
+        front, later, options = self.two_candidate_sweep()
         healthy = {'limit': 15000, 'remaining': 12000}
         low = {'limit': 15000, 'remaining': 7499}
         for native, rest, graphql, error, expected in [

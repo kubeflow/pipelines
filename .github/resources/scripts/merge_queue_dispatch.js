@@ -199,8 +199,11 @@ async function dispatchCandidates({github, context, discovery, root = process.en
         const group = {head, branch, baseRef};
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});
-          // Recovery does not depend on workflow_run delivery. This trusted
-          // scheduled controller can independently publish evidence.
+        } catch (error) {
+          failures.push(`${head}: ${error.message}`);
+        }
+        // Existing runs still need a verdict when a missing lane fails to start.
+        try {
           await reconcile({github, context, group, root, core, loadInventory});
         } catch (error) {
           failures.push(`${head}: ${error.message}`);
