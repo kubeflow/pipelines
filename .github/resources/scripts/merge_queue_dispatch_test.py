@@ -107,7 +107,7 @@ const f = {json.dumps(fixture)};
 const gate = require({json.dumps(str(MODULE))});
 const writes = [], dispatches = [], requests = [], inventoryRequests = [], operations = [];
 const counts = new Map();
-const summaries = [], failures = [];
+const summaries = [];
 let candidateReplaced = false;
 let activeWrites = 0, peakWrites = 0;
 let activeDispatches = 0, peakDispatches = 0, completedDispatches = 0;
@@ -257,7 +257,7 @@ const loadInventory = async options => {{
   if (f.inventoryError) throw new Error('Inventory unavailable');
   return {{inventory:f.inventory,workflowFiles:f.workflowFiles}};
 }};
-const core = {{setFailed:message=>failures.push(message),info:message=>{{
+const core = {{setFailed:message=>operations.push({{route:"setFailed",message}}),info:message=>{{
   if (message.startsWith('{{')) summaries.push(JSON.parse(message));
 }},warning:()=>{{}},error:()=>{{}}}};
 const workspaceRoot = {json.dumps(str(root))};
@@ -265,7 +265,7 @@ process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/un
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
   queueOnly:f.queueOnly, now:()=>Date.parse({json.dumps(NOW)})}})
-.then(result=>console.log(JSON.stringify({{result,failures,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})))
+.then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})))
 .catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})));
 """
         completed = subprocess.run(
@@ -902,9 +902,14 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(
             [group['head'] for group in discovery['result']], [HEAD]
         )
-        self.assertEqual(len(discovery['failures']), 1)
-        self.assertIn(OTHER, discovery['failures'][0])
-        self.assertIn('Ambiguous queue candidate ref', discovery['failures'][0])
+        failures = [
+            op['message']
+            for op in discovery['operations']
+            if op['route'] == 'setFailed'
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertIn(OTHER, failures[0])
+        self.assertIn('Ambiguous queue candidate ref', failures[0])
         result = dispatch(method='dispatchCandidates', **fixture)
         self.assertIn(OTHER, result['error'])
         self.assertIn('Ambiguous queue candidate ref', result['error'])
