@@ -232,7 +232,7 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 [],
             )
 
-    def test_minor_image_proposal_keeps_retained_lane_and_updates_readme(
+    def test_minor_upgrade_requires_retaining_the_previous_minor(
         self,
     ) -> None:
         self.add_runtime_files()
@@ -246,6 +246,13 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 'workflow-controller:v4.1.2', 'workflow-controller:v4.2.0'
             )
         )
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, 'preceding minor'):
+            sync_argo_versions.planned_contents(self.repo_root, 'all', 'v4.2.0')
+        self.assertEqual(self.snapshot(), before)
+        (self.repo_root / sync_argo_versions.COMPATIBILITY_PATH).write_text(
+            'v4.1.2\n'
+        )
         planned = sync_argo_versions.planned_contents(
             self.repo_root, 'all', 'v4.2.0'
         )
@@ -254,10 +261,10 @@ class SyncArgoVersionsTest(unittest.TestCase):
             'argo-workflows/v4 v4.2.0', planned[self.repo_root / 'go.mod']
         )
         readme = planned[self.repo_root / 'README.md']
-        self.assertIn('| Argo Workflows | v4.0, v4.2 |', readme)
+        self.assertIn('| Argo Workflows | v4.1, v4.2 |', readme)
         self.assertIn('Unrelated v4.1.2', readme)
-        self.assertIn('Argo Workflows 4.0.x and 4.2.x', readme)
-        self.assertIn('tested at 4.0.5 and 4.2.0 respectively', readme)
+        self.assertIn('Argo Workflows 4.1.x and 4.2.x', readme)
+        self.assertIn('tested at 4.1.2 and 4.2.0 respectively', readme)
         self.assertNotIn(
             self.repo_root / 'third_party/argo/COMPATIBILITY_VERSION', planned
         )
@@ -303,23 +310,30 @@ class SyncArgoVersionsTest(unittest.TestCase):
             ),
             'e2e-test.yml': ('end-to-end-scenario-tests',),
         }
-        for target in (
-            current,
-            f'v{major}.{minor}.{patch + 1}',
-            f'v{major}.{minor + 1}.0',
+        # Plan each upgrade against the real pins without changing the checkout.
+        for source in sync_argo_versions.planned_contents(root, 'all'):
+            destination = self.repo_root / source.relative_to(root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        for target, baseline in (
+            (current, retained),
+            (f'v{major}.{minor}.{patch + 1}', retained),
+            (f'v{major}.{minor + 1}.0', current),
         ):
-            planned = sync_argo_versions.planned_contents(root, 'all', target)
+            (self.repo_root / sync_argo_versions.COMPATIBILITY_PATH).write_text(
+                baseline
+            )
+            planned = sync_argo_versions.planned_contents(
+                self.repo_root, 'all', target
+            )
             self.assertFalse(
                 any(
-                    (root / '.github/workflows') in path.parents
+                    (self.repo_root / '.github/workflows') in path.parents
                     for path in planned
                 )
             )
             (self.repo_root / sync_argo_versions.VERSION_PATH).write_text(
-                planned[root / sync_argo_versions.VERSION_PATH]
-            )
-            (self.repo_root / sync_argo_versions.COMPATIBILITY_PATH).write_text(
-                retained
+                planned[self.repo_root / sync_argo_versions.VERSION_PATH]
             )
             result = self.github_output()
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -330,7 +344,7 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 outputs,
                 {
                     'argo_version': target,
-                    'argo_compatibility_version': retained,
+                    'argo_compatibility_version': baseline,
                 },
             )
             values = {
@@ -354,7 +368,7 @@ class SyncArgoVersionsTest(unittest.TestCase):
                         job = workflow['jobs'][name]
                         matrix = job['strategy']['matrix']['argo_version']
                         self.assertCountEqual(
-                            [values[pin] for pin in matrix], [retained, target]
+                            [values[pin] for pin in matrix], [baseline, target]
                         )
                         (deploy,) = [
                             step

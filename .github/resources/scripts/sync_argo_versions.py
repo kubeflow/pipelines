@@ -77,6 +77,11 @@ def _runtime_versions(
             'COMPATIBILITY_VERSION must select an older minor release than VERSION: '
             f'{retained} and {current}'
         )
+    if _version_key(retained)[1] + 1 != _version_key(current)[1]:
+        raise ValueError(
+            'Set COMPATIBILITY_VERSION to a patch of the preceding minor '
+            f'before upgrading to {current}'
+        )
     return retained, current
 
 

@@ -52,13 +52,6 @@
       }
     },
     {
-      "path": ".github/workflows/argo-dependabot.yml",
-      "name": "Coordinate Argo Dependabot updates",
-      "header_sha256": "a5a8d982d76ebc21e5df60b730eafd4cf3335df716ed55e02ee7b2d8b56c9058",
-      "pull_request": null,
-      "merge_group": null
-    },
-    {
       "path": ".github/workflows/arm64-presubmit.yml",
       "name": "KFP ARM64 Presubmit",
       "header_sha256": "7be39d605990b03b42f6c27085a7d77e7e434d6b6ac5492f85accfe03479521e",

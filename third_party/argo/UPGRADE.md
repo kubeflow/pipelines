@@ -42,35 +42,28 @@ The API and end-to-end matrices read both pin files at runtime through
 `sync_argo_versions.py --github-output`. The updater synchronizes the preload
 images without editing files in `.github/workflows`.
 
-For patch and minor updates, the command keeps the older minor release pinned
-in [COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) and prepares the README
-matrix in the same change. CI checks that the standalone API, Kubernetes-native
-API and end-to-end scenario jobs deploy both pins. Require passing runs on the
-candidate and retained versions before merging the proposed support matrix.
-A major upgrade requires a separate migration and explicit maintainer approval.
+Patch updates retain the older minor in
+[COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION). Before moving to a new minor,
+review the proposed support change with maintainers. Select a stable patch
+from the immediately preceding minor in `COMPATIBILITY_VERSION` and pass the
+new tag to the update command above. For example, before moving from 4.1 to
+4.2, retain 4.1 for compatibility. The updater rejects a 4.0 and 4.2 pair.
+Review the updated README matrix and require passing API and end-to-end runs
+on both pins. Major upgrades require a separate migration.
 
-To change the compatibility release deliberately, edit `COMPATIBILITY_VERSION`
-and run `make -C third_party/argo update`. It must remain on an older minor line.
+## Dependabot proposals
 
-## Dependabot synchronization
+Dependabot may propose only a Go module or image update. Start a maintainer
+branch from the intended target branch and run the complete update command
+above with the proposed tag. Open a pull request with the synchronized changes,
+including the executor argument and CRD references. Verify that native PR checks
+run on the final commit before closing any superseded proposal.
 
-The default branch's [Argo coordinator](https://github.com/kubeflow/pipelines/actions/workflows/argo-dependabot.yml)
-runs daily at 14:23 UTC and supports manual dispatch from main. It checks main
-and release-2.18 independently. It uses the built-in GitHub token and the
-target branch's trusted updater. It never checks out PR code.
-
-The coordinator accepts a single verified Dependabot image or Go module proposal
-for a newer stable version in the same major line. It prefers the image PR when
-both propose the same tag. It skips drafts, holds, major upgrades and already
-coordinated PRs. Conflicting candidates or drift in the files being updated need
-maintainer review. The commit requires the original PR head to remain unchanged.
-Use the manual update command above for exceptions.
-
-After a bot commit, check the PR for **Approve workflows to run**. GitHub can
-require a maintainer to start native pull request checks. Review the changes
-before granting approval. Manual API or E2E dispatches cannot replace those
-checks. The coordinator neither approves nor merges PRs. Tide retains its
-existing merge requirements.
+Do not push to the Dependabot branch with a workflow's `GITHUB_TOKEN`.
+That push can leave the new head without PR checks, and additional commits
+can prevent Dependabot from rebasing the proposal. A manual API or end-to-end
+run cannot substitute for the required PR checks. Follow each release branch's
+own support matrix and upgrade instructions.
 
 ## Verify the upgrade
 
