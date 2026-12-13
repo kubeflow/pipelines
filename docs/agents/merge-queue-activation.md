@@ -212,10 +212,10 @@ statuses even when events are missed. GitHub can delay scheduled workflows; this
 is not a five-minute latency guarantee. Queue workflow completions use a separate
 concurrency group per candidate SHA for obsolete-run cleanup, so repeated lane
 completions cannot replace a pending admission or recovery sweep. The controller
-processes up to four workflows per candidate at a time. It validates the candidate, base, and queue
-policy once before writing the batch’s per-workflow reservation statuses, waits
-for all writes to settle, then validates again before dispatching the reserved
-workflows. A replacement detected at that boundary stops the batch and all
+groups up to eight workflows per candidate in a batch. It validates the
+candidate, base and queue policy before reserving those workflows, writes at
+most four reservations at once and waits for all writes to settle. It validates
+again before each wave of up to four dispatches. A replacement detected at that boundary stops the batch and all
 later batches for that candidate. Each subsequent batch reads a fresh snapshot.
 The controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
