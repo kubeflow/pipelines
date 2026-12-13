@@ -197,7 +197,11 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
   if (!group) return;
   const candidateRef = async () => {
     try {
-      return await readRef(github, context, group.branch);
+      const head = await readRef(github, context, group.branch);
+      if (requestedGroup && head !== group.head) {
+        throw new MissingQueueCandidate('Queue candidate ref was replaced');
+      }
+      return head;
     } catch (error) {
       if (requestedGroup && error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
       throw error;

@@ -797,8 +797,10 @@ when changing this controller.
 
 If queue identities are valid but positions have gaps or still reflect the
 previous ordering, retry the full read after 250 ms and 750 ms. Never replay
-writes. Persistent position uncertainty blocks mutations and keeps the
-candidate pending unless its required CI already failed. Invalid identities,
+writes. During verdict reconciliation, `ci_merge_group.reconcile` keeps
+the candidate pending if positions remain unsettled, unless required CI
+already failed. Discovery and admission cleanup retain their existing error
+handling, including possible dequeue after an enqueue. Invalid identities,
 truncation and policy failures still fail verification.
 
 When a candidate disappears during scheduled dispatch or status reconciliation,

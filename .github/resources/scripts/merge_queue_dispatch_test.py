@@ -852,12 +852,6 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['writes'], [])
         self.assertEqual(result['dispatches'], [])
 
-    def test_missing_candidate_ref_waits_for_queue_rebuild(self):
-        result = dispatch(method='dispatchCandidates', matchingRefs=[])
-        self.assertNotIn('error', result)
-        self.assertEqual(result['dispatches'], [])
-        self.assertEqual(result['writes'], [])
-
     def test_position_shift_retries_then_verifies_success(self) -> None:
         active = queue([entry(headCommit={'oid': HEAD})])
         shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
@@ -925,6 +919,47 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertNotIn('error', result, result)
         self.assertEqual(result['writes'], [])
 
+    def test_ref_replaced_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, OTHER]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_candidate_loss_preserves_write_errors(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for reads, options, error in [
+            (
+                3,
+                dict(statusWriteErrorContext='ci-queue-dispatch/lane-0.yml'),
+                'Status write failed',
+            ),
+            (4, dict(dispatchError=True), 'Dispatch response lost'),
+        ]:
+            with self.subTest(error=error):
+                result = dispatch(
+                    method='dispatchCandidates',
+                    lanes=[
+                        lane(path=f'.github/workflows/lane-{i}.yml')
+                        for i in range(9)
+                    ],
+                    queues=[active] * reads + [queue([])],
+                    refsAfterReservation={
+                        'heads/gh-readonly-queue/master/pr-7-abcdef': [None]
+                        if reads == 3
+                        else [HEAD, HEAD, HEAD, None]
+                    },
+                    **options,
+                )
+                self.assertIn(error, result.get('error', ''))
+                self.assertEqual(
+                    len(result['dispatches']), 0 if reads == 3 else 4
+                )
+
     def test_uncertain_candidate_remains_an_error(self) -> None:
         active = queue([entry(headCommit={'oid': HEAD})])
         ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
@@ -955,6 +990,12 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertIn('error', result)
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'][-1]['state'], 'failure')
+
+    def test_missing_candidate_ref_waits_for_queue_rebuild(self):
+        result = dispatch(method='dispatchCandidates', matchingRefs=[])
+        self.assertNotIn('error', result)
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(result['writes'], [])
 
     def test_ambiguous_candidate_refs_fail_closed(self):
         result = dispatch(

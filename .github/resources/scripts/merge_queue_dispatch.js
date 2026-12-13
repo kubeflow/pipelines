@@ -83,11 +83,6 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   if (!Array.isArray(statuses) || statuses.length >= 1000) {
     throw new Error('Incomplete queue dispatch reservations');
   }
-  const current = async () => {
-    const snapshot = await inspect();
-    return snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
-      snapshot.policy === policy;
-  };
   const failures = [];
   const planReservation = workflow => {
     // Registered attempts, including failures/cancellations, are never silently
@@ -129,6 +124,21 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       if (reservationError) throw reservationError;
       continue;
     }
+    const current = async () => {
+      // A retired candidate can explain failed validation, never earlier write errors.
+      const errors = reservationError ? [...failures, reservationError.message] : failures;
+      let snapshot;
+      try {
+        snapshot = await inspect();
+      } catch (error) {
+        if (!errors.length) throw error;
+        throw new Error([...errors, error.message].join('; '), {cause: error});
+      }
+      const valid = snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
+        snapshot.policy === policy;
+      if (!valid && errors.length) throw new Error(errors.join('; '));
+      return valid;
+    };
     // Probe once per follower with missing work, before writing any receipts.
     if (needsBudget) {
       if (!await hasDispatchBudget(github)) {
