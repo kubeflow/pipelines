@@ -269,6 +269,9 @@ The reader appends `/main.log`. Custom formats must include namespace, workflow
 name, and Pod name as separate path segments. Optional date segments locate old
 objects; they are not required to match the run's SQL creation timestamp. Retained
 history can locate retry-child Pod logs within the authorized workflow path.
+If no archive key is recorded, a date-based format requires a stored Workflow
+creation timestamp. The run-scoped readers cannot substitute the task date
+from the browser's `createdat` parameter.
 Configure the format consistently on both components and match the actual stored
 layout. Layouts without namespace/workflow partitions cannot be enabled simply
 by allowlisting an endpoint; use a separately authorized logging/storage system

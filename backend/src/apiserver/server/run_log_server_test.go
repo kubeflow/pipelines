@@ -347,6 +347,39 @@ func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
 	}
 }
 
+func TestRunLogArchiveContextDatabaseFailure(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiUser=%t", multi), func(t *testing.T) {
+			viper.Set(common.MultiUserMode, multi)
+			clients, manager, run := initWithOneTimeRun(t)
+			server := NewRunLogServer(manager)
+			read := func(id string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+				req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
+				response := httptest.NewRecorder()
+				server.ReadRunLog(response, req)
+				return response
+			}
+			missing := read("missing-run")
+			require.NoError(t, clients.Close())
+			assert.Equal(t, http.StatusForbidden, missing.Code)
+			assert.Empty(t, missing.Header().Get("X-KFP-Log-Source"))
+
+			// Multi-user requests read the run during authorization. Standalone
+			// requests reach the archive-context lookup before reading it.
+			outage := read(run.UUID)
+			assert.Equal(t, http.StatusInternalServerError, outage.Code)
+			assert.Empty(t, outage.Header().Get("X-KFP-Log-Source"))
+			assert.Equal(t, "private, no-store", outage.Header().Get("Cache-Control"))
+			assert.NotContains(t, outage.Body.String(), "database is closed")
+			assert.NotContains(t, outage.Body.String(), run.UUID)
+		})
+	}
+}
+
 func TestRunLogArchiveContextAuthorized(t *testing.T) {
 	previous := viper.Get(common.MultiUserMode)
 	viper.Set(common.MultiUserMode, true)
