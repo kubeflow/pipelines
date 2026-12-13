@@ -145,7 +145,7 @@ const github = {{rest: {{
     if (reserved() && f.prAfterReservation) return {{data:f.prAfterReservation}};
     return {{data:f.prs ? f.prs[options.pull_number] : next('pr',f.queuePRs)}};
   }}}},
-  actions: {{listWorkflowRunsForRepo:'runs',
+  actions: {{listWorkflowRunsForRepo:'runs', listJobsForWorkflowRunAttempt:'jobs',
     getWorkflowRun: async options => ({{data:f.runs.find(r => r.id === options.run_id)}}),
     cancelWorkflowRun: async options => {{ operations.push({{route:'cancel',options}}); }},
     createWorkflowDispatch:async options => {{
@@ -157,7 +157,10 @@ const github = {{rest: {{
       return {{status:204}};
     }} finally {{ activeDispatches--; completedDispatches++; }}
   }}}},
-  repos: {{get: async options => {{
+  repos: {{compareCommitsWithBasehead: async options => {{
+    requests.push({{route:'compare',options}});
+    return {{data:f.comparison}};
+  }}, get: async options => {{
     requests.push({{route:'repository',options}});
     if (f.repositoryError) throw new Error('Repository unavailable');
     return {{data:{{full_name:'owner/repo',default_branch:next('defaultBranch', f.defaultBranches || [f.defaultBranch || f.branch])}}}};
@@ -183,11 +186,13 @@ const github = {{rest: {{
     if (rules === null) throw new Error('Rule lookup unavailable');
     return rules;
   }}
+  if (route === 'jobs') return f.jobs;
   if (route === 'pulls') return f.listed || [];
   if (route === 'matchingRefs') return f.matchingRefs;
   if (route === 'runs') {{
     if (f.runsError) throw new Error('Runs unavailable');
-    return f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
+    const runs = f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
+    return options.event ? runs.filter(run => run.event === options.event) : runs;
   }}
   if (route === 'statuses') {{
     if (f.statusesError) throw new Error('Statuses unavailable');
@@ -1352,6 +1357,98 @@ class QueueDispatchTest(unittest.TestCase):
             ['backend.yml'],
         )
         self.assert_never_publishes_success(result)
+
+    def test_only_stale_guard_gets_a_fresh_dispatch(self):
+        bot = {'login': 'github-actions[bot]', 'type': 'Bot'}
+        run = good_run(
+            event='workflow_dispatch',
+            conclusion='failure',
+            actor=bot,
+            triggering_actor=bot,
+        )
+        receipt = reservation(
+            description=f'Queue dispatch attempt 1; base {OTHER}.', creator=bot
+        )
+        guard = dict(
+            run_id=100,
+            run_attempt=1,
+            head_sha=HEAD,
+            name='queue-dispatch-guard / validate',
+            status='completed',
+            conclusion='failure',
+            steps=[
+                dict(
+                    name='Validate exact queue dispatch identity',
+                    conclusion='failure',
+                ),
+                dict(name=f'Stale queue base {OTHER}', conclusion='success'),
+            ],
+        )
+        fixture = dict(
+            runs=[run],
+            statuses=[receipt],
+            jobs=[guard],
+            comparison=dict(status='ahead', behind_by=0, ahead_by=3),
+        )
+        result = dispatch(**fixture)
+        self.assertNotIn('error', result, result)
+        self.assertEqual(len(result['dispatches']), 1)
+        self.assertEqual(
+            result['dispatches'][0]['inputs']['queue_base_sha'], BASE
+        )
+        self.assertEqual(
+            result['writes'][0]['description'],
+            f'Queue dispatch attempt 2; base {BASE}.',
+        )
+        self.assertEqual(
+            next(r for r in result['requests'] if r['route'] == 'compare')[
+                'options'
+            ]['basehead'],
+            f'{BASE}...{HEAD}',
+        )
+        for changed in [
+            dict(statuses=[]),
+            dict(statuses=[reservation(creator=bot)]),
+            dict(statuses=[dict(receipt, creator=None)]),
+            dict(statuses=result['writes']),
+            dict(
+                statuses=[
+                    dict(
+                        receipt,
+                        description=f'Queue dispatch attempt 2; base {OTHER}.',
+                    )
+                ]
+            ),
+            dict(runs=[dict(run, actor=None)]),
+            dict(runs=[dict(run, event='merge_group')]),
+            dict(runs=[dict(run, run_attempt=2)]),
+            dict(runs=[dict(run, conclusion='cancelled')]),
+            dict(runs=[run, good_run(id=101)]),
+            dict(runSnapshots=[[], [run], [good_run(id=101)], [run]]),
+            dict(
+                jobs=[
+                    dict(
+                        guard,
+                        steps=guard['steps'][:1]
+                        + [
+                            dict(
+                                name=f'Stale queue base {BASE}',
+                                conclusion='success',
+                            )
+                        ],
+                    )
+                ]
+            ),
+            dict(jobs=[guard, dict(guard, name='real test')]),
+            dict(jobs=[dict(guard, steps=guard['steps'][:1])]),
+            dict(jobs=[dict(guard, head_sha=OTHER)]),
+            dict(comparison=dict(status='diverged', behind_by=1, ahead_by=2)),
+            dict(refsAfterReservation={'heads/master': [OTHER]}),
+        ]:
+            with self.subTest(changed=changed):
+                result = dispatch(**{**fixture, **changed})
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['dispatches'], [])
 
     def test_recent_reservation_covers_delayed_run_registration(self):
         result = dispatch(statuses=[reservation()])

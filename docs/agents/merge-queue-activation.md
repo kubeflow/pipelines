@@ -219,9 +219,11 @@ again before each wave of up to four dispatches. A replacement detected at that 
 later batches for that candidate. Each subsequent batch reads a fresh snapshot.
 The controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
-three dispatch attempts. These receipts are not passing CI evidence. Registered
-failed or cancelled runs are never automatically retried; use an intentional
-Actions rerun after investigating. Exhausted registration retries require
+three dispatch attempts. These receipts are not passing CI evidence. The only registered-run
+exception is a confirmed stale base in the dispatch guard. Scheduled recovery
+may issue one fresh dispatch with the current base for each affected workflow
+if the exact candidate still contains that base. A normal Actions rerun
+retains the stale inputs. Other failures and cancellations need investigation. Exhausted registration retries require
 operator investigation rather than an unbounded dispatch loop.
 
 Successful enqueue also records `queue-admission-attempt` on the PR head,

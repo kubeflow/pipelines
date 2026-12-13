@@ -844,6 +844,14 @@ revoking valid CI, and scheduled recovery can retry. The
 budget is exhausted, fix or rerun PR CI; a new verified workflow fingerprint
 automatically permits admission again without adding queue labels manually.
 
+Scheduled recovery can redispatch each affected workflow once when
+its only failed job is the dispatch guard and the guard recorded a stale base.
+Require the original bot reservation and matching base marker, a single
+first-attempt run, and proof that the exact candidate contains the current
+base. Recheck run history and queue policy before writing the second receipt.
+A superseding run, cancellation, unmarked failure or failed test needs manual
+investigation. The aggregate still requires passing evidence on the candidate.
+
 ### Queue failure observations
 
 The read-only Queue failure observations workflow follows completed E2E and SDK

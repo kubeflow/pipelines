@@ -64,6 +64,29 @@ async function hasDispatchBudget(github) {
   }
 }
 
+// Retry only the controller's first dispatch, with explicit proof from the
+// guard. A generic validation failure could also mean a replaced candidate.
+async function staleBaseOnly(github, context, group, run, receipt, base) {
+  const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
+  const oldBase = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
+  if (!oldBase || oldBase === base || receipt.state !== 'pending' || !bot(receipt.creator) ||
+      run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.conclusion !== 'failure' ||
+      run.run_attempt !== 1 || !bot(run.actor) || !bot(run.triggering_actor)) return false;
+
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+    ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+  });
+  if (!Array.isArray(jobs) || jobs.length >= 1000 || jobs.some(job =>
+    job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== group.head ||
+    job.status !== 'completed')) return false;
+  const failed = jobs.filter(job => !['success', 'skipped'].includes(job.conclusion));
+  if (failed.length !== 1 || failed[0].name !== 'queue-dispatch-guard / validate' ||
+      failed[0].conclusion !== 'failure' || !Array.isArray(failed[0].steps)) return false;
+  const steps = failed[0].steps;
+  return steps.some(step => step.name === 'Validate exact queue dispatch identity' && step.conclusion === 'failure') &&
+    steps.some(step => step.name === `Stale queue base ${oldBase}` && step.conclusion === 'success');
+}
+
 async function dispatchMissingWorkflows({github, context, group, core, root = process.env.GITHUB_WORKSPACE,
   loadInventory = loadBaseInventory, now = () => Date.now()}, counts) {
   const inspect = () => {
@@ -85,13 +108,26 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     throw new Error('Incomplete queue dispatch reservations');
   }
   const failures = [];
-  const planReservation = workflow => {
-    // Registered attempts, including failures/cancellations, are never silently
-    // rerun. Latest evidence is handled by the publisher; deliberate retries use
-    // Actions' rerun UI. The reservation handles only missing dispatch responses.
-    if (matchingRuns(runs, context, group, workflow).length) return null;
+  let comparison;
+  const planReservation = async workflow => {
     const statusContext = `ci-queue-dispatch/${path.basename(workflow)}`;
     const previous = statuses.find(status => status.context === statusContext);
+    const registered = matchingRuns(runs, context, group, workflow);
+    if (registered.length) {
+      if (registered.length !== 1 ||
+          !await staleBaseOnly(github, context, group, registered[0], previous, base)) return null;
+      // All lanes share the same immutable pair. A rebuild or divergent base
+      // needs a new candidate, never a replay of the old one.
+      comparison ??= github.rest.repos.compareCommitsWithBasehead({
+        ...context.repo, basehead: `${base}...${group.head}`, per_page: 1,
+      });
+      const {data} = await comparison;
+      if (data.status !== 'ahead' || data.behind_by !== 0 || !(data.ahead_by > 0)) return null;
+      const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
+      if (latest.length !== 1 || latest[0].id !== registered[0].id || latest[0].run_attempt !== 1 ||
+          latest[0].status !== 'completed' || latest[0].conclusion !== 'failure') return null;
+      return {workflow, statusContext, attempt: 2};
+    }
     let attempt = 1;
     if (previous) {
       const receipt = /^Queue dispatch attempt ([1-3]); base ([0-9a-f]{40})\.$/.exec(previous.description || '');
@@ -115,7 +151,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     let reservationError;
     for (const workflow of expected.slice(offset, offset + VALIDATION_BATCH)) {
       try {
-        const lane = planReservation(workflow);
+        const lane = await planReservation(workflow);
         if (lane) batch.push(lane);
       } catch (error) {
         reservationError ??= error;
