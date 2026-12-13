@@ -276,7 +276,7 @@ class MaintainerToolsWorkflowTest(unittest.TestCase):
                             build == comparison == 'success' and not cancelled,
                         )
 
-    def test_partial_retry_finds_both_check_outputs(self):
+    def test_partial_retry_finds_both_check_outputs(self) -> None:
         upload = self.step_using(self.native_build, 'actions/upload-artifact')[
             'with'
         ]
@@ -307,7 +307,7 @@ class MaintainerToolsWorkflowTest(unittest.TestCase):
                 evaluate(upload['overwrite'], producer), attempt != '1'
             )
 
-    def test_publication_artifacts_are_scoped_to_same_run_attempt(self):
+    def test_publication_artifacts_are_scoped_to_same_run_attempt(self) -> None:
         action = './.github/actions/download-artifact-with-retry'
         generated = self.step_using(self.compare, action)['with']
         github = {'run_id': '49144237980', 'run_attempt': '2'}
