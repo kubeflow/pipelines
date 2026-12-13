@@ -15,7 +15,7 @@
 const path = require('node:path');
 const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
-const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
+const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef, obsoleteCandidate} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
 const {isCompletedRun} = require('./ci_workflow_attempts');
 const {withConditionalRequests} = require('./github_conditional_requests');
@@ -200,6 +200,10 @@ async function dispatchCandidates({github, context, discovery, root = process.en
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});
         } catch (error) {
+          if (await obsoleteCandidate(github, context, group, error)) {
+            core.info(`Skipping obsolete queue dispatch for ${head}.`);
+            continue;
+          }
           failures.push(`${head}: ${error.message}`);
         }
         // Existing runs still need a verdict when a missing lane fails to start.

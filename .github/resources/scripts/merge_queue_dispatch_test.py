@@ -858,6 +858,61 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'], [])
 
+    def test_disappeared_candidate_skips_dispatch_and_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for changed in (None, OTHER):
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, queue([])],
+                refs={ref: [changed]},
+            )
+            self.assertNotIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+            self.assertEqual(result['writes'], [])
+
+    def test_ref_deleted_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, None]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_uncertain_candidate_remains_an_error(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for snapshot, current in [
+            (active, None),
+            (queue([]), HEAD),
+            (queue([], pageInfo={'hasNextPage': True}), None),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, snapshot],
+                refs={ref: [current]},
+            )
+            self.assertIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+
+    def test_incomplete_confirmation_keeps_failure(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[
+                active,
+                queue([]),
+                queue([], pageInfo={'hasNextPage': True}),
+            ],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [None]},
+        )
+        self.assertIn('error', result)
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(result['writes'][-1]['state'], 'failure')
+
     def test_ambiguous_candidate_refs_fail_closed(self):
         result = dispatch(
             method='dispatchCandidates',
@@ -1185,7 +1240,7 @@ class QueueDispatchTest(unittest.TestCase):
         self.assert_never_publishes_success(result)
 
     def test_missing_candidate_or_incomplete_membership_fails_closed(self):
-        for changed in [queue([]), queue([], hasNextPage=True)]:
+        for changed in [queue([]), queue([], pageInfo={'hasNextPage': True})]:
             with self.subTest(changed=changed):
                 result = dispatch(queues=[changed])
                 self.assertIn('error', result)

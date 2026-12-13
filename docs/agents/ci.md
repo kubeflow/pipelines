@@ -795,6 +795,12 @@ per sweep; invalid members retain the fresh recheck and dequeue path. Preserve
 the read-budget, bounded-concurrency, sibling-draining, and policy-race tests
 when changing this controller.
 
+When a candidate disappears during scheduled dispatch or status reconciliation,
+skip the obsolete SHA only after a complete fresh queue read excludes it and
+the exact candidate ref is missing or points elsewhere. A partial queue, an
+unrelated 404 or an unreadable ref cannot establish obsolescence. This does
+not authorize a verdict on a replacement SHA.
+
 Before admission and dispatch, scheduled queue recovery cancels active CI for
 obsolete queue candidates. It scans active runs only; a queue workflow event
 limits discovery to that candidate SHA. Cleanup requires an enabled base branch,

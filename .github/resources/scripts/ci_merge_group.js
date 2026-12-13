@@ -15,7 +15,7 @@ const {createHash} = require('node:crypto');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
-const {inspectQueue} = require('./merge_queue_admission');
+const {inspectQueue, MissingQueueCandidate, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -34,6 +34,21 @@ async function readRef(github, context, branch) {
   if (data.ref !== `refs/heads/${branch}` || data.object?.type !== 'commit' ||
       !SHA.test(data.object.sha || '')) throw new Error('Invalid queue or base ref response');
   return data.object.sha;
+}
+
+// A queue snapshot and ref discovery can straddle a rebuild. Require both
+// a complete fresh membership read and an absent or replaced exact ref.
+async function obsoleteCandidate(github, context, group, error) {
+  if (!(error instanceof MissingQueueCandidate)) return false;
+  // Failure to confirm obsolescence leaves the original error authoritative.
+  const entries = await readQueue(github, context, group.baseRef).catch(() => null);
+  if (!entries) return false;
+  if (entries.some(entry => entry.headCommit?.oid === group.head)) return false;
+  try {
+    return await readRef(github, context, group.branch) !== group.head;
+  } catch (refError) {
+    return refError.status === 404;
+  }
 }
 
 function expectedWorkflows(inventory, workflowFiles, baseRef) {
@@ -180,6 +195,14 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
   loadInventory = loadBaseInventory, group: requestedGroup}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
+  const candidateRef = async () => {
+    try {
+      return await readRef(github, context, group.branch);
+    } catch (error) {
+      if (requestedGroup && error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
+      throw error;
+    }
+  };
   const publish = async (state, description, suffix = '') => github.rest.repos.createCommitStatus({
     ...context.repo, sha: group.head, context: 'ci-passed', state,
     description: description.slice(0, 140),
@@ -203,7 +226,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       if (trigger && trigger.status !== 'completed') receipt = null;
     }
     if (prior?.state === 'success' && !receipt) await markPending();
-    if (await readRef(github, context, group.branch) !== group.head) {
+    if (await candidateRef() !== group.head) {
       await markPending();
       return;
     }
@@ -232,7 +255,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     if (allowDispatch && policy === null) {
       throw new Error('Queue policy disabled before candidate validation.');
     }
-    const current = async () => (await readRef(github, context, group.branch)) === group.head &&
+    const current = async () => (await candidateRef()) === group.head &&
       (await readRef(github, context, group.baseRef)) === base &&
       (await inspectQueue({github, context, group, root})) === policy;
     core.info(JSON.stringify({head: group.head, base, expected, passed: result.passed,
@@ -280,9 +303,13 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       await publish('pending', 'Queue candidate or CI changed; waiting for current evidence.');
     }
   } catch (error) {
+    if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
+      core.info(`Skipping obsolete queue verdict for ${group.head}.`);
+      return;
+    }
     await publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
     throw error;
   }
 }
 
-module.exports = {candidate, readRef, expectedWorkflows, queueRuns, matchingRuns, evidence, reconcile};
+module.exports = {obsoleteCandidate, candidate, readRef, expectedWorkflows, queueRuns, matchingRuns, evidence, reconcile};

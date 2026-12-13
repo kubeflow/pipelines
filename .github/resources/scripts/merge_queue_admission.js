@@ -197,11 +197,14 @@ async function inspectQueue({github, context, group, root}) {
   return queueFingerprint(entries, policies, context, group);
 }
 
+// Only candidate identity races can be reconsidered by scheduled recovery.
+class MissingQueueCandidate extends Error {}
+
 // A candidate contains its queue prefix. Later entries cannot affect its policy.
 // Include every entry sharing the candidate SHA when GitHub batches members.
 function candidatePrefix(entries, head) {
   const candidateIndex = entries.findLastIndex(entry => entry.headCommit?.oid === head);
-  if (candidateIndex === -1) throw new Error('Candidate is not in the current merge queue');
+  if (candidateIndex === -1) throw new MissingQueueCandidate('Candidate is not in the current merge queue');
   return entries.slice(0, candidateIndex + 1);
 }
 
@@ -256,12 +259,15 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     if (!configured.includes(group.baseRef) && repo.defaultBranchRef.name !== group.baseRef) return null;
   }
   await requireQueueRule({github, context, branch: group.baseRef});
-  for (const ref of [repo.candidateRef, repo.baseRef]) {
-    if (ref?.target?.__typename !== 'Commit' || !SHA.test(ref.target.oid || '')) {
-      throw new Error('Incomplete queue dispatch ref identity');
-    }
+  const members = queueEntries(response, context, group.baseRef);
+  const validRef = ref => ref?.target?.__typename === 'Commit' && SHA.test(ref.target.oid || '');
+  if (validRef(repo.baseRef) && repo.candidateRef === null) {
+    throw new MissingQueueCandidate('Incomplete queue dispatch ref identity');
   }
-  const rawEntries = candidatePrefix(queueEntries(response, context, group.baseRef), group.head);
+  if (!validRef(repo.baseRef) || !validRef(repo.candidateRef)) {
+    throw new Error('Incomplete queue dispatch ref identity');
+  }
+  const rawEntries = candidatePrefix(members, group.head);
   const policies = rawEntries.map(entry => queuePR(entry.pullRequest, entry));
   // Keep the fingerprint identical to inspectQueue: policy fields are validated
   // but unrelated label edits and later eligible entries do not change it.
@@ -861,4 +867,4 @@ async function sweep({github, context, root, core, discovery, queueOnly = false,
   core.info('Merge queue admission sweep complete.');
 }
 
-module.exports = {policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
+module.exports = {MissingQueueCandidate, policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
