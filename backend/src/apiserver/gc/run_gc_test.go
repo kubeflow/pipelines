@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -33,6 +34,7 @@ import (
 
 // fakeRunStore records GC method calls; supports multi-batch sequences via archiveReturnSequence/deleteReturnSequence.
 type fakeRunStore struct {
+	afterBatch            func()
 	archiveCalls          int
 	archiveCutoff         int64
 	archiveBatch          int
@@ -51,6 +53,9 @@ type fakeRunStore struct {
 func (f *fakeRunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (int64, error) {
 	callIndex := f.archiveCalls
 	f.archiveCalls++
+	if f.afterBatch != nil {
+		defer f.afterBatch()
+	}
 	f.archiveCutoff = archiveCutoffEpoch
 	f.archiveBatch = batchSize
 	if f.archiveReturnSequence != nil && callIndex < len(f.archiveReturnSequence) {
@@ -62,6 +67,9 @@ func (f *fakeRunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize in
 func (f *fakeRunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize int) (int64, error) {
 	callIndex := f.deleteCalls
 	f.deleteCalls++
+	if f.afterBatch != nil {
+		defer f.afterBatch()
+	}
 	f.deleteCutoff = deleteCutoffEpoch
 	f.deleteBatch = batchSize
 	if f.deleteReturnSequence != nil && callIndex < len(f.deleteReturnSequence) {
@@ -641,6 +649,73 @@ func TestLeaderLifecycle_SecondCallbackWaitsForFirstToDrain(t *testing.T) {
 	}()
 	requireSignal(t, thirdDone, "third callback did not run after the first drained")
 	assert.Equal(t, int32(2), runLoopStarts.Load())
+}
+
+func TestReadinessFailureRestartsSeparationInterval(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	ready := false
+	gc := &RunGarbageCollector{
+		runStore:     store,
+		nowFunc:      func() int64 { return 1000000 },
+		indexPrepare: func(context.Context) (bool, error) { return false, nil },
+		indexReady:   func() bool { return ready },
+	}
+	state := indexPreparationState{prepared: true}
+	gc.runCycle(t.Context(), &state)
+	require.Zero(t, store.archiveCalls)
+	ready = true
+	require.Equal(t, common.GetRunsGCInterval(), gc.runCycle(t.Context(), &state))
+	require.Zero(t, store.archiveCalls, "allow a full interval after readiness recovers")
+	gc.runCycle(t.Context(), &state)
+	require.Equal(t, 1, store.archiveCalls)
+}
+
+func TestSteadyStateCollectionCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetGCConfig()
+		defer resetGCConfig()
+		viper.Set(common.RunsRetentionTime, "1h")
+		interval := common.GetRunsGCInterval()
+		store := &fakeRunStore{}
+		gc := &RunGarbageCollector{
+			runStore: store,
+			nowFunc:  func() int64 { return time.Now().Unix() },
+			indexPrepare: func(context.Context) (bool, error) {
+				time.Sleep(interval / 4)
+				return false, nil
+			},
+		}
+		state := indexPreparationState{}
+		require.Equal(t, interval, gc.runCycle(t.Context(), &state), "a new leader waits a full interval")
+		require.Equal(t, interval-interval/4, gc.runCycle(t.Context(), &state))
+		store.afterBatch = func() { time.Sleep(interval) }
+		require.Zero(t, gc.runCycle(t.Context(), &state), "a tick is due after an overrun")
+		require.Equal(t, 2, store.archiveCalls)
+	})
+}
+
+func TestCollectStopsOnPrepareOnlyReload(t *testing.T) {
+	for _, value := range []string{"true", "invalid"} {
+		for _, phase := range []string{"archive", "delete"} {
+			t.Run(phase+"/"+value, func(t *testing.T) {
+				resetGCConfig()
+				defer resetGCConfig()
+				viper.Set(common.ArchivedRunsRetentionTime, "1h")
+				if phase == "archive" {
+					viper.Set(common.RunsRetentionTime, "1h")
+				}
+				store := &fakeRunStore{afterBatch: func() { viper.Set(common.RunsGCIndexPrepareOnly, value) }}
+				store.archiveReturnSequence = []int64{int64(common.GetRunsGCBatchSize())}
+				store.deleteReturnSequence = store.archiveReturnSequence
+				gc := &RunGarbageCollector{runStore: store, nowFunc: func() int64 { return 1000000 }}
+				gc.collect(t.Context())
+				require.Equal(t, 1, store.archiveCalls+store.deleteCalls)
+			})
+		}
+	}
 }
 
 func TestIndexPreparationSeparatesCatchUp(t *testing.T) {
