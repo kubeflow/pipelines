@@ -154,15 +154,17 @@ export function getPodLogsHandler(
         res.status(error.statusCode).send(error.message);
         return;
       }
+      // A rejected artifact store endpoint is the same 400 that artifact reads return.
+      if (error instanceof ArtifactEndpointNotAllowedError) {
+        res.status(400).send('Could not get main container logs: ' + error);
+        return;
+      }
       if (requiresContext) {
         const status = errorStatus(error instanceof Error ? (error.cause ?? error) : error);
         res.status(status === 401 || status === 403 ? 403 : 500).send('Could not read run logs');
         return;
       }
-      // A rejected artifact store endpoint is the same 400 that artifact reads return.
-      res
-        .status(error instanceof ArtifactEndpointNotAllowedError ? 400 : 500)
-        .send('Could not get main container logs: ' + error);
+      res.status(500).send('Could not get main container logs: ' + error);
     };
 
     // Check access to namespace if podNamespace is provided
