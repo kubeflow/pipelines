@@ -17,6 +17,7 @@ const {invalidRunMetadata} = require('./ci_expected_workflows');
 const {QUEUE_BRANCHES, loadPolicy, discoveryPolicy, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
 const {checkDependencyConflict} = require('./queue_dependency_conflicts');
 const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker, WORKFLOW_PERMISSION_BLOCKER} = require('./merge_queue_admission_status');
+const {retryPolicy, BACKOFF, MINUTE} = require('./merge_queue_retry');
 const SHA = /^[0-9a-f]{40}$/;
 const INCOMPLETE_PR = 'Incomplete or mismatched PR identity';
 const WAITING_FOR_CI = 'Waiting for current-head CI or eligible queue retry.';
@@ -309,7 +310,6 @@ async function fetchDispatchSnapshot({github, context, group, root}) {
     speculative: entries[0].headCommit.oid !== group.head};
 }
 
-const RETRY_COOLDOWN_MS = 15 * 60 * 1000;
 const WORKFLOW_PERMISSION_COOLDOWN_MS = 60 * 60 * 1000;
 
 // Keep the receipt separate from the high-volume diagnostic context and from
@@ -384,8 +384,7 @@ async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
   const removedAt = Date.parse(event.createdAt);
   if (typeof event.id !== 'string' || !event.id || !SHA.test(event.beforeCommit?.oid || '') ||
       !Number.isFinite(removedAt) || removedAt < admittedAt || removedAt > now()) return null;
-  if (now() - removedAt < RETRY_COOLDOWN_MS) return null;
-  return event.id;
+  return event;
 }
 
 function readStatuses(github, context, pr) {
@@ -394,7 +393,7 @@ function readStatuses(github, context, pr) {
   });
 }
 
-async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses} = {}) {
+async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses, notify = false} = {}) {
   statuses ??= await readStatuses(github, context, pr);
   const status = statuses.find(status => status.context === 'ci-passed');
   if (status?.state === 'failure' && onFailure) await onFailure({github, context, pr});
@@ -446,7 +445,12 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
     const latest = await latestQueueEvent(github, context, pr);
     return latest?.__typename === 'RemovedFromMergeQueueEvent' && latest.id === expected;
   };
-  if (retry) {
+  // A pending reservation alone never authorizes another attempt. Require
+  // a later acknowledged enqueue from our writer, including for legacy receipts.
+  const trusted = item => item.creator?.type === 'Bot' && item.creator.login === 'github-actions[bot]';
+  const acknowledged = retry?.state === 'pending' && trusted(retry) && trusted(consumed) &&
+    Number.isSafeInteger(retry.id) && Number.isSafeInteger(consumed.id) && consumed.id > retry.id;
+  if (retry && (reservation || !acknowledged)) {
     // Only the unchanged, confirmed compensating removal releases a retry.
     // A later manual queue event invalidates this receipt even on the same head.
     if (await stillCompensated(retry)) {
@@ -461,12 +465,21 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
         const receipt = statuses.find(item => item.id === reservation.admission.compensation &&
           item.description === description);
         if (!await stillCompensated(receipt)) return null;
-      } else if (await retryRemoval(github, context, pr, consumed, now, fingerprint) !== reservation.admission.removal) return null;
+      } else if ((await retryRemoval(github, context, pr, consumed, now, fingerprint))?.id !== reservation.admission.removal) return null;
     }
     return reservation.admission;
   }
-  const removal = await retryRemoval(github, context, pr, consumed, now, fingerprint);
-  return removal ? {fingerprint, removal} : null;
+  const stopped = `Stopped ${pr.base.ref}; CI attempts ${fingerprint}.`;
+  if (statuses.some(item => item.context === 'queue-retry-stopped' && item.description === stopped)) return null;
+  const event = await retryRemoval(github, context, pr, consumed, now, fingerprint);
+  if (!event) return null;
+  // Compensating dequeues do not record an acknowledged admission.
+  const attempts = retry ? statuses.filter(item => item.context === consumed.context &&
+    item.description === consumed.description).length - 1 : 0;
+  if (retry && attempts < 1) return null;
+  if (now() - Date.parse(event.createdAt) < (BACKOFF[attempts] || 0) * MINUTE) return null;
+  if (!await retryPolicy({github, context, pr, event, now, attempts, notify:notify && stopped})) return null;
+  return {fingerprint, removal:event.id};
 }
 
 async function invalidateQueue(github, context, entries, number) {
@@ -552,7 +565,7 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
         }});
     });
     const statuses = await readStatuses(github, context, pr);
-    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure});
+    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure, notify:true});
     if (!admission) {
       await report(WAITING_FOR_CI);
       return;
@@ -668,7 +681,6 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
       await dequeue(github, after);
       await report('PR eligibility changed; awaiting fresh admission.');
     } else {
-      // Each CI fingerprint gets one initial admission and one delayed retry.
       await recordAcknowledgedAdmission();
       await report('Queued; awaiting merge-group checks.', 'success');
       const head = enqueued?.enqueuePullRequest?.mergeQueueEntry?.headCommit?.oid;

@@ -236,15 +236,30 @@ operator investigation rather than an unbounded dispatch loop.
 Successful enqueue also records `queue-admission-attempt` on the PR head,
 consuming the workflow-attempt fingerprint bound to the successful PR status.
 Admission compares current evidence with that verified fingerprint, so a running
-or failed retry cannot reuse an older green. Recovery permits one automatic
-re-admission after GitHub removes a candidate for `failed_checks`, following a
-15-minute cooldown and fresh head, CI, approval, hold and enforcement checks.
-Manual removals do not qualify. The `queue-admission-retry` receipt consumes this
-retry before enqueue, so an ambiguous API response cannot cause a retry loop.
-If that retry fails, investigate and deliberately rerun PR CI to obtain a new
-verified workflow fingerprint. Merely restamping the existing success does not
-reset the budget. This is separate from rerunning a failed candidate workflow
-while its queue entry still exists.
+or failed retry cannot reuse an older green. After a `failed_checks` removal, the controller
+rechecks the PR head, CI, approvals, holds and enforcement. Manual removals
+never qualify. The first retry waits 15 minutes from removal. Only failures
+confined to job setup, checkout or recognized image pulls get second and third
+retries, after 30 and 60 minutes from the respective removals. The controller
+uses failed job and step names on the removed candidate's dispatched workflows.
+It never downloads logs or executes candidate code. Generic test failures
+(including possible flakes), mixed failures and missing job evidence get at
+most one retry. Recognized lint, formatting, type check and compilation failures
+stop without a retry.
+
+Two other PRs on the same branch with the same failed workflow, job and step
+in runs created within the past hour pause retries until the next healthy sweep.
+A sweep checks up to six other runs per candidate and pauses if more evidence
+is needed. More than six failed workflows or jobs on the candidate stops
+automatic retries. A stop records a diagnostic `queue-retry-stopped` receipt
+before attempting one comment with job links. Check the Actions run if the
+comment could not be posted. This receipt is never evidence of passing CI.
+
+Each retry reserves `queue-admission-retry` before enqueue. Only a subsequent
+bot acknowledgement can unlock the next attempt. A lost enqueue response
+cannot reset the budget. Once stopped, investigate and rerun PR CI to obtain
+a new verified workflow fingerprint. Restamping success does not reset the
+budget. This is separate from rerunning a failed workflow on a queued candidate.
 
 For an eligible PR blocked by failed admission CI, recovery can rerun PR Gate's
 membership-lookup infrastructure failure after 15 minutes. It considers only the

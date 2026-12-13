@@ -193,7 +193,9 @@ function next(name, values) {{
   return value;
 }}
 const github = {{rest: {{
-  actions: {{listWorkflowRunsForRepo:'runs'}},
+  actions: {{listWorkflowRunsForRepo:'runs', listJobsForWorkflowRun:'jobs', listWorkflowRuns:'recent'}},
+  issues: {{createComment: async options => writes.push({{route:'comment',options}})}},
+
   pulls: {{list:'pulls', get: async options => {{
     calls.push({{route:'pr', options}});
     return {{data:next('pr-' + options.pull_number, f.prs[String(options.pull_number)])}};
@@ -220,6 +222,10 @@ const github = {{rest: {{
   }}}},
 }}, paginate: async (route, options) => {{
   calls.push({{route,options}});
+  if (route === 'runs' && options.head_sha === f.candidateSha) return f.failedRuns;
+  if (route === 'jobs') return f.failedJobs[options.run_id];
+  if (route === 'recent') return f.recent || [];
+  if (route === 'runs' && options.event !== 'pull_request') return [];
   if (route === 'runs') return next('runs',f.runs);
   if (route === 'statuses') {{
     const statuses = next('statuses',f.statuses);
@@ -2482,6 +2488,124 @@ class AutomaticRetryTest(unittest.TestCase):
             self.assertFalse(
                 any(c['route'] == 'removal' for c in result['calls'])
             )
+
+    def failed_candidate(self, step: str, retries: int = 0) -> dict:
+        run = admitted_run(
+            id=201,
+            workflow_id=51,
+            event='workflow_dispatch',
+            head_sha=CANDIDATE,
+            head_branch=f'gh-readonly-queue/master/pr-7-{BASE}',
+            conclusion='failure',
+        )
+        job = {
+            'id': 301,
+            'name': 'backend-tests',
+            'conclusion': 'failure',
+            'steps': [{'name': step, 'conclusion': 'failure'}],
+        }
+        fixture = self.fixture(
+            candidateSha=CANDIDATE, failedRuns=[run], failedJobs={201: [job]}
+        )
+        history = fixture['statuses'][0]
+        for index in range(retries):
+            previous = history[0] if index else history[-1]
+            bot = {'login': 'github-actions[bot]', 'type': 'Bot'}
+            receipt = dict(
+                previous,
+                context='queue-admission-retry',
+                description=previous['description'].replace(
+                    'Admission', 'Retry'
+                ),
+                creator=bot,
+                id=12 + index * 2,
+            )
+            history[:0] = [
+                dict(previous, id=receipt['id'] + 1, creator=bot),
+                receipt,
+            ]
+        return fixture
+
+    def test_transient_backoff_and_limit(self) -> None:
+        for retries, before, minute in [
+            (1, '12:59:59', '13:00'),
+            (2, '13:29:59', '13:30'),
+        ]:
+            fixture = self.failed_candidate('Set up job', retries)
+            early = run_case(**fixture, now=f'2026-11-13T{before}Z')
+            self.assertEqual(early['writes'], [])
+            result = run_case(**fixture, now=f'2026-11-13T{minute}:00Z')
+            self.assertEqual(
+                [w['route'] for w in result['writes']],
+                ['status', 'enqueue', 'status'],
+                result,
+            )
+
+    def test_stop_and_link_failed_job(self) -> None:
+        for step, retries in [('Lint', 0), ('Run tests', 1), ('Set up job', 3)]:
+            result = run_case(
+                **self.failed_candidate(step, retries),
+                now='2026-11-13T14:00:00Z',
+            )
+            self.assertEqual(
+                [w['route'] for w in result['writes']],
+                ['status', 'comment'],
+                result,
+            )
+            self.assertIn(
+                '/actions/runs/201/job/301',
+                result['writes'][1]['options']['body'],
+            )
+
+    def test_mixed_failures_do_not_extend_budget_or_repeat_comment(
+        self,
+    ) -> None:
+        fixture = self.failed_candidate('Checkout code', 1)
+        fixture['failedJobs'][201].append(
+            {
+                'id': 302,
+                'name': 'integration',
+                'conclusion': 'failure',
+                'steps': [{'name': 'Run tests', 'conclusion': 'failure'}],
+            }
+        )
+        result = run_case(**fixture)
+        receipt, comment = result['writes']
+        self.assertIn('/job/302', comment['options']['body'])
+        fixture['statuses'][0].insert(0, receipt['options'])
+        self.assertEqual(run_case(**fixture)['writes'], [])
+
+    def test_wrong_queue_candidate_cannot_grant_extra_attempt(self) -> None:
+        for change in [
+            {'head_sha': OTHER},
+            {'head_branch': f'gh-readonly-queue/master/pr-8-{BASE}'},
+        ]:
+            fixture = self.failed_candidate('Set up job', 1)
+            fixture['failedRuns'][0].update(change)
+            result = run_case(**fixture)
+            self.assertNotIn('error', result)
+            self.assertEqual(result['writes'], [])
+
+    def test_shared_outage_does_not_consume_retry(self) -> None:
+        fixture = self.failed_candidate('Set up job')
+        fixture['recent'] = []
+        for number in (8, 9):
+            fixture['recent'].append(
+                dict(
+                    fixture['failedRuns'][0],
+                    id=number,
+                    head_branch=f'gh-readonly-queue/master/pr-{number}-{BASE}',
+                    created_at='2026-11-13T12:50:00Z',
+                )
+            )
+            fixture['failedJobs'][number] = fixture['failedJobs'][201]
+        result = run_case(**fixture)
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+
+        fixture['recent'].pop()
+        resumed = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in resumed['writes']])
 
     def test_retry_waits_fifteen_minutes_after_removal(self) -> None:
         result = run_case(**self.fixture(now='2026-11-13T12:44:59Z'))
