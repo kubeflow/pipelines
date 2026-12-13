@@ -19,20 +19,30 @@ import unittest
 from pathlib import Path
 
 import yaml
+from artifact_workflow_test_support import render
 
 SCRIPT = Path(__file__).with_name('ci_failure_evidence.py')
 
 
 class FailureEvidenceTest(unittest.TestCase):
-    def emit(self, suite: str, xml: str, logs: str = '') -> dict:
+    def emit(
+        self,
+        suite: str,
+        xml: str,
+        logs: str | None = '',
+        *,
+        explicit: bool = False,
+    ) -> dict:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base = 'sdk-regression-runtime' if suite == 'sdk' else 'junit'
             (root / f'{base}.xml').write_text(xml)
-            log = root / f'{base}.log'
-            log.write_text(logs)
+            log = root / ('external.log' if explicit else f'{base}.log')
+            if logs is not None:
+                log.write_text(logs)
+            log_args = ['--log', log] if explicit or suite != 'sdk' else []
             output = subprocess.check_output(
-                [sys.executable, SCRIPT, suite, root, '--log', log],
+                [sys.executable, SCRIPT, suite, root, *log_args],
                 env={
                     **os.environ,
                     'GITHUB_RUN_ID': '123',
@@ -112,6 +122,97 @@ class FailureEvidenceTest(unittest.TestCase):
                 step_id,
                 [step.get('id') for step in steps[: steps.index(report)]],
             )
+
+            if step_id == 'sdk-tests':
+                self.assertIn('ci_failure_evidence.py sdk .', report['run'])
+            else:
+                self.check_callers(report['env']['SUITE'])
+
+    def check_callers(self, expression: str) -> None:
+        for filename, expected in [
+            ('api-server-tests.yml', ['api'] * 4),
+            ('compiler-tests.yml', ['compiler']),
+            ('e2e-test.yml', ['e2e'] * 3 + ['mlflow']),
+        ]:
+            workflow = yaml.safe_load(
+                (SCRIPT.parents[2] / 'workflows' / filename).read_text()
+            )
+            suites = []
+            for job in workflow['jobs'].values():
+                for step in job.get('steps', []):
+                    if step.get('uses') != './.github/actions/test-and-report':
+                        continue
+                    inputs = step['with']
+                    directory = render(
+                        inputs['test_directory'], {'env': workflow['env']}
+                    )
+                    suites.append(
+                        render(
+                            expression,
+                            {
+                                'inputs': {
+                                    'test_directory': directory,
+                                    'mlflow_enabled': inputs.get(
+                                        'mlflow_enabled', 'false'
+                                    ),
+                                }
+                            },
+                        )
+                    )
+            self.assertCountEqual(suites, expected)
+            for suite in set(suites):
+                self.assertEqual(
+                    self.emit(suite, '<testcase><failure/></testcase>')[
+                        'suite'
+                    ],
+                    suite,
+                )
+
+    def test_only_failed_case_stderr_is_direct(self) -> None:
+        result = self.emit(
+            'mlflow',
+            '<testsuite><testcase><system-err>Failed to pull image 503</system-err></testcase>'
+            '<testcase><failure>assertion</failure><system-err>git clone private-data\nunexpected disconnect\nfatal: early EOF</system-err></testcase></testsuite>',
+        )
+        self.assertEqual(result['direct'], ['git_transport_early_eof'])
+        self.assertEqual(result['matched'], 1)
+
+    def test_collision_is_specific_to_mlflow(self) -> None:
+        line = 'pipeline_upload_server.go:176] The name mlflow-e2e-123 already exists.'
+        result = self.emit(
+            'e2e', f'<testcase><failure>{line}</failure></testcase>', line
+        )
+        self.assertEqual(result['direct'], [])
+        self.assertEqual(result['ambient'], [])
+
+    def test_sdk_log_glob_and_explicit_path(self) -> None:
+        for explicit in (False, True):
+            result = self.emit(
+                'sdk',
+                '<testcase><failure/></testcase>',
+                'Temporary failure in name resolution',
+                explicit=explicit,
+            )
+            self.assertEqual(result['ambient'], ['dns_temporary_failure'])
+            self.assertTrue(result['complete'])
+
+    def test_missing_and_truncated_inputs(self) -> None:
+        oversized = (
+            'x' * (16 * 1024 * 1024) + 'Temporary failure in name resolution'
+        )
+        for suite, logs in [('sdk', None), ('e2e', None), ('e2e', oversized)]:
+            result = self.emit(suite, '<testcase><failure/></testcase>', logs)
+            self.assertTrue(result['junit_complete'])
+            self.assertFalse(result['logs_complete'])
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['ambient'], [])
+        result = self.emit(
+            'e2e', f'<testcase><failure>{oversized}</failure></testcase>'
+        )
+        self.assertFalse(result['junit_complete'])
+        self.assertTrue(result['logs_complete'])
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['direct'], [])
 
     def test_direct_image_pull(self) -> None:
         result = self.emit(

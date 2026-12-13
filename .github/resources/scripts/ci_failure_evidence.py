@@ -47,15 +47,17 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
     pattern = 'sdk-regression*.xml' if suite == 'sdk' else 'junit.xml'
     failures = 0
     matched = 0
-    complete = True
+    junit_complete = True
     direct = set()
     ambient = set()
     for path in directory.glob(pattern):
         try:
-            if path.stat().st_size > MAX_BYTES:
-                complete = False
+            with path.open('rb') as stream:
+                report = stream.read(MAX_BYTES + 1)
+            if len(report) > MAX_BYTES:
+                junit_complete = False
                 continue
-            for case in ET.parse(path).iter('testcase'):
+            for case in ET.fromstring(report).iter('testcase'):
                 errors = case.findall('failure') + case.findall('error')
                 if not errors:
                     continue
@@ -67,28 +69,33 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
                     ),
                     suite,
                 )
+                # Ginkgo attaches the failed spec's transcript here.
+                for transcript in case.findall('system-err'):
+                    codes.update(signals(transcript.text or '', suite))
                 direct.update(codes)
                 matched += bool(codes)
         except (ET.ParseError, OSError):
-            complete = False
+            junit_complete = False
+    junit_complete = junit_complete and failures > 0
 
     # Pod logs span multiple specs. Keep these clues separate from signals
     # found in the failing test itself, even if only one test failed.
-    logs = directory.glob('sdk-regression*.log') if suite == 'sdk' else [log]
+    logs = [log] if log is not None else []
+    if suite == 'sdk' and log is None:
+        logs = list(directory.glob('sdk-regression*.log'))
+    logs_complete = bool(logs)
     for path in logs:
-        if path is None:
-            continue
         try:
             with path.open('rb') as stream:
                 data = stream.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
-                complete = False
+                logs_complete = False
             # Git reports a single transport failure across multiple lines.
             ambient.update(
                 signals(data[:MAX_BYTES].decode(errors='replace'), suite)
             )
         except OSError:
-            complete = False
+            logs_complete = False
     return {
         'version': 1,
         'sha': os.environ['GITHUB_SHA'],
@@ -97,7 +104,9 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
         'suite': suite,
         'failed': failures,
         'matched': matched,
-        'complete': complete and failures > 0,
+        'junit_complete': junit_complete,
+        'logs_complete': logs_complete,
+        'complete': junit_complete and logs_complete,
         'direct': sorted(direct),
         'ambient': sorted(ambient),
     }
@@ -105,9 +114,13 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('suite', choices=['sdk', 'mlflow', 'e2e'])
+    parser.add_argument(
+        'suite', choices=['api', 'compiler', 'sdk', 'mlflow', 'e2e']
+    )
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--log', type=Path)
+    parser.add_argument(
+        '--log', type=Path, help='Shared log path. Overrides SDK log discovery.'
+    )
     args = parser.parse_args()
     record = evidence(args.suite, args.directory, args.log)
     print(

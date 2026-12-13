@@ -554,7 +554,10 @@ runs:
       continue-on-error: true
       shell: bash
       env:
-        SUITE: ${{ inputs.mlflow_enabled == 'true' && 'mlflow' || 'e2e' }}
+        SUITE: >-
+          ${{ inputs.test_directory == './backend/test/v2/api' && 'api' ||
+              inputs.test_directory == './backend/test/compiler' && 'compiler' ||
+              inputs.test_directory == './backend/test/end2end' && (inputs.mlflow_enabled == 'true' && 'mlflow' || 'e2e') || '' }}
         REPORT_DIR: ${{ inputs.test_directory }}/reports
       run: python3 .github/resources/scripts/ci_failure_evidence.py "$SUITE" "$REPORT_DIR" --log /tmp/tmp_pod_log.txt
 
