@@ -46,6 +46,10 @@ function client(notices, jobs = [job]) {
 async function test() {
   const normal = client([notice(record)]);
   assert.equal((await observe(normal, run)).classification, 'possibly_transient');
+  const collision = client([notice({...record, direct:['mlflow_fixture_collision']})]);
+  const observed = await observe(collision, run);
+  assert.equal(observed.jobs[0].classification, 'fixture_defect');
+  assert.equal(observed.classification, 'fixture_defect');
   for (const change of [{event:'pull_request'}, {path:'other'}, {head_branch:'main'},
     {head_repository:{full_name:'fork/pipelines'}}]) {
     assert.equal(await observe({}, {...run, ...change}), null);
