@@ -64,10 +64,24 @@ async function hasDispatchBudget(github) {
   }
 }
 
+const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
+const deferred = id => `Queue history read failed before dispatch for run ${id}.`;
+
+// Only an explicit, trusted pre-POST failure can reopen a reserved retry.
+// Keep the original receipt for identity checks and consume the final slot.
+function recoveryPlan(history, run) {
+  const [latest, second, first] = history;
+  if (latest?.state === 'error' && bot(latest.creator) && latest.description === deferred(run.id) &&
+      second?.state === 'pending' && bot(second.creator) &&
+      /^Queue dispatch attempt 2; base [0-9a-f]{40}\.$/.test(second.description)) {
+    return {receipt: first, attempt: 3};
+  }
+  return {receipt: latest, attempt: 2};
+}
+
 // Retry only the controller's first dispatch, with explicit proof from the
 // guard. A generic validation failure could also mean a replaced candidate.
 async function staleBaseOnly(github, context, group, run, receipt, base) {
-  const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
   const oldBase = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
   if (!oldBase || oldBase === base || receipt.state !== 'pending' || !bot(receipt.creator) ||
       typeof receipt.created_at !== 'string' || !Number.isFinite(Date.parse(receipt.created_at)) ||
@@ -119,11 +133,13 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   let comparison;
   const planReservation = async workflow => {
     const statusContext = `ci-queue-dispatch/${path.basename(workflow)}`;
-    const previous = statuses.find(status => status.context === statusContext);
+    const history = statuses.filter(status => status.context === statusContext);
+    const previous = history[0];
     const registered = matchingRuns(runs, context, group, workflow);
     if (registered.length) {
-      if (registered.length !== 1 ||
-          !await staleBaseOnly(github, context, group, registered[0], previous, base)) return null;
+      if (registered.length !== 1) return null;
+      const {receipt, attempt} = recoveryPlan(history, registered[0]);
+      if (!await staleBaseOnly(github, context, group, registered[0], receipt, base)) return null;
       // All lanes share the same immutable pair. A rebuild or divergent base
       // needs a new candidate, never a replay of the old one.
       comparison ??= github.rest.repos.compareCommitsWithBasehead({
@@ -132,8 +148,8 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       const {data} = await comparison;
       if (data.status !== 'ahead' || data.behind_by !== 0 || !(data.ahead_by > 0)) return null;
       if (!await stillOriginal(workflow, registered[0])) return null;
-      originalRuns.set(workflow, registered[0]);
-      return {workflow, statusContext, attempt: 2};
+      originalRuns.set(workflow, {run: registered[0], attempt, statusContext});
+      return {workflow, statusContext, attempt};
     }
     let attempt = 1;
     if (previous) {
@@ -224,7 +240,18 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
         try {
           // A rerun can supersede the failed attempt while the receipt is being written.
           const original = originalRuns.get(workflow);
-          if (original && !await stillOriginal(workflow, original)) return;
+          if (original) {
+            try {
+              if (!await stillOriginal(workflow, original.run)) return;
+            } catch (error) {
+              // Never reopen the receipt on a dispatch error: the POST may have succeeded.
+              if (original.attempt === 2) {
+                await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
+                  context: original.statusContext, state: 'error', description: deferred(original.run.id)});
+              }
+              throw error;
+            }
+          }
           counts.dispatches++;
           await github.rest.actions.createWorkflowDispatch({...context.repo,
             workflow_id: path.basename(workflow), ref: group.branch,

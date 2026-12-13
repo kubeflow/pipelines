@@ -191,6 +191,7 @@ const github = {{rest: {{
   if (route === 'matchingRefs') return f.matchingRefs;
   if (route === 'runs') {{
     if (f.runsError) throw new Error('Runs unavailable');
+    if (reserved() && f.historyReadError) throw new Error('History unavailable');
     if (reserved() && f.runsAfterReservation) return f.runsAfterReservation.filter(run => run.event === options.event);
     const runs = f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
     return options.event ? runs.filter(run => run.event === options.event) : runs;
@@ -1359,7 +1360,8 @@ class QueueDispatchTest(unittest.TestCase):
         )
         self.assert_never_publishes_success(result)
 
-    def test_only_stale_guard_gets_a_fresh_dispatch(self):
+    @staticmethod
+    def stale_guard_fixture() -> dict:
         bot = {'login': 'github-actions[bot]', 'type': 'Bot'}
         run = good_run(
             event='workflow_dispatch',
@@ -1387,12 +1389,71 @@ class QueueDispatchTest(unittest.TestCase):
                 dict(name=f'Stale queue base {OTHER}', conclusion='success'),
             ],
         )
-        fixture = dict(
+        return dict(
             runs=[run],
             statuses=[receipt],
             jobs=[guard],
             comparison=dict(status='ahead', behind_by=0, ahead_by=3),
         )
+
+    def test_history_failure_can_resume_only_before_dispatch(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        bot = receipt['creator']
+        interrupted = dispatch(**fixture, historyReadError=True)
+        self.assertIn('History unavailable', interrupted['error'])
+        self.assertEqual(interrupted['dispatches'], [])
+        self.assertEqual(len(interrupted['writes']), 2)
+        history = [
+            dict(w, creator=bot) for w in reversed(interrupted['writes'])
+        ] + [receipt]
+        recovery = {**fixture, 'statuses': history}
+        resumed = dispatch(**recovery)
+        self.assertNotIn('error', resumed, resumed)
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['writes'][0]['description'],
+            f'Queue dispatch attempt 3; base {BASE}.',
+        )
+        exhausted = dispatch(**recovery, historyReadError=True)
+        self.assertEqual(len(exhausted['writes']), 1)
+        self.assertEqual(exhausted['dispatches'], [])
+        ambiguous = dispatch(**fixture, dispatchError=True)
+        self.assertEqual(len(ambiguous['writes']), 1)
+        self.assertEqual(
+            dispatch(
+                **{
+                    **fixture,
+                    'statuses': [
+                        dict(ambiguous['writes'][0], creator=bot),
+                        receipt,
+                    ],
+                }
+            )['dispatches'],
+            [],
+        )
+        for invalid in [
+            [dict(history[0], creator=None), *history[1:]],
+            [
+                dict(
+                    history[0],
+                    description='Queue history read failed before dispatch for run 101.',
+                ),
+                *history[1:],
+            ],
+            [history[0], receipt],
+            [history[0], dict(history[1], creator=None), receipt],
+        ]:
+            self.assertEqual(
+                dispatch(**{**fixture, 'statuses': invalid})['dispatches'], []
+            )
+
+    def test_only_stale_guard_gets_a_fresh_dispatch(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        bot = receipt['creator']
+        run = fixture['runs'][0]
+        guard = fixture['jobs'][0]
         result = dispatch(**fixture)
         self.assertNotIn('error', result, result)
         self.assertEqual(len(result['dispatches']), 1)
