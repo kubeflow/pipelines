@@ -84,14 +84,17 @@ func AllModels() []any {
 		&PipelineVersionTag{},
 		&Job{},
 		&RecurringRunState{},
+		&RecurringRunReportState{},
 		&Run{},
 		&RunMetricV1{},
 		&Task{},
+		&TaskLogHistory{},
 		&Artifact{},
 		&ArtifactTask{},
 		&ResourceReference{},
 		&MigrationStatus{},
 		&TransferIdentity{},
 		&TransferReceipt{},
+		&ArtifactWriteIdentity{},
 	}
 }

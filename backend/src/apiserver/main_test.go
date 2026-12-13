@@ -49,6 +49,17 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestLivenessServer(t *testing.T) {
+	server := newLivenessServer()
+	require.Equal(t, ":8889", server.Addr)
+	require.Positive(t, server.ReadTimeout, "liveness server must bound reads")
+	require.Positive(t, server.WriteTimeout, "liveness server must bound writes")
+
+	response := httptest.NewRecorder()
+	server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+}
+
 func TestParseOptionalInt64(t *testing.T) {
 	tests := []struct {
 		name     string

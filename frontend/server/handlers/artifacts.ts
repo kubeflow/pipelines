@@ -611,6 +611,7 @@ export function getArtifactsHandler({
     minio: MinioConfigs;
     allowedDomain: string;
     allowedEndpoints?: string[];
+    allowedRedirectOrigins?: string[];
     allowOfficialAwsEndpoints?: boolean;
     allowedGcsUniverseDomains?: string[];
   };
@@ -625,6 +626,7 @@ export function getArtifactsHandler({
     minio,
     allowedDomain,
     allowedEndpoints = [],
+    allowedRedirectOrigins = [],
     allowOfficialAwsEndpoints,
     allowedGcsUniverseDomains,
   } = artifactsConfigs;
@@ -640,6 +642,7 @@ export function getArtifactsHandler({
     s3: getArtifactStoreOriginAfterRewrite({ ...aws, useSSL: true }),
   };
   const configuredAdditionalEndpoints = [...allowedEndpoints];
+  const configuredRedirectOrigins = [...allowedRedirectOrigins];
   const authorizeEndpoint: ArtifactStoreEndpointPolicy = (endpoint) => {
     if (endpoint.providerType !== 's3' && endpoint.providerType !== 'minio') {
       throw new ArtifactStoreConfigurationError('Invalid artifact store provider type');
@@ -993,9 +996,12 @@ export function getArtifactsHandler({
         await getHttpArtifactsHandler(
           allowedDomain,
           httpUrl,
+          absoluteHttpBase
+            ? new URL(httpBaseUrl.trim())
+            : new URL(`${source}://${httpBaseUrl.trim().replace(/^\/+/, '')}`),
           http.auth,
           peek,
-          absoluteHttpBase ? new URL(http.baseUrl.trim()) : undefined,
+          absoluteHttpBase ? undefined : configuredRedirectOrigins,
         )(req, res);
         break;
       }
@@ -1257,7 +1263,7 @@ function getHttpUrl(
       }
     } else {
       artifactUrl = base;
-      artifactUrl.pathname = [artifactUrl.pathname.replace(/\/+$/, ''), bucket, escapedKey]
+      artifactUrl.pathname = [artifactUrl.pathname.replace(/\/$/, ''), bucket, escapedKey]
         .filter(Boolean)
         .join('/');
     }
@@ -1291,12 +1297,13 @@ function isWithinHttpArtifactBase(url: URL, base: URL): boolean {
 function getHttpArtifactsHandler(
   allowedDomain: string,
   url: string,
+  approvedBase: URL,
   auth: {
     key: string;
     defaultValue: string;
   } = { key: '', defaultValue: '' },
   peek: number = 0,
-  approvedBase?: URL,
+  gatewayRedirectOrigins?: string[],
 ) {
   return async (req: Request, res: Response) => {
     const headers: Record<string, string> = {};
@@ -1315,6 +1322,7 @@ function getHttpArtifactsHandler(
     // header.
     const maxRedirects = 5;
     let currentUrl = url;
+    let gatewayBase = approvedBase;
     const credentialOrigin = new URL(url).origin;
     let requestHeaders = headers;
     let response: Awaited<ReturnType<typeof fetch>>;
@@ -1324,7 +1332,26 @@ function getHttpArtifactsHandler(
         sendArtifactError(res, 500, 'Domain not allowed.');
         return;
       }
-      if (approvedBase && !isWithinHttpArtifactBase(new URL(allowedUrl), approvedBase)) {
+      const targetUrl = new URL(allowedUrl);
+      // A TLS-forcing gateway keeps its path boundary after upgrading. Pin
+      // subsequent gateway hops to HTTPS as well.
+      if (
+        gatewayRedirectOrigins !== undefined &&
+        hop > 0 &&
+        gatewayBase.protocol === 'http:' &&
+        targetUrl.protocol === 'https:' &&
+        targetUrl.hostname === gatewayBase.hostname &&
+        !targetUrl.port &&
+        !gatewayBase.port
+      ) {
+        gatewayBase = new URL(gatewayBase);
+        gatewayBase.protocol = 'https:';
+      }
+      const allowedRedirect =
+        targetUrl.hostname.replace(/\.$/, '') !== gatewayBase.hostname.replace(/\.$/, '') &&
+        gatewayRedirectOrigins?.includes(targetUrl.origin) &&
+        isWithinHttpArtifactBase(targetUrl, new URL(targetUrl.origin));
+      if (!isWithinHttpArtifactBase(targetUrl, gatewayBase) && !allowedRedirect) {
         sendArtifactError(
           res,
           400,
@@ -1332,7 +1359,6 @@ function getHttpArtifactsHandler(
         );
         return;
       }
-      const targetUrl = new URL(allowedUrl);
       if (targetUrl.origin !== credentialOrigin) {
         requestHeaders = {};
       }
@@ -1582,6 +1608,8 @@ export async function streamDirectoryAsTarGz(
       const entry = archive.pack.entry({ name: safeName, size }, (err) =>
         err ? reject(err) : resolve(),
       );
+      // Destroying a pack on disconnect also errors its active entry.
+      entry.once('error', reject);
       objStream.once('error', reject);
       objStream.pipe(entry);
     });

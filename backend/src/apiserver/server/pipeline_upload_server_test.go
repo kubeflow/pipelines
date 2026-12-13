@@ -16,6 +16,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,12 +28,14 @@ import (
 	"strings"
 	"testing"
 
+	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -768,6 +771,77 @@ func TestUploadPipelineVersion_ChangedSpecBecomesLatest(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, pipelineVersion2.UUID, fakeVersionUUID)
 	assert.NotEqual(t, pipelineVersion.PipelineSpec, pipelineVersion2.PipelineSpec)
+}
+
+func TestUploadPipeline_UpdatesPipelineCountMetric(t *testing.T) {
+	t.Run("CollectMetrics enabled updates pipeline and version counts", func(t *testing.T) {
+		clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+		defer clientManager.Close()
+		resourceManager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: true})
+		uploadServer := NewPipelineUploadServer(resourceManager, &PipelineUploadServerOptions{CollectMetrics: true})
+
+		pipelinesBefore := promtestutil.ToFloat64(pipelineCount)
+		versionsBefore := promtestutil.ToFloat64(pipelineVersionCount)
+
+		// Upload a new pipeline: both pipelineCount and pipelineVersionCount should increment by 1.
+		bytesBuffer, writer := setupWriter("")
+		setWriterWithBuffer("uploadfile", "hello-world.yaml", v2SpecHelloWorld, writer)
+		response := uploadPipeline("/apis/v2beta1/pipelines/upload",
+			bytes.NewReader(bytesBuffer.Bytes()), writer, uploadServer.UploadPipeline)
+		require.Equal(t, http.StatusOK, response.Code, "upload response: %s", response.Body.String())
+
+		assert.Equal(t, pipelinesBefore+1, promtestutil.ToFloat64(pipelineCount))
+		assert.Equal(t, versionsBefore+1, promtestutil.ToFloat64(pipelineVersionCount))
+
+		// Duplicate upload fails with 409 Conflict and must not change either gauge.
+		bytesBuffer, writer = setupWriter("")
+		setWriterWithBuffer("uploadfile", "hello-world.yaml", v2SpecHelloWorld, writer)
+		dupResponse := uploadPipeline("/apis/v2beta1/pipelines/upload",
+			bytes.NewReader(bytesBuffer.Bytes()), writer, uploadServer.UploadPipeline)
+		require.Equal(t, http.StatusConflict, dupResponse.Code)
+
+		assert.Equal(t, pipelinesBefore+1, promtestutil.ToFloat64(pipelineCount))
+		assert.Equal(t, versionsBefore+1, promtestutil.ToFloat64(pipelineVersionCount))
+
+		// Uploading an additional version increments only pipelineVersionCount, not pipelineCount.
+		clientManager.UpdateUUID(util.NewFakeUUIDGeneratorOrFatal("123e4567-e89b-12d3-a456-426655440001", nil))
+		resourceManager = resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: true})
+		uploadServer = NewPipelineUploadServer(resourceManager, &PipelineUploadServerOptions{CollectMetrics: true})
+		pipelineServer := NewPipelineServer(resourceManager, &PipelineServerOptions{CollectMetrics: true})
+		bytesBuffer, writer = setupWriter("")
+		setWriterWithBuffer("uploadfile", "hello-world-v2.yaml", v2SpecHelloWorldDash, writer)
+		verResponse := uploadPipeline("/apis/v2beta1/pipelines/upload_version?name=v2&pipelineid="+DefaultFakeUUID,
+			bytes.NewReader(bytesBuffer.Bytes()), writer, uploadServer.UploadPipelineVersion)
+		require.Equal(t, http.StatusOK, verResponse.Code, "upload version response: %s", verResponse.Body.String())
+
+		assert.Equal(t, pipelinesBefore+1, promtestutil.ToFloat64(pipelineCount))
+		assert.Equal(t, versionsBefore+2, promtestutil.ToFloat64(pipelineVersionCount))
+
+		// Deleting the uploaded pipeline brings pipelineCount back to its initial value.
+		_, err := pipelineServer.DeletePipeline(context.Background(), &apiv2.DeletePipelineRequest{
+			PipelineId: DefaultFakeUUID,
+			Cascade:    true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, pipelinesBefore, promtestutil.ToFloat64(pipelineCount))
+	})
+
+	t.Run("CollectMetrics disabled leaves gauges unchanged", func(t *testing.T) {
+		clientManager, uploadServer := setupClientManagerAndServer()
+		defer clientManager.Close()
+
+		pipelinesBefore := promtestutil.ToFloat64(pipelineCount)
+		versionsBefore := promtestutil.ToFloat64(pipelineVersionCount)
+
+		bytesBuffer, writer := setupWriter("")
+		setWriterWithBuffer("uploadfile", "hello-world.yaml", v2SpecHelloWorld, writer)
+		response := uploadPipeline("/apis/v2beta1/pipelines/upload",
+			bytes.NewReader(bytesBuffer.Bytes()), writer, uploadServer.UploadPipeline)
+		require.Equal(t, http.StatusOK, response.Code, "upload response: %s", response.Body.String())
+
+		assert.Equal(t, pipelinesBefore, promtestutil.ToFloat64(pipelineCount))
+		assert.Equal(t, versionsBefore, promtestutil.ToFloat64(pipelineVersionCount))
+	})
 }
 
 func setWriterWithBuffer(fieldname string, filename string, buffer string, writer *multipart.Writer) {

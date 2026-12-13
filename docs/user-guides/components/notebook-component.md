@@ -13,7 +13,7 @@ def evaluate_model(dataset_uri: str, model: dsl.Output[dsl.Model]):
         output_model_path=model.path,
     )
 ```
-### Python function requirements 
+### Python function requirements
 Python notebook components have the same requirements of [lightweight Python components][lightweight-python-components] , but they allow a user to embed a Jupyter notebook into the component to be executed at runtime.
 
 ### dsl.notebook_component decorator arguments
@@ -21,7 +21,7 @@ The `@dsl.notebook_component` decorator takes the following arguments, some of w
 
 #### notebook_path
 
-`notebook_path` contains the path to the .ipynb file or a directory containing an .ipynb file to embed and execute. This field is required. 
+`notebook_path` contains the path to the .ipynb file or a directory containing an .ipynb file to embed and execute. This field is required.
 
 ```python
 @dsl.notebook_component(
@@ -51,7 +51,7 @@ If specified, this function will write a shareable/loadable version of the compo
 
 `pip_index_urls` exposes the ability to pip install `packages_to_install` from package indices other than the default [PyPI.org][pypi-org].
 
-When you set `pip_index_urls`, KFP passes these indices to [`pip install`][pip-install]'s [`--index-url`][pip-index-url] and [`--extra-index-url`][pip-extra-index-url] options. It also sets each index as a `--trusted-host`.
+When you set `pip_index_urls`, KFP passes these indices to [`pip install`][pip-install]'s [`--index-url`][pip-index-url] and [`--extra-index-url`][pip-extra-index-url] options. To trust a mirror explicitly, list its hostname in `pip_trusted_hosts`.
 
 Take the following component:
 
@@ -59,7 +59,9 @@ Take the following component:
 @dsl.notebook_component(
     notebook_path="train.ipynb",
     packages_to_install=['custom-ml-package==0.0.1'],
-    pip_index_urls=['http://myprivaterepo.com/simple'])
+    pip_index_urls=['http://myprivaterepo.com/simple'],
+    pip_trusted_hosts=['myprivaterepo.com'],
+)
 def evaluate_model(dataset_uri: str):
     from custom_ml_package import model_trainer
     dsl.run_notebook(
@@ -69,7 +71,7 @@ def evaluate_model(dataset_uri: str):
 ```
 #### pip_trusted_hosts
 
-`pip_trusted_hosts` is set with optional pip trusted hosts.
+Each entry is a hostname or IP address with an optional port. Use brackets for IPv6 with a port (for example, `[2001:db8::1]:8443`). KFP omits trusted hosts when no index URL is configured.
 
 #### kfp_package_path
 
@@ -99,7 +101,7 @@ This is useful in restricted environments where most of the system is read-only.
 def evaluate_model(input: int):
     import math
     dsl.run_notebook(input=math.sqrt(input))
-    
+
 ```
 
 #### task_config_passthroughs

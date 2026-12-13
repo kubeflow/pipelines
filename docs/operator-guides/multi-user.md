@@ -157,3 +157,55 @@ boundary. On an untrusted path, a forged identity header is not proof of identit
 The following resources do not currently support isolation and are shared without access control:
 
 * Artifacts, Executions, and other metadata entities in [Machine Learning Metadata (MLMD)](https://www.tensorflow.org/tfx/guide/mlmd).
+
+## Mirror the profile controller for air-gapped installations
+
+Before applying the multi-user manifests, mirror
+`ghcr.io/kubeflow/kfp-profile-controller` at the tag used by your installation.
+Main uses `master` after the default-branch image has been published. Copy the
+image index and its platform manifests if the cluster uses both AMD64 and ARM64.
+
+An existing Kustomize image override for `docker.io/alpine/k8s` no longer
+matches this controller. Add an entry for the new source name to your install
+overlay. For example, if the mirror preserves the tag:
+
+```yaml
+images:
+- name: ghcr.io/kubeflow/kfp-profile-controller
+  newName: registry.example.com/kubeflow/kfp-profile-controller
+```
+
+For a digest-pinned installation, set `digest` on this entry to the digest
+verified in your mirror. Render the overlay with `kubectl kustomize` and
+check the image in the `kubeflow-pipelines-profile-controller` Deployment
+before applying it. Keep the previous runtime in the mirror for rollback.
+
+## Roll back the profile controller runtime
+
+If profiles stop reconciling after switching to the KFP profile-controller image,
+restore the previous runtime in your installation's Kustomize overlay. The
+following example uses a mirrored copy of the Alpine runtime shipped immediately
+before the switch. For an air-gapped cluster, substitute the repository and tag
+available in your mirror, or replace `newTag` with its verified `digest`:
+
+```yaml
+images:
+- name: ghcr.io/kubeflow/kfp-profile-controller
+  newName: registry.example.com/alpine/k8s
+  newTag: 1.37.3
+```
+
+If your cluster pulls directly from Docker Hub, use `docker.io/alpine/k8s` as
+the `newName`. If you used a different runtime, use its known-good tag or digest.
+Replace any existing override for this image, including its digest. Apply the
+overlay through your normal deployment process. This changes the runtime while
+preserving the mounted controller code, profile credentials, and stored artifacts.
+
+```bash
+kubectl -n kubeflow rollout status deployment/kubeflow-pipelines-profile-controller --timeout=360s
+```
+
+Use your installation namespace if it differs from `kubeflow`. Verify that a
+profile reconciles and can read and write artifacts with its existing credentials.
+To return to the KFP image, restore the original overlay, reapply it, and repeat
+these checks.

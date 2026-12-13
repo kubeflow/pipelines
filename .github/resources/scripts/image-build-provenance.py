@@ -20,12 +20,19 @@ BINARIES = {
 }
 
 
-def recipe_path(value: str | Path) -> str:
+def recipe_path(source: Path, value: str | Path) -> str:
     """Validate recipe spelling before deciding whether verification
     applies."""
     path = Path(value)
     if path.is_absolute() or '..' in path.parts:
         raise ValueError('Dockerfile must be relative without parent traversal')
+    resolved = (source / path).resolve().relative_to(source)
+    if resolved != path and (
+        path.as_posix() in BINARIES or resolved.as_posix() in BINARIES
+    ):
+        raise ValueError(
+            'Dockerfile must reference its registered Go recipe directly'
+        )
     return path.as_posix()
 
 
@@ -38,8 +45,13 @@ def prepare(
 ) -> dict[str, str | Path]:
     """Isolate committed source while retaining non-Go build ignore rules."""
     source = Path(source).resolve()
-    dockerfile = recipe_path(dockerfile)
-    context = recipe_path(context)
+    dockerfile = recipe_path(source, dockerfile)
+    context_path = Path(context)
+    if context_path.is_absolute() or '..' in context_path.parts:
+        raise ValueError(
+            'Build context must be relative without parent traversal'
+        )
+    context = context_path.as_posix()
     if dockerfile in BINARIES and context != '.':
         raise ValueError('KFP Go images require the repository-root context')
     prepared = provenance.prepare_context(source, sha, dockerfile, destination)
@@ -71,7 +83,7 @@ def verify(
 ) -> dict[str, object]:
     """Validate immutable Go binaries without executing candidate code."""
     output = Path(output)
-    dockerfile = recipe_path(dockerfile)
+    dockerfile = recipe_path(Path(source).resolve(), dockerfile)
     if dockerfile not in BINARIES:
         output.mkdir(parents=True, exist_ok=True)
         evidence = {

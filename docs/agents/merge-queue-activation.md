@@ -31,8 +31,18 @@ identify their target branch, and recovery revisits greens when policy mode or
 base policy changes. Queue candidates continue to run all applicable lanes against
 the exact combined SHA, with no relaxation of candidate freshness or image identity.
 
-The trusted `queue_admission` job runs independently of the status-recovery
-matrix. A PR event reconciles admission or revocation for the affected PR.
+CI Check delegates queue mutations to the local reusable workflow
+`.github/workflows/merge-queue-admission.yml`. Its `reconcile` job shares the
+`merge-queue-admission` group with recovery for admission events. Queue-run
+cleanup uses a separate group per candidate SHA. Both run independently of
+the status-recovery matrix. A PR event reconciles admission or revocation for the affected PR.
+Use the release verifier that recognizes both inline and reusable CI Check job
+names before switching publisher layouts. Keep that verifier during rollback
+while published statuses still point to reusable jobs. The wakeup is a
+best-effort notification. A cancelled notification on a merged PR is checked
+against the upstream workflow and tested head, and release qualification still
+requires independent CI evidence.
+
 A newly verified PR success wakes admission for that exact head. When enqueue
 returns a built candidate, the controller can start its missing CI immediately.
 A queue workflow completion reconciles only the reported queue ref and SHA.
@@ -50,6 +60,19 @@ approvals or holds, waiting for current-head CI or an eligible retry, unresolved
 review conversations, or a recognized GitHub enqueue rejection. Once admitted,
 it reports `Queued; awaiting merge-group checks.` A surviving sweep also updates
 already queued PRs, so replaced controller jobs do not leave stale blocker text.
+
+For a PR outside the queue, a current-head `CHANGES_REQUESTED` review decision
+defers admission until the decision changes. If GitHub refuses to enqueue a
+workflow edit because the Actions token lacks workflow permission, the controller
+records the rejection for that PR head and base commit. With green CI it skips
+repeat attempts for one hour. A new head, a changed base commit, or expiry
+allows another attempt. A maintainer with workflow permission can enqueue the PR
+during that interval.
+
+Recovery reads healthy queue members' admission statuses together with their
+queue policy data. An exact match on commit, state, description, and PR URL
+saves a separate status read. Missing or different statuses still get an
+individual check before publication.
 
 Conversation counts are read across all review-thread pages when the branch's
 effective rulesets or classic branch protection require resolution. The controller
@@ -186,8 +209,10 @@ producers and consumers.
 Recovery is scheduled every five minutes to revisit admission, discover newly
 created or rebuilt candidates, dispatch missing lanes, and reconcile candidate
 statuses even when events are missed. GitHub can delay scheduled workflows; this
-is not a five-minute latency guarantee. The controller processes up to four
-workflows per candidate at a time. It validates the candidate, base, and queue
+is not a five-minute latency guarantee. Queue workflow completions use a separate
+concurrency group per candidate SHA for obsolete-run cleanup, so repeated lane
+completions cannot replace a pending admission or recovery sweep. The controller
+processes up to four workflows per candidate at a time. It validates the candidate, base, and queue
 policy once before writing the batch’s per-workflow reservation statuses, waits
 for all writes to settle, then validates again before dispatching the reserved
 workflows. A replacement detected at that boundary stops the batch and all

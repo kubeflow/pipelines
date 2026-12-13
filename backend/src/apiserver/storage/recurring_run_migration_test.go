@@ -30,7 +30,7 @@ func TestListJobsWithoutRecurringRunState(t *testing.T) {
 
 	// Simulate pre-upgrade rows. Include a disabled schedule that still needs
 	// review before an operator enables it, and leave a newly created job alone.
-	require.NoError(t, store.ChangeJobMode("2", false))
+	require.NoError(t, store.ChangeJobModeAtGeneration("2", false, 0))
 	_, err = store.CreateJob(&model.Job{UUID: "3", Namespace: "n1", ExperimentId: defaultFakeExpId, Enabled: true})
 	require.NoError(t, err)
 	_, err = db.Exec(`DELETE FROM recurring_run_states WHERE JobUUID IN (?, ?)`, "1", "2")

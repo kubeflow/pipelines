@@ -1,10 +1,13 @@
 """One source-bound image readiness result fans out safely to workflow
 lanes."""
 
+import contextlib
 import copy
+import io
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -208,14 +211,10 @@ class ReadinessStateTest(unittest.TestCase):
             mock.patch.object(
                 api, 'runs', side_effect=AssertionError('rediscovery')
             ),
+            mock.patch.object(api, 'run', wraps=api.run) as live_run,
             mock.patch.object(
-                api, 'run', side_effect=AssertionError('readiness polling')
-            ),
-            mock.patch.object(
-                api,
-                'artifacts',
-                side_effect=AssertionError('readiness polling'),
-            ),
+                api, 'artifacts', wraps=api.artifacts
+            ) as inventory,
             mock.patch.dict('os.environ', {'SHARED_IMAGE_READY_STATE': value}),
             mock.patch(
                 'sys.argv',
@@ -234,10 +233,324 @@ class ReadinessStateTest(unittest.TestCase):
             ),
         ):
             self.assertEqual(shared.main(), 0)
+        live_run.assert_called_once_with(identity()['run_id'])
+        inventory.assert_called_once_with(
+            identity()['run_id'], require_complete=True
+        )
         imported = shared.load_state(imported_path, retry, 'amd64')
         self.assertEqual(imported['identity'], identity())
         self.assertIn('artifact-ids=', imported_output.read_text())
         self.assertIn('modelcar.tar', imported_output.read_text())
+
+    def test_old_readiness_cannot_publish_download_ids_for_an_expired_or_missing_pin(
+        self,
+    ):
+        self.api.current_run.update(
+            status='completed',
+            conclusion='success',
+            run_started_at='2026-12-01T00:00:00Z',
+        )
+        state = self.prepare()
+        retry = dict(self.consumer, run_attempt=2)
+        record = state['sets']['runtime'][0]
+        original = self.api.items[record['artifact_id']]
+        original['created_at'] = '2026-12-01T00:01:00Z'
+        observed = datetime.fromisoformat(
+            '2026-12-01T00:10:00+00:00'
+        ).timestamp()
+        for reason in ('missing', 'expired'):
+            with self.subTest(reason=reason):
+                if reason == 'missing':
+                    self.api.items.pop(record['artifact_id'])
+                else:
+                    self.api.items[record['artifact_id']] = dict(
+                        original, expired=True
+                    )
+                output = self.directory / (reason + '.out')
+                state_file = self.directory / (reason + '.state')
+                errors = io.StringIO()
+                with (
+                    mock.patch.object(
+                        shared, 'environment_identity', return_value=retry
+                    ),
+                    mock.patch.object(shared, 'GitHub', return_value=self.api),
+                    mock.patch.dict(
+                        'os.environ',
+                        {'SHARED_IMAGE_READY_STATE': json.dumps(state)},
+                    ),
+                    mock.patch(
+                        'sys.argv',
+                        [
+                            'shared_ci_images.py',
+                            'import-ready',
+                            '--architecture',
+                            'amd64',
+                            '--kind',
+                            'runtime',
+                            '--state',
+                            str(state_file),
+                            '--output',
+                            str(output),
+                        ],
+                    ),
+                    mock.patch.object(
+                        shared.time, 'time', return_value=observed
+                    ),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    self.assertEqual(shared.main(), 1)
+                self.assertFalse(state_file.exists())
+                self.assertFalse(output.exists())
+                marker = next(
+                    line
+                    for line in errors.getvalue().splitlines()
+                    if 'title=KFP shared image artifact unavailable' in line
+                )
+                self.assertEqual(
+                    json.loads(marker.split('::', 2)[2]),
+                    {
+                        'version': 1,
+                        'producer': state['identity'],
+                        'consumer': retry,
+                        'architecture': 'amd64',
+                        'reason': reason,
+                        'artifact_id': record['artifact_id'],
+                        'artifact_name': record['artifact_name'],
+                    },
+                )
+                detail = next(
+                    line
+                    for line in errors.getvalue().splitlines()
+                    if line.startswith('Shared image retry preflight ')
+                )
+                sample = json.loads(
+                    detail.removeprefix('Shared image retry preflight ')
+                )
+                self.assertEqual(sample['producer_attempt_age_seconds'], 600)
+                self.assertEqual(
+                    sample['artifact_age_seconds'],
+                    540 if reason == 'expired' else None,
+                )
+
+    def test_one_healthy_preflight_per_runner_and_fresh_failed_transfer_diagnosis(
+        self,
+    ):
+        self.api.current_run.update(status='completed', conclusion='success')
+        state = self.prepare()
+        value = json.dumps(state)
+        retry = dict(self.consumer, run_attempt=2)
+        cache = self.directory / 'preflight'
+        with (
+            mock.patch.object(
+                self.api, 'artifacts', wraps=self.api.artifacts
+            ) as artifacts,
+            mock.patch.object(self.api, 'run', wraps=self.api.run) as run,
+        ):
+            for kind in ('runtime', 'images'):
+                shared.import_ready_state(
+                    value, retry, 'amd64', kind, api=self.api, retry_cache=cache
+                )
+            artifacts.assert_called_once_with(
+                state['identity']['run_id'], require_complete=True
+            )
+            run.assert_called_once_with(state['identity']['run_id'])
+            shared.import_ready_state(
+                value,
+                dict(retry, run_attempt=3),
+                'amd64',
+                'images',
+                api=self.api,
+                retry_cache=cache,
+            )
+            self.assertEqual(artifacts.call_count, 2)
+            record = state['sets']['runtime'][0]
+            del self.api.items[record['artifact_id']]
+            errors = io.StringIO()
+            # Readiness may also have succeeded in this very retry attempt.
+            value = json.dumps(dict(state, consumer=retry))
+            with (
+                mock.patch.object(
+                    shared, 'environment_identity', return_value=retry
+                ),
+                mock.patch.object(shared, 'GitHub', return_value=self.api),
+                mock.patch.dict(
+                    'os.environ', {'SHARED_IMAGE_READY_STATE': value}
+                ),
+                mock.patch(
+                    'sys.argv',
+                    [
+                        'shared_ci_images.py',
+                        'diagnose-download',
+                        '--architecture',
+                        'amd64',
+                        '--kind',
+                        'runtime',
+                    ],
+                ),
+                contextlib.redirect_stderr(errors),
+            ):
+                self.assertEqual(shared.main(), 1)
+            self.assertEqual(artifacts.call_count, 3)
+            self.assertIn(
+                'title=KFP shared image artifact unavailable', errors.getvalue()
+            )
+
+    def test_retried_readiness_classifies_only_payloads_with_validated_source(
+        self,
+    ):
+        retry = dict(self.consumer, run_attempt=2)
+        for failure in ('missing', 'expired', 'lost-source', 'late-upload'):
+            with self.subTest(failure=failure):
+                api = FakeAPI(identity())
+                api.runtime(self.directory)
+                api.current_run.update(status='completed', conclusion='success')
+                record = next(
+                    a
+                    for a in api.items.values()
+                    if a['name'].startswith('runtime-base-images')
+                )
+                if failure == 'expired':
+                    record['expired'] = True
+                elif failure == 'lost-source':
+                    del api.items[1]
+                else:
+                    del api.items[record['id']]
+
+                def listing(run_id, *, require_complete=False):
+                    if failure == 'late-upload' and require_complete:
+                        api.items[record['id']] = record
+                    return list(api.items.values())
+
+                elapsed = [0]
+
+                def sleep(delay):
+                    elapsed[0] += delay
+
+                errors = io.StringIO()
+                with (
+                    mock.patch.object(api, 'artifacts', side_effect=listing),
+                    contextlib.redirect_stderr(errors),
+                    self.assertRaises(shared.InvalidEvidence),
+                ):
+                    shared.resolve(
+                        api,
+                        retry,
+                        'amd64',
+                        'runtime',
+                        self.directory / failure,
+                        timeout=120,
+                        poll=10,
+                        clock=lambda: elapsed[0],
+                        sleep=sleep,
+                    )
+                markers = [
+                    line
+                    for line in errors.getvalue().splitlines()
+                    if 'title=KFP shared image artifact unavailable' in line
+                ]
+                if failure in ('lost-source', 'late-upload'):
+                    self.assertEqual(markers, [])
+                else:
+                    self.assertEqual(len(markers), 1)
+                    evidence = json.loads(markers[0].split('::', 2)[2])
+                    self.assertEqual(
+                        evidence['artifact_id'],
+                        record['id'] if failure == 'expired' else None,
+                    )
+                    self.assertEqual(evidence['artifact_name'], record['name'])
+                    self.assertEqual(evidence['reason'], failure)
+                    self.assertEqual(evidence['consumer'], retry)
+                    self.assertEqual(evidence['producer'], api.source)
+                self.assertEqual(elapsed[0], 0 if failure == 'expired' else 60)
+
+    def test_invalid_or_racing_evidence_never_requests_an_image_rebuild(self):
+        state = self.prepare()
+        retry = dict(self.consumer, run_attempt=2)
+        record = state['sets']['runtime'][0]
+        original = self.api.items[record['artifact_id']]
+        for producer_changes, artifact_changes in [
+            ({'run_attempt': 2}, None),
+            ({'status': 'completed', 'conclusion': 'failure'}, None),
+            ({'path': '.github/workflows/unrelated.yml'}, None),
+            ({'status': 'in_progress', 'conclusion': None}, None),
+            ({}, {'expired': True, 'workflow_run': {}}),
+            ({}, {'expired': 'true'}),
+            ({}, {'id': 999}),
+        ]:
+            with self.subTest(
+                producer=producer_changes, artifact=artifact_changes
+            ):
+                self.api.current_run.update(
+                    status='completed', conclusion='success'
+                )
+                with (
+                    mock.patch.dict(self.api.current_run, producer_changes),
+                    mock.patch.object(
+                        self.api,
+                        'artifacts',
+                        return_value=[]
+                        if artifact_changes is None
+                        else [dict(original, **artifact_changes)],
+                    ),
+                    contextlib.redirect_stderr(io.StringIO()) as errors,
+                    self.assertRaises(shared.InvalidEvidence),
+                ):
+                    shared.import_ready_state(
+                        json.dumps(state),
+                        retry,
+                        'amd64',
+                        'runtime',
+                        api=self.api,
+                    )
+                self.assertNotIn('::error', errors.getvalue())
+        with (
+            mock.patch.object(
+                self.api,
+                'artifacts',
+                side_effect=shared.APIError('rate limited'),
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+            self.assertRaises(shared.APIError),
+        ):
+            shared.import_ready_state(
+                json.dumps(state), retry, 'amd64', 'runtime', api=self.api
+            )
+        self.assertNotIn('::error', errors.getvalue())
+
+    def test_retry_uses_complete_artifact_listing_and_rejects_partial_pages(
+        self,
+    ):
+        api = shared.GitHub('upstream/pipelines')
+        for pages in (
+            [],
+            [{'artifacts': []}],
+            [{'total_count': 1, 'artifacts': []}],
+            [
+                {'total_count': 1, 'artifacts': []},
+                {'total_count': 0, 'artifacts': []},
+            ],
+        ):
+            with (
+                self.subTest(pages=pages),
+                mock.patch.object(api, 'request', return_value=pages),
+                self.assertRaisesRegex(
+                    shared.InvalidEvidence,
+                    'Incomplete retry artifact inventory',
+                ),
+            ):
+                api.artifacts(10, require_complete=True)
+        with mock.patch.object(
+            api,
+            'request',
+            return_value=[
+                {'total_count': 2, 'artifacts': [{'id': 41}]},
+                {'total_count': 2, 'artifacts': [{'id': 42}]},
+            ],
+        ):
+            self.assertEqual(
+                api.artifacts(10, require_complete=True),
+                [{'id': 41}, {'id': 42}],
+            )
 
     def test_readiness_failure_never_publishes_a_state_output(self):
         self.api.current_run.update(status='completed', conclusion='failure')
@@ -276,7 +589,7 @@ class ReadinessStateTest(unittest.TestCase):
         state = self.prepare()
         retry = dict(self.consumer, run_attempt=2)
         imported = shared.import_ready_state(
-            json.dumps(state), retry, 'amd64', 'images'
+            json.dumps(state), retry, 'amd64', 'images', api=self.api
         )
         self.assertEqual(imported['consumer'], retry)
         self.assertEqual(imported['identity'], identity())
@@ -385,6 +698,21 @@ class ReadinessStateTest(unittest.TestCase):
 
 
 class ReadinessWorkflowTest(unittest.TestCase):
+    def test_download_diagnosis_runs_only_for_failed_transfer_on_retry(self):
+        steps = yaml.safe_load(
+            (ROOT / '.github/actions/shared-ci-images/action.yml').read_text()
+        )['runs']['steps']
+        download = next(step for step in steps if step.get('id') == 'download')
+        diagnosis = next(
+            step for step in steps if 'diagnose-download' in step.get('run', '')
+        )
+        self.assertIn('download-artifact-with-retry', download['uses'])
+        self.assertLess(steps.index(download), steps.index(diagnosis))
+        self.assertEqual(
+            diagnosis['if'],
+            "failure() && steps.download.outcome == 'failure' && github.run_attempt > 1 && inputs.ready-state != ''",
+        )
+
     def test_every_consumer_is_guarded_by_one_successful_readiness_job(self):
         callers = 0
         consumers = 0
@@ -425,15 +753,7 @@ class ReadinessWorkflowTest(unittest.TestCase):
                         self.assertEqual(
                             step['with'][CONSUMERS[step['uses']]], READY_OUTPUT
                         )
-            if path.name == 'upgrade-test.yml':
-                self.assertEqual(ready['if'], '${{ false }}')
-                self.assertTrue(
-                    all(
-                        jobs[name]['if'] == '${{ false }}' for name in consuming
-                    )
-                )
-            else:
-                self.assertNotIn('if', ready)
+            self.assertNotIn('if', ready)
             events = workflow.get('on', workflow.get(True))
             self.assertIn(
                 '.github/workflows/shared-ci-images-ready.yml',

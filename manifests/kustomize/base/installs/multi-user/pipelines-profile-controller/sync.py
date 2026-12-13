@@ -82,6 +82,7 @@ def artifact_server_environment(
     allowed_gcs_universe_domains='googleapis.com',
     http_base_url='',
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins='',
 ):
     return [
         {
@@ -134,6 +135,10 @@ def artifact_server_environment(
             'value': allowed_artifact_endpoints,
         },
         {
+            'name': 'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+            'value': allowed_artifact_redirect_origins,
+        },
+        {
             'name': 'ALLOWED_GCS_UNIVERSE_DOMAINS',
             'value': allowed_gcs_universe_domains,
         },
@@ -179,6 +184,7 @@ def get_settings_from_env(
     http_base_url=None,
     driver_agent_ca_cert_path=None,
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins=None,
 ):
     """Returns a dict of settings from environment variables relevant to the
     controller.
@@ -216,6 +222,11 @@ def get_settings_from_env(
         allowed_artifact_endpoints
         if allowed_artifact_endpoints is not None
         else os.environ.get('ALLOWED_ARTIFACT_ENDPOINTS', '')
+    )
+    settings['allowed_artifact_redirect_origins'] = (
+        allowed_artifact_redirect_origins
+        if allowed_artifact_redirect_origins is not None
+        else os.environ.get('ALLOWED_ARTIFACT_REDIRECT_ORIGINS', '')
     )
     settings['allowed_gcs_universe_domains'] = (
         allowed_gcs_universe_domains
@@ -280,6 +291,7 @@ def server_factory(
     http_base_url='',
     driver_agent_ca_cert_path='',
     user_id_header: str | None = None,
+    allowed_artifact_redirect_origins='',
 ):
     """Returns a ThreadingHTTPServer populated with Handler with customized
     settings."""
@@ -679,6 +691,7 @@ def server_factory(
                                                     allowed_gcs_universe_domains,
                                                     http_base_url,
                                                     user_id_header,
+                                                    allowed_artifact_redirect_origins,
                                                 ),
                                                 'resources': {
                                                     'requests': {

@@ -149,9 +149,8 @@ if [ "${PIPELINES_STORE}" == "kubernetes" ] || [ "${POD_TO_POD_TLS_ENABLED}" == 
 fi
 
 
-# Pin kubeflow/community-distribution to a specific commit for reproducibility.
-# To upgrade: verify all four paths below exist at the new SHA before updating.
-KUBEFLOW_MANIFESTS_SHA="2b97be072f7d8889a2404c00fcaac2027bdac17c"
+# shellcheck source=.github/resources/scripts/ci-istio.sh
+source "${C_DIR}/ci-istio.sh"
 
 # Collect pod diagnostics when a multi-user prerequisite misses its readiness deadline.
 wait_for_readiness() {
@@ -190,9 +189,7 @@ wait_for_readiness() {
 
 if [ "${MULTI_USER}" == "true" ]; then
   echo "Installing Istio..."
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-crds/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-namespace/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-install/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
+  apply_ci_istio
   # During upgrades the old pods may be deleted while kubectl is watching.
   wait_for_readiness istio-system "" 300s "Istio deployments" \
     rollout status deployment/istiod deployment/istio-ingressgateway

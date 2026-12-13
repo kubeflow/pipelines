@@ -42,6 +42,10 @@ import { StoragePath, StorageService } from './StoragePath';
 const v2Prefix = 'apis/v2';
 
 export interface ListRequest {
+  /** Whether this request may still update its table after asynchronous work. */
+  isCurrent?: () => boolean;
+  /** Signal a handled request error without confusing it with an empty successful page. */
+  onFailure?: () => void;
   filter?: string;
   orderAscending?: boolean;
   pageSize?: number;
@@ -71,11 +75,14 @@ export type JSONArray = JSONValue[];
 const crossBrowserFetch: FetchAPI = (url, init) =>
   fetch(url, { credentials: 'same-origin', ...init });
 
+/** The run was authorized, but the requested log source was absent. */
+export class LogSourceUnavailableError extends Error {}
+
 export class Apis {
   /**
    * Get pod logs
    */
-  public static getPodLogs(
+  public static async getPodLogs(
     runId: string,
     podName: string,
     podNamespace: string,
@@ -90,7 +97,19 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
-    return this._fetch(query);
+    const response = await crossBrowserFetch(query, { cache: 'no-store', redirect: 'error' });
+    if (response.redirected) {
+      throw new Error('Pod log request was redirected. Check your sign-in and retry.');
+    }
+    const text = await response.text();
+    if (response.ok) {
+      return text;
+    }
+    // A missing route or a concealed authorization failure can also return 404.
+    if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
+      throw new LogSourceUnavailableError(text);
+    }
+    throw new Error(text);
   }
 
   /**

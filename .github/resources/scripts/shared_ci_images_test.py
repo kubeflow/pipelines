@@ -95,7 +95,7 @@ class FakeAPI:
     def run(self, run_id):
         return self.current_run
 
-    def artifacts(self, run_id):
+    def artifacts(self, run_id, *, require_complete=False):
         return list(self.items.values())
 
     def artifact(self, artifact_id):
@@ -203,8 +203,8 @@ class SharedImageTests(unittest.TestCase):
             sleep=sleep,
         )
         self.assertEqual(now[0], 20)
-        self.assertEqual(len(self.api.items), 8)
-        self.assertEqual(len(state['sets']['images']), 7)
+        self.assertEqual(len(self.api.items), len(shared.IMAGES) + 1)
+        self.assertEqual(len(state['sets']['images']), len(shared.IMAGES))
         self.assertIsNone(state['sets']['images'][0]['files']['apiserver.tar'])
         shared.verify(self.api, state, self.consumer, self.directory, 'flat')
         self.assertEqual(
@@ -297,6 +297,188 @@ class SharedImageTests(unittest.TestCase):
         self.assertIn('If-None-Match: "one"', request.call_args_list[2].args[0])
         self.assertIn('If-None-Match: "two"', request.call_args_list[3].args[0])
         self.assertEqual(request.call_count, 5)
+
+    def test_run_revalidation_is_shared_by_steps_of_one_job(self):
+        path = self.directory / 'state.json.revalidation.json'
+        suffix = 'actions/runs/10'
+        run = run_for(self.producer)
+        with mock.patch.object(
+            shared.subprocess,
+            'run',
+            side_effect=[
+                self.response(document=run, headers={'ETag': 'W/"one"'}),
+                self.response(304),
+                self.response(
+                    document=dict(run, run_attempt=2),
+                    headers={'ETag': 'W/"two"'},
+                ),
+                self.response(304),
+            ],
+        ) as request:
+            # Each step is a separate process with its own client.
+            first = shared.GitHub('upstream/pipelines', path).run(10)
+            second = shared.GitHub('upstream/pipelines', path).run(10)
+            changed = shared.GitHub('upstream/pipelines', path).run(10)
+            settled = shared.GitHub('upstream/pipelines', path).run(10)
+        self.assertEqual(first, run)
+        self.assertEqual(second, run)
+        self.assertEqual(changed['run_attempt'], 2)
+        self.assertEqual(settled, changed)
+        commands = [call.args[0] for call in request.call_args_list]
+        self.assertFalse(any('If-None-Match' in arg for arg in commands[0]))
+        self.assertIn('If-None-Match: W/"one"', commands[1])
+        self.assertIn('If-None-Match: W/"one"', commands[2])
+        self.assertIn('If-None-Match: W/"two"', commands[3])
+        self.assertTrue(
+            all(f'repos/upstream/pipelines/{suffix}' in c for c in commands)
+        )
+        self.assertEqual(
+            json.loads(path.read_text()),
+            {suffix: shared.revalidation_entry('W/"two"', changed)},
+        )
+
+    def test_run_revalidation_misses_never_fail_or_reuse_a_response(self):
+        path = self.directory / 'state.json.revalidation.json'
+        suffix = 'actions/runs/10'
+        run = run_for(self.producer)
+        other = self.directory / 'other.json'
+        stored = {suffix: shared.revalidation_entry('W/"link"', run)}
+        other.write_text(json.dumps(stored))
+        # Valid JSON whose response no longer matches its digest.
+        altered = shared.revalidation_entry('W/"one"', run)
+        altered[1] = dict(run, run_attempt=2)
+        retagged = shared.revalidation_entry('W/"one"', run)
+        retagged[0] = 'W/"two"'
+        entries = [
+            None,
+            '{',
+            '[]',
+            json.dumps(
+                {'actions/runs/11': shared.revalidation_entry('W/"other"', run)}
+            ),
+            json.dumps({suffix: shared.revalidation_entry('', run)}),
+            json.dumps({suffix: shared.revalidation_entry('W/"one"', [run])}),
+            json.dumps({suffix: ['W/"one"', run]}),
+            json.dumps({suffix: ['W/"one"', run, 'not-a-digest']}),
+            json.dumps({suffix: altered}),
+            json.dumps({suffix: retagged}),
+            other,
+        ]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                path.unlink(missing_ok=True)
+                if isinstance(entry, Path):
+                    path.symlink_to(entry)
+                elif entry is not None:
+                    path.write_text(entry)
+                with mock.patch.object(
+                    shared.subprocess,
+                    'run',
+                    return_value=self.response(document=run),
+                ) as request:
+                    api = shared.GitHub('upstream/pipelines', path)
+                    self.assertEqual(api.run(10), run)
+                self.assertFalse(
+                    any(
+                        'If-None-Match' in arg
+                        for arg in request.call_args.args[0]
+                    )
+                )
+        # A response without a validator leaves nothing to revalidate.
+        self.assertEqual(json.loads(other.read_text()), stored)
+        path.unlink()
+        with mock.patch.object(
+            shared.subprocess, 'run', return_value=self.response(document=run)
+        ):
+            shared.GitHub('upstream/pipelines', path).run(10)
+        self.assertFalse(path.exists())
+
+    def test_run_reads_stay_unconditional_without_revalidation(self):
+        run = run_for(self.producer)
+        with mock.patch.object(
+            shared.subprocess,
+            'run',
+            return_value=self.response(document=run, headers={'ETag': '"one"'}),
+        ) as request:
+            api = shared.GitHub('upstream/pipelines')
+            self.assertEqual(api.run(10), run)
+            self.assertEqual(api.run(10), run)
+        self.assertEqual(request.call_count, 2)
+        for call in request.call_args_list:
+            self.assertFalse(
+                any('If-None-Match' in arg for arg in call.args[0])
+            )
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_verify_cli_records_the_run_validator_beside_its_state(self):
+        self.assertEqual(
+            shared.revalidation_path(Path('/tmp/kfp-shared-images.json')),
+            Path('/tmp/kfp-shared-images.json.revalidation.json'),
+        )
+        source = Path(shared.__file__).read_text()
+        self.assertIn(
+            'api.revalidation = revalidation_path(args.state)', source
+        )
+
+    def test_full_last_page_is_polled_again_until_its_successor_appears(self):
+        api = shared.GitHub('upstream/pipelines')
+        api.polling = True
+        suffix = 'actions/runs/10/artifacts?per_page=100'
+        page2 = suffix + '&page=2'
+        link = f'<https://api.github.com/{api.prefix}/{page2}>; rel="next"'
+        full = {
+            'total_count': 100,
+            'artifacts': [{'id': i} for i in range(100)],
+        }
+        # Artifact 101 leaves the first 100 unchanged. Even if GitHub kept the
+        # first page's ETag, a full last page is never asked for a 304.
+        responses = [
+            self.response(document=full, headers={'ETag': '"full"'}),
+            self.response(document=full, headers={'ETag': '"full"'}),
+            self.response(
+                document=dict(full, total_count=101),
+                headers={'ETag': '"full"', 'Link': link},
+            ),
+            self.response(
+                document={'total_count': 101, 'artifacts': [{'id': 100}]},
+                headers={'ETag': '"last"'},
+            ),
+            self.response(304),
+            self.response(304),
+        ]
+        with mock.patch.object(
+            shared.subprocess, 'run', side_effect=responses
+        ) as request:
+            self.assertEqual(len(api.artifacts(10)), 100)
+            self.assertEqual(len(api.artifacts(10)), 100)
+            self.assertEqual(len(api.artifacts(10)), 101)
+            # With a next link and a short last page, both are revalidated.
+            self.assertEqual(len(api.artifacts(10)), 101)
+        commands = [call.args[0] for call in request.call_args_list]
+        for command in commands[:4]:
+            self.assertFalse(any('If-None-Match' in arg for arg in command))
+        self.assertIn('If-None-Match: "full"', commands[4])
+        self.assertIn('If-None-Match: "last"', commands[5])
+        self.assertEqual(request.call_count, 6)
+
+    def test_pages_that_could_hide_a_successor(self):
+        counted = {'total_count': 2, 'artifacts': [{'id': 1}, {'id': 2}]}
+        run = run_for(self.producer)
+        for suffix, document, next_page, expected in (
+            ('artifacts?per_page=2', counted, None, True),
+            ('artifacts?per_page=3', counted, None, False),
+            ('artifacts?per_page=2', counted, 'artifacts?page=2', False),
+            ('artifacts?page=1&per_page=2', counted, None, True),
+            ('artifacts', counted, None, True),
+            ('refs?per_page=100', [{'ref': 'a'}], None, True),
+            ('refs?per_page=100', [{'ref': 'a'}], 'refs?page=2', False),
+            ('actions/runs/10', run, None, False),
+        ):
+            with self.subTest(suffix=suffix, next_page=next_page):
+                self.assertIs(
+                    shared.may_hide_next_page(suffix, document, next_page),
+                    expected,
+                )
 
     def test_uncached_304_and_unsafe_pagination_fail_closed(self):
         api = shared.GitHub('upstream/pipelines')
@@ -758,7 +940,7 @@ class SharedImageTests(unittest.TestCase):
         with self.assertRaisesRegex(shared.InvalidEvidence, 'Mixed source'):
             shared.make_manifest(self.producer, 'amd64', records, self.api)
 
-    def test_seven_distinct_images_are_required(self):
+    def test_all_distinct_images_are_required(self):
         records = self.api.images('amd64', self.directory)
         for invalid in (records[:-1], records[:-1] + [records[0]]):
             with self.assertRaises(shared.InvalidEvidence):
@@ -1029,13 +1211,83 @@ class SharedImageTests(unittest.TestCase):
                         'images',
                         self.state_path,
                         timeout=400,
-                        poll=30,
                         clock=lambda: now[0],
                         sleep=sleep,
                     )
                 self.assertEqual(runs.call_count, 1)
                 self.assertEqual(document.call_count, 1)
-        self.assertEqual(sleeps, [30] * 13 + [10])
+        self.assertEqual(
+            sleeps, [10] * 6 + [20, 40] + [60] * 3 + [40] + [10] * 6
+        )
+
+    def assert_late_publication_is_verified(
+        self, timeout, poll, publish_at, expected
+    ):
+        now = [0]
+        run = self.api.run
+
+        def read_run(run_id):
+            # The real GitHub client refuses to start a request at the deadline.
+            if now[0] >= self.api.deadline:
+                raise shared.APIError('GitHub API wait deadline reached')
+            return run(run_id)
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] >= publish_at and len(self.api.items) == 1:
+                self.api.images('amd64', self.directory)
+
+        with mock.patch.object(self.api, 'run', side_effect=read_run):
+            state = shared.resolve(
+                self.api,
+                self.consumer,
+                'amd64',
+                'images',
+                self.state_path,
+                timeout=timeout,
+                poll=poll,
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+        self.assertEqual(now[0], expected)
+        self.assertEqual(state['identity'], self.producer)
+
+    def test_build_publishing_in_final_minute_is_verified_before_deadline(self):
+        self.assert_late_publication_is_verified(2400, 10, 2350, 2350)
+
+    def test_last_usable_poll_with_unaligned_deadline(self):
+        self.assert_late_publication_is_verified(405, 10, 399, 400)
+
+    def test_last_usable_poll_with_interval_not_dividing_backoff_cap(self):
+        self.assert_late_publication_is_verified(403, 7, 399, 399)
+
+    def test_completed_producer_rechecks_publication_without_build_backoff(
+        self,
+    ):
+        now = [0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+            if now[0] >= 120:
+                self.api.current_run.update(
+                    status='completed', conclusion='success'
+                )
+            if now[0] >= 130:
+                self.api.images('amd64', self.directory)
+
+        state = shared.resolve(
+            self.api,
+            self.consumer,
+            'amd64',
+            'images',
+            self.state_path,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+        self.assertEqual(sleeps, [10] * 6 + [20, 40, 10])
+        self.assertEqual(state['identity'], self.producer)
 
     def test_attempt_change_during_initial_wait_rejects_reselection(self):
         now = [0]

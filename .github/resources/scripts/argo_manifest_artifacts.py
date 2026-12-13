@@ -313,7 +313,18 @@ def main() -> None:
     if args.command == 'prepare':
         prepare(args.output)
     elif args.command == 'verify':
-        verify(args.directory, json.loads(args.state.read_text()))
+        state = json.loads(args.state.read_text())
+        consumer = shared.environment_identity()
+        # The image verify of this job read the same producer run moments ago.
+        # Recheck the attempt with its ETag: GitHub still answers, and an
+        # unchanged run is a 304 that is not charged to the request limit.
+        api = shared.GitHub(
+            consumer['repository'], shared.revalidation_path(args.state)
+        )
+        try:
+            verify(args.directory, state, api=api, consumer=consumer)
+        finally:
+            api.accounting.emit('verify')
     else:
         install(args.directory, args.version)
 

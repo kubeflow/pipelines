@@ -13,10 +13,12 @@
 'use strict';
 
 const path = require('node:path');
-const {enabledBranches, queueEnabled} = require('./merge_queue_policy');
+const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
 const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
+const {isCompletedRun} = require('./ci_workflow_attempts');
+const {withConditionalRequests} = require('./github_conditional_requests');
 const QUEUE_REF = /^gh-readonly-queue\/(master|main|release-2\.18)\/pr-[1-9][0-9]*-[A-Za-z0-9-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
@@ -43,6 +45,21 @@ async function dispatchGroup(options) {
     try {
       core.info(JSON.stringify({event: 'queue_candidate_dispatch', candidate: group.head, ...counts}));
     } catch { /* Accounting must preserve the dispatch result. */ }
+  }
+}
+
+// Reserve half of both hourly budgets for required checks and queue recovery.
+async function hasDispatchBudget(github) {
+  try {
+    const {data: {resources}} = await github.rest.rateLimit.get();
+    return ['core', 'graphql'].every(name => {
+      const budget = resources[name];
+      return Number.isSafeInteger(budget?.limit) && budget.limit > 0 &&
+        Number.isSafeInteger(budget.remaining) && budget.remaining <= budget.limit &&
+        budget.remaining >= budget.limit / 2;
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -96,6 +113,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     return {workflow, statusContext, attempt};
   };
 
+  let needsBudget = initial.speculative;
   for (let offset = 0; offset < expected.length; offset += DISPATCH_CONCURRENCY) {
     const batch = [];
     let reservationError;
@@ -110,6 +128,14 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     if (!batch.length) {
       if (reservationError) throw reservationError;
       continue;
+    }
+    // Probe once per follower with missing work, before writing any receipts.
+    if (needsBudget) {
+      if (!await hasDispatchBudget(github)) {
+        core.info(`Deferring queue candidate ${group.head}: API budget low or unavailable.`);
+        return;
+      }
+      needsBudget = false;
     }
     if (!await current()) return;
 
@@ -152,13 +178,14 @@ function candidateBranch(refs, baseRef, head, prefix) {
   return matches[0]?.ref.slice(11);
 }
 
-async function dispatchCandidates({github, context, root = process.env.GITHUB_WORKSPACE, core,
+async function dispatchCandidates({github, context, discovery, root = process.env.GITHUB_WORKSPACE, core,
   loadInventory = loadBaseInventory, now = () => Date.now()}) {
   const failures = [];
-  for (const baseRef of await enabledBranches({github, context, root})) {
+  discovery ??= discoveryPolicy({github, context, root});
+  for (const baseRef of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
-      if (!await queueEnabled({github, context, branch: baseRef, root})) continue;
+      await discovery.verifyRule(baseRef);
       const entries = await readQueue(github, context, baseRef);
       const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
       if (!heads.size) continue; // GitHub may not have built an enqueued entry yet.
@@ -172,8 +199,11 @@ async function dispatchCandidates({github, context, root = process.env.GITHUB_WO
         const group = {head, branch, baseRef};
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});
-          // Recovery does not depend on workflow_run delivery. This trusted
-          // scheduled controller can independently publish evidence.
+        } catch (error) {
+          failures.push(`${head}: ${error.message}`);
+        }
+        // Existing runs still need a verdict when a missing lane fails to start.
+        try {
           await reconcile({github, context, group, root, core, loadInventory});
         } catch (error) {
           failures.push(`${head}: ${error.message}`);
@@ -228,7 +258,7 @@ async function cancelObsoleteCandidates({github, context, core,
     const match = QUEUE_REF.exec(run?.head_branch || '');
     return match && (!trigger || (run.head_branch === trigger.branch && run.head_sha === trigger.head)) &&
       branches.includes(match[1]) && workflowPaths.has(run.path) &&
-      ['workflow_dispatch', 'merge_group'].includes(run.event) && active.has(run.status) &&
+      ['workflow_dispatch', 'merge_group'].includes(run.event) &&
       // Original dispatch identity survives a human-triggered rerun. A matching
       // reservation alone also matches independent manual dispatches.
       (run.event !== 'workflow_dispatch' || (run.actor?.id === 41898282 &&
@@ -241,7 +271,7 @@ async function cancelObsoleteCandidates({github, context, core,
   const seen = new Set();
   const failures = [];
   for (const run of runs) {
-    if (!eligible(run) || seen.has(run.id)) continue;
+    if (!eligible(run) || !active.has(run.status) || seen.has(run.id)) continue;
     seen.add(run.id);
     try {
       const invalid = invalidRunMetadata(run);
@@ -267,14 +297,26 @@ async function cancelObsoleteCandidates({github, context, core,
           Date.parse(status.created_at) <= Date.parse(run.created_at));
         if (!reserved) continue;
       }
-      const {data: current} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: run.id});
-      if (!eligible(current) || current.id !== run.id || current.run_attempt !== run.run_attempt ||
-          current.head_branch !== run.head_branch || current.head_sha !== run.head_sha ||
-          current.path !== run.path || current.event !== run.event) continue;
+      const sameAttempt = other => eligible(other) && other.id === run.id && other.run_attempt === run.run_attempt &&
+        other.head_branch === run.head_branch && other.head_sha === run.head_sha &&
+        other.path === run.path && other.event === run.event &&
+        other.repository?.full_name === `${context.repo.owner}/${context.repo.repo}`;
+      const runRequest = {...context.repo, run_id: run.id};
+      const {data: current} = await github.rest.actions.getWorkflowRun(runRequest);
+      if (!sameAttempt(current) || !active.has(current.status)) continue;
       const currentInvalid = invalidRunMetadata(current);
       if (currentInvalid) throw new Error(`Invalid current cleanup workflow attempt ${currentInvalid}`);
       if (await candidateHead(github, context, run.head_branch) === run.head_sha) continue;
-      await github.rest.actions.cancelWorkflowRun({...context.repo, run_id: run.id});
+      try {
+        await github.rest.actions.cancelWorkflowRun(runRequest);
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        // A parallel cleanup or natural completion can win after the ref check.
+        const {data: latest} = await github.rest.actions.getWorkflowRun(runRequest);
+        if (!sameAttempt(latest) || !isCompletedRun(latest) || invalidRunMetadata(latest)) throw error;
+        core.info(`Obsolete queue workflow run ${run.id} already completed.`);
+        continue;
+      }
       core.info(`Cancelled obsolete queue workflow run ${run.id}.`);
     } catch (error) {
       failures.push(`${run.id}: ${error.message}`);
@@ -283,7 +325,13 @@ async function cancelObsoleteCandidates({github, context, core,
   if (failures.length) throw new Error(failures.join('; '));
 }
 
-async function reconcileQueue(options) {
+// One reconciliation reads the same branch rules, repository and candidate
+// refs for every PR. Unchanged repeats are revalidated instead of charged.
+function reconcileQueue(options) {
+  return withConditionalRequests(options.github, () => reconcileEvent(options));
+}
+
+async function reconcileEvent(options) {
   const {github, context} = options;
   if (context.eventName !== 'schedule') {
     if (context.eventName === 'workflow_run' && context.payload.action !== 'completed') return;
@@ -306,20 +354,21 @@ async function reconcileQueue(options) {
     if (!group || context.payload.workflow_run.repository?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return;
     const branches = await enabledBranches(options);
     if (!branches.includes(group.baseRef)) return;
-    // A late completion for a deleted/rebuilt ref may only clean up that
-    // obsolete candidate. The independent workflow_run publisher owns status.
+    // Enqueue and scheduled recovery dispatch missing workflows. Completions only
+    // need cleanup when the ref has changed; the independent publisher owns status.
     const head = await candidateHead(github, context, group.branch);
-    if (head === group.head) await dispatchGroup({...options, group});
-    else await cancelObsoleteCandidates({...options, branches});
+    if (head !== group.head) await cancelObsoleteCandidates({...options, branches});
     return;
   }
 
   const errors = [];
-  try { await cancelObsoleteCandidates(options); } catch (error) { errors.push(error.message); }
-  try { await sweep(options); } catch (error) { errors.push(error.message); }
+  const discovery = discoveryPolicy({...options, root: options.root ?? process.env.GITHUB_WORKSPACE});
+  const branches = await discovery.branches();
+  try { await cancelObsoleteCandidates({...options, branches}); } catch (error) { errors.push(error.message); }
+  try { await sweep({...options, discovery}); } catch (error) { errors.push(error.message); }
   // A failed admission API call for one PR must not strand other candidates.
   // Candidate inspection independently fails closed on any unresolved holds.
-  try { await dispatchCandidates(options); } catch (error) { errors.push(error.message); }
+  try { await dispatchCandidates({...options, discovery}); } catch (error) { errors.push(error.message); }
   if (errors.length) throw new Error(errors.join('; '));
 }
 

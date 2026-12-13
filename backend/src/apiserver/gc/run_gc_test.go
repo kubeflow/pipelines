@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
@@ -33,6 +34,7 @@ import (
 
 // fakeRunStore records GC method calls; supports multi-batch sequences via archiveReturnSequence/deleteReturnSequence.
 type fakeRunStore struct {
+	afterBatch            func()
 	archiveCalls          int
 	archiveCutoff         int64
 	archiveBatch          int
@@ -51,6 +53,9 @@ type fakeRunStore struct {
 func (f *fakeRunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize int) (int64, error) {
 	callIndex := f.archiveCalls
 	f.archiveCalls++
+	if f.afterBatch != nil {
+		defer f.afterBatch()
+	}
 	f.archiveCutoff = archiveCutoffEpoch
 	f.archiveBatch = batchSize
 	if f.archiveReturnSequence != nil && callIndex < len(f.archiveReturnSequence) {
@@ -62,6 +67,9 @@ func (f *fakeRunStore) ArchiveExpiredRuns(archiveCutoffEpoch int64, batchSize in
 func (f *fakeRunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize int) (int64, error) {
 	callIndex := f.deleteCalls
 	f.deleteCalls++
+	if f.afterBatch != nil {
+		defer f.afterBatch()
+	}
 	f.deleteCutoff = deleteCutoffEpoch
 	f.deleteBatch = batchSize
 	if f.deleteReturnSequence != nil && callIndex < len(f.deleteReturnSequence) {
@@ -112,6 +120,7 @@ func resetGCConfig() {
 	viper.Set(common.RunsRetentionTime, "")
 	viper.Set(common.ArchivedRunsRetentionTime, "")
 	viper.Set(common.RunsGCBatchSize, "")
+	viper.Set(common.RunsGCIndexPrepareOnly, false)
 }
 
 func TestCollect_BothDisabled(t *testing.T) {
@@ -642,6 +651,198 @@ func TestLeaderLifecycle_SecondCallbackWaitsForFirstToDrain(t *testing.T) {
 	assert.Equal(t, int32(2), runLoopStarts.Load())
 }
 
+func TestReadinessFailureRestartsSeparationInterval(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	ready := false
+	gc := &RunGarbageCollector{
+		runStore:     store,
+		nowFunc:      func() int64 { return 1000000 },
+		indexPrepare: func(context.Context) (bool, error) { return false, nil },
+		indexReady:   func() bool { return ready },
+	}
+	state := indexPreparationState{prepared: true}
+	gc.runCycle(t.Context(), &state)
+	require.Zero(t, store.archiveCalls)
+	ready = true
+	require.Equal(t, common.GetRunsGCInterval(), gc.runCycle(t.Context(), &state))
+	require.Zero(t, store.archiveCalls, "allow a full interval after readiness recovers")
+	gc.runCycle(t.Context(), &state)
+	require.Equal(t, 1, store.archiveCalls)
+}
+
+func TestSteadyStateCollectionCadence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetGCConfig()
+		defer resetGCConfig()
+		viper.Set(common.RunsRetentionTime, "1h")
+		interval := common.GetRunsGCInterval()
+		store := &fakeRunStore{}
+		gc := &RunGarbageCollector{
+			runStore: store,
+			nowFunc:  func() int64 { return time.Now().Unix() },
+			indexPrepare: func(context.Context) (bool, error) {
+				time.Sleep(interval / 4)
+				return false, nil
+			},
+		}
+		state := indexPreparationState{}
+		require.Equal(t, interval, gc.runCycle(t.Context(), &state), "a new leader waits a full interval")
+		require.Equal(t, interval-interval/4, gc.runCycle(t.Context(), &state))
+		store.afterBatch = func() { time.Sleep(interval) }
+		require.Zero(t, gc.runCycle(t.Context(), &state), "a tick is due after an overrun")
+		require.Equal(t, 2, store.archiveCalls)
+	})
+}
+
+func TestCollectStopsOnPrepareOnlyReload(t *testing.T) {
+	for _, value := range []string{"true", "invalid"} {
+		for _, phase := range []string{"archive", "delete"} {
+			t.Run(phase+"/"+value, func(t *testing.T) {
+				resetGCConfig()
+				defer resetGCConfig()
+				viper.Set(common.ArchivedRunsRetentionTime, "1h")
+				if phase == "archive" {
+					viper.Set(common.RunsRetentionTime, "1h")
+				}
+				store := &fakeRunStore{afterBatch: func() { viper.Set(common.RunsGCIndexPrepareOnly, value) }}
+				store.archiveReturnSequence = []int64{int64(common.GetRunsGCBatchSize())}
+				store.deleteReturnSequence = store.archiveReturnSequence
+				gc := &RunGarbageCollector{runStore: store, nowFunc: func() int64 { return 1000000 }}
+				gc.collect(t.Context())
+				require.Equal(t, 1, store.archiveCalls+store.deleteCalls)
+			})
+		}
+	}
+}
+
+func TestIndexPreparationSeparatesCatchUp(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	built := false
+	collector := &RunGarbageCollector{runStore: store, nowFunc: func() int64 { return 1000000 }, indexPrepare: func(context.Context) (bool, error) { return built, nil }}
+	state := indexPreparationState{}
+	// Even pre-existing indexes wait one interval on a new leader.
+	require.Equal(t, common.GetRunsGCInterval(), collector.runCycle(context.Background(), &state))
+	assert.Zero(t, store.archiveCalls)
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 1, store.archiveCalls)
+	built = true
+	require.Equal(t, common.GetRunsGCInterval(), collector.runCycle(context.Background(), &state))
+	assert.Equal(t, 1, store.archiveCalls, "new build must not trigger immediate catch-up")
+	built = false
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 2, store.archiveCalls)
+}
+
+func TestIndexPreparationOnly(t *testing.T) {
+	for _, retention := range []string{"", "1h"} {
+		t.Run("retention="+retention, func(t *testing.T) {
+			resetGCConfig()
+			defer resetGCConfig()
+			viper.Set(common.RunsGCIndexPrepareOnly, true)
+			viper.Set(common.RunsRetentionTime, retention)
+			viper.Set(common.ArchivedRunsRetentionTime, retention)
+			store := &fakeRunStore{}
+			preparations := 0
+			collector := &RunGarbageCollector{runStore: store, indexPrepare: func(context.Context) (bool, error) { preparations++; return false, nil }}
+			state := indexPreparationState{}
+			collector.runCycle(context.Background(), &state)
+			collector.runCycle(context.Background(), &state)
+			assert.Equal(t, 2, preparations)
+			assert.Zero(t, store.archiveCalls)
+			assert.Zero(t, store.deleteCalls)
+		})
+	}
+}
+
+func TestIndexPreparationRetriesAndCancellation(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	attempts := 0
+	collector := &RunGarbageCollector{runStore: store, indexPrepare: func(ctx context.Context) (bool, error) {
+		attempts++
+		return false, fmt.Errorf("metadata lock unavailable")
+	}}
+	state := indexPreparationState{}
+	for i := 0; i < 8; i++ {
+		delay := collector.runCycle(context.Background(), &state)
+		assert.GreaterOrEqual(t, delay, time.Minute)
+		assert.LessOrEqual(t, delay, 15*time.Minute)
+	}
+	assert.Zero(t, store.archiveCalls)
+	assert.Equal(t, 4, state.failures)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	collector.runCycle(ctx, &state)
+	assert.Equal(t, 8, attempts, "canceled leader must not start DDL")
+	viper.Set(common.RunsRetentionTime, "")
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 8, attempts, "disabled retention must not retry DDL")
+	assert.Zero(t, state.failures)
+	viper.Set(common.RunsGCIndexPrepareOnly, true)
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 9, attempts, "prepare-only must resume DDL")
+	assert.False(t, sleepUnlessDone(ctx, 12*time.Hour))
+}
+
+func TestIndexPreparationReceivesLeaderCancellation(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsGCIndexPrepareOnly, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
+	done := make(chan struct{})
+	collector := &RunGarbageCollector{indexPrepare: func(ctx context.Context) (bool, error) { close(entered); <-ctx.Done(); return false, ctx.Err() }}
+	go func() { defer close(done); collector.runLoop(ctx) }()
+	requireSignal(t, entered, "index preparation did not start")
+	cancel()
+	requireSignal(t, done, "index preparation did not stop with leader context")
+}
+
+func TestCollectInvalidPrepareOnlyNeverDeletes(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsGCIndexPrepareOnly, "tru")
+	viper.Set(common.RunsRetentionTime, "1h")
+	viper.Set(common.ArchivedRunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	collector := &RunGarbageCollector{runStore: store}
+	collector.collect(context.Background())
+	assert.Zero(t, store.archiveCalls)
+	assert.Zero(t, store.deleteCalls)
+}
+
+func TestIndexPreparationFailureRestartsSeparationInterval(t *testing.T) {
+	resetGCConfig()
+	defer resetGCConfig()
+	viper.Set(common.RunsRetentionTime, "1h")
+	store := &fakeRunStore{}
+	failed := true
+	collector := &RunGarbageCollector{runStore: store, nowFunc: func() int64 { return 1000000 }, indexPrepare: func(context.Context) (bool, error) {
+		if failed {
+			return true, fmt.Errorf("second index build interrupted")
+		}
+		return false, nil
+	}}
+	state := indexPreparationState{prepared: true}
+	collector.runCycle(context.Background(), &state)
+	assert.False(t, state.prepared)
+	failed = false
+	require.Equal(t, common.GetRunsGCInterval(), collector.runCycle(context.Background(), &state))
+	assert.Zero(t, store.archiveCalls)
+	assert.Zero(t, state.failures)
+	collector.runCycle(context.Background(), &state)
+	assert.Equal(t, 1, store.archiveCalls)
+}
+
 // Regression: archiving an experiment must start the archived-run retention
 // window, so a collection pass right after archival keeps the experiment's
 // old runs and only deletes them once ARCHIVED_RUNS_RETENTION_TIME elapses.
@@ -671,7 +872,7 @@ func TestCollect_KeepsExperimentArchivedRunsForRetentionWindow(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, expStore.ArchiveExperiment(expID))
+	require.NoError(t, expStore.ArchiveExperiment(expID, nil))
 
 	now := archivedAt + 60*60
 	gc := &RunGarbageCollector{runStore: runStore, nowFunc: func() int64 { return now }}

@@ -333,7 +333,7 @@ class CIImagesClientTest(unittest.TestCase):
                 return json.dumps({'sha': WORKFLOW_SHA})
             if '/contents/' in endpoint:
                 return json.dumps({'type': 'file', 'path': client.WORKFLOW})
-            if 'workflow_dispatch&' in endpoint:
+            if endpoint.endswith('/runs?per_page=100'):
                 return json.dumps({'workflow_runs': [self.run_data()]})
             data = self.run_data()
             if failure:
