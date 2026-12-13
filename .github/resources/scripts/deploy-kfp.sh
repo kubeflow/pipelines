@@ -128,6 +128,11 @@ if [ "${POD_TO_POD_TLS_ENABLED}" == "true" ] && { [ "${CACHE_DISABLED}" == "true
   exit 1
 fi
 
+if [ "${MULTI_USER}" == "true" ] && [ "${ARTIFACT_PROXY_ENABLED}" == "true" ] && [ "${CACHE_DISABLED}" == "true" ]; then
+  echo "ERROR: ARTIFACT_PROXY_ENABLED cannot be combined with CACHE_DISABLED in multi-user mode (no overlay exists for that deployment)." >&2
+  exit 1
+fi
+
 if [ -n "${KFP_ARGO_MANIFESTS_DIRECTORY:-}" ]; then
   selected_argo_version="${AWF_VERSION:-$(cat third_party/argo/VERSION)}"
   python3 "${C_DIR}/argo_manifest_artifacts.py" install \

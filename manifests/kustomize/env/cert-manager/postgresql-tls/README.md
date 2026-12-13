@@ -33,8 +33,20 @@ cert-manager renews both certificates before they expire. The API server trusts
 the CA rather than the server certificate, so a renewed server certificate stays
 trusted. PostgreSQL reads its certificate at startup and on reload, so restart
 or reload PostgreSQL after the server certificate is renewed, for example with
-`kubectl -n kubeflow rollout restart deployment/postgres`. If the CA itself is
-renewed, restart both PostgreSQL and the API server.
+`kubectl -n kubeflow rollout restart deployment/postgres`.
+
+Renewing the CA does not reissue the server certificate, and by default the
+renewed CA has a new private key. A server certificate signed by the old CA then
+fails verification. After the CA is renewed:
+
+1. Delete the server certificate's secret so cert-manager reissues it from the
+   new CA, and wait for the new certificate:
+   `kubectl -n kubeflow delete secret postgres-tls`, then
+   `kubectl -n kubeflow wait --for=condition=Ready certificate/postgres-tls`.
+2. Confirm the new CA signed it: `ca.crt` in the `postgres-tls` secret must
+   match `tls.crt` in the `postgres-tls-ca` secret.
+3. Restart PostgreSQL and the API server:
+   `kubectl -n kubeflow rollout restart deployment/postgres deployment/ml-pipeline`.
 
 ## Limitations
 

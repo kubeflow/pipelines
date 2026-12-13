@@ -28,7 +28,7 @@ class APIServerProbeTest(unittest.TestCase):
             with self.subTest(overlay=overlay):
                 self.check_probes(overlay)
 
-    def check_probes(self, overlay) -> None:
+    def check_probes(self, overlay: str) -> None:
         resources = render(
             REPO_ROOT / 'manifests/kustomize/env/cert-manager' / overlay
         )

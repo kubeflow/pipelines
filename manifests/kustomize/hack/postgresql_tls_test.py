@@ -16,8 +16,11 @@
 import json
 import posixpath
 import unittest
+from typing import Any
 
 from tensorboard_signing_key_test import REPO_ROOT, render, resource
+
+Manifest = dict[str, Any]
 
 TLS_OVERLAYS = {
     'user': 'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls-postgresql',
@@ -25,7 +28,7 @@ TLS_OVERLAYS = {
 }
 
 
-def container(deployment, name):
+def container(deployment: Manifest, name: str) -> Manifest:
     return next(
         item
         for item in deployment['spec']['template']['spec']['containers']
@@ -33,7 +36,7 @@ def container(deployment, name):
     )
 
 
-def volume(deployment, name):
+def volume(deployment: Manifest, name: str) -> Manifest:
     return next(
         item
         for item in deployment['spec']['template']['spec']['volumes']
@@ -41,7 +44,7 @@ def volume(deployment, name):
     )
 
 
-def mount_for(container_spec, path):
+def mount_for(container_spec: Manifest, path: str) -> Manifest:
     """Return the volume mount that contains the file at path."""
     mounts = [
         mount
@@ -54,13 +57,13 @@ def mount_for(container_spec, path):
 
 class PostgreSQLTLSTest(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.overlays = {
             name: render(REPO_ROOT / path, allow_external_patches=True)
             for name, path in TLS_OVERLAYS.items()
         }
 
-    def test_api_server_verifies_the_database_against_the_ca(self):
+    def test_api_server_verifies_the_database_against_the_ca(self) -> None:
         for name, resources in self.overlays.items():
             with self.subTest(overlay=name):
                 config = resource(
@@ -90,7 +93,9 @@ class PostgreSQLTLSTest(unittest.TestCase):
                     ],
                 )
 
-    def test_server_certificate_is_issued_by_the_ca_for_the_database_host(self):
+    def test_server_certificate_is_issued_by_the_ca_for_the_database_host(
+        self,
+    ) -> None:
         for name, resources in self.overlays.items():
             with self.subTest(overlay=name):
                 ca = resource(resources, 'Certificate', 'postgres-tls-ca')
@@ -126,7 +131,7 @@ class PostgreSQLTLSTest(unittest.TestCase):
                     self.assertIn('duration', certificate['spec'])
                     self.assertIn('renewBefore', certificate['spec'])
 
-    def test_postgres_serves_tls_and_refuses_plaintext(self):
+    def test_postgres_serves_tls_and_refuses_plaintext(self) -> None:
         for name, resources in self.overlays.items():
             with self.subTest(overlay=name):
                 deployment = resource(resources, 'Deployment', 'postgres')
@@ -175,7 +180,9 @@ class PostgreSQLTLSTest(unittest.TestCase):
                     )
                 )
 
-    def test_overlay_without_tls_still_requires_an_explicit_sslmode(self):
+    def test_overlay_without_tls_still_requires_an_explicit_sslmode(
+        self,
+    ) -> None:
         resources = render(
             REPO_ROOT / 'manifests/kustomize/env/platform-agnostic-postgresql'
         )
