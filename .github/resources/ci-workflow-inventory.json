@@ -1134,6 +1134,13 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/queue-failure-observer.yml",
+      "name": "Queue failure observations",
+      "header_sha256": "038242e79139d978bdb767a95c6332454eca1397d98303fb4e9f77e51aaf2fd0",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/readthedocs-builds.yml",
       "name": "KFP Readthedocs Release Readiness",
       "header_sha256": "43c997c3eae50d1c24b8aa233a193646e8bc61c304419aea417017549664a467",

@@ -821,6 +821,23 @@ revoking valid CI, and scheduled recovery can retry. The
 budget is exhausted, fix or rerun PR CI; a new verified workflow fingerprint
 automatically permits admission again without adding queue labels manually.
 
+### Queue failure observations
+
+The read-only Queue failure observations workflow follows completed E2E and SDK
+queue runs. It uses default-branch code, metadata from the exact attempt and
+`KFP_FAILURE_V1` check annotations. Treat these notices as untrusted telemetry.
+No classification changes queue membership, approvals, checks or retry budgets.
+
+Inspect the job summary or search its log for `queue_failure_observation`.
+Compare outcomes by branch, PR and workflow, retaining the SHA, run and attempt
+to distinguish a rerun from a rebuilt candidate. A later pass alone does not
+establish that a failure was transient. Only complete reports with the same
+direct signal for every failed case can suggest a transient failure. A fixture
+collision indicates a test defect. Shared log clues and mixed signals warrant
+investigation. Missing or invalid evidence stays unknown. The observer does
+not read arbitrary logs or artifacts. It examines at most 100 jobs and up to
+eight unsuccessful jobs with fewer than 100 annotations each.
+
 ### Automatic PR Gate recovery
 
 When an otherwise eligible PR has a failed `ci-passed` aggregate, admission also
