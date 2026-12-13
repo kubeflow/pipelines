@@ -1089,6 +1089,11 @@ func (r *ResourceManager) GetRun(runId string) (*model.Run, error) {
 	return r.GetRunWithHydration(runId, true)
 }
 
+// GetRunLogScope resolves the namespace and workflow for log authorization.
+func (r *ResourceManager) GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error) {
+	return r.runStore.GetRunLogScope(ctx, runID)
+}
+
 // GetRunWithHydration fetches a run with optional task hydration.
 // If hydrateTasks is true, full task details are loaded (expensive operation).
 // If hydrateTasks is false, only task count is populated (lightweight operation).

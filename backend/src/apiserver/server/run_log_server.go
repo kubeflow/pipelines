@@ -135,12 +135,24 @@ func (w *runLogResponseWriter) Write(data []byte) (int, error) {
 // The dedicated readLog verb keeps log access behind a SubjectAccessReview even
 // in shared read mode, which auto-approves the shared get/list verbs.
 func (s *RunLogServer) authorize(r *http.Request, runID string) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	namespace, workflow, err := s.resourceManager.GetRunLogScope(r.Context(), runID)
+	if err != nil {
+		return err
+	}
+	if workflow == "" {
+		return util.NewInvalidInputError("A run must have a workflow name in multi-user mode")
+	}
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
 	ctx := metadata.NewIncomingContext(r.Context(), md)
-	return s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadLog})
+	return s.authorizeRunScope(ctx, runID, &authorizationv1.ResourceAttributes{
+		Verb: common.RbacResourceVerbReadLog, Namespace: namespace, Name: workflow,
+	})
 }
 
 // Both authorization and the archive-context lookup read persisted run data.
