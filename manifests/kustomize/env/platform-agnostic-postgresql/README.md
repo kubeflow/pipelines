@@ -3,8 +3,8 @@
 `platform-agnostic-postgresql` and
 `platform-agnostic-multi-user-postgresql` require the deploying operator to
 explicitly choose the PostgreSQL `sslmode`. The overlays intentionally do not
-default this choice: an omitted value makes the API server and cache server
-fail before connecting to PostgreSQL, rather than silently using plaintext.
+default this choice: an omitted value makes the API server fail before
+connecting to PostgreSQL, rather than silently using plaintext.
 
 Create an overlay that references the desired PostgreSQL base and merges the
 connection parameters into `pipeline-install-config`:
@@ -31,8 +31,16 @@ For a TLS-protected PostgreSQL connection, set `sslmode` to an appropriate
 value such as `verify-full` and include the corresponding PostgreSQL client
 parameters (for example, a trusted CA certificate path). The operator is
 responsible for configuring PostgreSQL TLS and mounting those certificate files
-in the API server and cache server. Certificate provisioning and pod-to-pod TLS
-manifests are outside these overlays' scope.
+in the API server. Certificate provisioning for the database
+connection is outside these overlays' scope.
 
 Use the same pattern with
 `platform-agnostic-multi-user-postgresql` for a multi-user installation.
+
+## Pod-to-pod TLS
+
+For a standalone installation with TLS between the KFP components, use
+[`cert-manager/platform-agnostic-standalone-tls-postgresql`](../cert-manager/platform-agnostic-standalone-tls-postgresql/README.md)
+in place of `platform-agnostic-postgresql`. It inherits the same required
+`sslmode` choice. Its TLS covers the traffic between KFP components, not the
+API server's connection to PostgreSQL, which the `sslmode` above protects.

@@ -48,6 +48,19 @@ report_iam_conntrack_window() {
 # and Profile reconciliation. Preserve that entire conntrack window on failure.
 trap report_iam_conntrack_window EXIT
 
+# Each PostgreSQL overlay mirrors a MySQL one: "postgresql" for the default
+# variant and "postgresql-<variant>" for the others.
+database_overlay() {
+  local variant="$1"
+  if [ "${DB_TYPE}" != "pgx" ]; then
+    echo "${variant}"
+  elif [ "${variant}" == "default" ]; then
+    echo "postgresql"
+  else
+    echo "postgresql-${variant}"
+  fi
+}
+
 # Loop over script arguments passed. This uses a single switch-case
 # block with default value in case we want to make alternative deployments
 # in the future.
@@ -205,30 +218,17 @@ fi
 
 # Manifests will be deployed according to the flag provided
 if [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" != "kubernetes" ]; then
-  TEST_MANIFESTS="${TEST_MANIFESTS}/standalone"
-
-  if $POD_TO_POD_TLS_ENABLED && [ "${DB_TYPE}" == "pgx" ]; then
-    echo "Error: POD_TO_POD_TLS_ENABLED and DB_TYPE=pgx cannot be used together (TLS+PostgreSQL overlay not yet implemented)." >&2
-    exit 1
-  fi
-  if [ "${DB_TYPE}" == "pgx" ] && { $CACHE_DISABLED || $USE_PROXY; }; then
-    echo "Error: DB_TYPE=pgx cannot be combined with CACHE_DISABLED or USE_PROXY." >&2
-    exit 1
-  fi
-
+  variant="default"
   if $CACHE_DISABLED && $USE_PROXY; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled-proxy"
+    variant="cache-disabled-proxy"
   elif $CACHE_DISABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled"
+    variant="cache-disabled"
   elif $USE_PROXY; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/proxy"
+    variant="proxy"
   elif $POD_TO_POD_TLS_ENABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/tls-enabled"
-  elif [ "${DB_TYPE}" == "pgx" ]; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/postgresql"
-  else
-    TEST_MANIFESTS="${TEST_MANIFESTS}/default"
+    variant="tls-enabled"
   fi
+  TEST_MANIFESTS="${TEST_MANIFESTS}/standalone/$(database_overlay "${variant}")"
 elif [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" == "kubernetes" ]; then
   TEST_MANIFESTS="${TEST_MANIFESTS}/kubernetes-native"
   if $CACHE_DISABLED; then
@@ -237,26 +237,18 @@ elif [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" == "kubernetes" ];
     TEST_MANIFESTS="${TEST_MANIFESTS}/default"
   fi
 elif [ "${MULTI_USER}" == "true" ]; then
-  TEST_MANIFESTS="${TEST_MANIFESTS}/multiuser"
-
-  if [ "${DB_TYPE}" == "pgx" ] && $CACHE_DISABLED; then
-    echo "Error: DB_TYPE=pgx cannot be combined with CACHE_DISABLED in multi-user mode (no corresponding overlay exists)." >&2
-    exit 1
-  fi
-  if [ "${DB_TYPE}" == "pgx" ] && $ARTIFACT_PROXY_ENABLED; then
-    echo "Error: DB_TYPE=pgx cannot be combined with ARTIFACT_PROXY_ENABLED in multi-user mode (no corresponding overlay exists)." >&2
-    exit 1
-  fi
-
-  if [ "${DB_TYPE}" == "pgx" ]; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/postgresql"
-  elif $ARTIFACT_PROXY_ENABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/artifact-proxy"
+  variant="default"
+  if $ARTIFACT_PROXY_ENABLED; then
+    variant="artifact-proxy"
   elif $CACHE_DISABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled"
-  else
-    TEST_MANIFESTS="${TEST_MANIFESTS}/default"
+    variant="cache-disabled"
   fi
+  TEST_MANIFESTS="${TEST_MANIFESTS}/multiuser/$(database_overlay "${variant}")"
+fi
+
+if [ ! -d "${TEST_MANIFESTS}" ]; then
+  echo "Error: no overlay exists at ${TEST_MANIFESTS} for this combination of options." >&2
+  exit 1
 fi
 
 

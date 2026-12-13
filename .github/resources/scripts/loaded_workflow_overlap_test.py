@@ -191,21 +191,17 @@ class LoadedWorkflowOverlapTest(unittest.TestCase):
         matrix = yaml.safe_load(job)[
             'end-to-end-critical-scenario-multi-user-tests'
         ]['strategy']['matrix']
-        self.assertEqual(
-            matrix['exclude'], [{'db_type': 'pgx', 'cache_enabled': 'false'}]
-        )
-        self.assertIn('db_type: "pgx"', job)
-        # pgx include overrides artifact_proxy because the
-        # multiuser/postgresql/artifact-proxy overlay does not exist yet.
-        # Revert to assertIn('artifact_proxy: ${{ matrix.cache_enabled }}', job)
-        # once that overlay is added and the include can drop its override.
+        # Both databases run every cache variant, and the cache-enabled lane is
+        # the artifact-proxy lane for each of them.
+        self.assertEqual(matrix['db_type'], ['mysql', 'pgx'])
+        self.assertNotIn('exclude', matrix)
+        self.assertNotIn('include', matrix)
+        self.assertIn('artifact_proxy: ${{ matrix.cache_enabled }}', job)
         self.assertIn(
-            'artifact_proxy: ${{ matrix.artifact_proxy || matrix.cache_enabled }}',
+            "steps.deploy.outcome == 'success' && matrix.cache_enabled == 'true'",
             job,
         )
-        self.assertIn(
-            "(matrix.artifact_proxy || matrix.cache_enabled) == 'true'", job
-        )
+        self.assertNotIn('matrix.artifact_proxy', job)
         self.assertIn('Multi User ${{ matrix.test_label }} Tests', job)
         self.assertIn('E2EMultiUser${{ matrix.test_label }}Tests', job)
 
@@ -221,9 +217,8 @@ class LoadedWorkflowOverlapTest(unittest.TestCase):
         matrix = job['strategy']['matrix']
         self.assertEqual(matrix['db_type'], ['mysql', 'pgx'])
         self.assertEqual(matrix['multi_user'], ['true'])
-        self.assertEqual(
-            matrix['include'], [{'db_type': 'pgx', 'artifact_proxy': 'false'}]
-        )
+        self.assertNotIn('exclude', matrix)
+        self.assertNotIn('include', matrix)
         # Read this workflow's two literal label branches, without implementing
         # a general GitHub Actions expression evaluator.
         branches = re.fullmatch(
@@ -236,10 +231,12 @@ class LoadedWorkflowOverlapTest(unittest.TestCase):
         report_template = next(
             step for step in job['steps'] if step.get('id') == 'test-run'
         )['with']['report_name']
+        # (db_type, cache_enabled, artifact_proxy)
         expected_configs = {
             ('mysql', 'true', 'true'),
             ('mysql', 'false', 'false'),
-            ('pgx', 'true', 'false'),
+            ('pgx', 'true', 'true'),
+            ('pgx', 'false', 'false'),
         }
         for branch, expected_labels in (
             (1, ['E2ECritical']),
@@ -248,31 +245,25 @@ class LoadedWorkflowOverlapTest(unittest.TestCase):
             with self.subTest(manual_dispatch=branch == 1):
                 labels = json.loads(branches.group(branch))
                 self.assertEqual(labels, expected_labels)
-                rows = []
-                for db_type, cache_enabled, label in product(
-                    matrix['db_type'], matrix['cache_enabled'], labels
-                ):
-                    row = dict(
+                rows = [
+                    dict(
                         db_type=db_type,
                         cache_enabled=cache_enabled,
                         test_label=label,
                         multi_user='true',
                         k8s_version=matrix['k8s_version'][0],
                     )
-                    if any(
-                        all(row[key] == value for key, value in rule.items())
-                        for rule in matrix['exclude']
-                    ):
-                        continue
-                    if db_type == 'pgx':
-                        row.update(matrix['include'][0])
-                    rows.append(row)
+                    for db_type, cache_enabled, label in product(
+                        matrix['db_type'], matrix['cache_enabled'], labels
+                    )
+                ]
                 self.assertCountEqual(
                     [
                         (
                             row['db_type'],
                             row['cache_enabled'],
-                            row.get('artifact_proxy') or row['cache_enabled'],
+                            # The deploy step passes cache_enabled as artifact_proxy.
+                            row['cache_enabled'],
                             row['test_label'],
                         )
                         for row in rows

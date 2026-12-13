@@ -16,12 +16,21 @@ import unittest
 
 from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
+TLS_OVERLAYS = (
+    'platform-agnostic-standalone-tls',
+    'platform-agnostic-standalone-tls-postgresql',
+)
+
 
 class APIServerProbeTest(unittest.TestCase):
     def test_tls_deployment_probes_use_expected_ports(self) -> None:
+        for overlay in TLS_OVERLAYS:
+            with self.subTest(overlay=overlay):
+                self.check_probes(overlay)
+
+    def check_probes(self, overlay) -> None:
         resources = render(
-            REPO_ROOT
-            / 'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls'
+            REPO_ROOT / 'manifests/kustomize/env/cert-manager' / overlay
         )
         deployment = resource(resources, 'Deployment', 'ml-pipeline')
         containers = deployment['spec']['template']['spec']['containers']

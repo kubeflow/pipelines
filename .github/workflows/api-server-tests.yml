@@ -183,17 +183,19 @@ jobs:
             cache_enabled: "true"
             pod_to_pod_tls_enabled: "true"
             db_type: "mysql"
+          - k8s_version: "v1.36.1"
+            cache_enabled: "true"
+            pod_to_pod_tls_enabled: "true"
+            db_type: "pgx"
         exclude:
-          # PostgreSQL is intentionally scoped to the core path in this PR
-          # (cache_enabled=true, proxy=false, TLS off). The combinations below
-          # have no kustomize overlay yet and are rejected at deploy time by
-          # deploy-kfp.sh (see the pgx guard-rails), so they are unreachable
-          # rather than silently untested.
-          # TODO: add these overlays + matrix entries once PostgreSQL support
-          # is expanded beyond the core path.
+          # PostgreSQL runs its cache-disabled and proxy variants on one Argo
+          # version only: the database is what these lanes add, and the MySQL
+          # lanes already cover both Argo versions.
           - db_type: "pgx"
+            argo_version: "v4.0.13"
             proxy: "true"
           - db_type: "pgx"
+            argo_version: "v4.0.13"
             cache_enabled: "false"
       fail-fast: false # So that failure in 1 type of parameterized job does not cause other jobs to terminate prematurely
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
@@ -402,9 +404,6 @@ jobs:
         # Manual dispatch retains one user-selected suite per deployment.
         test_shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["all"]' || '["A", "B", "C"]') }}
         exclude:
-          # No cache-disabled PostgreSQL multi-user overlay exists yet.
-          - db_type: "pgx"
-            cache_enabled: "false"
           # Only cache-enabled B needs migration/fixture isolation.
           - cache_enabled: "false"
             test_shard: "C"

@@ -162,9 +162,8 @@ jobs:
             proxy: "false"
             test_label: "dra-check"
             pod_to_pod_tls_enabled: "false"
-          # PostgreSQL lane — cache_enabled=true only (no pgx overlay for
-          # cache-disabled, proxy, or TLS).
-          # TODO: expand when additional standalone/postgresql/* overlays exist.
+          # PostgreSQL lane on the core overlay. The cache-disabled, proxy and
+          # TLS PostgreSQL overlays are covered by the API server tests.
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
             argo_version: "v4.1.7"
@@ -376,16 +375,8 @@ jobs:
         multi_user: [ "true" ]
         db_type: ["mysql", "pgx"]
         test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical"]' || '["E2ECriticalShardA", "E2ECriticalShardB"]') }}
-        exclude:
-          # PostgreSQL has no cache-disabled multi-user overlay.
-          - db_type: "pgx"
-            cache_enabled: "false"
-        include:
-          # Keep both PostgreSQL shards on the supported non-proxy overlay.
-          - db_type: "pgx"
-            artifact_proxy: "false"
       fail-fast: false
-    name: End to End Critical Scenario Multi User ${{ matrix.test_label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} multiUser=${{ matrix.multi_user }} artifactProxy=${{ matrix.artifact_proxy || matrix.cache_enabled }} dbType=${{ matrix.db_type }}
+    name: End to End Critical Scenario Multi User ${{ matrix.test_label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} multiUser=${{ matrix.multi_user }} artifactProxy=${{ matrix.cache_enabled }} dbType=${{ matrix.db_type }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -409,9 +400,7 @@ jobs:
           multi_user: "true"
           # The cache-enabled multi-user variant is the artifact-proxy
           # compatibility lane; both automatic Critical shards exercise it.
-          # pgx include sets artifact_proxy explicitly to "false" because no
-          # multiuser/postgresql/artifact-proxy overlay exists yet.
-          artifact_proxy: ${{ matrix.artifact_proxy || matrix.cache_enabled }}
+          artifact_proxy: ${{ matrix.cache_enabled }}
           db_type: ${{ matrix.db_type }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -446,7 +435,7 @@ jobs:
 
       - name: Test Artifact Proxy
         id: test-artifact-proxy
-        if: ${{ steps.deploy.outcome == 'success' && (matrix.artifact_proxy || matrix.cache_enabled) == 'true' }}
+        if: ${{ steps.deploy.outcome == 'success' && matrix.cache_enabled == 'true' }}
         shell: bash
         env:
           USER_NAMESPACE: ${{ env.USER_NAMESPACE }}
