@@ -526,6 +526,12 @@ render namespace, cluster-scoped, and cluster-install overlays for both versions
 The CI Scripts Tests path filters include `hack/update-all-requirements.sh`, which
 is inspected by the packaging regression suite to prevent tracked exports from returning.
 
+- MLflow E2E jobs build the checkout SDK wheel once per Kind cluster, including
+  the exact queue commit. They install it offline on the preloaded Python 3.11
+  base. Only the temporary MLflow uploads in `KFP_MLFLOW_FIXTURE_DIRECTORY`
+  use that image. Keep generated installer and executor checks in
+  `prepare_cache_fixtures.py` aligned with the compiled fixtures. Cache tests
+  continue to use their original released SDK versions.
 - Kubernetes-auth MLflow E2E lanes pin the ODH runtime and operator by digest as
   a compatible MLflow 3.15.2 pair. The operator refuses database migration when
   the runtime version differs from its supported version, holding serving

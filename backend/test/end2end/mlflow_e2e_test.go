@@ -16,6 +16,7 @@ package end2end
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -93,7 +94,11 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 	// uploadPipeline uploads a pipeline from the given dir/file and returns
 	// the pipeline ID and version ID.
 	uploadPipeline := func(dir, file string) (string, string) {
-		pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), dir, file)
+		directory := os.Getenv("KFP_MLFLOW_FIXTURE_DIRECTORY")
+		if directory == "" {
+			directory = testutil.GetPipelineFilesDir()
+		}
+		pipelineFilePath := filepath.Join(directory, dir, file)
 		uploadedPipeline, err := testutil.UploadPipeline(pipelineUploadClient, pipelineFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
 		Expect(err).To(BeNil(), "Failed to upload pipeline %s", file)
 		testContext.Pipeline.CreatedPipelines = append(testContext.Pipeline.CreatedPipelines, uploadedPipeline)
