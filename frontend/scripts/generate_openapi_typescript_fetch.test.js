@@ -7,6 +7,7 @@ const {
   prepareTarget,
   dedupeGeneratedOpenApiSupportFiles,
   generateTargetsParallel,
+  ensureImageAvailable,
   normalizeGeneratedTypeScriptSource,
   resolvePrettierModule,
   runPool,
@@ -14,6 +15,61 @@ const {
 } = require('./generate_openapi_typescript_fetch.js');
 
 describe('generate_openapi_typescript_fetch', () => {
+  describe('generator image acquisition', () => {
+    it('awaits recovery from a registry 502 before preparing any output', async () => {
+      const events = [];
+      const pull = async () => {
+        events.push('pull');
+        if (events.length === 1) {
+          throw Object.assign(new Error('pull failed'), {
+            stderr: 'unexpected status: 502 Bad Gateway',
+          });
+        }
+      };
+      await generateTargetsParallel('/fake', ['v2:experiment'], 1, {
+        pullImage: () =>
+          ensureImageAvailable(
+            () => false,
+            pull,
+            async (ms) => events.push(ms),
+          ),
+        prepare: () => events.push('prepare'),
+        dockerGenerate: async () => events.push('generate'),
+        postProcess: () => {},
+      });
+      expect(events).toEqual(['pull', 1000, 'pull', 'prepare', 'generate']);
+    });
+
+    it.each([
+      ['503 Service Unavailable', 3],
+      ['unauthorized: access denied', 1],
+      ['manifest unknown', 1],
+    ])('bounds attempts for %s', async (stderr, expected) => {
+      let calls = 0;
+      const pull = async () => {
+        calls++;
+        throw Object.assign(new Error('pull failed'), { stderr });
+      };
+      await expect(
+        ensureImageAvailable(
+          () => false,
+          pull,
+          async () => {},
+        ),
+      ).rejects.toThrow(stderr);
+      expect(calls).toBe(expected);
+    });
+
+    it('does not pull a cached image', async () => {
+      await ensureImageAvailable(
+        () => true,
+        () => {
+          throw new Error('unexpected pull');
+        },
+      );
+    });
+  });
+
   it.each([
     ['v2:artifact', 'frontend/src'],
     ['v2:artifact-server', 'frontend/server/src/generated'],
