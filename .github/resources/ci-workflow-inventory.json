@@ -347,7 +347,7 @@
     {
       "path": ".github/workflows/ci-scripts-tests.yml",
       "name": "CI Scripts Tests",
-      "header_sha256": "ae4b12603d3a39a3c9485c7aadf24124a32bcc74aba96c5dfcf99f8cc7f6a154",
+      "header_sha256": "27ea852c26875c86a6baa6bd1c822c7c0bacc97309835cd884108e9d89176e90",
       "pull_request": {
         "paths": [
           ".github/dependabot.yml",
@@ -378,6 +378,8 @@
           "frontend/scripts/check-rolling-ui-assets.py",
           "test/artifact-proxy/test-artifact-proxy.sh",
           "test/presubmit-backend-test.sh",
+          "test/retention-index-mysql-recovery.py",
+          "test/retention_index_mysql_recovery_test.py",
           "hack/update-all-requirements.sh",
           ".github/workflows/**",
           ".github/scripts/*.py",
