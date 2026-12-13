@@ -148,22 +148,26 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 	// MySQL can queue writes behind a waiting rename, including on the
 	// foreign-key parent. Check immediately before DDL, with the bounded
 	// metadata lock timeout still in place for locks acquired after the check.
-	lockedTable, err := dialect.findTaskSwapMetadataLock(ctx, db)
+	blocker, err := dialect.findTaskSwapMetadataLock(ctx, db)
 	if err != nil {
 		return err
 	}
-	if lockedTable != "" {
-		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", lockedTable)
+	if blocker != "" {
+		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", blocker)
 	}
 	return nil
 }
 
+// Capture the owner in the same snapshot as the refusal. A transient lock can
+// vanish before a second query, and missing ownership must still block the swap.
 func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
 	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
 		SELECT 1 FROM performance_schema.setup_instruments
 		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
 	), (
-		SELECT OBJECT_NAME FROM performance_schema.metadata_locks
+		SELECT CONCAT(OBJECT_NAME, ' (owner_thread_id=', COALESCE(CAST(OWNER_THREAD_ID AS CHAR), 'unknown'),
+			', type=', LOCK_TYPE, ', status=', LOCK_STATUS, ')')
+		FROM performance_schema.metadata_locks
 		WHERE OBJECT_TYPE='TABLE' AND OBJECT_SCHEMA=DATABASE()
 			AND OBJECT_NAME IN ('tasks', 'tasks_migration_tmp', 'tasks_pre_migration', 'run_details')
 			AND LOCK_STATUS IN ('GRANTED', 'PENDING')
@@ -175,14 +179,14 @@ func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db
 			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
 	}
 	var enabled bool
-	var lockedTable sql.NullString
-	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &lockedTable); err != nil {
+	var blocker sql.NullString
+	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &blocker); err != nil {
 		return "", fmt.Errorf("check metadata locks before swapping tasks: the migration account needs SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments (also performance_schema.threads on MariaDB): %w", err)
 	}
 	if !enabled {
 		return "", errors.New("cannot check metadata locks before swapping tasks: enable Performance Schema metadata-lock instrumentation")
 	}
-	return lockedTable.String, nil
+	return blocker.String, nil
 }
 
 // DiskBudget records operator measurements for the two database hosts.
