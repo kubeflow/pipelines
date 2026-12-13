@@ -124,7 +124,7 @@ esac
         return result
 
     def test_verify_images_before_parallel_tests(self) -> None:
-        """A successful pull alone does not prove the image can be inspected."""
+        """Verify the tag after Docker reports a successful pull."""
         result = self.run_presubmit(failure='cold')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.docker_log.read_text().splitlines()
