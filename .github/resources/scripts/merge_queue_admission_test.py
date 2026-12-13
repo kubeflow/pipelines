@@ -661,7 +661,12 @@ class QueueAdmissionTest(unittest.TestCase):
                 self.assertNotIn('error', result)
                 self.assertEqual(
                     result['result'],
-                    {'head': CANDIDATE, 'base': BASE, 'policy': old['result']},
+                    {
+                        'head': CANDIDATE,
+                        'base': BASE,
+                        'policy': old['result'],
+                        'speculative': False,
+                    },
                 )
                 self.assertEqual(len(result['calls']), 2, result)
                 self.assertEqual(

@@ -270,10 +270,10 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     pullRequest: {number: entry.pullRequest.number, headRefOid: entry.pullRequest.headRefOid,
       baseRefName: entry.pullRequest.baseRefName}}));
   const policy = queueFingerprint(entries, policies, context, group);
-  // Recheck the front at every dispatch boundary, including immediate enqueue
-  // and after reservations. Multiple PRs may share that first candidate SHA.
-  if (entries[0].headCommit?.oid !== group.head) return null;
-  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid, policy};
+  // Do not speculate past a gap while GitHub is rebuilding the queue.
+  if (entries.some(entry => !entry.headCommit?.oid)) return null;
+  return {head: repo.candidateRef.target.oid, base: repo.baseRef.target.oid, policy,
+    speculative: entries[0].headCommit.oid !== group.head};
 }
 
 const RETRY_COOLDOWN_MS = 15 * 60 * 1000;

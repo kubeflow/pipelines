@@ -48,6 +48,21 @@ async function dispatchGroup(options) {
   }
 }
 
+// Reserve half of both hourly budgets for required checks and queue recovery.
+async function hasDispatchBudget(github) {
+  try {
+    const {data: {resources}} = await github.rest.rateLimit.get();
+    return ['core', 'graphql'].every(name => {
+      const budget = resources[name];
+      return Number.isSafeInteger(budget?.limit) && budget.limit > 0 &&
+        Number.isSafeInteger(budget.remaining) && budget.remaining <= budget.limit &&
+        budget.remaining >= budget.limit / 2;
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function dispatchMissingWorkflows({github, context, group, core, root = process.env.GITHUB_WORKSPACE,
   loadInventory = loadBaseInventory, now = () => Date.now()}, counts) {
   const inspect = () => {
@@ -98,6 +113,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     return {workflow, statusContext, attempt};
   };
 
+  let needsBudget = initial.speculative;
   for (let offset = 0; offset < expected.length; offset += DISPATCH_CONCURRENCY) {
     const batch = [];
     let reservationError;
@@ -112,6 +128,14 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     if (!batch.length) {
       if (reservationError) throw reservationError;
       continue;
+    }
+    // Probe once per follower with missing work, before writing any receipts.
+    if (needsBudget) {
+      if (!await hasDispatchBudget(github)) {
+        core.info(`Deferring queue candidate ${group.head}: API budget low or unavailable.`);
+        return;
+      }
+      needsBudget = false;
     }
     if (!await current()) return;
 
@@ -174,13 +198,12 @@ async function dispatchCandidates({github, context, discovery, root = process.en
         if (!branch) continue; // Ref creation/deletion can race discovery.
         const group = {head, branch, baseRef};
         try {
-          // Start fallback workflows only for the front candidate on each branch.
-          // Still publish native or previously dispatched evidence at every position.
-          if (head === entries[0].headCommit?.oid) {
-            await dispatchGroup({github, context, group, root, core, loadInventory, now});
-          }
-          // Recovery does not depend on workflow_run delivery. This trusted
-          // scheduled controller can independently publish evidence.
+          await dispatchGroup({github, context, group, root, core, loadInventory, now});
+        } catch (error) {
+          failures.push(`${head}: ${error.message}`);
+        }
+        // Existing runs still need a verdict when a missing lane fails to start.
+        try {
           await reconcile({github, context, group, root, core, loadInventory});
         } catch (error) {
           failures.push(`${head}: ${error.message}`);
