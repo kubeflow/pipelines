@@ -22,7 +22,7 @@ protobuf>=6.31.1,<7
 werkzeug==3.1.9
 oauthlib>=4.0.1,<5
 urllib3>=2.8.0,<3
-multidict>=6.9.1
+multidict>=7.2.1
 # Patched selectors require Python >=3.11.5 in the visualization runtime.
 soupsieve>=4.0.0,<5
 

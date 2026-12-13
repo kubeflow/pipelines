@@ -192,7 +192,7 @@ ml-dtypes==0.5.4
     # via
     #   keras
     #   tensorflow
-multidict==6.9.1
+multidict==7.2.1
     # via
     #   -r requirements.in
     #   aiohttp
