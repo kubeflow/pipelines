@@ -413,6 +413,13 @@ Choose the split and fair shares from measured capacity. Apply backpressure and
 stop upstream work on cancellation, timeout or revocation. Report an interrupted
 response if a limit is hit after bytes have been sent.
 
+Apply admission limits before expensive run lookups, access reviews and Pod reads.
+Bound pending work as well as active transfers. Preserve capacity for other API calls
+in the Kubernetes clients and database pool. Propagate cancellation through queued
+work and measure how long it takes to drain. Keep authorization mandatory. Distinguish
+a dependency outage from an actual denial without exposing resource existence.
+Neither condition permits another source.
+
 Reject excess requests promptly with HTTP 429 and `Retry-After`. Under [#15520],
 respect that delay with jitter, cancel abandoned reads and avoid overlapping
 refreshes. A 429 never permits fallback. Track active reads by type, time to first
@@ -652,6 +659,33 @@ and denied egress in both installation modes.
 the direct reader.** This applies to the existing run/node route. Opt-in testing
 and independent work can proceed while the report is pending.
 
+#### What the first measurements exposed
+
+The [local comparison in PR #16479][log-load] on [bbd4d3180][load-source] failed
+to demonstrate readiness. It exercised the Node route with synthetic live and imported
+logs. Each level kept five run lists and five task lists per second in the background.
+
+| Workload | Direct reader | API reader |
+| --- | --- | --- |
+| Standalone, 250 staggered viewers over two ten-second cycles | 500/500 reads succeeded | 304/500 succeeded, including all 250 archive reads |
+| Multi-user, 50 staggered viewers | 79/100 reads succeeded | 79/100 reads succeeded |
+| Standalone, 250 simultaneous requests | 202/250 succeeded | 119/250 succeeded |
+| Multi-user, 250 simultaneous requests | 58/250 succeeded | 59/250 succeeded |
+
+The API logged Kubernetes client waits for Pod reads in standalone and for access
+reviews in multi-user mode. Both readers request run context or authorization from
+KFP. At 50 multi-user polling viewers, each path also lost 41 of 200 background
+requests. After the 250-viewer step, all 200 background requests in each multi-user
+recovery interval timed out. During bursts, MariaDB recorded connection refusals
+and some lookups returned 403. Aggregate counters cannot explain individual errors.
+
+These short ramps used port forwarding, an eight-second deadline and a shared API
+within each mode. Queues could carry over between levels. They establish no supported
+capacity. The harness checks configured UI clients. Deployment tests must still
+prove denied infrastructure access.
+
+#### Evidence required for the switch
+
 1. **Establish the baseline.** Before testing, declare the supported reader count,
    log sizes, request rates and resource budgets for each deployment mode. Hold
    replica counts, resource limits, data and background traffic fixed. Measure
@@ -672,6 +706,12 @@ and independent work can proceed while the report is pending.
    keep other tenants and ordinary API operations responsive and verify finite
    reads still progress. Confirm upstream connections and stream slots are released
    after disconnects. Verify latency and active counts recover when load subsides.
+
+Repeat the ramp with isolated trials at each level. Drain queues and verify the
+no-log baseline before switching readers. Vary background traffic, Kubernetes client
+budgets and database pool limits independently. Compare staggered polling with
+synchronized starts. Report offered load, peak in-flight requests, queue waits,
+connection refusals and failed requests alongside successful-read latency.
 
 Publish the commands, revisions, configuration, run durations, repeated measurements
 and pass/fail results by mode and load level. Include API and Node CPU, memory,
@@ -712,6 +752,7 @@ current default in place. Rerun after material changes to the serving path or li
 - 2026-12-12: Defined the first milestone by backend log delivery with UI access denied.
 - 2026-12-13: [#15553] [merged on `main`][log-merge]. Backend-only delivery remains open.
 - 2026-12-13: Required load testing before switching the log reader default.
+- 2026-12-13: Recorded the [first load comparison][log-load] and remaining checks.
 
 ## Drawbacks
 
@@ -752,6 +793,8 @@ implementation decisions.
 [#14031]: https://github.com/kubeflow/pipelines/issues/14031
 [#14668]: https://github.com/kubeflow/pipelines/issues/14668
 [#15516]: https://github.com/kubeflow/pipelines/issues/15516
+[log-load]: https://github.com/kubeflow/pipelines/pull/16479#baseline-results
+[load-source]: https://github.com/kubeflow/pipelines/commit/bbd4d3180a2d251dcee19bdab8185b0365c8d158
 [#15517]: https://github.com/kubeflow/pipelines/issues/15517
 [#15518]: https://github.com/kubeflow/pipelines/issues/15518
 [#15519]: https://github.com/kubeflow/pipelines/issues/15519
