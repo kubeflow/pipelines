@@ -468,6 +468,16 @@ render namespace, cluster-scoped, and cluster-install overlays for both versions
 
 ## Common CI failures
 
+Failed test-and-report and SDK regression steps emit a best-effort
+`KFP_FAILURE_V1` notice. Its JSON records the suite, candidate SHA, run ID,
+attempt, failed test count and number of failed tests with recognized signals.
+`direct` codes come from JUnit failure or error bodies and messages. `ambient`
+codes come from shared pod or SDK logs and may belong to another test. A Git
+checkout disconnect, duplicate MLflow fixture, temporary DNS failure or image
+pull 429/503 is a clue, not proof of the cause. Missing failed cases, unreadable
+reports and files over 16 MiB make the report incomplete. Reports never include
+raw test output. Missing notices must not affect test results.
+
 - For a green PR that is not queued, inspect its optional `merge-queue-admission`
   status and unresolved review conversations. A cancelled shared `queue_admission`
   job is not a per-PR eligibility result. See [queue admission diagnostics](merge-queue-activation.md#why-a-pr-is-waiting).

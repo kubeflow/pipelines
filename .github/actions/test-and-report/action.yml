@@ -549,6 +549,15 @@ runs:
       run: ./.github/resources/scripts/failure-signature-summary.sh --log-file /tmp/tmp_pod_log.txt --reports-dir "${{ inputs.test_directory }}/reports"
       continue-on-error: true
 
+    - name: Record test failure evidence
+      if: ${{ steps.run-tests.outcome == 'failure' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        SUITE: ${{ inputs.mlflow_enabled == 'true' && 'mlflow' || 'e2e' }}
+        REPORT_DIR: ${{ inputs.test_directory }}/reports
+      run: python3 .github/resources/scripts/ci_failure_evidence.py "$SUITE" "$REPORT_DIR" --log /tmp/tmp_pod_log.txt
+
     - name: Export Kind cluster logs
       id: kind-logs
       # `kind export logs` captures what the custom collectors cannot: kubelet
