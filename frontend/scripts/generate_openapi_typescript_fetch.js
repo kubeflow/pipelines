@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { spawn, spawnSync } = require('child_process');
 
 // Keep this pinned to the latest stable non-snapshot release.
@@ -186,13 +187,34 @@ function ensureDockerAvailable() {
   }
 }
 
-function ensureImageAvailable() {
+function hasGeneratorImage() {
   const result = spawnSync('docker', ['image', 'inspect', GENERATOR_IMAGE], {
     stdio: 'ignore',
   });
-  if (result.status !== 0) {
-    console.log(`Pulling ${GENERATOR_IMAGE}...`);
-    runCommand('docker', ['pull', GENERATOR_IMAGE]);
+  return result.status === 0;
+}
+
+async function ensureImageAvailable(
+  cached = hasGeneratorImage,
+  run = runCommandAsync,
+  sleep = delay,
+) {
+  if (cached()) return;
+  const transient =
+    /\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|connection reset by peer|i\/o timeout|unexpected EOF)\b/i;
+  for (let attempt = 1; ; attempt++) {
+    console.log(`Pulling ${GENERATOR_IMAGE} (attempt ${attempt}/3)...`);
+    try {
+      await run('docker', ['pull', GENERATOR_IMAGE]);
+      return;
+    } catch (error) {
+      const message = error.stderr?.trim() || error.message;
+      if (attempt >= 3 || !transient.test(message)) {
+        throw new Error(`Failed to pull ${GENERATOR_IMAGE}: ${message}`, { cause: error });
+      }
+      console.warn(`Transient Docker pull failure: ${message}`);
+      await sleep(attempt * 1000);
+    }
   }
 }
 
@@ -554,7 +576,7 @@ async function generateTargetsParallel(repoRoot, targets, concurrency, hooks) {
     pullImage = ensureImageAvailable,
   } = hooks || {};
 
-  pullImage();
+  await pullImage();
 
   const effectiveConcurrency = Math.min(concurrency, targets.length);
   console.log(`Generating ${targets.length} target(s) with concurrency ${effectiveConcurrency}...`);
@@ -598,6 +620,7 @@ async function main() {
   ensureDockerAvailable();
 
   if (targets.length === 1) {
+    await ensureImageAvailable();
     generateTarget(repoRoot, targets[0]);
   } else {
     await generateTargetsParallel(repoRoot, targets, concurrency);
@@ -618,6 +641,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ensureImageAvailable,
   prepareTarget,
   formatGeneratedTypeScript,
   assertSharedOpenApiSupportMatches,
