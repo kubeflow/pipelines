@@ -864,6 +864,14 @@ approval or publishes successful CI by itself. Missing or ambiguous evidence
 fails closed. Run `merge_queue_pr_gate_recovery_test.py` and the admission suite
 when changing this recovery path.
 
+### Scheduled merge queue status recovery
+
+Both scheduled callers invoke `queue-status-recovery.yml` independently of
+the admission writer. Keep discovery read-only. Recheck each exact candidate
+with the same verifier and SHA concurrency group as workflow completion events.
+A superseded admission job must not prevent a completed candidate from
+receiving its `ci-passed` verdict. Only the admission writer may dispatch lanes.
+
 ### Native Go provenance in release qualification
 
 The seven KFP Go image lanes build a clean, detached snapshot of the requested

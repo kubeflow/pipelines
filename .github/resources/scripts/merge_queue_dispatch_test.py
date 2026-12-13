@@ -366,18 +366,31 @@ class QueueRecoveryTest(unittest.TestCase):
             ['main', 'release-2.18'],
         )
 
-    def test_schedule_still_discovers_candidates_and_publishes_status(self):
+    def test_scheduled_writer_discovers_without_publishing_status(self):
         result = dispatch(method='reconcileQueue', runs=[good_run()])
         self.assertNotIn('error', result, result)
         routes = [r['route'] for r in result['requests']]
         self.assertIn('matchingRefs', routes)
         self.assertIn('pulls', routes)
-        self.assertTrue(
-            any(
-                w['context'] == 'ci-passed' and w['state'] == 'success'
-                for w in result['writes']
-            )
+        self.assertNotIn('ci-passed', [w['context'] for w in result['writes']])
+
+    def test_status_discovery_is_read_only_and_binds_the_exact_ref(self):
+        result = dispatch(method='statusCandidates')
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(
+            result['result'],
+            [
+                {
+                    'head': HEAD,
+                    'baseRef': 'master',
+                    'branch': 'gh-readonly-queue/master/pr-7-abcdef',
+                }
+            ],
         )
+        empty = dispatch(method='statusCandidates', matchingRefs=[])
+        self.assertEqual(empty['result'], [])
 
     def test_scheduled_recovery_retries_only_expired_missing_lane(self):
         for branch in ['main', 'release-2.18']:

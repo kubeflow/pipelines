@@ -36,6 +36,50 @@ class AdmissionWorkflowTest(unittest.TestCase):
         )
         cls.job = cls.writer['jobs']['reconcile']
 
+    def test_scheduled_status_recovery_is_independent_of_admission(self):
+        def workflow(name):
+            return yaml.load(
+                (ROOT / '.github/workflows' / name).read_text(),
+                Loader=yaml.BaseLoader,
+            )
+
+        recovery = workflow('queue-status-recovery.yml')
+        self.assertEqual(set(recovery['on']), {'workflow_call'})
+        discover = recovery['jobs']['discover']
+        publish = recovery['jobs']['publish']
+        for caller in (self.workflow, workflow('merge-queue-recovery.yml')):
+            job = caller['jobs']['queue_status_recovery']
+            self.assertEqual(
+                job['uses'], './.github/workflows/queue-status-recovery.yml'
+            )
+            self.assertEqual(job['if'], "github.event_name == 'schedule'")
+            self.assertNotIn('needs', job)
+            self.assertNotIn('concurrency', job)
+            self.assertEqual(job['permissions'], publish['permissions'])
+        self.assertIn('github.event.repository.default_branch', discover['if'])
+        self.assertEqual(set(discover['permissions'].values()), {'read'})
+        self.assertEqual(publish['needs'], 'discover')
+        self.assertEqual(publish['strategy']['fail-fast'], 'false')
+        event = self.workflow['jobs']['check_merge_group_status']['concurrency']
+        self.assertEqual(
+            publish['concurrency']['group'],
+            event['group'].replace(
+                'github.event.workflow_run.head_sha', 'matrix.candidate.head'
+            ),
+        )
+        self.assertEqual(publish['concurrency']['cancel-in-progress'], 'false')
+        self.assertEqual(
+            [k for k, v in publish['permissions'].items() if v == 'write'],
+            ['statuses'],
+        )
+        for job in (discover, publish):
+            self.assertEqual(
+                job['steps'][0]['with']['ref'], '${{ github.workflow_sha }}'
+            )
+            self.assertEqual(
+                job['steps'][0]['with']['persist-credentials'], 'false'
+            )
+
     def test_queue_writer_only_runs_through_trusted_local_workflow_call(self):
         self.assertEqual(
             self.caller['uses'], './.github/workflows/merge-queue-admission.yml'

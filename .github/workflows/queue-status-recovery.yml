@@ -1,0 +1,73 @@
+# Scheduled verification must not contend for the admission writer.
+name: Recover merge queue statuses
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  discover:
+    if: github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      groups: ${{ steps.candidates.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: candidates
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const {statusCandidates} = require('./.github/resources/scripts/merge_queue_dispatch');
+            const {withRequestAccounting} = require('./.github/resources/scripts/github_request_accounting');
+            return await withRequestAccounting({github, core, scope: 'queue_recovery'},
+              () => statusCandidates({github, context, core}));
+
+  publish:
+    needs: discover
+    # A failed branch lookup must not strand candidates from the other branch.
+    if: >-
+      always() && !cancelled() && needs.discover.outputs.groups != '' &&
+      needs.discover.outputs.groups != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: ${{ fromJSON(needs.discover.outputs.groups) }}
+    concurrency:
+      group: ci-passed-merge-group-${{ matrix.candidate.head }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r .github/scripts/requirements.txt
+      - name: Reconcile the exact candidate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          CANDIDATE: ${{ toJSON(matrix.candidate) }}
+          NODE_OPTIONS: --require "${{ github.workspace }}/.github/resources/scripts/node_http_accounting.cjs"
+          CI_HTTP_ACCOUNTING_SCOPE: merge_group
+        with:
+          script: |
+            const {reconcile} = require('./.github/resources/scripts/ci_merge_group');
+            const {withRequestAccounting} = require('./.github/resources/scripts/github_request_accounting');
+            const group = JSON.parse(process.env.CANDIDATE);
+            return await withRequestAccounting({github, core, scope: 'merge_group'},
+              () => reconcile({github, context, core, group}));
