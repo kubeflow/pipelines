@@ -17,6 +17,7 @@ package clientmanager
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"os"
 	"strings"
 	"testing"
@@ -47,6 +48,48 @@ func TestRetentionIndexesMySQLCrashRecovery(t *testing.T) {
 	runMySQLRetentionInterruptedBuild(t, readyFile)
 }
 
+func TestRetentionBuildSparseProgress(t *testing.T) {
+	// A fast ALTER can advance from its first measured work to completion
+	// without exposing a sample in the middle half of the estimate.
+	const stage = "stage/innodb/alter table (read PK and internal sort)"
+	db, _ := retentionScriptDB(t,
+		retentionDBStep{query: "events_stages_current", err: sql.ErrNoRows},
+		retentionDBStep{query: "events_stages_current", values: []driver.Value{stage, int64(0), int64(100)}},
+		retentionDBStep{query: "events_stages_current", values: []driver.Value{stage, int64(1), int64(100)}},
+	)
+	waitForRetentionBuild(t, t.Context(), db, nil)
+}
+
+func waitForRetentionBuild(t *testing.T, ctx context.Context, db *sql.DB, done <-chan error) {
+	t.Helper()
+	var stage string
+	var completed, estimated uint64
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("build ended before measured index work: %v (last stage %q, work %d/%d)", err, stage, completed, estimated)
+		default:
+		}
+		err := db.QueryRowContext(ctx, `SELECT s.EVENT_NAME, COALESCE(s.WORK_COMPLETED, 0), COALESCE(s.WORK_ESTIMATED, 0)
+			FROM performance_schema.events_stages_current s
+			JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID
+			WHERE t.PROCESSLIST_DB=DATABASE() AND t.PROCESSLIST_INFO LIKE 'ALTER TABLE%idx_run_gc_lifecycle%'
+				AND s.EVENT_NAME LIKE 'stage/innodb/alter%' LIMIT 1`).Scan(&stage, &completed, &estimated)
+		if err != sql.ErrNoRows {
+			require.NoError(t, err)
+			// The estimate can change between stages. Use the first positive
+			// sample, then prove overlap by checking the ALTER after the write.
+			if completed > 0 {
+				t.Logf("sample before interruption request: %s, work %d/%d", stage, completed, estimated)
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no measured index work before timeout (last stage %q, work %d/%d)", stage, completed, estimated)
+}
+
 func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 	db := retentionDatabase(t, "mysql")
 	_, err := db.Exec("INSERT INTO run_details VALUES (LPAD('0',36,'0'),'AVAILABLE',1,0,REPEAT('a',1024))")
@@ -65,27 +108,7 @@ func runMySQLRetentionInterruptedBuild(t *testing.T, readyFile string) {
 		_, err := prepareGarbageCollectorIndexes(buildCtx, db, sqldrv.NewDBDialect("mysql"), 4*time.Minute)
 		done <- err
 	}()
-	var stage string
-	var completed, estimated uint64
-	measured := false
-	deadline := time.Now().Add(time.Minute)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-done:
-			t.Fatalf("build ended before a measured mid-build interruption: %v; enable InnoDB ALTER stage instrumentation", err)
-		default:
-		}
-		err := db.QueryRowContext(ctx, `SELECT s.EVENT_NAME, s.WORK_COMPLETED, s.WORK_ESTIMATED FROM performance_schema.events_stages_current s JOIN performance_schema.threads t ON t.THREAD_ID=s.THREAD_ID WHERE t.PROCESSLIST_DB=DATABASE() AND t.PROCESSLIST_INFO LIKE 'ALTER TABLE%idx_run_gc_lifecycle%' AND s.EVENT_NAME LIKE 'stage/innodb/alter%' AND s.WORK_ESTIMATED > 0 AND s.WORK_COMPLETED >= s.WORK_ESTIMATED / 4 AND s.WORK_COMPLETED <= s.WORK_ESTIMATED * 3 / 4 LIMIT 1`).Scan(&stage, &completed, &estimated)
-		if err == sql.ErrNoRows {
-			time.Sleep(5 * time.Millisecond)
-			continue
-		}
-		require.NoError(t, err)
-		measured = true
-		break
-	}
-	require.True(t, measured, "must observe actual index construction before holding the final metadata switch")
-	t.Logf("sample before interruption request: %s, work %d/%d", stage, completed, estimated)
+	waitForRetentionBuild(t, ctx, db, done)
 
 	// Commit the foreground update before holding any metadata lock. Once
 	// ALTER queues its final exclusive lock, a new UPDATE could otherwise
