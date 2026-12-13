@@ -656,8 +656,9 @@ Each retry and each success after a retry is logged at the default (info) level,
 
 Multi-user archived-log reads require run `readLog` authorization and an
 operator-owned namespace/workflow-partitioned storage layout.
-`KFP_LOG_ARCHIVE_KEY_FORMAT` configures that read policy on the UI and API server.
-The default is:
+For multi-user runs and imported histories in either deployment mode, set
+`KFP_LOG_ARCHIVE_KEY_FORMAT` on the UI and API server to match the stored layout.
+The default matches the shipped Argo layout.
 
 ```text
 private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}
@@ -670,7 +671,8 @@ allowlisting and tenant ConfigMaps cannot expand log ownership.
 
 ### Upgrade checks for custom log archives
 
-Before upgrading, compare a stored log's bucket and key with the settings below.
+For multi-user runs and imported histories, compare a stored log's bucket and
+key with the settings below before upgrading.
 A mismatch can cause HTTP 403 for archived logs even when live logs still work.
 Set these environment variables in your deployment overlay.
 
@@ -685,6 +687,16 @@ that bucket. Keep `ARGO_ARCHIVE_LOGS=true` on the UI for direct archive reads.
 For example, if Argo stores `logs/tenant-a/workflow-a/pod-a/main.log`, set
 `KFP_LOG_ARCHIVE_KEY_FORMAT` to
 `logs/{{workflow.namespace}}/{{workflow.name}}/{{pod.name}}` on both deployments.
+
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. Both readers first
+look for the recorded Workflow log location. Their fallbacks differ when it is missing.
+
+- The direct UI reader uses `ARGO_KEYFORMAT` for its configured fallback. With
+  `ARGO_ARTIFACT_REPOSITORIES_LOOKUP=true`, a `keyFormat` from the namespace's
+  `artifact-repositories` ConfigMap takes precedence.
+- The API reader uses `<prefix>/<workflow name>/<node ID>/<log filename>` from
+  its archive configuration. Check this path before switching the UI to
+  `STREAM_LOGS_FROM_SERVER_API=true`.
 
 Upgrade the API first, then the UI. Verify a native run after Pod deletion and
 an imported run if you use shared-storage transfer. For run-bound reads, a
