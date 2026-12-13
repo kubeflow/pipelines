@@ -191,6 +191,7 @@ const github = {{rest: {{
   if (route === 'matchingRefs') return f.matchingRefs;
   if (route === 'runs') {{
     if (f.runsError) throw new Error('Runs unavailable');
+    if (reserved() && f.runsAfterReservation) return f.runsAfterReservation.filter(run => run.event === options.event);
     const runs = f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
     return options.event ? runs.filter(run => run.event === options.event) : runs;
   }}
@@ -1363,6 +1364,8 @@ class QueueDispatchTest(unittest.TestCase):
         run = good_run(
             event='workflow_dispatch',
             conclusion='failure',
+            created_at='2026-11-13T11:59:31Z',
+            run_started_at='2026-11-13T11:59:32Z',
             actor=bot,
             triggering_actor=bot,
         )
@@ -1406,6 +1409,23 @@ class QueueDispatchTest(unittest.TestCase):
             ]['basehead'],
             f'{BASE}...{HEAD}',
         )
+        for replacement in [dict(run, id=101), dict(run, run_attempt=2)]:
+            with self.subTest(replacement=replacement):
+                result = dispatch(**fixture, runsAfterReservation=[replacement])
+                self.assertNotIn('error', result, result)
+                self.assertEqual(len(result['writes']), 1)
+                self.assertEqual(result['dispatches'], [])
+        for timestamp in [None, 'invalid', '2026-11-13T11:59:32Z']:
+            with self.subTest(timestamp=timestamp):
+                result = dispatch(
+                    **{
+                        **fixture,
+                        'statuses': [dict(receipt, created_at=timestamp)],
+                    }
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['writes'], [])
+                self.assertEqual(result['dispatches'], [])
         for changed in [
             dict(statuses=[]),
             dict(statuses=[reservation(creator=bot)]),

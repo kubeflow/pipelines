@@ -846,10 +846,11 @@ automatically permits admission again without adding queue labels manually.
 
 Scheduled recovery can redispatch each affected workflow once when
 its only failed job is the dispatch guard and the guard recorded a stale base.
-Require the original bot reservation and matching base marker, a single
+Require a bot reservation dated no later than the run, a matching base marker, a single
 first-attempt run, and proof that the exact candidate contains the current
 base. Recheck run history and queue policy before writing the second receipt.
-A superseding run, cancellation, unmarked failure or failed test needs manual
+After reservations settle, recheck the run ID and attempt immediately before
+redispatch. A superseding run, cancellation, unmarked failure or failed test needs manual
 investigation. The aggregate still requires passing evidence on the candidate.
 
 ### Queue failure observations

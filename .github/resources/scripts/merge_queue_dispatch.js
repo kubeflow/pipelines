@@ -70,6 +70,8 @@ async function staleBaseOnly(github, context, group, run, receipt, base) {
   const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
   const oldBase = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
   if (!oldBase || oldBase === base || receipt.state !== 'pending' || !bot(receipt.creator) ||
+      typeof receipt.created_at !== 'string' || !Number.isFinite(Date.parse(receipt.created_at)) ||
+      Date.parse(receipt.created_at) > Date.parse(run.created_at) ||
       run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.conclusion !== 'failure' ||
       run.run_attempt !== 1 || !bot(run.actor) || !bot(run.triggering_actor)) return false;
 
@@ -108,6 +110,12 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     throw new Error('Incomplete queue dispatch reservations');
   }
   const failures = [];
+  const originalRuns = new Map();
+  const stillOriginal = async (workflow, original) => {
+    const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
+    return latest.length === 1 && latest[0].id === original.id && latest[0].run_attempt === original.run_attempt &&
+      latest[0].status === 'completed' && latest[0].conclusion === 'failure';
+  };
   let comparison;
   const planReservation = async workflow => {
     const statusContext = `ci-queue-dispatch/${path.basename(workflow)}`;
@@ -123,9 +131,8 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       });
       const {data} = await comparison;
       if (data.status !== 'ahead' || data.behind_by !== 0 || !(data.ahead_by > 0)) return null;
-      const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
-      if (latest.length !== 1 || latest[0].id !== registered[0].id || latest[0].run_attempt !== 1 ||
-          latest[0].status !== 'completed' || latest[0].conclusion !== 'failure') return null;
+      if (!await stillOriginal(workflow, registered[0])) return null;
+      originalRuns.set(workflow, registered[0]);
       return {workflow, statusContext, attempt: 2};
     }
     let attempt = 1;
@@ -215,6 +222,9 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       const wave = reserved.slice(i, i + DISPATCH_CONCURRENCY);
       await Promise.all(wave.map(async ({workflow}) => {
         try {
+          // A rerun can supersede the failed attempt while the receipt is being written.
+          const original = originalRuns.get(workflow);
+          if (original && !await stillOriginal(workflow, original)) return;
           counts.dispatches++;
           await github.rest.actions.createWorkflowDispatch({...context.repo,
             workflow_id: path.basename(workflow), ref: group.branch,
