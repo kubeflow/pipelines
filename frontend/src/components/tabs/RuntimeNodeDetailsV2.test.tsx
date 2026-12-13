@@ -688,7 +688,9 @@ describe('RuntimeNodeDetailsV2', () => {
     );
 
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe('Failed to retrieve task logs.');
+    expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe(
+      'Task logs could not be loaded from the saved artifact.',
+    );
     expect(logsInfo.get(LOGS_BANNER_ADDITIONAL_INFO)).toContain(
       'Pod logs error: pod was garbage collected',
     );
@@ -704,6 +706,40 @@ describe('RuntimeNodeDetailsV2', () => {
       },
       namespace: TEST_NAMESPACE,
     });
+  });
+
+  it('explains a failed executor log artifact and retries it on Refresh', async () => {
+    vi.spyOn(window, 'fetch').mockImplementation(async () => unavailableLogSource());
+    const readFileSpy = vi
+      .spyOn(Apis, 'readFile')
+      .mockRejectedValue(new Error('storage temporarily unavailable'));
+    renderTask(
+      createTask({
+        outputs: {
+          artifacts: [
+            {
+              artifact_key: 'executor-logs',
+              artifacts: [{ uri: 's3://pipeline-root/logs.txt' }],
+            },
+          ],
+        },
+      }),
+    );
+
+    fireEvent.click(await screen.findByText('Logs'));
+    expect(
+      await screen.findByText('Task logs could not be loaded from the saved artifact.'),
+    ).toBeVisible();
+    expect(screen.queryByTestId(TEST_LOG_VIEW_ID)).not.toBeInTheDocument();
+
+    const initialReads = readFileSpy.mock.calls.length;
+    readFileSpy.mockResolvedValue('recovered executor logs');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+    expect(
+      screen.queryByText('Task logs could not be loaded from the saved artifact.'),
+    ).not.toBeInTheDocument();
+    expect(readFileSpy).toHaveBeenCalledTimes(initialReads + 1);
   });
 
   it('falls back to the current date when the task creation timestamp is invalid', async () => {
