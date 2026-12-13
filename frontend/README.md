@@ -279,10 +279,13 @@ by allowlisting an endpoint; use a separately authorized logging/storage system
 for those objects. This setting validates reads; it does not change Argo's write
 configuration or move existing objects.
 
-Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. If the Workflow
-does not supply the log location, the direct UI reader uses `ARGO_KEYFORMAT`
-or the namespace repository's `keyFormat` when lookup is enabled. The API
-reader has a separate [prefix and filename fallback](../docs/operator-guides/server-config.md#upgrade-checks-for-custom-log-archives).
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. The direct UI reader
+checks the live Argo Workflow. Its configured archive fallback uses
+`ARGO_KEYFORMAT` unless repository lookup is enabled and the namespace's
+`artifact-repositories` ConfigMap supplies a `keyFormat` in
+`data.artifact-repositories`. To use a key saved with the run after Workflow
+deletion, set `STREAM_LOGS_FROM_SERVER_API=true` on the UI. See the
+[archive fallback settings](../docs/operator-guides/server-config.md#upgrade-checks-for-custom-log-archives).
 
 Roll out the API server before the UI, then complete both rollouts. Verify a live
 native run, an archived run whose Pod has been deleted, and an imported run if

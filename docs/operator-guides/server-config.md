@@ -688,15 +688,22 @@ For example, if Argo stores `logs/tenant-a/workflow-a/pod-a/main.log`, set
 `KFP_LOG_ARCHIVE_KEY_FORMAT` to
 `logs/{{workflow.namespace}}/{{workflow.name}}/{{pod.name}}` on both deployments.
 
-Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. Both readers first
-look for the recorded Workflow log location. Their fallbacks differ when it is missing.
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. Choose the reader
+based on where the archive key is available.
 
-- The direct UI reader uses `ARGO_KEYFORMAT` for its configured fallback. With
-  `ARGO_ARTIFACT_REPOSITORIES_LOOKUP=true`, a `keyFormat` from the namespace's
-  `artifact-repositories` ConfigMap takes precedence.
-- The API reader uses `<prefix>/<workflow name>/<node ID>/<log filename>` from
-  its archive configuration. Check this path before switching the UI to
-  `STREAM_LOGS_FROM_SERVER_API=true`.
+- The direct UI reader looks up the live Argo Workflow. After Workflow deletion,
+  a 404 lets the UI try its configured archive fallback when
+  `ARGO_ARCHIVE_LOGS=true` and an archive bucket is set. With
+  `ARGO_ARTIFACT_REPOSITORIES_LOOKUP=true`, the UI looks for a provider's
+  `keyFormat` only in `data.artifact-repositories` of the namespace's
+  `artifact-repositories` ConfigMap. If that lookup yields no format, the UI
+  uses `ARGO_KEYFORMAT`. A format stored only in `data.default-namespaced`
+  has no effect.
+- The API reader uses the Workflow manifest saved with the run. Set
+  `STREAM_LOGS_FROM_SERVER_API=true` on the UI if you need a key retained in
+  that manifest after Workflow deletion. If the manifest has no recorded key,
+  the API constructs `<prefix>/<workflow name>/<node ID>/<log filename>` from
+  its archive configuration.
 
 Upgrade the API first, then the UI. Verify a native run after Pod deletion and
 an imported run if you use shared-storage transfer. For run-bound reads, a
