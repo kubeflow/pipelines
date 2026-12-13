@@ -16,6 +16,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
@@ -41,7 +43,8 @@ type RunLogServer struct {
 // Log streaming endpoint
 // This endpoint is not exposed through grpc endpoint, since grpc-gateway cannot handle native HTTP content streaming.
 func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
-	glog.Infof("Read run log called")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	vars := mux.Vars(r)
 
@@ -60,7 +63,20 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") == "true" // defaults to false
 
 	if err := s.authorize(r, runId); err != nil {
-		s.writeErrorToResponse(w, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		s.writeErrorToResponse(w, http.StatusForbidden, errors.New("failed to authorize the request. Check if you have access to namespace logs"))
+		return
+	}
+
+	if r.URL.Query().Get("archive_context") == "true" {
+		identity, err := s.resourceManager.GetRunLogArchiveContext(runId, nodeId)
+		if err != nil {
+			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("run log context unavailable"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(identity); err != nil {
+			glog.Errorf("Failed to write archive context: %v", err)
+		}
 		return
 	}
 
@@ -68,7 +84,6 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	// streamed log write sends 200 implicitly, while a validation failure
 	// inside ReadLog can still produce a non-2xx JSON response.
 	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Cache-Control", "no-cache, private")
 
 	dst := &runLogResponseWriter{ResponseWriter: w, follow: follow}
 	err := s.resourceManager.ReadLog(r.Context(), runId, nodeId, follow, dst)
@@ -77,10 +92,18 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if dst.written {
-			glog.Errorf("Run log stream ended after response started: %v", err)
-			return
+			// Abort the HTTP stream so clients never mistake a truncated log for EOF.
+			panic(http.ErrAbortHandler)
 		}
-		s.writeErrorToResponse(w, http.StatusInternalServerError, err)
+		switch {
+		case errors.Is(err, resource.ErrLogSourceUnavailable):
+			w.Header().Set("X-KFP-Log-Source", "unavailable")
+			s.writeErrorToResponse(w, http.StatusNotFound, err)
+		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied), util.IsUserErrorCodeMatch(err, codes.FailedPrecondition):
+			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("log access denied for this run"))
+		default:
+			s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to read run logs"))
+		}
 	}
 }
 
@@ -124,7 +147,7 @@ func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err
 	glog.Errorf("Failed to read run log. Error: %+v", err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
+	errorResponse := &apiError{ErrorMessage: err.Error()}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {
 		w.Write([]byte("Error reading run log"))

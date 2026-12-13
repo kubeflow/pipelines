@@ -41,12 +41,14 @@ import { HACK_FIX_HPM_PARTIAL_RESPONSE_HEADERS } from './consts.js';
 import registerTensorboardProxy from './handlers/tensorboard-proxy.js';
 
 function hardenPodLogsProxyResponse(proxyRes: IncomingMessage): void {
+  proxyRes.headers['cache-control'] = 'private, no-store';
   proxyRes.headers['x-content-type-options'] = 'nosniff';
   proxyRes.headers['content-disposition'] = 'attachment';
   proxyRes.headers['content-type'] = 'text/plain; charset=utf-8';
 }
 
 const hardenPodLogsProxyRequest: express.Handler = (_req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', 'attachment');
   res.type('text/plain');
@@ -344,7 +346,7 @@ function createUIServer(options: UIConfigs) {
   registerHandler(app.post, '/apps/tensorboard', tensorboardCreateHandler);
   registerTensorboardProxy(app, basePath, options.viewer.tensorboard, authorizeFn);
 
-  /** Pod logs - conditionally stream through API server, otherwise directly from k8s and archive */
+  /** Both log paths authorize the run; direct archive reads also enforce storage ownership. */
   if (options.artifacts.streamLogsFromServerApi) {
     app.all(
       ['/k8s/pod/logs', `${basePath}/k8s/pod/logs`],
@@ -393,6 +395,8 @@ function createUIServer(options: UIConfigs) {
         options.pod.logContainerName,
         authorizeFn,
         options.auth.enabled,
+        apiServerAddress,
+        apiVersion2Prefix,
       ),
     );
   }

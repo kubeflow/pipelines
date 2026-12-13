@@ -44,12 +44,14 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/template"
 	exec "github.com/kubeflow/pipelines/backend/src/common"
+	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	scheduledworkflow "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	scheduledworkflowclient "github.com/kubeflow/pipelines/backend/src/crd/pkg/client/clientset/versioned/typed/scheduledworkflow/v1beta1"
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"gocloud.dev/gcerrors"
 	"google.golang.org/grpc/codes"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1691,20 +1693,29 @@ func shouldPreserveTaskAcrossRetry(task *model.Task) bool {
 	}
 }
 
-// Fetches execution logs and writes to the destination.
-// 1. Attempts to read logs directly from pod.
-// 2. Attempts the archive only if the pod failed before writing any logs.
+// ErrLogSourceUnavailable identifies a missing log source after run authorization.
+// Missing run identity, policy denial and provider failures must never trigger fallback.
+var ErrLogSourceUnavailable = errors.New("log source is unavailable")
+
+// ReadLog reads an imported archive or tries a live pod before an archive.
+// Only a missing pod or log stream can select the archive before the first byte.
 func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId string, follow bool, dst io.Writer) error {
 	run, err := r.GetRun(runId)
 	if err != nil {
 		return util.NewBadRequestError(err, "Failed to read logs for run %v due to run fetching error", runId)
 	}
 	if run.ImportedFrom != "" {
-		if r.logArchive == nil {
-			return util.NewFailedPreconditionError(errors.New("log archive is not configured"),
-				"Run %s is imported history. Configure access to its archived logs to read them", runId)
+		// The source execution is historical: even a matching local Pod must
+		// never be read. Only the configured, authorized archive partition applies.
+		identity, err := r.runLogArchiveContext(run)
+		if err != nil {
+			return err
 		}
-		return r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst)
+		if r.logArchive == nil || r.objectStore == nil {
+			return util.NewFailedPreconditionError(errors.New("archive storage is not configured"),
+				"Imported run logs require configured shared archive storage")
+		}
+		return r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst, identity)
 	}
 	namespace, err := r.getNamespaceFromRunId(runId)
 	if err != nil {
@@ -1715,16 +1726,17 @@ func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId stri
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil && !writer.written && r.logArchive != nil {
-		err = r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst)
+	if !errors.Is(err, ErrLogSourceUnavailable) || writer.written || r.logArchive == nil {
+		return err
+	}
+	var identity *RunLogArchiveContext
+	if common.IsMultiUserMode() {
+		identity, err = r.runLogArchiveContext(run)
 		if err != nil {
-			return util.NewBadRequestError(err, "Failed to read logs for run %v", runId)
+			return err
 		}
 	}
-	if err != nil {
-		return util.NewBadRequestError(err, "Failed to read logs for run %v", runId)
-	}
-	return nil
+	return r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst, identity)
 }
 
 // Track actual writes, including partial writes returned with an error, so an
@@ -1740,6 +1752,17 @@ func (w *logWriteTracker) Write(data []byte) (int, error) {
 	return n, err
 }
 
+func podLogReadError(err error) error {
+	switch {
+	case apierrors.IsNotFound(err):
+		return ErrLogSourceUnavailable
+	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
+		return util.NewPermissionDeniedError(err, "Pod log access denied")
+	default:
+		return util.NewInternalServerError(err, "Failed to open pod logs")
+	}
+}
+
 // Fetches execution logs from a pod.
 func (r *ResourceManager) readRunLogFromPod(ctx context.Context, runID string, namespace string, nodeID string, follow bool, dst io.Writer) error {
 	// The caller controls nodeID, so confirm the pod was created by this run
@@ -1747,13 +1770,10 @@ func (r *ResourceManager) readRunLogFromPod(ctx context.Context, runID string, n
 	// in it could be read with the API server's credentials.
 	pod, err := r.k8sCoreClient.PodClient(namespace).Get(ctx, nodeID, v1.GetOptions{})
 	if err != nil {
-		if ctx.Err() == nil && !apierrors.IsNotFound(err) {
-			glog.Errorf("Failed to get pod %v: %v", nodeID, err)
-		}
-		return util.NewInternalServerError(err, "Failed to read logs from pod %v due to error fetching the pod", nodeID)
+		return podLogReadError(err)
 	}
 	if pod == nil || pod.Labels[util.LabelKeyWorkflowRunId] != runID {
-		return util.NewInvalidInputError("Pod %v does not belong to run %v", nodeID, runID)
+		return util.NewPermissionDeniedError(errors.New("pod does not belong to run"), "Pod log access denied")
 	}
 
 	logOptions := corev1.PodLogOptions{
@@ -1765,10 +1785,7 @@ func (r *ResourceManager) readRunLogFromPod(ctx context.Context, runID string, n
 	req := r.k8sCoreClient.PodClient(namespace).GetLogs(nodeID, &logOptions)
 	podLogs, err := req.Stream(ctx)
 	if err != nil {
-		if ctx.Err() == nil && !apierrors.IsNotFound(err) {
-			glog.Errorf("Failed to read logs from pod %v: %v", nodeID, err)
-		}
-		return util.NewInternalServerError(err, "Failed to read logs from pod %v due to error opening log stream", nodeID)
+		return podLogReadError(err)
 	}
 	defer podLogs.Close()
 
@@ -1780,7 +1797,14 @@ func (r *ResourceManager) readRunLogFromPod(ctx context.Context, runID string, n
 }
 
 // Fetches execution logs from a archived pod logs.
-func (r *ResourceManager) readRunLogFromArchive(ctx context.Context, workflowManifest string, nodeID string, dst io.Writer) error {
+func (r *ResourceManager) readRunLogFromArchive(ctx context.Context, workflowManifest string, nodeID string, dst io.Writer, identities ...*RunLogArchiveContext) error {
+	var identity *RunLogArchiveContext
+	if len(identities) == 1 {
+		identity = identities[0]
+	}
+	if common.IsMultiUserMode() && identity == nil {
+		return util.NewFailedPreconditionError(errors.New("run identity is required"), "Archived logs require an authorized run")
+	}
 	if workflowManifest == "" {
 		return util.NewInternalServerError(util.NewInvalidInputError("Runtime workflow manifest cannot empty"), "Failed to read logs from archive %v due to empty runtime workflow manifest", nodeID)
 	}
@@ -1790,13 +1814,29 @@ func (r *ResourceManager) readRunLogFromArchive(ctx context.Context, workflowMan
 		return util.NewInternalServerError(err, "Failed to read logs from archive %v due error reading execution spec", nodeID)
 	}
 
-	logPath, err := r.logArchive.GetLogObjectKey(execSpec, nodeID)
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to read logs from archive %v", nodeID)
+	var logPath string
+	if identity != nil {
+		logPath, err = scopedArchiveKey(execSpec, nodeID, identity)
+		if err != nil {
+			return err
+		}
+	} else {
+		logPath, err = r.logArchive.GetLogObjectKey(execSpec, nodeID)
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to read logs from archive %v", nodeID)
+		}
 	}
 
 	logReader, err := r.objectStore.GetFileReader(ctx, logPath)
 	if err != nil {
+		switch gcerrors.Code(err) {
+		case gcerrors.NotFound:
+			if s3bucket.IsMissingKey(err) {
+				return ErrLogSourceUnavailable
+			}
+		case gcerrors.PermissionDenied:
+			return util.NewPermissionDeniedError(err, "Archived log access denied")
+		}
 		return util.NewInternalServerError(err, "Failed to read logs from archive %v due to error fetching the log file", nodeID)
 	}
 	defer logReader.Close()

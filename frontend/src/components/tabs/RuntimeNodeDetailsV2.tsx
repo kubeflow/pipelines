@@ -38,7 +38,7 @@ import {
 } from 'src/generated/platform_spec/kubernetes_platform';
 import { PlatformDeploymentConfig } from 'src/generated/pipeline_spec/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
-import { Apis } from 'src/lib/Apis';
+import { Apis, LogSourceUnavailableError } from 'src/lib/Apis';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { errorToMessage, formatDateString } from 'src/lib/Utils';
 import { readArtifactFile } from 'src/lib/v2/ArtifactFileUtils';
@@ -659,6 +659,11 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
+      if (!(error instanceof LogSourceUnavailableError)) {
+        logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
+        logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
+        return logsInfo;
+      }
       podLogsError = error;
     }
   } else {
@@ -667,6 +672,7 @@ export async function getLogsInfo(
 
   const executorLogsArtifact = getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
+  let driverLogsError: unknown;
   if (executorLogsArtifact?.uri) {
     try {
       logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace));
@@ -674,10 +680,7 @@ export async function getLogsInfo(
     } catch (error) {
       artifactLogsError = error;
     }
-  }
-
-  let driverLogsError: unknown;
-  if (runId && driverPod?.name) {
+  } else if (runId && driverPod?.name) {
     try {
       logsInfo.set(
         LOGS_DETAILS,
