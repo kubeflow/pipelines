@@ -8,7 +8,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Emit bounded failure observations without copying test output into notices."""
+"""Emit bounded failure observations without copying test output into
+notices."""
 
 import argparse
 import json
@@ -82,8 +83,10 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
                 data = stream.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
                 complete = False
-            for line in data.decode(errors='replace').splitlines():
-                ambient.update(signals(line, suite))
+            # Git reports a single transport failure across multiple lines.
+            ambient.update(
+                signals(data[:MAX_BYTES].decode(errors='replace'), suite)
+            )
         except OSError:
             complete = False
     return {

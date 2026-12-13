@@ -52,7 +52,9 @@ class FailureEvidenceTest(unittest.TestCase):
                 'mlflow_fixture_collision',
             ),
             (
-                'git clone private-data unexpected disconnect fatal: early EOF',
+                'git clone private-data\n'
+                'error: unexpected disconnect while reading sideband packet\n'
+                'fatal: early EOF\n',
                 'git_transport_early_eof',
             ),
         ]:
