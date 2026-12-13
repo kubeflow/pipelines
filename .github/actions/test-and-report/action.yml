@@ -3,7 +3,7 @@ description: "Step to set up a kind cluster and run tests against it"
 
 inputs:
   cluster_name:
-    description: "Kind cluster receiving the offline cache fixture image"
+    description: "Kind cluster receiving offline test fixture images"
     required: false
     default: 'kfp'
   pipeline_store:
@@ -186,6 +186,16 @@ runs:
         fixture_directory="$RUNNER_TEMP/kfp-cache-fixtures"
         bash .github/resources/scripts/build-cache-fixture-image.sh "${{ inputs.cluster_name }}" "$fixture_directory"
         echo "KFP_CACHE_FIXTURE_DIRECTORY=$fixture_directory" >> "$GITHUB_ENV"
+
+    - name: Prepare offline MLflow fixtures
+      if: ${{ inputs.mlflow_enabled == 'true' }}
+      shell: bash
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+      run: |
+        fixture_directory=$(mktemp -d "$RUNNER_TEMP/kfp-mlflow-fixtures.XXXXXX")
+        bash .github/resources/scripts/build-cache-fixture-image.sh "$CLUSTER_NAME" "$fixture_directory" mlflow
+        echo "KFP_MLFLOW_FIXTURE_DIRECTORY=$fixture_directory" >> "$GITHUB_ENV"
 
     - name: Deploy API URL import fixtures
       if: ${{ inputs.test_directory == './backend/test/v2/api' }}
