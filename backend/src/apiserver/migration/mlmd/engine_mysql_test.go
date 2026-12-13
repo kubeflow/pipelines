@@ -20,6 +20,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -1425,8 +1427,16 @@ func verifyGuardedTaskSwap(t *testing.T, lockedTable string, budget time.Duratio
 	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesBefore))
 
 	source := sourceClient(t)
-	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	var evidence bytes.Buffer
+	func() {
+		previous := log.Writer()
+		log.SetOutput(io.MultiWriter(previous, &evidence))
+		defer log.SetOutput(previous)
+		_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	}()
 	require.ErrorContains(t, err, "conflicting MySQL metadata lock on "+lockedTable)
+	// Several owners can hold locks on the same table. The diagnostic samples one.
+	require.Regexp(t, `metadata lock on `+lockedTable+` \(owner_thread_id=([0-9]+|unknown), type=[A-Z_]+, status=(GRANTED|PENDING)\)`, evidence.String())
 	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesAfter))
 	require.Equal(t, renamesBefore, renamesAfter, "the guarded attempt must not submit the rename")
 	var staged int

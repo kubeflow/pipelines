@@ -20,6 +20,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"strings"
@@ -158,12 +159,18 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 	return nil
 }
 
+const taskSwapLockDiagnostic = `CONCAT(OBJECT_NAME, ' (owner_thread_id=', COALESCE(CAST(OWNER_THREAD_ID AS CHAR), 'unknown'),
+			', type=', LOCK_TYPE, ', status=', LOCK_STATUS, ')')`
+
+// Capture the owner in the same snapshot as the lock. A transient lock can
+// vanish before a second query, and missing ownership must still block the swap.
 func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
 	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
 		SELECT 1 FROM performance_schema.setup_instruments
 		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
 	), (
-		SELECT OBJECT_NAME FROM performance_schema.metadata_locks
+		SELECT ` + taskSwapLockDiagnostic + `
+		FROM performance_schema.metadata_locks
 		WHERE OBJECT_TYPE='TABLE' AND OBJECT_SCHEMA=DATABASE()
 			AND OBJECT_NAME IN ('tasks', 'tasks_migration_tmp', 'tasks_pre_migration', 'run_details')
 			AND LOCK_STATUS IN ('GRANTED', 'PENDING')
@@ -175,14 +182,22 @@ func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db
 			"(SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID=CONNECTION_ID())", 1)
 	}
 	var enabled bool
-	var lockedTable sql.NullString
-	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &lockedTable); err != nil {
+	var blocker sql.NullString
+	if err := db.WithContext(ctx).Raw(query).Row().Scan(&enabled, &blocker); err != nil {
 		return "", fmt.Errorf("check metadata locks before swapping tasks: the migration account needs SELECT on performance_schema.metadata_locks and performance_schema.setup_instruments (also performance_schema.threads on MariaDB): %w", err)
 	}
 	if !enabled {
 		return "", errors.New("cannot check metadata locks before swapping tasks: enable Performance Schema metadata-lock instrumentation")
 	}
-	return lockedTable.String, nil
+	return logTaskSwapLock(blocker), nil
+}
+
+func logTaskSwapLock(blocker sql.NullString) string {
+	if blocker.Valid {
+		log.Printf("MLMD task swap observed metadata lock on %s", blocker.String)
+	}
+	table, _, _ := strings.Cut(blocker.String, " (")
+	return table
 }
 
 // DiskBudget records operator measurements for the two database hosts.
