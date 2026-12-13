@@ -541,11 +541,15 @@ review, hold or external-check policy. DCO remains an independently required
 GitHub check; the queue aggregator evaluates expected test workflows rather than
 waiting for external checks that may arrive after the final workflow event.
 Recovery scheduled every five minutes discovers newly built candidates and
-reconciles their statuses. Only the front candidate on each enabled branch
-receives fallback dispatch for missing lanes. A follower can still run native
-CI and publish its result. When the front changes, the next scheduled sweep
-can start missing lanes on the promoted candidate. GitHub can delay the sweep.
-An unbuilt front entry leaves fallback dispatch waiting on that branch. Enqueue and
+reconciles their statuses. GitHub sets the build concurrency. Recovery visits distinct
+prepared commits in queue order and starts missing workflows without waiting
+for earlier tests to finish. It waits at gaps in the built queue prefix.
+The front candidate needs no budget probe. Before reserving missing workflows
+for each later candidate, recovery checks that both REST core and GraphQL
+have at least half their hourly quota remaining. Low or unavailable budgets
+defer those dispatches until a later sweep. Native and already dispatched
+workflows can still report results at every position. GitHub can delay the sweep.
+Enqueue and
 scheduled recovery own fallback dispatch. A completion on a live queue ref
 updates CI. A completion on an obsolete
 ref can still trigger cleanup. Completion cleanup uses a separate concurrency

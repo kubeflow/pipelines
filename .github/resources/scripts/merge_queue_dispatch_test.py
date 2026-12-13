@@ -125,6 +125,11 @@ function next(key, values) {{
   return values[Math.min(count, values.length - 1)];
 }}
 const github = {{rest: {{
+  rateLimit: {{get: async () => {{
+    requests.push({{route:'budget'}});
+    if (f.budgetError) throw new Error('Budget unavailable');
+    return {{data:{{resources:next('budget', f.budgets || [f.budget])}}}};
+  }}}},
   git: {{listMatchingRefs:'matchingRefs', getRef: async options => {{
     requests.push({{route:'ref', options}});
     const changed = reserved() && f.refsAfterReservation;
@@ -608,7 +613,53 @@ class QueueRecoveryTest(unittest.TestCase):
                     result,
                 )
 
-    def test_sweep_stages_distinct_candidates_but_recovers_native_evidence(
+    def test_sweep_follows_build_depth_and_rechecks_budget_per_candidate(self):
+        numbers = range(7, 12)
+        refs = [f'gh-readonly-queue/master/pr-{n}-built' for n in numbers]
+        heads = [f'{n:040x}' for n in numbers]
+        entries = [
+            entry(n, position=n - 6, headCommit={'oid': sha})
+            for n, sha in zip(numbers, heads)
+        ]
+        entries.append(entry(12, position=6, headCommit=None))
+        half = {'limit': 10000, 'remaining': 5000}
+        healthy = {'core': half, 'graphql': half}
+        low = {'core': half, 'graphql': dict(half, remaining=4999)}
+        for budgets, expected in [
+            ([healthy], refs),
+            ([healthy, low], refs[:2]),
+        ]:
+            with self.subTest(budgets=budgets):
+                result = dispatch(
+                    method='dispatchCandidates',
+                    queues=[queue(entries)],
+                    prs={str(n): pr(n) for n in range(7, 13)},
+                    matchingRefs=[
+                        {
+                            'ref': 'refs/heads/' + ref,
+                            'object': {'type': 'commit', 'sha': sha},
+                        }
+                        for ref, sha in zip(refs, heads)
+                    ],
+                    refs={
+                        'heads/' + ref: [sha] for ref, sha in zip(refs, heads)
+                    },
+                    budgets=budgets,
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(
+                    [call['ref'] for call in result['dispatches']], expected
+                )
+                self.assertEqual(
+                    [
+                        w['sha']
+                        for w in result['writes']
+                        if w['context'].startswith('ci-queue-dispatch/')
+                    ],
+                    heads[: len(expected)],
+                )
+
+    def test_sweep_dispatches_prepared_candidates_with_budget(
         self,
     ):
         front = 'gh-readonly-queue/master/pr-7-first'
@@ -633,17 +684,37 @@ class QueueRecoveryTest(unittest.TestCase):
             ],
             refs={'heads/' + front: [HEAD], 'heads/' + later: [OTHER]},
         )
-        for native in [False, True]:
-            with self.subTest(native=native):
+        healthy = {'limit': 15000, 'remaining': 12000}
+        low = {'limit': 15000, 'remaining': 7499}
+        for native, rest, graphql, error, expected in [
+            (False, healthy, healthy, False, [front, later]),
+            (True, healthy, healthy, False, [front]),
+            (False, low, healthy, False, [front]),
+            (False, healthy, low, False, [front]),
+            (False, healthy, None, False, [front]),
+            (False, healthy, healthy, True, [front]),
+        ]:
+            with self.subTest(
+                native=native, rest=rest, graphql=graphql, error=error
+            ):
                 runs = (
                     [good_run(head_branch=later, head_sha=OTHER)]
                     if native
                     else []
                 )
-                result = dispatch(**options, runs=runs)
+                result = dispatch(
+                    **options,
+                    runs=runs,
+                    budget={'core': rest, 'graphql': graphql},
+                    budgetError=error,
+                )
                 self.assertNotIn('error', result, result)
                 self.assertEqual(
-                    [call['ref'] for call in result['dispatches']], [front]
+                    [call['ref'] for call in result['dispatches']], expected
+                )
+                self.assertEqual(
+                    sum(r['route'] == 'budget' for r in result['requests']),
+                    int(not native),
                 )
                 self.assertEqual(
                     [
