@@ -3370,6 +3370,38 @@ func TestRetryRun_ReopensMLflowParentAndFailedNestedRuns(t *testing.T) {
 	assert.Equal(t, "", updatedOutput.StateMessage)
 }
 
+// Present a stale claim to the real reset transaction without relying on timing.
+type staleResetTaskStore struct {
+	storage.TaskStoreInterface
+}
+
+func (s staleResetTaskStore) ResetTasksForRetry(runID string, generation int64, ids []string) error {
+	return s.TaskStoreInterface.ResetTasksForRetry(runID, generation-1, ids)
+}
+
+func TestRetryRun_StaleTaskResetPreservesFailedPrecondition(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	_, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   run.Namespace,
+		RunUUID:     run.UUID,
+		Name:        "failed-task",
+		ScopePath:   "root.failed-task",
+		Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Fingerprint: "fp-failed-task",
+		TypeAttrs:   model.JSONData{},
+	})
+	require.NoError(t, err)
+	manager.taskStore = staleResetTaskStore{manager.taskStore}
+
+	err = manager.RetryRun(context.Background(), run.UUID)
+	var userErr *util.UserError
+	require.ErrorAs(t, err, &userErr)
+	require.Equal(t, codes.FailedPrecondition, userErr.ExternalStatusCode())
+	require.ErrorContains(t, err, "Retry task reset is stale")
+}
+
 func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *testing.T) {
 	initEnvVars()
 	store := NewFakeClientManagerOrFatalV2()
