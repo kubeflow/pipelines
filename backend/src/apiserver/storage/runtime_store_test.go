@@ -218,6 +218,84 @@ func TestRuntimeStore_AttemptLifecycle(t *testing.T) {
 	assert.Empty(t, attempts)
 }
 
+// That an attempt is retried is recorded while the attempt still names its
+// workload: what it holds is released by that reference, and only then does
+// the retry's attempt replace it.
+func TestRuntimeStore_ARetryIsDecidedBeforeItsAttemptReplacesTheOneThatFailed(t *testing.T) {
+	store := newRuntimeStore(t)
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, `{"executorInput":{}}`, time.Time{}))
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
+
+	require.NoError(t, store.DecideRetry("task-1", "attempt-1", 1, time.Unix(1_799_999_999, 500_000_000)))
+	attempts, err := store.ListAttempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, model.RuntimeTaskRetryDecided, attempts[0].State)
+	assert.Equal(t, "attempt-1", *attempts[0].AttemptUUID)
+	assert.Equal(t, `{"containerId":"abc"}`, string(*attempts[0].ExecutionReference), "what the attempt holds can no longer be released")
+	assert.Equal(t, `{"executorInput":{}}`, string(*attempts[0].ExecutionRequest))
+	assert.Equal(t, int32(1), attempts[0].RetryCount)
+	require.NotNil(t, attempts[0].NextEligibleAtInSec)
+	assert.Equal(t, int64(1_800_000_000), *attempts[0].NextEligibleAtInSec)
+
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 1, "{}", time.Unix(1_800_000_000, 0)))
+	err = store.DecideRetry("task-1", "attempt-1", 2, time.Unix(1_800_000_000, 0))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errStaleAttempt)
+	attempts, err = store.ListAttempts("run-1")
+	require.NoError(t, err)
+	assert.Equal(t, model.RuntimeTaskBackoff, attempts[0].State)
+	assert.Equal(t, int32(1), attempts[0].RetryCount)
+}
+
+// The workload of an attempt whose reference could not be recorded is found
+// by its attempt, and its reference recorded, only once the retry after it
+// was decided. The decision stays recorded: the attempt is over, and its
+// reference only leads to what it holds.
+func TestRuntimeStore_AReferenceRecordedAfterARetryWasDecidedKeepsTheDecision(t *testing.T) {
+	store := newRuntimeStore(t)
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
+	require.NoError(t, store.DecideRetry("task-1", "attempt-1", 1, time.Unix(1_800_000_000, 0)))
+
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
+	attempts, err := store.ListAttempts("run-1")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, model.RuntimeTaskRetryDecided, attempts[0].State, "the retry that was decided is no longer recorded")
+	assert.Equal(t, `{"containerId":"abc"}`, string(*attempts[0].ExecutionReference))
+	assert.Equal(t, int32(1), attempts[0].RetryCount)
+}
+
+// The time a retry policy allows for retries is counted from the submission
+// of the task's first attempt. That time stays with the task's row while its
+// attempts replace one another, and a worker that submits the same attempt
+// again after a restart does not move it.
+func TestRuntimeStore_KeepsWhenATaskWasFirstSubmitted(t *testing.T) {
+	store := newRuntimeStore(t)
+	firstSubmitted := func() *int64 {
+		t.Helper()
+		attempts, err := store.ListAttempts("run-1")
+		require.NoError(t, err)
+		require.Len(t, attempts, 1)
+		return attempts[0].FirstSubmittedAtInSec
+	}
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
+	assert.Nil(t, firstSubmitted(), "an attempt that waits for capacity has not been submitted")
+
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-1", time.Unix(1_800_000_000, 900_000_000)))
+	require.NotNil(t, firstSubmitted())
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "a second that the submission had not reached")
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-1", time.Unix(1_800_000_100, 0)))
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "a submission after a restart moved the first one")
+
+	require.NoError(t, store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"abc"}`))
+	require.NoError(t, store.DecideRetry("task-1", "attempt-1", 1, time.Unix(1_800_000_010, 0)))
+	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-2", 1, "{}", time.Unix(1_800_000_010, 0)))
+	require.NoError(t, store.SetFirstSubmission("task-1", "attempt-2", time.Unix(1_800_000_020, 0)))
+	require.NotNil(t, firstSubmitted())
+	assert.Equal(t, int64(1_800_000_000), *firstSubmitted(), "the retry's attempt replaced when the task was first submitted")
+}
+
 func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 	store := newRuntimeStore(t)
 	require.NoError(t, store.StartAttempt("run-1", "task-1", "attempt-1", 0, "{}", time.Time{}))
@@ -234,7 +312,7 @@ func TestRuntimeStore_RejectsWritesFromASupersededAttempt(t *testing.T) {
 
 	err = store.SetAttemptReference("task-1", "attempt-1", `{"containerId":"late"}`)
 	require.Error(t, err)
-	assert.True(t, IsStaleAttempt(err))
+	assert.ErrorIs(t, err, errStaleAttempt)
 
 	// A late finish of the old attempt must not delete the new one.
 	require.NoError(t, store.FinishAttempt("task-1", "attempt-1"))

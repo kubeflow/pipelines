@@ -322,7 +322,7 @@ func useKFPRuntimeDatabase() (*kfpruntime.DatabaseUse, error) {
 		return nil, nil
 	}
 	database := common.GetStringConfigWithDefault("DBConfig.SQLiteConfig.Path", "")
-	if kfpruntime.DatabaseUsePath(database) == "" {
+	if database == "" {
 		return nil, nil
 	}
 	held, err := holdByName(func() (string, error) { return kfpruntime.ResolveDatabaseUsePath(database) }, kfpruntime.UseDatabase)

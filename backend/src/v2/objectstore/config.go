@@ -62,6 +62,12 @@ func SetLocalRoot(directory string) (string, error) {
 	return cleaned, nil
 }
 
+// LocalRootEnabled reports whether this process accepts file:// roots, as
+// SetLocalRoot made it.
+func LocalRootEnabled() bool {
+	return localRoot.Load() != nil
+}
+
 // DefaultEndpointInMultiUserMode uses Kubernetes service DNS name with namespace:
 // https://kubernetes.io/docs/concepts/services-networking/service/#dns
 const DefaultEndpointInMultiUserMode = "seaweedfs.kubeflow:9000"
@@ -182,13 +188,7 @@ func (b *Config) localDirectory() (string, error) {
 // object store that cannot be reached at the moment is no such reason, and
 // is not looked at.
 func CheckRoot(root string) error {
-	config, err := ParseBucketPathToConfig(root)
-	if err != nil {
-		return err
-	}
-	if config.Scheme == fileScheme {
-		_, err = config.localDirectory()
-	}
+	_, err := ParseBucketPathToConfig(root)
 	return err
 }
 

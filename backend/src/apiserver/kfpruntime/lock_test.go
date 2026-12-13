@@ -26,8 +26,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// workerLockPath, databaseUsePath and resolved are ResolveWorkerLockPath,
+// ResolveDatabaseUsePath and resolveName for a path that has one name.
+func workerLockPath(t *testing.T, sqlitePath, stagingRoot string) string {
+	t.Helper()
+	path, err := ResolveWorkerLockPath(sqlitePath, stagingRoot)
+	require.NoError(t, err)
+	return path
+}
+
+func databaseUsePath(t *testing.T, sqlitePath string) string {
+	t.Helper()
+	path, err := ResolveDatabaseUsePath(sqlitePath)
+	require.NoError(t, err)
+	return path
+}
+
+func resolved(t *testing.T, name string) string {
+	t.Helper()
+	path, err := resolveName(name)
+	require.NoError(t, err)
+	return path
+}
+
 func TestHoldWorkerLock_OneWorkerPerInstallation(t *testing.T) {
-	path := WorkerLockPath(filepath.Join(t.TempDir(), "data", "metadata.sqlite"), "/anywhere/staging")
+	path := workerLockPath(t, filepath.Join(t.TempDir(), "data", "metadata.sqlite"), "/anywhere/staging")
 
 	first, err := HoldWorkerLock(path, "launch-1")
 	require.NoError(t, err)
@@ -45,7 +68,7 @@ func TestHoldWorkerLock_OneWorkerPerInstallation(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("%d\nlaunch-1\n", os.Getpid()), string(holder), "a refused claim changes nothing")
 
 	// Another installation is not affected.
-	other, err := HoldWorkerLock(WorkerLockPath(filepath.Join(t.TempDir(), "metadata.sqlite"), "/anywhere/staging"), "")
+	other, err := HoldWorkerLock(workerLockPath(t, filepath.Join(t.TempDir(), "metadata.sqlite"), "/anywhere/staging"), "")
 	require.NoError(t, err)
 	other.Release()
 
@@ -60,13 +83,13 @@ func TestHoldWorkerLock_OneWorkerPerInstallation(t *testing.T) {
 // What two workers must not share is the database. Two servers over one
 // SQLite file therefore claim the same lock, whatever staging directory each
 // is configured with.
-func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
+func TestResolveWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 	assert.Equal(t,
-		WorkerLockPath("/data/metadata.sqlite", "/data/runtime/staging"),
-		WorkerLockPath("/data/metadata.sqlite", "/somewhere/else/staging"),
+		workerLockPath(t, "/data/metadata.sqlite", "/data/runtime/staging"),
+		workerLockPath(t, "/data/metadata.sqlite", "/somewhere/else/staging"),
 		"two workers over one database with different staging directories hold different locks")
-	assert.Equal(t, "/data/metadata.sqlite.worker.lock", WorkerLockPath("/data/./metadata.sqlite", "/data/runtime/staging"))
-	assert.NotEqual(t, WorkerLockPath("/a/metadata.sqlite", "/s"), WorkerLockPath("/b/metadata.sqlite", "/s"))
+	assert.Equal(t, "/data/metadata.sqlite.worker.lock", workerLockPath(t, "/data/./metadata.sqlite", "/data/runtime/staging"))
+	assert.NotEqual(t, workerLockPath(t, "/a/metadata.sqlite", "/s"), workerLockPath(t, "/b/metadata.sqlite", "/s"))
 	// Nor does the name the database is reached by: through a link to its
 	// directory it is the same database, and the same lock, also before the
 	// database file exists.
@@ -74,15 +97,15 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 	alias := filepath.Join(t.TempDir(), "alias")
 	require.NoError(t, os.Symlink(real, alias))
 	assert.Equal(t,
-		WorkerLockPath(filepath.Join(real, "metadata.sqlite"), ""),
-		WorkerLockPath(filepath.Join(alias, "metadata.sqlite"), ""),
+		workerLockPath(t, filepath.Join(real, "metadata.sqlite"), ""),
+		workerLockPath(t, filepath.Join(alias, "metadata.sqlite"), ""),
 		"two workers that reach one database by different names hold different locks")
 	assert.Equal(t,
-		WorkerLockPath("", filepath.Join(real, "runtime", "staging")),
-		WorkerLockPath("", filepath.Join(alias, "runtime", "staging")))
-	first, err := HoldWorkerLock(WorkerLockPath(filepath.Join(real, "metadata.sqlite"), ""), "")
+		workerLockPath(t, "", filepath.Join(real, "runtime", "staging")),
+		workerLockPath(t, "", filepath.Join(alias, "runtime", "staging")))
+	first, err := HoldWorkerLock(workerLockPath(t, filepath.Join(real, "metadata.sqlite"), ""), "")
 	require.NoError(t, err)
-	_, err = HoldWorkerLock(WorkerLockPath(filepath.Join(alias, "metadata.sqlite"), ""), "")
+	_, err = HoldWorkerLock(workerLockPath(t, filepath.Join(alias, "metadata.sqlite"), ""), "")
 	require.ErrorContains(t, err, "already executes the runs of this installation")
 	first.Release()
 
@@ -92,17 +115,17 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 	require.NoError(t, os.WriteFile(elsewhere, nil, 0o600))
 	linked := filepath.Join(t.TempDir(), "metadata.sqlite")
 	require.NoError(t, os.Symlink(elsewhere, linked))
-	assert.Equal(t, WorkerLockPath(elsewhere, ""), WorkerLockPath(linked, ""),
+	assert.Equal(t, workerLockPath(t, elsewhere, ""), workerLockPath(t, linked, ""),
 		"two workers that reach one database through a link to its file hold different locks")
-	byItsName, err := HoldWorkerLock(WorkerLockPath(elsewhere, ""), "")
+	byItsName, err := HoldWorkerLock(workerLockPath(t, elsewhere, ""), "")
 	require.NoError(t, err)
-	_, err = HoldWorkerLock(WorkerLockPath(linked, ""), "")
+	_, err = HoldWorkerLock(workerLockPath(t, linked, ""), "")
 	require.ErrorContains(t, err, "already executes the runs of this installation")
 	byItsName.Release()
 
 	// With a database server there is no file to lock beside: one worker
 	// per staging directory is all this machine can enforce.
-	assert.Equal(t, "/data/runtime/staging.lock", WorkerLockPath("", "/data/runtime/staging/"))
+	assert.Equal(t, "/data/runtime/staging.lock", workerLockPath(t, "", "/data/runtime/staging/"))
 }
 
 // Every process with the database open holds the database's lock, shared.
@@ -111,9 +134,8 @@ func TestWorkerLockPath_IsKeyedToTheDatabase(t *testing.T) {
 // while it holds it.
 func TestUseDatabase_ExcludesWhoeverDeletesTheData(t *testing.T) {
 	database := filepath.Join(t.TempDir(), "metadata.sqlite")
-	path := DatabaseUsePath(database)
-	assert.Equal(t, oneName(database)+".use.lock", path)
-	assert.Empty(t, DatabaseUsePath(""), "a database server has no file to lock beside")
+	path := databaseUsePath(t, database)
+	assert.Equal(t, resolved(t, database)+".use.lock", path)
 	deleter := func() (*os.File, bool) {
 		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 		require.NoError(t, err)
@@ -154,7 +176,7 @@ func TestUseDatabase_ExcludesWhoeverDeletesTheData(t *testing.T) {
 // database will once it exists: a server that starts on a new installation
 // through such a link, and whoever deletes that installation's data by its
 // own name, must meet at one file.
-func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
+func TestResolveName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	real, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	alias, err := filepath.EvalSymlinks(t.TempDir())
@@ -164,26 +186,26 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	// A link to a file that is not there.
 	link := filepath.Join(alias, "metadata.sqlite")
 	require.NoError(t, os.Symlink(database, link))
-	assert.Equal(t, database, oneName(link), "the lock of a database that is still to be created is beside the link, not beside the database")
-	assert.Equal(t, DatabaseUsePath(database), DatabaseUsePath(link))
-	assert.Equal(t, WorkerLockPath(database, ""), WorkerLockPath(link, ""))
+	assert.Equal(t, database, resolved(t, link), "the lock of a database that is still to be created is beside the link, not beside the database")
+	assert.Equal(t, databaseUsePath(t, database), databaseUsePath(t, link))
+	assert.Equal(t, workerLockPath(t, database, ""), workerLockPath(t, link, ""))
 
 	// The same once the database exists.
 	require.NoError(t, os.WriteFile(database, nil, 0o600))
-	assert.Equal(t, database, oneName(link))
+	assert.Equal(t, database, resolved(t, link))
 	require.NoError(t, os.Remove(database))
 
 	// A relative link, a chain of two, and a link through a linked
 	// directory to a directory that is not there.
 	relative := filepath.Join(real, "relative.sqlite")
 	require.NoError(t, os.Symlink("metadata.sqlite", relative))
-	assert.Equal(t, database, oneName(relative))
+	assert.Equal(t, database, resolved(t, relative))
 	chained := filepath.Join(alias, "chained.sqlite")
 	require.NoError(t, os.Symlink(link, chained))
-	assert.Equal(t, database, oneName(chained))
+	assert.Equal(t, database, resolved(t, chained))
 	directory := filepath.Join(alias, "directory")
 	require.NoError(t, os.Symlink(filepath.Join(real, "absent"), directory))
-	assert.Equal(t, filepath.Join(real, "absent", "metadata.sqlite"), oneName(filepath.Join(directory, "metadata.sqlite")))
+	assert.Equal(t, filepath.Join(real, "absent", "metadata.sqlite"), resolved(t, filepath.Join(directory, "metadata.sqlite")))
 
 	// A ".." after a link is taken from where the link led, as SQLite will
 	// take it when it creates the database, not from where the link is.
@@ -196,28 +218,29 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 	// Written out: joining the parts would take the ".." away.
 	require.NoError(t, os.Symlink("pivot/../new.sqlite", climbing))
 	created := filepath.Join(real, "elsewhere", "new.sqlite")
-	assert.Equal(t, created, oneName(climbing), "the lock of a database still to be created is not where the database will be")
+	assert.Equal(t, created, resolved(t, climbing), "the lock of a database still to be created is not where the database will be")
 	require.NoError(t, os.WriteFile(created, nil, 0o600))
-	assert.Equal(t, created, oneName(climbing), "the lock moved when the database was created")
+	assert.Equal(t, created, resolved(t, climbing), "the lock moved when the database was created")
 	opened, err := filepath.EvalSymlinks(climbing)
 	require.NoError(t, err)
-	assert.Equal(t, opened, oneName(climbing))
+	assert.Equal(t, opened, resolved(t, climbing))
 	// The same for a ".." that is written in the name itself.
 	written := filepath.Join(data, "pivot") + "/../new.sqlite"
-	assert.Equal(t, created, oneName(written), "a '..' in the name was taken from how the name is written")
-	assert.Equal(t, filepath.Join(real, "elsewhere", "later.sqlite"), oneName(filepath.Join(data, "pivot")+"/../later.sqlite"))
+	assert.Equal(t, created, resolved(t, written), "a '..' in the name was taken from how the name is written")
+	assert.Equal(t, filepath.Join(real, "elsewhere", "later.sqlite"), resolved(t, filepath.Join(data, "pivot")+"/../later.sqlite"))
 
-	// What is simply missing stays where it is named, and links that lead
-	// back to themselves leave the name as it is.
-	assert.Equal(t, filepath.Join(real, "no", "such", "metadata.sqlite"), oneName(filepath.Join(real, "no", "such", "metadata.sqlite")))
+	// What is simply missing stays where it is named.
+	assert.Equal(t, filepath.Join(real, "no", "such", "metadata.sqlite"), resolved(t, filepath.Join(real, "no", "such", "metadata.sqlite")))
+	// Links that lead back to themselves are no name to lock by, and say so.
 	first, second := filepath.Join(alias, "first"), filepath.Join(alias, "second")
 	require.NoError(t, os.Symlink(second, first))
 	require.NoError(t, os.Symlink(first, second))
-	assert.Equal(t, first, oneName(first))
-	// Such a name is no name to lock by, and says so when asked.
-	require.ErrorContains(t, CheckName(first), "symbolic links")
-	require.NoError(t, CheckName(link))
-	require.NoError(t, CheckName(""))
+	_, err = ResolveDatabaseUsePath(first)
+	require.ErrorContains(t, err, "symbolic links")
+	_, err = ResolveWorkerLockPath(first, "")
+	require.ErrorContains(t, err, "symbolic links")
+	_, err = ResolveWorkerLockPath("", first)
+	require.ErrorContains(t, err, "symbolic links")
 
 	// A long chain of links that does end is followed to its end, further
 	// than an operating system follows one when it opens a file: whatever
@@ -229,7 +252,6 @@ func TestOneName_FollowsLinksToWhatDoesNotExistYet(t *testing.T) {
 		require.NoError(t, os.Symlink(previous, next))
 		previous = next
 	}
-	require.NoError(t, CheckName(previous))
-	assert.Equal(t, database, oneName(previous), "a database reached through many links has a lock of its own")
-	assert.Equal(t, WorkerLockPath(database, ""), WorkerLockPath(previous, ""))
+	assert.Equal(t, database, resolved(t, previous), "a database reached through many links has a lock of its own")
+	assert.Equal(t, workerLockPath(t, database, ""), workerLockPath(t, previous, ""))
 }

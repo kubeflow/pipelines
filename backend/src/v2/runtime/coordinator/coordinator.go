@@ -77,6 +77,17 @@ type RunStore interface {
 	// the attempt after a restart. It replaces the task's earlier attempt.
 	// notBefore is when a retry may be launched; the zero time means at once.
 	StartAttempt(runID, taskID, attemptID string, retry int, request string, notBefore time.Time) error
+	// DecideRetry records that the attempt is over and that the task is
+	// retried, before anything of the attempt is released: what is left of
+	// a workload is the only other record of how it ended. retry is the
+	// number of retries the task will then have used, and notBefore when
+	// the retry may be launched. The attempt stays the task's, with its
+	// reference, until StartAttempt replaces it.
+	DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error
+	// SetFirstSubmission records when the task's first attempt was
+	// submitted, unless a time is recorded already. The time a retry policy
+	// allows for retries is counted from it.
+	SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error
 	// Attempts returns the attempts of the run that are not finished.
 	Attempts(runID string) ([]Attempt, error)
 	// SetAttemptReference records the executor's handle of the workload.
@@ -105,6 +116,12 @@ type Attempt struct {
 	Reference string
 	// NotBefore is when a retry may be launched; zero means at once.
 	NotBefore time.Time
+	// RetryDecided is set for an attempt that is over and is to be retried,
+	// as DecideRetry recorded it: Retry and NotBefore are the retry's.
+	RetryDecided bool
+	// FirstSubmitted is when the task's first attempt was submitted, as
+	// SetFirstSubmission recorded it, or zero before that.
+	FirstSubmitted time.Time
 }
 
 // Options configures a Coordinator.
@@ -296,14 +313,19 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	// The platform spec was checked at submission; the stored job has none.
 	planned, err := newPlan(job, nil, c.options.Executor.Capabilities())
 	if err != nil {
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
+		return c.failUnexecutable(ctx, runID, err)
 	}
 	if err := c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_RUNNING, ""); err != nil {
 		return err
 	}
 	workspace, err := c.provisionWorkspace(ctx, runID)
 	if err != nil {
-		return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, err.Error())
+		if errors.As(err, new(workspaceUnavailable)) {
+			return c.failUnexecutable(ctx, runID, err)
+		}
+		// The database could not be read or written. The run stays as it is
+		// and is tried again.
+		return err
 	}
 
 	active, stop := context.WithCancel(ctx)
@@ -371,6 +393,18 @@ func (c *Coordinator) Execute(ctx context.Context, runID string) error {
 	return err
 }
 
+// failUnexecutable records as failed a run that cannot be executed. An
+// earlier execution may have left it with workloads that still run, and a
+// run that is over must not keep them: what it holds is released first, as
+// at the end of every run. What cannot be released is kept for a later
+// settlement.
+func (c *Coordinator) failUnexecutable(ctx context.Context, runID string, cause error) error {
+	if released, err := c.Settle(ctx, runID); err != nil {
+		glog.Warningf("Run %s cannot be executed and is recorded as failed. %d of its attempts were released; what it still holds is kept and its release retried later: %v", runID, released, err)
+	}
+	return c.options.Runs.SetRunState(ctx, runID, apiv2.RuntimeState_FAILED, cause.Error())
+}
+
 // executionEnvironment names what the executor runs a task's workload in, for
 // the task's cache fingerprint: the executor's type and, for an executor
 // that says more, what it says. The subprocess executor runs a component
@@ -412,6 +446,13 @@ func (c *Coordinator) workspaceProvisioner(provisionerType string) (runtime.Work
 	return nil, fmt.Errorf("this worker has no %q workspace provisioner configured", provisionerType)
 }
 
+// workspaceUnavailable is an error that says the run's workspace cannot be
+// provided, so that the run cannot be executed. Any other error of
+// provisionWorkspace is the database's.
+type workspaceUnavailable struct{ error }
+
+func (e workspaceUnavailable) Unwrap() error { return e.error }
+
 // provisionWorkspace returns the workspace of a run whose pipeline requests
 // one, creating it on the run's first execution, or nil. The reference is
 // recorded before any task can use the workspace, so that it is cleaned up
@@ -426,15 +467,15 @@ func (c *Coordinator) provisionWorkspace(ctx context.Context, runID string) (*pr
 	}
 	provisioner, err := c.workspaceProvisioner(provisionerType)
 	if err != nil {
-		return nil, fmt.Errorf("the pipeline requests a workspace, but %w", err)
+		return nil, workspaceUnavailable{fmt.Errorf("the pipeline requests a workspace, but %w", err)}
 	}
 	reference, err := provisioner.Provision(ctx, runtime.WorkspaceRequest{RunID: runID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to provision the run's workspace: %w", err)
+		return nil, workspaceUnavailable{fmt.Errorf("failed to provision the run's workspace: %w", err)}
 	}
 	encoded, err := json.Marshal(reference)
 	if err != nil {
-		return nil, err
+		return nil, workspaceUnavailable{err}
 	}
 	if err := c.options.Runs.SetWorkspaceReference(runID, string(encoded)); err != nil {
 		return nil, err

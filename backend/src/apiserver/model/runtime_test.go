@@ -50,12 +50,12 @@ func TestRuntimeTask_OneRowPerTaskAndAttempt(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&RuntimeRun{}, &RuntimeTask{}))
 
 	attempt := "attempt-1"
-	require.NoError(t, db.Create(&RuntimeTask{TaskUUID: "task-1", RunUUID: "run-1", State: RuntimeTaskWaiting}).Error)
-	// Several tasks may wait without an attempt.
-	require.NoError(t, db.Create(&RuntimeTask{TaskUUID: "task-2", RunUUID: "run-1", State: RuntimeTaskWaiting}).Error)
+	require.NoError(t, db.Create(&RuntimeTask{TaskUUID: "task-1", RunUUID: "run-1", State: RuntimeTaskBackoff}).Error)
+	// Several rows may have no attempt.
+	require.NoError(t, db.Create(&RuntimeTask{TaskUUID: "task-2", RunUUID: "run-1", State: RuntimeTaskBackoff}).Error)
 	require.NoError(t, db.Create(&RuntimeTask{TaskUUID: "task-3", RunUUID: "run-1", State: RuntimeTaskSubmitting, AttemptUUID: &attempt}).Error)
 
-	require.Error(t, db.Create(&RuntimeTask{TaskUUID: "task-1", RunUUID: "run-1", State: RuntimeTaskReady}).Error,
+	require.Error(t, db.Create(&RuntimeTask{TaskUUID: "task-1", RunUUID: "run-1", State: RuntimeTaskRunning}).Error,
 		"a task has at most one runtime row")
 	require.Error(t, db.Create(&RuntimeTask{TaskUUID: "task-4", RunUUID: "run-1", State: RuntimeTaskSubmitting, AttemptUUID: &attempt}).Error,
 		"an attempt belongs to one task")

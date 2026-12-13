@@ -37,7 +37,6 @@ const rootScope = "root"
 type plan struct {
 	spec       *pipelinespec.PipelineSpec
 	specStruct *structpb.Struct
-	job        *pipelinespec.PipelineJob
 	deployment *pipelinespec.PipelineDeploymentConfig
 }
 
@@ -97,7 +96,7 @@ func newPlan(job *pipelinespec.PipelineJob, platform *pipelinespec.PlatformSpec,
 			return nil, fmt.Errorf("the pipeline's deployment spec is unreadable: %w", err)
 		}
 	}
-	planned := &plan{spec: spec, specStruct: specStruct, job: job, deployment: deployment}
+	planned := &plan{spec: spec, specStruct: specStruct, deployment: deployment}
 	if len(spec.GetRoot().GetDag().GetTasks()) == 0 {
 		return nil, fmt.Errorf("the pipeline has no tasks")
 	}

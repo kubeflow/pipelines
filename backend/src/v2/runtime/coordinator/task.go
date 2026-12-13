@@ -43,6 +43,14 @@ import (
 // reference is tried.
 const referenceWrites = 3
 
+// recordTimeout bounds the recording of a task's result: a few writes to the
+// API, made on a context of their own that the worker's stop does not cancel.
+// A stop waits for a record that has begun instead of cutting it short, which
+// would store a component that succeeded as failed; the API server serves
+// until its worker has stopped. It is the bound a launcher in a pod gives its
+// finalization after a SIGTERM, and the API client one write.
+const recordTimeout = 30 * time.Second
+
 // Retry defaults of the pipeline spec.
 const (
 	defaultBackoffFactor      = 2.0
@@ -255,38 +263,90 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		return r.lost(err)
 	}
 
-	attemptID := uuid.NewString()
-	if started != nil {
-		attemptID = started.AttemptID
-	} else if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, time.Time{}); err != nil {
-		// Durable before submission: a crash after launch must leave a trace
-		// of the workload.
-		return r.lost(err)
-	}
-
-	// The time the policy allows for retries is counted from the task's
-	// first attempt. The task is created just before it, and that time is
-	// stored with the task: a worker that takes over counts from the same
-	// moment.
-	firstAttempt := time.Now()
+	// The time the policy allows for retries is counted from the submission
+	// of the task's first attempt, which is recorded with the task's
+	// attempts: a worker that takes over counts from the same moment.
+	budget := &retryBudget{limit: retryTimeLimit(e.task.GetRetryPolicy()), allowsRetries: e.task.GetRetryPolicy().GetMaxRetryCount() > 0, created: time.Now()}
 	if created := e.recorded.GetCreateTime(); created.GetSeconds() > 0 {
-		firstAttempt = created.AsTime()
+		budget.created = created.AsTime()
+	}
+	if started != nil {
+		budget.start = started.FirstSubmitted
+	}
+	// The task's log is the one of the last attempt that was launched. A
+	// retry that is given up before it is launched has none: the attempt
+	// before it ran, and its log is the task's.
+	logged := forAttempt(e.executorInput, max(retry-1, 0))
+
+	attemptID := uuid.NewString()
+	switch {
+	case started != nil && started.RetryDecided:
+		// The earlier worker stopped between deciding the retry and
+		// recording its attempt. What the attempt before it holds is
+		// released, if it was not yet, and the retry takes its place.
+		identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: started.AttemptID}
+		over := attemptOutcome{resolved: true, failure: terminatedMessage}
+		if started.Reference != "" {
+			over.reference = &runtime.ExecutionReference{}
+			if err := json.Unmarshal([]byte(started.Reference), over.reference); err != nil {
+				return r.fail("task %q cannot be continued: the execution reference of its attempt is unreadable: %v", e.name, err)
+			}
+		} else if recoverer, recovers := c.options.Executor.(runtime.LostTaskRecoverer); recovers {
+			// No reference was recorded. The workload is looked for by its
+			// attempt, as settling an attempt does, so that what it left is
+			// released before the retry replaces the attempt's record.
+			recovered, err := find(r.ctx, recoverer, identity, nil, false)
+			if err != nil || recovered.State == runtime.RecoveryUnknown {
+				return r.lost(fmt.Errorf("the workload of the failed attempt of task %q cannot be looked for, and its retry waits until it can: %v", e.name, err))
+			}
+			if recovered.Reference != nil {
+				// Recorded before the cleanup, which can remove the workload
+				// and fail on the rest: the reference is then all that leads
+				// the next worker to what was staged for it.
+				encoded, err := json.Marshal(recovered.Reference)
+				if err == nil {
+					err = c.options.Runs.SetAttemptReference(taskID, started.AttemptID, string(encoded))
+				}
+				if err != nil {
+					return r.lost(fmt.Errorf("record the reference of the failed attempt of task %q: %w", e.name, err))
+				}
+			}
+			over.reference = recovered.Reference
+		}
+		if !r.cleanUpEventually(identity, over) {
+			// The run was stopped meanwhile, or the worker is stopping.
+			return r.record(e, started.AttemptID, logged, over)
+		}
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, started.NotBefore); err != nil {
+			return r.lost(err)
+		}
+		started = &Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: started.Request, NotBefore: started.NotBefore}
+	case started != nil:
+		attemptID = started.AttemptID
+	default:
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry, stored, time.Time{}); err != nil {
+			// Durable before submission: a crash after launch must leave a
+			// trace of the workload.
+			return r.lost(err)
+		}
 	}
 
 	var result attemptOutcome
-	var executorInput *pipelinespec.ExecutorInput
 	for ; ; retry++ {
-		executorInput = forAttempt(e.executorInput, retry)
+		executorInput := forAttempt(e.executorInput, retry)
 		request.Identity = runtime.TaskAttemptIdentity{RunID: r.id, TaskID: taskID, AttemptID: attemptID}
 		request.Container = withRetryIndex(container, retry)
 		request.ExecutorInput = withoutLogs(executorInput)
 		if started != nil {
-			result = r.adopt(request, executorInput, *started)
+			result = r.adopt(request, executorInput, *started, budget)
 			started = nil
 		} else {
-			result = r.attempt(request, executorInput)
+			result = r.attempt(request, executorInput, retry, budget)
 		}
-		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, time.Since(firstAttempt), rand.Float64())
+		if !result.unlaunched {
+			logged = executorInput
+		}
+		wait, again := retryAfter(e.task.GetRetryPolicy(), retry, result, budget.elapsed(), rand.Float64())
 		if !again || r.stopping() {
 			break
 		}
@@ -305,6 +365,14 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 			}
 			result.logUnretained = false
 		}
+		// That the task is retried is recorded before the attempt is cleaned
+		// up. What is left of a workload is the only other record of how it
+		// ended, and a worker that takes over once it is gone would take it
+		// for a workload that was lost.
+		notBefore := time.Now().Add(wait)
+		if err := c.options.Runs.DecideRetry(taskID, attemptID, retry+1, notBefore); err != nil {
+			return r.lost(err)
+		}
 		if !r.cleanUpEventually(request.Identity, result) {
 			break
 		}
@@ -312,18 +380,18 @@ func (r *run) runContainer(e containerExecution, retry int, started *Attempt) ou
 		// one, so that a worker that takes over during the wait finds the
 		// retry to continue with.
 		attemptID = uuid.NewString()
-		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored, time.Now().Add(wait)); err != nil {
+		if err := c.options.Runs.StartAttempt(r.id, taskID, attemptID, retry+1, stored, notBefore); err != nil {
 			return r.lost(err)
 		}
 		request.Identity.AttemptID = attemptID
 		glog.Infof("Run %s: task %q failed (%s); retry %d of %d in %s", r.id, e.name, result.failure, retry+1, e.task.GetRetryPolicy().GetMaxRetryCount(), wait)
-		if !r.sleep(wait) {
+		if !r.sleep(time.Until(notBefore)) {
 			// Stopped during the wait: the new attempt launched nothing.
-			result = attemptOutcome{resolved: true, failure: terminatedMessage}
+			result = attemptOutcome{resolved: true, failure: terminatedMessage, unlaunched: true}
 			break
 		}
 	}
-	return r.record(e, request.Identity.AttemptID, executorInput, result)
+	return r.record(e, request.Identity.AttemptID, logged, result)
 }
 
 // record writes a container task's result to the API and releases its last
@@ -344,6 +412,11 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 		component: e.component, task: e.task, scope: e.scope, run: e.run, parent: e.parent,
 	}, attemptID)
 	launcherOptions.Task = e.recorded
+	// A record that is cut short is made again from the attempt, which is
+	// kept for it: the task is not stored as failed over it, and the record
+	// made again gets back the artifacts the first one created.
+	launcherOptions.LeaveTaskWhenContextEnds = true
+	launcherOptions.ArtifactOperationIDPrefix = attemptID
 	launcher, err := component.NewLauncherV2(string(encoded), append(append([]string{}, e.container.GetCommand()...), e.container.GetArgs()...), launcherOptions, c.clients)
 	if err != nil {
 		return r.lost(err)
@@ -354,7 +427,11 @@ func (r *run) record(e containerExecution, attemptID string, executorInput *pipe
 	if result.failure != "" {
 		failure = errors.New(result.failure)
 	}
-	recordErr := launcher.RecordExecution(r.ctx, result.output, failure)
+	// See recordTimeout. A record that is not over in time does not store the
+	// task as failed: its attempt is kept, and the record is made again.
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), recordTimeout)
+	defer cancel()
+	recordErr := launcher.RecordExecution(recordCtx, result.output, failure)
 	identity := runtime.TaskAttemptIdentity{RunID: r.id, TaskID: e.recorded.GetTaskId(), AttemptID: attemptID}
 	// Whether the task's final state is stored is a question of its own. The
 	// launcher returns a failed task's failure also when it stored it, so an
@@ -499,10 +576,6 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 	if factor <= 0 {
 		factor = defaultBackoffFactor
 	}
-	limit := defaultBackoffMaxDuration
-	if policy.GetBackoffMaxDuration() != nil {
-		limit = policy.GetBackoffMaxDuration().AsDuration()
-	}
 	// In floating point, which a wait that has grown beyond any duration
 	// does not overflow.
 	wait := 0.0
@@ -512,10 +585,51 @@ func retryAfter(policy *pipelinespec.PipelineTaskSpec_RetryPolicy, retriesUsed i
 	if infrastructureFailure {
 		wait = math.Max(wait, float64(infrastructureBackoff(retriesUsed, jitter)))
 	}
-	if float64(max(elapsed, 0))+wait > float64(limit) {
+	if float64(max(elapsed, 0))+wait > float64(retryTimeLimit(policy)) {
 		return 0, false
 	}
 	return time.Duration(wait), true
+}
+
+// retryTimeLimit returns the time a policy allows for retries, counted from
+// the task's first attempt.
+func retryTimeLimit(policy *pipelinespec.PipelineTaskSpec_RetryPolicy) time.Duration {
+	if policy.GetBackoffMaxDuration() != nil {
+		return policy.GetBackoffMaxDuration().AsDuration()
+	}
+	return defaultBackoffMaxDuration
+}
+
+// retryBudget is the time a task's retry policy allows for retries.
+type retryBudget struct {
+	limit time.Duration
+	// allowsRetries is false for a policy that allows none. Such a budget is
+	// never used, and its start is not written.
+	allowsRetries bool
+	// start is when the task's first attempt was submitted, to the second,
+	// or zero before that.
+	start time.Time
+	// created is when the task was created. It stands in for start when no
+	// submission of the task is recorded.
+	created time.Time
+}
+
+// begun returns when the budget started.
+func (b *retryBudget) begun() time.Time {
+	if b.start.IsZero() {
+		return b.created
+	}
+	return b.start
+}
+
+// elapsed returns how much of the budget has passed.
+func (b *retryBudget) elapsed() time.Duration {
+	return time.Since(b.begun())
+}
+
+// deadline returns when the budget is over: no retry is launched after it.
+func (b *retryBudget) deadline() time.Time {
+	return b.begun().Add(b.limit)
 }
 
 // Retries after an infrastructure failure wait at least this long, doubling
@@ -553,6 +667,9 @@ type attemptOutcome struct {
 	// its artifact. The executor's copy is then the only one, and the
 	// attempt keeps the workload's resources until the copy succeeds.
 	logUnretained bool
+	// unlaunched is set when the attempt was given up before it was
+	// submitted: nothing of it exists, not even a log.
+	unlaunched bool
 }
 
 // acquire takes one unit of executor capacity. It reports false if the run
@@ -578,11 +695,20 @@ func (r *run) releaseSlot() {
 
 // attempt submits the task to the executor, waits for its result and retains
 // its log. It holds executor capacity from submission until the workload is
-// known to have stopped.
-func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput) attemptOutcome {
+// known to have stopped. retry is the number of the attempt: 0 for the first.
+//
+// Whether a new attempt is launched is decided here, and only here, for every
+// path that submits one: a first attempt or a retry, in an uninterrupted
+// execution or taken over with an attempt that was recorded and not
+// launched. It is decided once capacity is held, immediately before the
+// submission, since an attempt can wait long before that: for its backoff,
+// the log and the cleanup of the attempt before it, a worker that was not
+// running, and capacity. Nothing is launched for a run that is being
+// stopped, and no retry after the budget's deadline.
+func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipelinespec.ExecutorInput, retry int, budget *retryBudget) attemptOutcome {
 	identity := request.Identity
 	if !r.acquire() {
-		return attemptOutcome{failure: terminatedMessage, resolved: true}
+		return attemptOutcome{failure: terminatedMessage, resolved: true, unlaunched: true}
 	}
 	if r.stopping() {
 		// The run was stopped while the task waited for capacity, and the
@@ -590,7 +716,20 @@ func (r *run) attempt(request runtime.TaskExecutionRequest, executorInput *pipel
 		// Nothing is started for a stopped run, and stopping a workload
 		// after the fact does not undo its having started.
 		r.releaseSlot()
-		return attemptOutcome{failure: terminatedMessage, resolved: true}
+		return attemptOutcome{failure: terminatedMessage, resolved: true, unlaunched: true}
+	}
+	if retry > 0 && time.Now().After(budget.deadline()) {
+		r.releaseSlot()
+		return attemptOutcome{resolved: true, unlaunched: true, failure: fmt.Sprintf("the task failed and its retry was not started: the time its retry policy allows for retries, %s from the task's first attempt, was over before the retry could be launched", budget.limit)}
+	}
+	if retry == 0 && budget.start.IsZero() && budget.allowsRetries {
+		// The budget starts here, not when the task was created: the time
+		// the task waited for capacity is not the retries'. It is kept to the
+		// second, as it is stored.
+		budget.start = time.Now().Truncate(time.Second)
+		if err := r.coordinator.options.Runs.SetFirstSubmission(identity.TaskID, identity.AttemptID, budget.start); err != nil {
+			glog.Warningf("Run %s: when task %s was first submitted could not be recorded; a worker that takes over counts the time for its retries from when it was created: %v", r.id, identity.TaskID, err)
+		}
 	}
 	result := r.submitAndObserve(request, executorInput)
 	r.releaseSlotOf(identity, result)
@@ -931,9 +1070,6 @@ func (c *Coordinator) copyLogs(ctx context.Context, reference runtime.ExecutionR
 	// Before the log is asked for: where it cannot go, it need not be read.
 	prefix, key, err := objectstore.SplitObjectURI(declared[0].GetUri())
 	if err != nil {
-		return noPlaceForLog{err}
-	}
-	if err := objectstore.CheckRoot(prefix); err != nil {
 		return noPlaceForLog{err}
 	}
 	bucketConfig, err := objectstore.ParseBucketPathToConfig(prefix)

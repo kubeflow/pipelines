@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -252,9 +253,20 @@ type fakeRuns struct {
 	// from, and workspaceReference what that provisioner returned.
 	workspaceProvisioner string
 	workspaceReference   string
+	// workspaceFailures is how many more recordings of the workspace's
+	// reference fail.
+	workspaceFailures int
 	// referenceFailures is how many more recordings of an attempt's
 	// reference fail; negative means all of them.
 	referenceFailures int
+	// retryStartFailures is how many more recordings of a retry's attempt
+	// fail.
+	retryStartFailures int
+	// firstSubmissions lists the tasks whose first submission was written.
+	firstSubmissions []string
+	// onDecideRetry, when set, is called once a retry is recorded, without
+	// mutex held.
+	onDecideRetry func()
 }
 
 func (r *fakeRuns) Workspace(string) (string, string, error) {
@@ -266,6 +278,10 @@ func (r *fakeRuns) Workspace(string) (string, string, error) {
 func (r *fakeRuns) SetWorkspaceReference(_, reference string) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	if r.workspaceFailures > 0 {
+		r.workspaceFailures--
+		return errors.New("the database is busy")
+	}
 	r.workspaceReference = reference
 	return nil
 }
@@ -304,11 +320,60 @@ func (r *fakeRuns) ClaimRun(_, executorType string) (string, error) {
 func (r *fakeRuns) StartAttempt(_, taskID, attemptID string, retry int, request string, notBefore time.Time) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	if retry > 0 && r.retryStartFailures > 0 {
+		r.retryStartFailures--
+		return errors.New("the database is busy")
+	}
 	r.attempts[taskID] = attemptID
 	if r.started == nil {
 		r.started = map[string]Attempt{}
 	}
-	r.started[taskID] = Attempt{TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore}
+	// The task's row is kept, and with it when it was first submitted.
+	r.started[taskID] = Attempt{
+		TaskID: taskID, AttemptID: attemptID, Retry: retry, Request: request, NotBefore: notBefore,
+		FirstSubmitted: r.started[taskID].FirstSubmitted,
+	}
+	return nil
+}
+
+func (r *fakeRuns) SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.firstSubmissions = append(r.firstSubmissions, taskID)
+	attempt, found := r.started[taskID]
+	if found && attempt.AttemptID == attemptID && attempt.FirstSubmitted.IsZero() {
+		attempt.FirstSubmitted = submittedAt
+		r.started[taskID] = attempt
+	}
+	return nil
+}
+
+// setFirstSubmission changes when the run's task was first submitted, as if
+// that had been at another time.
+func (f *fixture) setFirstSubmission(t *testing.T, taskID string, submittedAt time.Time) {
+	t.Helper()
+	f.runs.mutex.Lock()
+	defer f.runs.mutex.Unlock()
+	attempt, found := f.runs.started[taskID]
+	require.True(t, found, "the task has no attempt")
+	attempt.FirstSubmitted = submittedAt
+	f.runs.started[taskID] = attempt
+}
+
+func (r *fakeRuns) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {
+	r.mutex.Lock()
+	if r.attempts[taskID] != attemptID {
+		r.mutex.Unlock()
+		return errors.New("stale attempt")
+	}
+	attempt := r.started[taskID]
+	attempt.Retry, attempt.NotBefore, attempt.RetryDecided = retry, notBefore, true
+	r.started[taskID] = attempt
+	decided := r.onDecideRetry
+	r.mutex.Unlock()
+	if decided != nil {
+		decided()
+	}
 	return nil
 }
 
@@ -380,6 +445,10 @@ type fakeExecutor struct {
 	beforeWait func(request runtime.TaskExecutionRequest)
 	// cleanupErr, when set, fails every cleanup.
 	cleanupErr error
+	// cleanupRemovesWorkload makes a cleanup that fails remove the workload
+	// first, as Docker's removes the container before what was staged for
+	// it.
+	cleanupRemovesWorkload bool
 	// finishedUnwatched holds, by attempt, the result of a workload that
 	// ended while no worker was watching, as an executor that keeps results
 	// reports it.
@@ -634,6 +703,13 @@ func (e *fakeExecutor) Cleanup(_ context.Context, reference runtime.ExecutionRef
 	e.mutex.Lock()
 	defer e.mutex.Unlock()
 	if e.cleanupErr != nil {
+		if e.cleanupRemovesWorkload {
+			delete(e.requests, reference.Identity.AttemptID)
+			if e.removed == nil {
+				e.removed = map[string]bool{}
+			}
+			e.removed[reference.Identity.AttemptID] = true
+		}
 		return e.cleanupErr
 	}
 	if e.cleanupFailures > 0 {
@@ -1121,6 +1197,92 @@ func TestExecute_NoOutcomeIsRecordedOverATaskThatIsStillStoredAsRunning(t *testi
 	assert.Empty(t, f.runs.attempts)
 }
 
+// artifactPassingPipeline passes a model from one container task to another;
+// the first also reports metrics.
+const artifactPassingPipeline = `
+components:
+  comp-produce:
+    executorLabel: exec-produce
+    outputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+        metrics: {artifactType: {schemaTitle: system.Metrics, schemaVersion: 0.0.1}}
+  comp-consume:
+    executorLabel: exec-consume
+    inputDefinitions:
+      artifacts:
+        model: {artifactType: {schemaTitle: system.Model, schemaVersion: 0.0.1}}
+deploymentSpec:
+  executors:
+    exec-produce:
+      container: {image: produce, command: [produce, "{{$.outputs.artifacts['model'].path}}"]}
+    exec-consume:
+      container: {image: consume, command: [consume, "{{$.inputs.artifacts['model'].path}}"]}
+pipelineInfo: {name: two-step-artifact}
+root:
+  dag:
+    tasks:
+      consume:
+        componentRef: {name: comp-consume}
+        dependentTasks: [produce]
+        inputs:
+          artifacts:
+            model:
+              taskOutputArtifact: {outputArtifactKey: model, producerTask: produce}
+        taskInfo: {name: consume}
+      produce:
+        componentRef: {name: comp-produce}
+        taskInfo: {name: produce}
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.6
+`
+
+// outputArtifactIDs returns the IDs of a task's output artifacts by output.
+func outputArtifactIDs(task *apiv2.PipelineTask) map[string][]string {
+	ids := map[string][]string{}
+	for _, output := range task.GetOutputs().GetArtifacts() {
+		for _, artifact := range output.GetArtifacts() {
+			ids[output.GetArtifactKey()] = append(ids[output.GetArtifactKey()], artifact.GetArtifactId())
+		}
+		sort.Strings(ids[output.GetArtifactKey()])
+	}
+	return ids
+}
+
+// A task whose result is recorded again, because the first record could not
+// store its final state, keeps the artifacts of the first record: each of its
+// outputs is published once, and the next task is given each artifact once.
+func TestExecute_ARecordMadeAgainPublishesEachArtifactOnce(t *testing.T) {
+	f := newFixture(t, artifactPassingPipeline)
+	var outage sync.Once
+	f.executor.behaviors["produce"] = func(request runtime.TaskExecutionRequest) (runtime.TaskExecutionResult, error) {
+		// The task's final state and the launcher's last attempt to store it
+		// as failed are not written; its artifacts are.
+		outage.Do(func() { f.api.failingUpdates.Store(2) })
+		result := defaultOutputs(request)
+		result.OutputArtifacts["metrics"] = &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
+			Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+				"accuracy": structpb.NewNumberValue(0.9), "loss": structpb.NewNumberValue(0.1),
+			}},
+		}}}
+		return result, nil
+	}
+
+	require.ErrorContains(t, f.coordinator.Execute(context.Background(), "run-1"), `record the outcome of task "produce"`)
+	first := outputArtifactIDs(f.tasks(t)["produce"])
+	require.Len(t, first["model"], 1)
+	require.Len(t, first["metrics"], 2, "one artifact for each metric")
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+	assert.Equal(t, []string{"RUNNING", "RUNNING", "SUCCEEDED"}, f.transitions())
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Equal(t, first, outputArtifactIDs(f.tasks(t)["produce"]), "the record made again published the task's outputs again")
+	f.executor.mutex.Lock()
+	defer f.executor.mutex.Unlock()
+	consume := f.executor.submitted[1]
+	assert.Len(t, consume.ExecutorInput.GetInputs().GetArtifacts()["model"].GetArtifacts(), 1)
+}
+
 // parameterizedPipeline is the two-step pipeline with a first task whose
 // image is a pipeline parameter, as set_container_image() with a parameter
 // compiles it, and whose arguments are structured.
@@ -1603,11 +1765,25 @@ func TestAttempt_NothingIsSubmittedForARunThatWasStoppedWhileWaiting(t *testing.
 	// Both the slot and the stop are ready each time; which one the wait
 	// ends with is not determined.
 	for range 200 {
-		outcome := execution.attempt(request, &pipelinespec.ExecutorInput{})
+		outcome := execution.attempt(request, &pipelinespec.ExecutorInput{}, 0, &retryBudget{})
 		require.Equal(t, terminatedMessage, outcome.failure)
 		require.Empty(t, f.executor.submitted, "a workload was started for a stopped run")
 		require.Empty(t, f.coordinator.slots, "the slot was not returned")
 	}
+}
+
+// When a task was first submitted is read only to count the time its retry
+// policy allows for retries. It is written for a task that may be retried,
+// and not for one whose policy allows none.
+func TestExecute_WritesTheFirstSubmissionOnlyOfATaskThatMayBeRetried(t *testing.T) {
+	retrying := strings.Replace(twoStepPipeline, "        taskInfo: {name: produce}",
+		"        taskInfo: {name: produce}\n        retryPolicy: {maxRetryCount: 1}", 1)
+	f := newFixtureForJob(t, jobFromYAML(t, retrying), nil)
+
+	require.NoError(t, f.coordinator.Execute(context.Background(), "run-1"))
+
+	assert.Equal(t, []string{"produce", "consume"}, f.executor.ran())
+	assert.Equal(t, []string{f.tasks(t)["produce"].GetTaskId()}, f.runs.firstSubmissions, "consume has no retry policy")
 }
 
 // A retry replaces the task's attempt, whose resources are released first.

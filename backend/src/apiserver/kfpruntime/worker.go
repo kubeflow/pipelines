@@ -25,7 +25,6 @@ import (
 	"github.com/golang/glog"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
-	"github.com/kubeflow/pipelines/backend/src/v2/runtime"
 )
 
 // DefaultConcurrentRuns bounds the runs in flight. How many workloads run at
@@ -56,12 +55,21 @@ type RunQueue interface {
 	Executor(runID string) (string, error)
 }
 
+// WorkerExecutor is what a Worker needs of the executor its runs use: its
+// type, to tell the runs another executor started, and to start and shut it
+// down. Every runtime.WorkloadExecutorPlugin is one.
+type WorkerExecutor interface {
+	Type() string
+	Start(ctx context.Context) error
+	Shutdown(ctx context.Context) error
+}
+
 // Worker executes the pending runs it finds in the database. Exactly one
 // worker may serve an installation: nothing yet stops two from executing the
 // same run.
 type Worker struct {
 	runs     RunQueue
-	executor runtime.WorkloadExecutorPlugin
+	executor WorkerExecutor
 	execute  RunExecutor
 	interval time.Duration
 	maxRuns  int
@@ -166,7 +174,7 @@ func (w *Worker) othersRuns(unfinished []string) error {
 
 // NewWorker returns a Worker that polls for pending runs every interval and
 // executes at most maxRuns at a time.
-func NewWorker(runs RunQueue, executor runtime.WorkloadExecutorPlugin, execute RunExecutor, interval time.Duration, maxRuns int) *Worker {
+func NewWorker(runs RunQueue, executor WorkerExecutor, execute RunExecutor, interval time.Duration, maxRuns int) *Worker {
 	if maxRuns <= 0 {
 		maxRuns = DefaultConcurrentRuns
 	}

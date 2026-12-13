@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -33,8 +34,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	"github.com/kubeflow/pipelines/backend/src/v2/component"
 	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
@@ -98,9 +101,6 @@ func New(root string, inPlace bool) (*Area, error) {
 	}
 	return &Area{root: filepath.Clean(root), inPlace: inPlace}, nil
 }
-
-// Root returns the directory that holds every attempt's directory.
-func (a *Area) Root() string { return a.root }
 
 // Create makes the area's root directory.
 func (a *Area) Create() error {
@@ -601,6 +601,10 @@ func (c *collection) customContent(ctx context.Context, customPath string) (stri
 
 // readContained reads a file a workload wrote, refusing a link that leads out
 // of the attempt's directory.
+//
+// A workload can also leave a named pipe there and end successfully. Opening
+// one to read waits for a writer, so the file is opened without waiting, and
+// only a regular file is read.
 func (a *Area) readContained(identity runtime.TaskAttemptIdentity, name string) ([]byte, error) {
 	if _, err := os.Lstat(name); err != nil {
 		return nil, err
@@ -608,7 +612,58 @@ func (a *Area) readContained(identity runtime.TaskAttemptIdentity, name string) 
 	if err := a.contained(identity, name); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(name)
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q %w", filepath.Base(name), errNotRegular)
+	}
+	return io.ReadAll(file)
+}
+
+// errNotRegular reports an output that is neither a regular file nor a
+// directory: a named pipe, a socket or a device.
+var errNotRegular = errors.New("is not a regular file")
+
+// regularFilesOnly reports an error unless name is a regular file or a
+// directory that holds nothing else, following links as whoever publishes it
+// will. Nothing else can be published, and a named pipe would keep whoever
+// opens it waiting for a writer.
+func regularFilesOnly(name string, checked map[string]bool) error {
+	root, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return err
+	}
+	if checked[root] {
+		// Links can form a cycle; each directory is checked once.
+		return nil
+	}
+	checked[root] = true
+	return filepath.WalkDir(root, func(entry string, info fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target, err := os.Stat(entry)
+		switch {
+		case err != nil:
+			return err
+		case target.Mode().IsRegular():
+			return nil
+		case !target.IsDir():
+			return fmt.Errorf("%q %w", filepath.Base(entry), errNotRegular)
+		case info.Type()&fs.ModeSymlink != 0:
+			// Walking does not enter the directory a link points to.
+			return regularFilesOnly(entry, checked)
+		default:
+			return nil
+		}
+	})
 }
 
 // contained reports an error unless name, and everything in it when it is a
@@ -704,6 +759,8 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// Optional: components that report nothing do not write it.
+		case errors.Is(err, errNotRegular):
+			return failure(runtime.InvalidDeclaredOutput, "the executor output file cannot be read: %v", err)
 		case outputs.unreadable(err):
 			// The computation succeeded; see the artifacts below.
 			return failure(runtime.FatalInfrastructureFailure, "the executor output file could not be read: %v", err)
@@ -754,6 +811,17 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 		}
 	}
 
+	// A component may return an artifact it was given. It reports the
+	// artifact as it saw it; what is recorded is where it is stored.
+	storedInputs := map[string]string{}
+	for name, list := range workload.GetInputs().GetArtifacts() {
+		for index, seen := range list.GetArtifacts() {
+			if stored := executorInput.GetInputs().GetArtifacts()[name].GetArtifacts()[index].GetUri(); seen.GetUri() != "" && stored != "" {
+				storedInputs[seen.GetUri()] = stored
+			}
+		}
+	}
+
 	for name, list := range executorInput.GetOutputs().GetArtifacts() {
 		published := &pipelinespec.ArtifactList{}
 		for index, declared := range list.GetArtifacts() {
@@ -771,6 +839,11 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 				// different URI means it stored the artifact itself.
 				if update.GetUri() == workload.GetOutputs().GetArtifacts()[name].GetArtifacts()[index].GetUri() {
 					update.Uri = ""
+				}
+				if stored, isInput := storedInputs[update.GetUri()]; isInput {
+					// Nothing is published: the content is the input's,
+					// where the input is.
+					update.Uri, customPath = stored, ""
 				}
 				storedElsewhere = update.GetUri() != ""
 				component.MergeRuntimeArtifacts(update, artifact)
@@ -793,6 +866,9 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 					// As below: the computation succeeded.
 					return failure(runtime.FatalInfrastructureFailure, "output artifact %q could not be read for publication: %v", name, err)
 				}
+				if err == nil {
+					err = regularFilesOnly(staged, map[string]bool{})
+				}
 				if err != nil {
 					return failure(runtime.InvalidDeclaredOutput, "output artifact %q cannot be published: %v", name, err)
 				}
@@ -801,12 +877,48 @@ func (a *Area) Collect(ctx context.Context, identity runtime.TaskAttemptIdentity
 					// its side effects, so this is never retried automatically.
 					return failure(runtime.FatalInfrastructureFailure, "failed to publish output artifact %q to %q after %d attempts: %v", name, artifact.GetUri(), publishAttempts, err)
 				}
+				if component.IsSiblingArtifactPreview(artifact.GetMetadata().GetFields()) {
+					if err := outputs.publishPreview(ctx, writtenTo, customPath != "", artifact.GetUri()); err != nil {
+						glog.Warningf("The optional preview of output artifact %q of attempt %s is not published; the artifact is unchanged: %v", name, identity.AttemptID, err)
+						delete(artifact.GetMetadata().GetFields(), component.ArtifactPreviewMetadataKey)
+					}
+				}
 			}
 			published.Artifacts = append(published.Artifacts, artifact)
 		}
 		result.OutputArtifacts[name] = published
 	}
 	return result, nil
+}
+
+// publishPreview publishes the preview the SDK wrote beside an output
+// artifact, as the launcher does on a cluster: from the artifact's path with
+// the preview's suffix to its URI with that suffix, so that the preview is
+// not part of the artifact. artifactPath is the path the artifact has for
+// the workload, which its component chose when custom is set.
+func (c *collection) publishPreview(ctx context.Context, artifactPath string, custom bool, uri string) error {
+	previewPath := strings.TrimRight(artifactPath, "/") + component.ArtifactPreviewSiblingSuffix
+	staged := c.area.HostPath(c.identity, previewPath)
+	if custom {
+		var err error
+		if staged, err = c.customContent(ctx, previewPath); err != nil {
+			return err
+		}
+	}
+	// Not followed out of the attempt's directory, like the artifact.
+	if err := c.area.contained(c.identity, staged); err != nil {
+		return err
+	}
+	info, err := os.Stat(staged)
+	switch {
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%q %w", filepath.Base(staged), errNotRegular)
+	case info.Size() > component.ArtifactPreviewMaxBytes:
+		return fmt.Errorf("%q is larger than %d bytes", filepath.Base(staged), component.ArtifactPreviewMaxBytes)
+	}
+	return publish(ctx, staged, strings.TrimRight(uri, "/")+component.ArtifactPreviewSiblingSuffix)
 }
 
 // publish uploads a staged artifact with a bounded number of attempts.

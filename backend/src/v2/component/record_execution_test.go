@@ -23,6 +23,7 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
 	"github.com/kubeflow/pipelines/backend/src/v2/client_manager"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -43,6 +44,14 @@ type recordingFixture struct {
 
 func newRecordingFixture(t *testing.T) *recordingFixture {
 	t.Helper()
+	// The caller that records for a component that ran elsewhere is the KFP
+	// runtime's coordinator, in a process with a local artifact root.
+	_, err := objectstore.SetLocalRoot("/data/artifacts")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
 	api := kfpapi.NewMockAPI()
 	run := &apiv2.Run{
 		RunId:          "run",
@@ -50,7 +59,7 @@ func newRecordingFixture(t *testing.T) *recordingFixture {
 	}
 	api.AddRun(run)
 	task := &apiv2.PipelineTask{TaskId: "task", RunId: "run", Name: "train", State: apiv2.PipelineTask_RUNNING, Type: apiv2.PipelineTask_RUNTIME}
-	_, err := api.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: task, RunId: "run"})
+	_, err = api.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: task, RunId: "run"})
 	require.NoError(t, err)
 
 	executorInput, err := protojson.Marshal(&pipelinespec.ExecutorInput{
@@ -165,7 +174,131 @@ func TestRecordExecution_FailsTheTaskWhenPublicationFails(t *testing.T) {
 	assert.Equal(t, apiv2.PipelineTask_FAILED, fixture.storedTask(t).GetState())
 }
 
+// contextBoundAPI fails a write whose context is over, as the API client does
+// and the mock does not.
+type contextBoundAPI struct{ kfpapi.API }
+
+func (a contextBoundAPI) CreateArtifactsBulk(ctx context.Context, request *apiv2.CreateArtifactsBulkRequest) (*apiv2.CreateArtifactsBulkResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.CreateArtifactsBulk(ctx, request)
+}
+
+func (a contextBoundAPI) UpdateTasksBulk(ctx context.Context, request *apiv2.UpdateTasksBulkRequest) (*apiv2.UpdateTasksBulkResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTasksBulk(ctx, request)
+}
+
+func (a contextBoundAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.API.UpdateTask(ctx, request)
+}
+
+// A record whose context ends before it is written stores the task as failed
+// in a pod, as it always did, and leaves it as it is for a caller that records
+// it again.
+func TestRecordExecution_ARecordCutShortIsLeftToACallerThatRecordsAgain(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recordsAgain bool
+		want         apiv2.PipelineTask_TaskState
+	}{
+		"in a pod":                        {recordsAgain: false, want: apiv2.PipelineTask_FAILED},
+		"for a caller that records again": {recordsAgain: true, want: apiv2.PipelineTask_RUNNING},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newRecordingFixture(t)
+			fixture.launcher.clientManager = client_manager.NewFakeClientManager(fake.NewClientset(), contextBoundAPI{fixture.api})
+			fixture.launcher.options.LeaveTaskWhenContextEnds = scenario.recordsAgain
+			over, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := fixture.launcher.RecordExecution(over, &pipelinespec.ExecutorOutput{}, nil)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, scenario.recordsAgain, errors.Is(err, ErrTaskNotRecorded))
+			assert.Equal(t, scenario.want.String(), fixture.storedTask(t).GetState().String())
+		})
+	}
+}
+
+// outOfTimeAPI fails the last step of a record for a reason of its own, and
+// is out of the caller's time when the task is then to be stored as failed.
+type outOfTimeAPI struct {
+	contextBoundAPI
+	timeIsUp context.CancelFunc
+}
+
+func (a outOfTimeAPI) UpdateStatuses(context.Context, *apiv2.Run, *structpb.Struct, *apiv2.PipelineTask) error {
+	return errors.New("database is locked")
+}
+
+func (a outOfTimeAPI) UpdateTask(ctx context.Context, request *apiv2.UpdateTaskRequest) (*apiv2.PipelineTask, error) {
+	a.timeIsUp()
+	return a.contextBoundAPI.UpdateTask(ctx, request)
+}
+
+// A caller that records again bounds the whole record, the write that stores
+// the task as failed included: a succeeded task is not stored as failed
+// after the caller's time is over. In a pod that write has time of its own,
+// as it always had.
+func TestRecordExecution_TheFailedStateIsNotStoredAfterTheTimeOfACallerThatRecordsAgain(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recordsAgain bool
+		want         apiv2.PipelineTask_TaskState
+	}{
+		"in a pod":                        {recordsAgain: false, want: apiv2.PipelineTask_FAILED},
+		"for a caller that records again": {recordsAgain: true, want: apiv2.PipelineTask_SUCCEEDED},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newRecordingFixture(t)
+			bounded, timeIsUp := context.WithCancel(context.Background())
+			defer timeIsUp()
+			fixture.launcher.clientManager = client_manager.NewFakeClientManager(fake.NewClientset(), outOfTimeAPI{contextBoundAPI{fixture.api}, timeIsUp})
+			fixture.launcher.options.LeaveTaskWhenContextEnds = scenario.recordsAgain
+
+			err := fixture.launcher.RecordExecution(bounded, &pipelinespec.ExecutorOutput{}, nil)
+			require.ErrorContains(t, err, "database is locked")
+			assert.Equal(t, scenario.recordsAgain, errors.Is(err, ErrTaskNotRecorded))
+			assert.Equal(t, scenario.want.String(), fixture.storedTask(t).GetState().String())
+		})
+	}
+}
+
+// On a cluster an artifact can be imported with a file URI, for data on a
+// volume that the tasks mount, and the component reads it by itself. Nothing
+// is downloaded for it in a pod, which has no local artifact root, and the
+// task is not failed for it.
+func TestDownloadArtifacts_AFileInputIsLeftToTheComponentInAPod(t *testing.T) {
+	launcher := &LauncherV2{
+		executorInput: &pipelinespec.ExecutorInput{
+			Inputs: &pipelinespec.ExecutorInput_Inputs{
+				Artifacts: map[string]*pipelinespec.ArtifactList{
+					"data": {Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: "file:///mnt/pvc/train.csv"}}},
+				},
+			},
+		},
+		fileSystem:  NewMockFileSystem(),
+		cmdExecutor: NewMockCommandExecutor(),
+	}
+	launcher.objectStore = NewObjectStoreClient(launcher)
+
+	require.NoError(t, launcher.downloadArtifacts(context.Background()))
+	_, err := LocalPathForURI("file:///mnt/pvc/train.csv")
+	require.ErrorContains(t, err, "unsupported storage scheme")
+}
+
 func TestLocalPathForURI_FileScheme(t *testing.T) {
+	// A deployment with a local artifact root, as the KFP runtime's.
+	_, err := objectstore.SetLocalRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := objectstore.SetLocalRoot("")
+		require.NoError(t, err)
+	})
 	localPath, err := LocalPathForURI("file:///data/artifacts/run/model")
 	require.NoError(t, err)
 	assert.Equal(t, "/data/artifacts/run/model", localPath)

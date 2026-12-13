@@ -58,15 +58,7 @@ func (s *RuntimeStore) ClaimRun(runID, executorType string) (string, error) {
 		Updates(map[string]any{"ExecutorType": executorType}).Error; err != nil {
 		return "", fmt.Errorf("record the executor of run %s: %w", runID, err)
 	}
-	var stored model.RuntimeRun
-	err := s.db.Where(map[string]any{"RunUUID": runID}).First(&stored).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("run %s was not created on the KFP runtime, or was deleted", runID)
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the executor of run %s: %w", runID, err)
-	}
-	return stored.ExecutorType, nil
+	return s.Executor(runID)
 }
 
 // Executor returns the type of the executor the run was claimed for, or ""
@@ -155,12 +147,7 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 		RetryCount: int32(retry), ExecutionRequest: &stored,
 	}
 	if !notBefore.IsZero() {
-		// Rounded up to the second that is stored: rounded down, a worker
-		// that takes over would launch the retry up to a second early.
-		eligibleAt := notBefore.Unix()
-		if notBefore.Nanosecond() > 0 {
-			eligibleAt++
-		}
+		eligibleAt := eligibleAtInSec(notBefore)
 		attempt.NextEligibleAtInSec = &eligibleAt
 		attempt.State = model.RuntimeTaskBackoff
 	}
@@ -174,22 +161,69 @@ func (s *RuntimeStore) StartAttempt(runID, taskID, attemptID string, retry int, 
 	return nil
 }
 
+// SetFirstSubmission records when the task's first attempt was submitted, to
+// the second, rounded down. A time that is recorded already is kept: the
+// same attempt can be submitted again by a worker that takes over, and the
+// time a retry policy allows for retries is counted from the first
+// submission. Nothing is recorded for an attempt that is no longer the
+// task's.
+func (s *RuntimeStore) SetFirstSubmission(taskID, attemptID string, submittedAt time.Time) error {
+	err := s.db.Model(&model.RuntimeTask{}).
+		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
+		Where(clause.Eq{Column: clause.Column{Name: "FirstSubmittedAtInSec"}, Value: nil}).
+		Updates(map[string]any{"FirstSubmittedAtInSec": submittedAt.Unix()}).Error
+	if err != nil {
+		return fmt.Errorf("record when task %s was first submitted: %w", taskID, err)
+	}
+	return nil
+}
+
+// eligibleAtInSec returns the second that is stored for when a retry may be
+// launched. It is rounded up: rounded down, a worker that takes over would
+// launch the retry up to a second early.
+func eligibleAtInSec(notBefore time.Time) int64 {
+	eligibleAt := notBefore.Unix()
+	if notBefore.Nanosecond() > 0 {
+		eligibleAt++
+	}
+	return eligibleAt
+}
+
+// DecideRetry records that the attempt is over and that the task is retried,
+// before anything of the attempt is released: retry is the number of retries
+// the task will then have used, notBefore when the retry may be launched.
+// The attempt keeps its reference, by which what it holds is released, until
+// StartAttempt replaces it with the retry's. A stale attempt is rejected.
+func (s *RuntimeStore) DecideRetry(taskID, attemptID string, retry int, notBefore time.Time) error {
+	result := s.db.Model(&model.RuntimeTask{}).
+		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
+		Updates(map[string]any{"State": model.RuntimeTaskRetryDecided, "RetryCount": int32(retry), "NextEligibleAtInSec": eligibleAtInSec(notBefore)})
+	if result.Error != nil {
+		return fmt.Errorf("record the retry that follows attempt %s: %w", attemptID, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("attempt %s of task %s: %w", attemptID, taskID, errStaleAttempt)
+	}
+	return nil
+}
+
 // errStaleAttempt reports a write for an attempt that is no longer current.
 var errStaleAttempt = errors.New("the attempt is no longer the task's current attempt")
 
-// IsStaleAttempt reports whether err rejected a write from a superseded
-// attempt.
-func IsStaleAttempt(err error) bool {
-	return errors.Is(err, errStaleAttempt)
-}
-
 // SetAttemptReference records the executor's reference to the launched
-// workload and marks the attempt running. A stale attempt is rejected.
+// workload and marks the attempt running. An attempt whose retry was decided
+// stays so: it is over, and the reference, found only after the decision,
+// leads to what it holds. A stale attempt is rejected.
 func (s *RuntimeStore) SetAttemptReference(taskID, attemptID, reference string) error {
 	stored := model.LargeText(reference)
+	state := clause.Column{Name: "State"}
 	result := s.db.Model(&model.RuntimeTask{}).
 		Where(map[string]any{"TaskUUID": taskID, "AttemptUUID": attemptID}).
-		Updates(map[string]any{"ExecutionReference": &stored, "State": model.RuntimeTaskRunning})
+		Updates(map[string]any{
+			"ExecutionReference": &stored,
+			"State": gorm.Expr("CASE WHEN ? = ? THEN ? ELSE ? END",
+				state, string(model.RuntimeTaskRetryDecided), state, string(model.RuntimeTaskRunning)),
+		})
 	if result.Error != nil {
 		return fmt.Errorf("record the execution reference of attempt %s: %w", attemptID, result.Error)
 	}

@@ -404,6 +404,133 @@ func TestCollect_TakesAnArtifactFromTheCustomPathItsComponentChose(t *testing.T)
 	})
 }
 
+// mode names a subtest after how its workload runs. Each name is used once:
+// a repeated one gets a "#" appended, which no artifact root may contain.
+func mode(inPlace bool) string {
+	if inPlace {
+		return "in place, "
+	}
+	return "mounted, "
+}
+
+// A component may return an artifact it was given, as in
+// "def forward(x: Dataset) -> Dataset: return x". It reports the artifact as
+// it saw it: by a path, and for a process that ran in place by where the
+// input was staged. What is recorded is where the artifact is stored, which
+// is what the tasks after this one are given.
+func TestCollect_AnInputArtifactThatIsReturnedKeepsWhereItIsStored(t *testing.T) {
+	ctx := context.Background()
+	for _, inPlace := range []bool{false, true} {
+		f := newFixture(t, inPlace)
+		prepared, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		given := prepared.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0]
+		require.NotEmpty(t, given.GetUri())
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		output := `{"artifacts":{"model":{"artifacts":[{"uri":"` + given.GetUri() + `","custom_path":"` + given.GetCustomPath() + `","metadata":{"rows":3}}]}}}`
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp_outputs/output_metadata.json"), []byte(output), 0o644))
+
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		model := result.OutputArtifacts["model"].GetArtifacts()[0]
+		stored := f.request.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0].GetUri()
+		assert.Equal(t, stored, model.GetUri(), "in place: %v", inPlace)
+		assert.Empty(t, model.GetCustomPath())
+		assert.Equal(t, float64(3), model.GetMetadata().GetFields()["rows"].GetNumberValue())
+		content, err := os.ReadFile(filepath.Join(f.artifactRoot, "run", "ingest", "dataset"))
+		require.NoError(t, err)
+		assert.Equal(t, "1\n2\n3\n", string(content))
+	}
+}
+
+// The SDK writes a preview of a Dataset or Model beside the artifact, as
+// <artifact path>.kfp-preview.json, and announces it in the artifact's
+// metadata. It is published beside the artifact, as the launcher does on a
+// cluster. A preview is optional: one that cannot be published is no longer
+// announced, and the task succeeds all the same.
+func TestCollect_PublishesThePreviewBesideAnArtifact(t *testing.T) {
+	ctx := context.Background()
+	const announced = `{"artifacts":{"model":{"artifacts":[{"metadata":{"_kfp_preview":{"version":2,"storage":"sibling"},"framework":"none"}}]}}}`
+	for _, inPlace := range []bool{false, true} {
+		prepare := func(t *testing.T) (f *fixture, staged, published string) {
+			f = newFixture(t, inPlace)
+			_, err := f.area.Prepare(ctx, f.request)
+			require.NoError(t, err)
+			published = filepath.Join(f.artifactRoot, "run", "train", "model")
+			staged = f.area.HostPath(identity, filepath.ToSlash(published))
+			require.NoError(t, os.MkdirAll(staged, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(staged, "weights"), []byte("weights"), 0o644))
+			require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+			require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp_outputs/output_metadata.json"), []byte(announced), 0o644))
+			return f, staged, published
+		}
+		collect := func(t *testing.T, f *fixture) map[string]*structpb.Value {
+			result, err := f.area.Collect(ctx, identity, nil)
+			require.NoError(t, err)
+			require.Nil(t, result.Failure, "%+v", result.Failure)
+			metadata := result.OutputArtifacts["model"].GetArtifacts()[0].GetMetadata().GetFields()
+			assert.Equal(t, "none", metadata["framework"].GetStringValue())
+			return metadata
+		}
+
+		t.Run(mode(inPlace)+"a preview", func(t *testing.T) {
+			f, staged, published := prepare(t)
+			require.NoError(t, os.WriteFile(staged+".kfp-preview.json", []byte(`{"version":2}`), 0o644))
+
+			metadata := collect(t, f)
+			assert.Contains(t, metadata, "_kfp_preview")
+			preview, err := os.ReadFile(published + ".kfp-preview.json")
+			require.NoError(t, err, "the preview was left behind with the attempt")
+			assert.Equal(t, `{"version":2}`, string(preview))
+			assert.NoFileExists(t, filepath.Join(published, ".kfp-preview.json"), "a preview is not part of the artifact")
+		})
+
+		t.Run(mode(inPlace)+"none was written", func(t *testing.T) {
+			f, _, published := prepare(t)
+
+			assert.NotContains(t, collect(t, f), "_kfp_preview", "a preview is announced that is not there")
+			assert.NoFileExists(t, published+".kfp-preview.json")
+		})
+
+		t.Run(mode(inPlace)+"one that is too large", func(t *testing.T) {
+			f, staged, published := prepare(t)
+			require.NoError(t, os.WriteFile(staged+".kfp-preview.json", make([]byte, 64*1024+1), 0o644))
+
+			assert.NotContains(t, collect(t, f), "_kfp_preview")
+			assert.NoFileExists(t, published+".kfp-preview.json")
+		})
+
+		t.Run(mode(inPlace)+"one that is a directory", func(t *testing.T) {
+			f, staged, published := prepare(t)
+			require.NoError(t, os.Mkdir(staged+".kfp-preview.json", 0o755))
+
+			assert.NotContains(t, collect(t, f), "_kfp_preview")
+			assert.NoDirExists(t, published+".kfp-preview.json")
+		})
+	}
+
+	t.Run("a link out of the attempt", func(t *testing.T) {
+		f := newFixture(t, false)
+		_, err := f.area.Prepare(ctx, f.request)
+		require.NoError(t, err)
+		published := filepath.Join(f.artifactRoot, "run", "train", "model")
+		staged := f.area.HostPath(identity, filepath.ToSlash(published))
+		require.NoError(t, os.WriteFile(staged, []byte("weights"), 0o644))
+		secret := filepath.Join(t.TempDir(), "secret")
+		require.NoError(t, os.WriteFile(secret, []byte("of the host"), 0o600))
+		require.NoError(t, os.Symlink(secret, staged+".kfp-preview.json"))
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp/outputs/rows"), []byte("3"), 0o644))
+		require.NoError(t, os.WriteFile(f.area.HostPath(identity, "/tmp/kfp_outputs/output_metadata.json"), []byte(announced), 0o644))
+
+		result, err := f.area.Collect(ctx, identity, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Failure, "%+v", result.Failure)
+		assert.NotContains(t, result.OutputArtifacts["model"].GetArtifacts()[0].GetMetadata().GetFields(), "_kfp_preview")
+		assert.NoFileExists(t, published+".kfp-preview.json", "a file of the host was published")
+	})
+}
+
 // A container shares directories with the host, and a link it leaves there is
 // followed on the host. Nothing a component writes may make the worker read,
 // and publish, a file of the host.
@@ -513,7 +640,7 @@ func TestCollect_DoesNotFollowLinksOutOfTheAttempt(t *testing.T) {
 func TestPrepare_RefusesAnInputArtifactWhosePathClimbs(t *testing.T) {
 	f := newFixture(t, false)
 	dataset := f.request.ExecutorInput.GetInputs().GetArtifacts()["dataset"].GetArtifacts()[0]
-	outside := filepath.Join(filepath.Dir(f.area.Root()), "written-by-the-worker")
+	outside := filepath.Join(filepath.Dir(f.area.root), "written-by-the-worker")
 	// From the mirror of the request's paths, enough ".." reach it.
 	dataset.Uri = "s3://bucket/" + strings.Repeat("../", 12) + strings.TrimPrefix(filepath.ToSlash(outside), "/")
 
@@ -551,7 +678,7 @@ func TestDiscard_RemovesOnlyAnAttemptsOwnDirectory(t *testing.T) {
 		require.NoError(t, area.Discard(runtime.TaskAttemptIdentity{AttemptID: id}))
 	}
 	assert.DirExists(t, beside)
-	assert.DirExists(t, area.Root())
+	assert.DirExists(t, area.root)
 	assert.DirExists(t, area.AttemptDirectory(attempt))
 	assert.DirExists(t, area.AttemptDirectory(other))
 
