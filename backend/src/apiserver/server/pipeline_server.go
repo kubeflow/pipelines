@@ -256,8 +256,12 @@ func (s *BasePipelineServer) getPipeline(ctx context.Context, pipelineId string)
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
 	}
-	if err := s.canAccessPipeline(ctx, pipelineId, resourceAttributes); err != nil {
+	pipeline, err := authorizePipelineAccessAndGet(ctx, s.resourceManager, pipelineId, resourceAttributes)
+	if err != nil {
 		return nil, util.Wrapf(err, "Failed to get a pipeline due authorization error for pipeline id %v", pipelineId)
+	}
+	if pipeline != nil {
+		return pipeline, nil
 	}
 
 	return s.resourceManager.GetPipeline(pipelineId)
@@ -689,9 +693,12 @@ func (s *BasePipelineServer) getPipelineVersion(ctx context.Context, pipelineVer
 	resourceAttributes := &authorizationv1.ResourceAttributes{
 		Verb: common.RbacResourceVerbGet,
 	}
-	err := s.canAccessPipelineVersion(ctx, pipelineVersionId, resourceAttributes)
+	pipelineVersion, err := authorizePipelineVersionAccessAndGet(ctx, s.resourceManager, pipelineVersionId, resourceAttributes)
 	if err != nil {
 		return nil, util.Wrapf(err, "Failed to get a pipeline version due to authorization error for pipeline version id %v", pipelineVersionId)
+	}
+	if pipelineVersion != nil {
+		return pipelineVersion, nil
 	}
 	return s.resourceManager.GetPipelineVersion(pipelineVersionId)
 }
@@ -916,19 +923,32 @@ func (s *BasePipelineServer) canAccessPipelineVersion(ctx context.Context, versi
 }
 
 func authorizePipelineVersionAccess(ctx context.Context, resourceManager *resource.ResourceManager, versionID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	_, err := authorizePipelineVersionAccessAndGet(ctx, resourceManager, versionID, resourceAttributes)
+	return err
+}
+
+// authorizePipelineVersionAccessAndGet applies pipeline version authorization
+// and returns the version loaded to resolve its parent pipeline. Callers that
+// also need the version model can reuse the row instead of reading it twice.
+func authorizePipelineVersionAccessAndGet(ctx context.Context, resourceManager *resource.ResourceManager, versionID string, resourceAttributes *authorizationv1.ResourceAttributes) (*model.PipelineVersion, error) {
 	if !common.IsMultiUserMode() {
 		// Skip authorization if not multi-user mode.
-		return nil
+		return nil, nil
 	}
+	var pipelineVersion *model.PipelineVersion
 	pipelineID := ""
 	if versionID != "" {
-		pipelineVersion, err := resourceManager.GetPipelineVersion(versionID)
+		var err error
+		pipelineVersion, err = resourceManager.GetPipelineVersion(versionID)
 		if err != nil {
-			return util.Wrapf(err, "Failed to access pipeline version %s. Check if it exists", versionID)
+			return nil, util.Wrapf(err, "Failed to access pipeline version %s. Check if it exists", versionID)
 		}
 		pipelineID = pipelineVersion.PipelineId
 	}
-	return authorizePipelineAccess(ctx, resourceManager, pipelineID, resourceAttributes)
+	if err := authorizePipelineAccess(ctx, resourceManager, pipelineID, resourceAttributes); err != nil {
+		return nil, err
+	}
+	return pipelineVersion, nil
 }
 
 // Checks if a user can access a pipeline.

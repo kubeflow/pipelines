@@ -354,11 +354,14 @@ func (s *RunServer) GetRun(ctx context.Context, request *apiv2.GetRunRequest) (*
 }
 
 func (s *BaseRunServer) getRunWithHydration(ctx context.Context, runID string, hydrateTasks bool) (*model.Run, error) {
-	err := s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
+	run, err := s.canAccessRunWithHydration(ctx, runID, hydrateTasks, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet})
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to authorize the request")
 	}
-	run, err := s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
+	if run != nil {
+		return run, nil
+	}
+	run, err = s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
 	if err != nil {
 		return nil, err
 	}
@@ -868,19 +871,28 @@ func filterTaskChildrenByRun(childTasks []*model.Task, runID string) []*model.Ta
 
 // canAccessRun verifies if the current user has access to a specified run utilizing the provided resource attributes.
 func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	_, err := s.canAccessRunWithHydration(ctx, runId, false, resourceAttributes)
+	return err
+}
+
+// canAccessRunWithHydration verifies run access and returns the run loaded for
+// authorization so getRunWithHydration can reuse it instead of querying twice.
+func (s *BaseRunServer) canAccessRunWithHydration(ctx context.Context, runID string, hydrateTasks bool, resourceAttributes *authorizationv1.ResourceAttributes) (*model.Run, error) {
 	if !common.IsMultiUserMode() {
 		// Skip authz if not multi-user mode.
-		return nil
+		return nil, nil
 	}
-	if runId != "" {
-		run, err := s.resourceManager.GetRun(runId)
+	var run *model.Run
+	if runID != "" {
+		var err error
+		run, err = s.resourceManager.GetRunWithHydration(runID, hydrateTasks)
 		if err != nil {
-			return util.Wrapf(err, "Failed to authorize with the run ID %v", runId)
+			return nil, util.Wrapf(err, "Failed to authorize with the run ID %v", runID)
 		}
 		if s.resourceManager.IsEmptyNamespace(run.Namespace) {
 			experiment, err := s.resourceManager.GetExperiment(run.ExperimentId)
 			if err != nil {
-				return util.NewInvalidInputError("run %v has an empty namespace and the parent experiment %v could not be fetched: %s", runId, run.ExperimentId, err.Error())
+				return nil, util.NewInvalidInputError("run %v has an empty namespace and the parent experiment %v could not be fetched: %s", runID, run.ExperimentId, err.Error())
 			}
 			resourceAttributes.Namespace = experiment.Namespace
 		} else {
@@ -890,7 +902,10 @@ func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resource
 			resourceAttributes.Name = run.K8SName
 		}
 	}
-	return s.authorizeRunScope(ctx, runId, resourceAttributes)
+	if err := s.authorizeRunScope(ctx, runID, resourceAttributes); err != nil {
+		return nil, err
+	}
+	return run, nil
 }
 
 func (s *BaseRunServer) authorizeRunScope(ctx context.Context, runID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
