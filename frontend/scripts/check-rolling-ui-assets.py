@@ -16,7 +16,7 @@
 import argparse
 import sys
 from html.parser import HTMLParser
-from urllib.error import HTTPError
+from http.client import HTTPException
 from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
@@ -51,9 +51,12 @@ def read_asset(url: str) -> bytes:
 
 def check(source: str, peer: str) -> bool:
     parser = EntryAssets()
-    with urlopen(source, timeout=15) as response:
-        parser.feed(response.read().decode('utf-8'))
-    parser.close()
+    try:
+        with urlopen(source, timeout=15) as response:
+            parser.feed(response.read().decode('utf-8'))
+        parser.close()
+    except (HTTPException, OSError, ValueError) as error:
+        raise ValueError(f'{source}: {error}') from error
     if not parser.assets:
         raise ValueError(f'{source} contains no entry assets')
     ok = True
@@ -73,7 +76,7 @@ def check(source: str, peer: str) -> bool:
             expected = read_asset(original)
             if read_asset(candidate) != expected:
                 raise ValueError('content differs')
-        except (HTTPError, ValueError) as error:
+        except (HTTPException, OSError, ValueError) as error:
             print(f'{original} <-> {candidate}: {error}', file=sys.stderr)
             ok = False
     return ok
@@ -88,6 +91,9 @@ if __name__ == '__main__':
         'new_ui', help='URL of the new UI, including its trailing slash'
     )
     args = parser.parse_args()
-    forward = check(args.old_ui, args.new_ui)
-    reverse = check(args.new_ui, args.old_ui)
+    try:
+        forward = check(args.old_ui, args.new_ui)
+        reverse = check(args.new_ui, args.old_ui)
+    except (HTTPException, OSError, ValueError) as error:
+        sys.exit(str(error))
     sys.exit(0 if forward and reverse else 1)
