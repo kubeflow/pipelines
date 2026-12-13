@@ -46,8 +46,8 @@ class ApiNativeShardsTest(unittest.TestCase):
                 ['v1.36.1', 'v1.33.12'],
                 ['true', 'false'],
                 [
-                    (ROOT / 'third_party/argo' / name).read_text().strip()
-                    for name in ('COMPATIBILITY_VERSION', 'VERSION')
+                    '${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}',
+                    '${{ needs.image-artifacts-ready.outputs.argo_version }}',
                 ],
             )
         )

@@ -146,6 +146,11 @@ class V2DeploymentContractTest(unittest.TestCase):
         # Every dimension that varies across the matrix must be pinned to
         # one supported value, so other API suites keep their cluster intact.
         selectors = dict(re.findall(r"matrix\.(\w+) == '([^']+)'", step['if']))
+        retained = (
+            'needs.image-artifacts-ready.outputs.argo_compatibility_version'
+        )
+        self.assertIn(f'matrix.argo_version == {retained}', step['if'])
+        selectors['argo_version'] = '${{ ' + retained + ' }}'
         matrix = job['strategy']['matrix']
         for key, options in matrix.items():
             if key not in ('include', 'exclude') and len(options) > 1:
