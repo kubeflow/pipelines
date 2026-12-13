@@ -1013,6 +1013,26 @@ class QueueDispatchTest(unittest.TestCase):
         )
         self.assert_candidate_counts(result, 3, 1, 1)
 
+    def test_invalid_receipt_does_not_skip_second_reservation_wave(
+        self,
+    ) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(8)
+            ],
+            statuses=[
+                reservation(
+                    context='ci-queue-dispatch/lane-7.yml', state='error'
+                )
+            ],
+        )
+        self.assertIn('Invalid queue dispatch reservation', result['error'])
+        self.assertCountEqual(
+            [call['workflow_id'] for call in result['dispatches']],
+            [f'lane-{i}.yml' for i in range(7)],
+        )
+        self.assert_candidate_counts(result, 4, 7, 7)
+
     def test_hold_after_parallel_reservations_stops_later_batches(self):
         result = dispatch(
             lanes=[

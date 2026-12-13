@@ -152,8 +152,11 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
           description: `Queue dispatch attempt ${attempt}; base ${base}.`});
       }));
       reserved.push(...wave.filter((_, index) => results[index].status === 'fulfilled'));
-      reservationError ??= results.find(result => result.status === 'rejected')?.reason;
-      if (reservationError) break;
+      const writeFailure = results.find(result => result.status === 'rejected');
+      if (writeFailure) {
+        reservationError ??= writeFailure.reason;
+        break;
+      }
     }
 
     // Recheck after every reservation has settled and before each dispatch
