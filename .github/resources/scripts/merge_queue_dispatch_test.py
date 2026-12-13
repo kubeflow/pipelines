@@ -871,6 +871,145 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['writes'], [])
         self.assertEqual(result['dispatches'], [])
 
+    def test_position_shift_retries_then_verifies_success(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, shifted, active, shifted, active],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual([w['state'] for w in result['writes']], ['success'])
+        self.assertEqual(result['dispatches'], [])
+
+    def test_unsettled_positions_defer_only_uncertain_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        for conclusion, expected in [
+            ('success', 'pending'),
+            ('failure', 'failure'),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                runs=[good_run(conclusion=conclusion)],
+                queues=[active, active, shifted],
+            )
+            self.assertEqual(
+                [w['state'] for w in result['writes']], [expected], result
+            )
+            self.assertEqual(
+                sum(r['route'] == 'queue' for r in result['requests']), 4
+            )
+            self.assertEqual(result['dispatches'], [])
+
+    def test_malformed_member_during_reorder_still_fails(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        malformed = queue([entry(position=3, headCommit={'oid': 'bad'})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, active, malformed],
+        )
+        self.assertIn('error', result)
+        self.assertEqual([w['state'] for w in result['writes']], ['failure'])
+
+    def test_disappeared_candidate_skips_dispatch_and_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for changed in (None, OTHER):
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, queue([])],
+                refs={ref: [changed]},
+            )
+            self.assertNotIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+            self.assertEqual(result['writes'], [])
+
+    def test_ref_deleted_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, None]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_ref_replaced_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, OTHER]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_candidate_loss_preserves_write_errors(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for reads, options, error in [
+            (
+                3,
+                dict(statusWriteErrorContext='ci-queue-dispatch/lane-0.yml'),
+                'Status write failed',
+            ),
+            (4, dict(dispatchError=True), 'Dispatch response lost'),
+        ]:
+            with self.subTest(error=error):
+                result = dispatch(
+                    method='dispatchCandidates',
+                    lanes=[
+                        lane(path=f'.github/workflows/lane-{i}.yml')
+                        for i in range(9)
+                    ],
+                    queues=[active] * reads + [queue([])],
+                    refsAfterReservation={
+                        'heads/gh-readonly-queue/master/pr-7-abcdef': [None]
+                        if reads == 3
+                        else [HEAD, HEAD, HEAD, None]
+                    },
+                    **options,
+                )
+                self.assertIn(error, result.get('error', ''))
+                self.assertEqual(
+                    len(result['dispatches']), 0 if reads == 3 else 4
+                )
+
+    def test_uncertain_candidate_remains_an_error(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for snapshot, current in [
+            (active, None),
+            (queue([]), HEAD),
+            (queue([], pageInfo={'hasNextPage': True}), None),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, snapshot],
+                refs={ref: [current]},
+            )
+            self.assertIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+
+    def test_incomplete_confirmation_keeps_failure(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[
+                active,
+                queue([]),
+                queue([], pageInfo={'hasNextPage': True}),
+            ],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [None]},
+        )
+        self.assertIn('error', result)
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(result['writes'][-1]['state'], 'failure')
+
     def test_missing_candidate_ref_waits_for_queue_rebuild(self):
         result = dispatch(method='dispatchCandidates', matchingRefs=[])
         self.assertNotIn('error', result)
@@ -1299,7 +1438,7 @@ class QueueDispatchTest(unittest.TestCase):
         self.assert_never_publishes_success(result)
 
     def test_missing_candidate_or_incomplete_membership_fails_closed(self):
-        for changed in [queue([]), queue([], hasNextPage=True)]:
+        for changed in [queue([]), queue([], pageInfo={'hasNextPage': True})]:
             with self.subTest(changed=changed):
                 result = dispatch(queues=[changed])
                 self.assertIn('error', result)

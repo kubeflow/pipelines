@@ -15,7 +15,7 @@
 const path = require('node:path');
 const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
-const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
+const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef, obsoleteCandidate} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
 const {isCompletedRun} = require('./ci_workflow_attempts');
 const {withConditionalRequests} = require('./github_conditional_requests');
@@ -84,11 +84,6 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   if (!Array.isArray(statuses) || statuses.length >= 1000) {
     throw new Error('Incomplete queue dispatch reservations');
   }
-  const current = async () => {
-    const snapshot = await inspect();
-    return snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
-      snapshot.policy === policy;
-  };
   const failures = [];
   const planReservation = workflow => {
     // Registered attempts, including failures/cancellations, are never silently
@@ -130,6 +125,21 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       if (reservationError) throw reservationError;
       continue;
     }
+    const current = async () => {
+      // A retired candidate can explain failed validation, never earlier write errors.
+      const errors = reservationError ? [...failures, reservationError.message] : failures;
+      let snapshot;
+      try {
+        snapshot = await inspect();
+      } catch (error) {
+        if (!errors.length) throw error;
+        throw new Error([...errors, error.message].join('; '), {cause: error});
+      }
+      const valid = snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
+        snapshot.policy === policy;
+      if (!valid && errors.length) throw new Error(errors.join('; '));
+      return valid;
+    };
     // Probe once per follower with missing work, before writing any receipts.
     if (needsBudget) {
       if (!await hasDispatchBudget(github)) {
@@ -245,6 +255,10 @@ async function dispatchCandidates({github, context, discovery, root = process.en
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});
         } catch (error) {
+          if (await obsoleteCandidate(github, context, group, error)) {
+            core.info(`Skipping obsolete queue dispatch for ${head}.`);
+            continue;
+          }
           failures.push(`${head}: ${error.message}`);
         }
         if (!publish) continue;

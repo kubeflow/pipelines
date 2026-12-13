@@ -79,7 +79,27 @@ async function readQueue(github, context, branch) {
   return (await readQueueSnapshot(github, context, branch)).entries;
 }
 
-async function readQueueSnapshot(github, context, branch, number) {
+class UnsettledQueuePositions extends Error {}
+
+// A merge can leave a complete set of members with their old positions.
+// Retry only side-effect-free reads, never an admission or a dispatch.
+async function stableSnapshot(read) {
+  for (const delay of [250, 750]) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof UnsettledQueuePositions)) throw error;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+  return read();
+}
+
+function readQueueSnapshot(github, context, branch, number) {
+  return stableSnapshot(() => fetchQueueSnapshot(github, context, branch, number));
+}
+
+async function fetchQueueSnapshot(github, context, branch, number) {
   const variables = {...context.repo, branch, ref: `refs/heads/${branch}`};
   let response;
   try {
@@ -113,11 +133,10 @@ function queueEntries(response, context, branch) {
       entries.totalCount !== entries.nodes.length || entries.totalCount > 100 ||
       entries.pageInfo?.hasNextPage !== false) throw new Error('Incomplete merge queue membership');
   const firstPosition = entries.nodes[0]?.position ?? 1;
-  if (![0, 1].includes(firstPosition)) throw new Error('Incomplete merge queue positions');
   const ids = new Set(), numbers = new Set();
-  for (const [index, entry] of entries.nodes.entries()) {
+  for (const entry of entries.nodes) {
     if (typeof entry?.id !== 'string' || !entry.id || ids.has(entry.id) ||
-        entry.position !== index + firstPosition || !Number.isSafeInteger(entry.pullRequest?.number) ||
+        !Number.isSafeInteger(entry.position) || entry.position < 0 || !Number.isSafeInteger(entry.pullRequest?.number) ||
         entry.pullRequest.number <= 0 || numbers.has(entry.pullRequest.number) ||
         entry.pullRequest.baseRefName !== branch || !SHA.test(entry.pullRequest.headRefOid || '') ||
         (entry.headCommit !== null && !SHA.test(entry.headCommit?.oid || '')) ||
@@ -126,6 +145,10 @@ function queueEntries(response, context, branch) {
     }
     ids.add(entry.id);
     numbers.add(entry.pullRequest.number);
+  }
+  if (![0, 1].includes(firstPosition) ||
+      entries.nodes.some((entry, index) => entry.position !== index + firstPosition)) {
+    throw new UnsettledQueuePositions('Incomplete merge queue positions');
   }
   return entries.nodes;
 }
@@ -197,11 +220,14 @@ async function inspectQueue({github, context, group, root}) {
   return queueFingerprint(entries, policies, context, group);
 }
 
+// Only candidate identity races can be reconsidered by scheduled recovery.
+class MissingQueueCandidate extends Error {}
+
 // A candidate contains its queue prefix. Later entries cannot affect its policy.
 // Include every entry sharing the candidate SHA when GitHub batches members.
 function candidatePrefix(entries, head) {
   const candidateIndex = entries.findLastIndex(entry => entry.headCommit?.oid === head);
-  if (candidateIndex === -1) throw new Error('Candidate is not in the current merge queue');
+  if (candidateIndex === -1) throw new MissingQueueCandidate('Candidate is not in the current merge queue');
   return entries.slice(0, candidateIndex + 1);
 }
 
@@ -221,7 +247,11 @@ function queueFingerprint(entries, policies, context, group) {
 
 // Read all mutable dispatch identities together at each validation boundary.
 // Each dispatch batch reads a fresh snapshot before and after its reservations.
-async function inspectDispatchSnapshot({github, context, group, root}) {
+function inspectDispatchSnapshot(options) {
+  return stableSnapshot(() => fetchDispatchSnapshot(options));
+}
+
+async function fetchDispatchSnapshot({github, context, group, root}) {
   const configured = loadPolicy(root).enabled_branches;
   if (!QUEUE_BRANCHES.includes(group.baseRef) ||
       (!configured.includes(group.baseRef) &&
@@ -256,12 +286,15 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     if (!configured.includes(group.baseRef) && repo.defaultBranchRef.name !== group.baseRef) return null;
   }
   await requireQueueRule({github, context, branch: group.baseRef});
-  for (const ref of [repo.candidateRef, repo.baseRef]) {
-    if (ref?.target?.__typename !== 'Commit' || !SHA.test(ref.target.oid || '')) {
-      throw new Error('Incomplete queue dispatch ref identity');
-    }
+  const members = queueEntries(response, context, group.baseRef);
+  const validRef = ref => ref?.target?.__typename === 'Commit' && SHA.test(ref.target.oid || '');
+  if (validRef(repo.baseRef) && repo.candidateRef === null) {
+    throw new MissingQueueCandidate('Incomplete queue dispatch ref identity');
   }
-  const rawEntries = candidatePrefix(queueEntries(response, context, group.baseRef), group.head);
+  if (!validRef(repo.baseRef) || !validRef(repo.candidateRef)) {
+    throw new Error('Incomplete queue dispatch ref identity');
+  }
+  const rawEntries = candidatePrefix(members, group.head);
   const policies = rawEntries.map(entry => queuePR(entry.pullRequest, entry));
   // Keep the fingerprint identical to inspectQueue: policy fields are validated
   // but unrelated label edits and later eligible entries do not change it.
@@ -861,4 +894,4 @@ async function sweep({github, context, root, core, discovery, queueOnly = false,
   core.info('Merge queue admission sweep complete.');
 }
 
-module.exports = {policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
+module.exports = {UnsettledQueuePositions, MissingQueueCandidate, policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
