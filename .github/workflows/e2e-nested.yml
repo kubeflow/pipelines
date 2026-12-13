@@ -1,0 +1,70 @@
+name: Nested pipeline tests
+
+on:
+  workflow_call:
+    inputs:
+      image_ready_state:
+        type: string
+        required: true
+      k8s_version:
+        type: string
+        required: true
+      cache_enabled:
+        type: string
+        required: true
+      argo_version:
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  initial:
+    runs-on: ubuntu-latest
+    env:
+      HEALTH_MODE: initial
+    outputs:
+      retry: ${{ steps.deploy.outputs.retry }}
+    steps: &nested-steps
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Create cluster
+        uses: ./.github/actions/create-cluster
+        with:
+          k8s_version: ${{ inputs.k8s_version }}
+
+      - name: Deploy KFP
+        id: deploy
+        uses: ./.github/actions/deploy
+        with:
+          kind_health_mode: ${{ env.HEALTH_MODE }}
+          image_ready_state: ${{ inputs.image_ready_state }}
+          cache_enabled: ${{ inputs.cache_enabled }}
+          argo_version: ${{ inputs.argo_version }}
+          image_path: images_${{ github.run_id }}
+          image_tag: latest
+          image_registry: kind-registry:5000
+          load_modelcar_fixture: 'true'
+
+      - name: Run Tests
+        if: steps.deploy.outputs.retry != 'true'
+        uses: ./.github/actions/test-and-report
+        with:
+          cache_enabled: ${{ inputs.cache_enabled }}
+          test_directory: ./backend/test/end2end
+          test_label: E2EParallelNested
+          num_parallel_nodes: '3'
+          report_name: E2EParallelNestedTests_K8s=${{ inputs.k8s_version }}_cacheEnabled=${{ inputs.cache_enabled }}_argoVersion=${{ inputs.argo_version }}_proxy=false
+
+  replacement:
+    needs: initial
+    if: success() && needs.initial.outputs.retry == 'true'
+    runs-on: ubuntu-latest
+    env:
+      HEALTH_MODE: replacement
+    steps: *nested-steps

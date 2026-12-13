@@ -2,6 +2,9 @@ name: "Set up KFP on KinD"
 description: "Step to start and configure KFP on Kind"
 
 inputs:
+  kind_health_mode:
+    description: "Nested E2E control-plane check (initial or replacement)"
+    default: ''
   image_ready_state:
     description: Validated state from this workflow's shared image readiness job
     default: ''
@@ -61,6 +64,11 @@ inputs:
     description: "Load the prebuilt Modelcar test fixture image into Kind."
     required: false
     default: 'false'
+
+outputs:
+  retry:
+    description: "The nested lane must move to a new runner before deployment"
+    value: ${{ steps.kind-health.outputs.retry }}
 
 runs:
   using: "composite"
@@ -284,9 +292,18 @@ runs:
         uv venv --managed-python --python 3.12 --seed "$venv"
         echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"
 
+    - name: Check Kind control plane after image loading
+      id: kind-health
+      if: inputs.kind_health_mode != ''
+      shell: bash
+      env:
+        CLUSTER_NAME: ${{ inputs.cluster_name }}
+        HEALTH_MODE: ${{ inputs.kind_health_mode }}
+      run: python3 .github/resources/scripts/kind_control_plane.py
+
     - name: Deploy KFP
       id: deploy-kfp
-      if: ${{ steps.configure.outcome == 'success' }}
+      if: ${{ steps.configure.outcome == 'success' && steps.kind-health.outputs.retry != 'true' }}
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
       env:
         KFP_READINESS_PYTHON: ${{ steps.readiness-env.outputs.python }}
