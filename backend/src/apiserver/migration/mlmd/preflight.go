@@ -20,6 +20,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"strings"
@@ -148,25 +149,19 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 	// MySQL can queue writes behind a waiting rename, including on the
 	// foreign-key parent. Check immediately before DDL, with the bounded
 	// metadata lock timeout still in place for locks acquired after the check.
-	blocker, err := dialect.describeTaskSwapMetadataLock(ctx, db)
+	lockedTable, err := dialect.findTaskSwapMetadataLock(ctx, db)
 	if err != nil {
 		return err
 	}
-	if blocker != "" {
-		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", blocker)
+	if lockedTable != "" {
+		return fmt.Errorf("conflicting MySQL metadata lock on %s; release the blocking database transaction before retrying the MLMD migration", lockedTable)
 	}
 	return nil
 }
 
-func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
-	blocker, err := dialect.describeTaskSwapMetadataLock(ctx, db)
-	table, _, _ := strings.Cut(blocker, " (")
-	return table, err
-}
-
-// Capture the owner in the same snapshot as the refusal. A transient lock can
+// Capture the owner in the same snapshot as the lock. A transient lock can
 // vanish before a second query, and missing ownership must still block the swap.
-func (dialect migrationDialect) describeTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
 	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
 		SELECT 1 FROM performance_schema.setup_instruments
 		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
@@ -192,7 +187,11 @@ func (dialect migrationDialect) describeTaskSwapMetadataLock(ctx context.Context
 	if !enabled {
 		return "", errors.New("cannot check metadata locks before swapping tasks: enable Performance Schema metadata-lock instrumentation")
 	}
-	return blocker.String, nil
+	if blocker.Valid {
+		log.Printf("MLMD task swap observed metadata lock on %s", blocker.String)
+	}
+	table, _, _ := strings.Cut(blocker.String, " (")
+	return table, nil
 }
 
 // DiskBudget records operator measurements for the two database hosts.

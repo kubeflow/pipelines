@@ -20,6 +20,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -1425,13 +1427,17 @@ func verifyGuardedTaskSwap(t *testing.T, lockedTable string, budget time.Duratio
 	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesBefore))
 
 	source := sourceClient(t)
-	_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	var evidence bytes.Buffer
+	func() {
+		previous := log.Writer()
+		log.SetOutput(io.MultiWriter(previous, &evidence))
+		defer log.SetOutput(previous)
+		_, err = mlmd.Migrate(ctx, source, db, fixtureMigrationOptions)
+	}()
 	require.ErrorContains(t, err, "conflicting MySQL metadata lock on "+lockedTable)
 	var owner uint64
 	require.NoError(t, tx.QueryRowContext(ctx, "SELECT PS_CURRENT_THREAD_ID()").Scan(&owner))
-	require.ErrorContains(t, err, fmt.Sprintf("owner_thread_id=%d", owner))
-	require.ErrorContains(t, err, "status=GRANTED")
-	require.ErrorContains(t, err, "type=SHARED_READ")
+	require.Contains(t, evidence.String(), fmt.Sprintf("metadata lock on %s (owner_thread_id=%d, type=SHARED_READ, status=GRANTED)", lockedTable, owner))
 	require.NoError(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_rename_table'").Scan(&stat, &renamesAfter))
 	require.Equal(t, renamesBefore, renamesAfter, "the guarded attempt must not submit the rename")
 	var staged int
