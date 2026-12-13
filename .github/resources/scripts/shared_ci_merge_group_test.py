@@ -95,7 +95,7 @@ class SharedQueueImagesTest(unittest.TestCase):
         client = shared.GitHub(producer['repository'])
         api.contains = client.contains
 
-        def compare(path):
+        def compare(path: str) -> tuple[int, dict[str, str], str]:
             base = path.split('/')[1].split('...')[0]
             return (
                 200,

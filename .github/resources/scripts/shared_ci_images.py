@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Publish and resolve immutable CI image sets using read-only GitHub APIs."""
 
+from __future__ import annotations
+
 import argparse
 import contextlib
 import hashlib
@@ -336,7 +338,9 @@ def environment_identity(environ=None, checkout=True):
     return value
 
 
-def same_source(producer, consumer, api=None):
+def same_source(
+    producer: dict, consumer: dict, api: GitHub | None = None
+) -> None:
     validate_identity(producer)
     validate_identity(consumer)
     for field in ('repository', 'repository_id', 'source_sha', 'ref', 'pr'):
@@ -1012,7 +1016,9 @@ def candidate_runs(runs, consumer):
     return sorted(result, key=lambda run: run['id'], reverse=True)
 
 
-def validate_state(state, consumer, architecture, api=None):
+def validate_state(
+    state: dict, consumer: dict, architecture: str, api: GitHub | None = None
+) -> dict:
     require(
         isinstance(state, dict)
         and set(state)
@@ -1028,7 +1034,9 @@ def validate_state(state, consumer, architecture, api=None):
     return state
 
 
-def load_state(path, consumer, architecture, api=None):
+def load_state(
+    path: Path, consumer: dict, architecture: str, api: GitHub | None = None
+) -> dict | None:
     if not path.exists():
         return None
     require(not path.is_symlink(), 'Unsafe state path')
