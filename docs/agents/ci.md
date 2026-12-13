@@ -795,6 +795,12 @@ per sweep; invalid members retain the fresh recheck and dequeue path. Preserve
 the read-budget, bounded-concurrency, sibling-draining, and policy-race tests
 when changing this controller.
 
+If queue identities are valid but positions have gaps or still reflect the
+previous ordering, retry the full read after 250 ms and 750 ms. Never replay
+writes. Persistent position uncertainty blocks mutations and keeps the
+candidate pending unless its required CI already failed. Invalid identities,
+truncation and policy failures still fail verification.
+
 When a candidate disappears during scheduled dispatch or status reconciliation,
 skip the obsolete SHA only after a complete fresh queue read excludes it and
 the exact candidate ref is missing or points elsewhere. A partial queue, an

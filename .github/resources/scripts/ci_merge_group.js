@@ -15,7 +15,7 @@ const {createHash} = require('node:crypto');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
-const {inspectQueue, MissingQueueCandidate, readQueue} = require('./merge_queue_admission');
+const {inspectQueue, MissingQueueCandidate, UnsettledQueuePositions, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -208,6 +208,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     description: description.slice(0, 140),
     target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}${suffix}`,
   });
+  let result;
   // The workflow_run publisher runs trusted default-branch code. The candidate
   // ref is only read through APIs; no candidate code or artifact is executed.
   try {
@@ -235,7 +236,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       pullRequest: {base: {sha: base, ref: group.baseRef, repo: {full_name:
         `${context.repo.owner}/${context.repo.repo}`}}}});
     const expected = expectedWorkflows(inventory.inventory, inventory.workflowFiles, group.baseRef);
-    let result = await evidence(github, context, group, expected, allowDispatch);
+    result = await evidence(github, context, group, expected, allowDispatch);
     const startingOrSuccessful = run => isActive(run) || (run?.status === 'completed' && run.conclusion === 'success');
     if (!requestedGroup && trustedPending && startingOrSuccessful(event) && startingOrSuccessful(result.trigger) &&
         result.active && !result.failed) {
@@ -303,6 +304,11 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       await publish('pending', 'Queue candidate or CI changed; waiting for current evidence.');
     }
   } catch (error) {
+    if (error instanceof UnsettledQueuePositions) {
+      if (result?.failed) await publish('failure', result.reasons.join('; '));
+      else await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+      return;
+    }
     if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
       core.info(`Skipping obsolete queue verdict for ${group.head}.`);
       return;

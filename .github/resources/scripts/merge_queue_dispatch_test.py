@@ -858,6 +858,49 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'], [])
 
+    def test_position_shift_retries_then_verifies_success(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, shifted, active, shifted, active],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual([w['state'] for w in result['writes']], ['success'])
+        self.assertEqual(result['dispatches'], [])
+
+    def test_unsettled_positions_defer_only_uncertain_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        for conclusion, expected in [
+            ('success', 'pending'),
+            ('failure', 'failure'),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                runs=[good_run(conclusion=conclusion)],
+                queues=[active, active, shifted],
+            )
+            self.assertEqual(
+                [w['state'] for w in result['writes']], [expected], result
+            )
+            self.assertEqual(
+                sum(r['route'] == 'queue' for r in result['requests']), 4
+            )
+            self.assertEqual(result['dispatches'], [])
+
+    def test_malformed_member_during_reorder_still_fails(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        malformed = queue([entry(position=3, headCommit={'oid': 'bad'})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, active, malformed],
+        )
+        self.assertIn('error', result)
+        self.assertEqual([w['state'] for w in result['writes']], ['failure'])
+
     def test_disappeared_candidate_skips_dispatch_and_verdict(self) -> None:
         active = queue([entry(headCommit={'oid': HEAD})])
         ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
