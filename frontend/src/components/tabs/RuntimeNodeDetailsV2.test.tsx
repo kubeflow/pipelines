@@ -193,6 +193,7 @@ describe('RuntimeNodeDetailsV2', () => {
         expect(screen.getByText('finished')).toBeVisible();
         expect(screen.queryByText('executor output')).not.toBeInTheDocument();
         expect(readFileSpy).toHaveBeenCalledExactlyOnceWith({
+          signal: expect.objectContaining({ aborted: false }),
           path: {
             bucket: 'pipeline-root',
             key: 'driver-logs.txt',
@@ -379,6 +380,46 @@ describe('RuntimeNodeDetailsV2', () => {
     await screen.findByText('Failed to retrieve pod logs.');
   });
 
+  it.each(['executor', 'driver', 'artifact'])(
+    'cancels a pending %s read when the task panel unmounts',
+    async (source) => {
+      const fetch = vi.spyOn(window, 'fetch').mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      );
+      const task = createTask({
+        pods:
+          source === 'executor'
+            ? [{ name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR }]
+            : [{ name: 'driver', type: PipelineTaskTaskPodType.DRIVER }],
+        outputs:
+          source === 'artifact'
+            ? {
+                artifacts: [
+                  {
+                    artifact_key: 'executor-logs',
+                    artifacts: [{ uri: 's3://pipeline-root/logs.txt' }],
+                  },
+                ],
+              }
+            : undefined,
+      });
+      const { unmount } = renderTask(task);
+      const logs = await screen.findByText('Logs');
+      fetch.mockClear();
+      fireEvent.click(logs);
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      const [url, init] = fetch.mock.calls[0];
+      expect(String(url)).toContain(source === 'artifact' ? 'artifacts/get' : 'k8s/pod/logs');
+      expect(init?.signal?.aborted).toBe(false);
+      unmount();
+      expect(init?.signal?.aborted).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('displays pod logs on the execution side panel', async () => {
     const getPodLogsSpy = vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('test-logs-details');
     renderTask(createTask());
@@ -395,7 +436,13 @@ describe('RuntimeNodeDetailsV2', () => {
     const logsInfo = await getLogsInfo(createTask(), TEST_RUN_ID);
 
     expect(logsInfo.get(LOGS_DETAILS)).toBe('test-logs-details');
-    expect(getPodLogsSpy).toHaveBeenCalledWith(TEST_RUN_ID, TEST_POD_NAME, '', '2026-08-11');
+    expect(getPodLogsSpy).toHaveBeenCalledWith(
+      TEST_RUN_ID,
+      TEST_POD_NAME,
+      '',
+      '2026-08-11',
+      undefined,
+    );
   });
 
   it('falls back to explicitly labeled driver logs when executor output is unavailable', async () => {
@@ -412,6 +459,7 @@ describe('RuntimeNodeDetailsV2', () => {
       'driver-pod',
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
     expect(logsInfo.get(LOGS_DETAILS)).toBe('driver diagnostics');
     expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe(
@@ -453,6 +501,7 @@ describe('RuntimeNodeDetailsV2', () => {
       TEST_POD_NAME,
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
     expect(logsInfo.get(LOGS_DETAILS)).toBe('executor output');
     expect(logsInfo.has(LOGS_BANNER_MESSAGE)).toBe(false);
@@ -477,6 +526,7 @@ describe('RuntimeNodeDetailsV2', () => {
       'retry-executor',
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
   });
 
@@ -573,6 +623,25 @@ describe('RuntimeNodeDetailsV2', () => {
     await act(async () => vi.advanceTimersByTimeAsync(20_000));
     expect(getPodLogsSpy).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+
+  it('does not start a driver read when cancellation races a missing executor', async () => {
+    const controller = new AbortController();
+    const fetch = vi.spyOn(window, 'fetch').mockImplementationOnce(async () => {
+      controller.abort();
+      return unavailableLogSource();
+    });
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+    });
+
+    await expect(getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+      controller.signal.reason,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   function unavailableLogSource() {
@@ -727,6 +796,7 @@ describe('RuntimeNodeDetailsV2', () => {
         'executor-pod',
         TEST_NAMESPACE,
         '2026-08-22',
+        undefined,
       );
     } finally {
       vi.useRealTimers();

@@ -244,11 +244,11 @@ function TaskNodeDetail({
       logsSourceIdentity,
       sourceFinished,
     ),
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       if (!task) {
         throw new Error('No task is found.');
       }
-      return getLogsInfo(task, runId, namespace);
+      return getLogsInfo(task, runId, namespace, signal);
     },
     enabled: !!task && selectedTab === 2,
     // Pod/artifact identity changes identify a new attempt or a newly available log source. Keep
@@ -271,11 +271,11 @@ function TaskNodeDetail({
       driverLogUri,
       sourceFinished,
     ),
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       if (!driverLogUri) {
         throw new Error('No driver log URI is found.');
       }
-      return getDriverLogsInfo(driverLogUri, namespace);
+      return getDriverLogsInfo(driverLogUri, namespace, signal);
     },
     enabled: !!task && !!driverLogUri && selectedTab === 3,
     refetchInterval: task && !sourceFinished && !isTaskFinished(task.state) ? 10000 : false,
@@ -621,10 +621,11 @@ export function getDriverLogUri(task?: V2PipelineTask): string | undefined {
 export async function getDriverLogsInfo(
   driverLogUri: string,
   namespace?: string,
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   try {
-    logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace));
+    logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace, signal));
   } catch (error) {
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve system logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
@@ -636,6 +637,7 @@ export async function getLogsInfo(
   task: V2PipelineTask,
   runId?: string,
   namespace?: string,
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   if (task.state === PipelineTaskTaskState.CACHED) {
@@ -655,7 +657,7 @@ export async function getLogsInfo(
     try {
       logsInfo.set(
         LOGS_DETAILS,
-        await Apis.getPodLogs(runId, executorPod.name, namespace || '', createdAt),
+        await Apis.getPodLogs(runId, executorPod.name, namespace || '', createdAt, signal),
       );
       return logsInfo;
     } catch (error) {
@@ -670,12 +672,13 @@ export async function getLogsInfo(
     podLogsError = new Error('Task pod information is not available.');
   }
 
+  signal?.throwIfAborted();
   const executorLogsArtifact = getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
   let driverLogsError: unknown;
   if (executorLogsArtifact?.uri) {
     try {
-      logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace));
+      logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
     } catch (error) {
       artifactLogsError = error;
@@ -684,7 +687,7 @@ export async function getLogsInfo(
     try {
       logsInfo.set(
         LOGS_DETAILS,
-        await Apis.getPodLogs(runId, driverPod.name, namespace || '', createdAt),
+        await Apis.getPodLogs(runId, driverPod.name, namespace || '', createdAt, signal),
       );
       logsInfo.set(
         LOGS_BANNER_MESSAGE,
