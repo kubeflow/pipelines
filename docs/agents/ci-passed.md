@@ -171,9 +171,12 @@ and after publication.
 
 ## Expected workflow inventory
 
-Queue cleanup and regression tests derive the inventory in memory from the
-workflow YAML in their checkout. Independent trigger edits can merge without
-competing writes to a generated checksum. The publisher loads workflow
+Queue cleanup, shared-image PR architecture selection, and regression tests
+derive the inventory in memory from the workflow YAML in their checkout.
+The shared-image source job installs the pinned parser for PRs. Push, queue,
+and manual dispatch use fixed architecture selections and skip parsing.
+Independent trigger edits can merge without competing writes to a generated
+checksum. The publisher loads workflow
 YAML from the PR's immutable base SHA in the upstream repository. It fetches the
 workflow directory in one GraphQL query and parses its contents as data with the
 trusted publisher's inventory generator and pinned PyYAML dependency. It never
