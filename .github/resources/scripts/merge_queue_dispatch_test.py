@@ -125,7 +125,10 @@ function next(key, values) {{
   counts.set(key, count + 1);
   return values[Math.min(count, values.length - 1)];
 }}
-const github = {{rest: {{
+const github = {{request:async (route,options) => {{
+  if (route !== 'POST /repos/{{owner}}/{{repo}}/actions/jobs/{{job_id}}/rerun') throw Error(route);
+  operations.push({{route:'retry', options}});
+}}, rest: {{
   rateLimit: {{get: async () => {{
     requests.push({{route:'budget'}});
     if (f.budgetError) throw new Error('Budget unavailable');
@@ -252,6 +255,13 @@ const github = {{rest: {{
   if (f.queueError) throw new Error('Queue unavailable');
   return next('queue',f.queues);
 }}}};
+if (f.jobs && f.annotations) {{
+  github.rest.checks = {{listAnnotations: async () => ({{data:f.annotations}})}};
+  github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({{
+    data:{{jobs:f.jobs,total_count:f.jobCount ?? f.jobs.length}}
+  }});
+  if (f.latestRun) github.rest.actions.getWorkflowRun = async () => ({{data:f.latestRun}});
+}}
 const loadInventory = async options => {{
   inventoryRequests.push(options);
   if (f.inventoryError) throw new Error('Inventory unavailable');
@@ -275,6 +285,99 @@ gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f
 
 
 class QueueRecoveryTest(unittest.TestCase):
+    def test_current_runner_loss_retries_only_the_interrupted_job(self) -> None:
+        workflow = '.github/workflows/e2e-test.yml'
+        bot = {'id': 41898282, 'login': 'github-actions[bot]', 'type': 'Bot'}
+        run = good_run(
+            event='workflow_dispatch',
+            path=workflow,
+            actor=bot,
+            conclusion='failure',
+        )
+        job = dict(
+            id=741,
+            run_id=100,
+            run_attempt=1,
+            head_sha=HEAD,
+            status='completed',
+            conclusion='failure',
+            runner_name='GitHub Actions 123',
+            steps=[
+                dict(status='in_progress', conclusion=None, name='Deploy KFP')
+            ],
+        )
+        notice = dict(
+            annotation_level='failure',
+            path='.github',
+            message='The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.',
+        )
+        receipt = reservation(
+            context='ci-queue-dispatch/e2e-test.yml',
+            creator=bot,
+            created_at='2026-11-01T11:59:30Z',
+        )
+        healthy = {'limit': 15000, 'remaining': 12000}
+        fixture = dict(
+            lanes=[lane(workflow)],
+            runs=[run],
+            statuses=[receipt],
+            jobs=[job],
+            annotations=[notice],
+            budget={'core': healthy, 'graphql': healthy},
+        )
+        result = dispatch(**fixture)
+        self.assertNotIn('error', result)
+        self.assertEqual(
+            [op['route'] for op in result['operations']], ['status', 'retry']
+        )
+        self.assertEqual(result['operations'][1]['options']['job_id'], 741)
+        self.assertEqual(result['writes'][0]['sha'], HEAD)
+        self.assertEqual(result['writes'][0]['state'], 'pending')
+        for change in [
+            dict(eventName='workflow_run'),
+            dict(statuses=[]),
+            dict(statuses=[receipt, result['writes'][0]]),
+            dict(statuses=[dict(receipt, creator={'login': 'other'})]),
+            dict(runs=[dict(run, run_attempt=2)]),
+            dict(runs=[dict(run, actor={'login': 'other'})]),
+            dict(runs=[dict(run, conclusion='cancelled')]),
+            dict(runs=[run, dict(run, id=102, conclusion='success')]),
+            dict(latestRun=dict(run, run_attempt=2)),
+            dict(
+                lanes=[lane()],
+                runs=[dict(run, path=PATH)],
+                statuses=[
+                    dict(receipt, context='ci-queue-dispatch/frontend.yml')
+                ],
+            ),
+            dict(jobCount=2),
+            dict(jobs=[job, dict(job, id=742)]),
+            dict(jobs=[dict(job, head_sha=OTHER)]),
+            dict(
+                jobs=[
+                    dict(
+                        job,
+                        steps=[dict(status='completed', conclusion='failure')],
+                    )
+                ]
+            ),
+            dict(
+                annotations=[
+                    dict(notice, message='Process completed with exit code 1.')
+                ]
+            ),
+            dict(annotations=[notice, notice]),
+            dict(budgetError=True),
+            dict(statusWriteError=True),
+            dict(refs={'heads/' + run['head_branch']: [HEAD, HEAD, OTHER]}),
+            dict(runSnapshots=[[run], [run], [dict(run, run_attempt=2)]]),
+        ]:
+            with self.subTest(change=change):
+                check = dispatch(**{**fixture, **change})
+                self.assertNotIn(
+                    'retry', [op['route'] for op in check['operations']]
+                )
+
     def test_dispatch_materialized_enqueue_only_for_exact_pr_ref_and_sha(self):
         prefix = 'heads/gh-readonly-queue/master/pr-7-'
 

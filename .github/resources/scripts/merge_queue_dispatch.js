@@ -13,6 +13,7 @@
 'use strict';
 
 const path = require('node:path');
+const {recoverRunner} = require('./merge_queue_runner_recovery');
 const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
 const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef, obsoleteCandidate} = require('./ci_merge_group');
@@ -109,6 +110,12 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     return {workflow, statusContext, attempt};
   };
 
+  const candidateCurrent = async () => {
+    const snapshot = await inspect();
+    return snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
+      snapshot.policy === policy;
+  };
+
   let needsBudget = initial.speculative;
   for (let offset = 0; offset < expected.length; offset += VALIDATION_BATCH) {
     const batch = [];
@@ -128,15 +135,13 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     const current = async () => {
       // A retired candidate can explain failed validation, never earlier write errors.
       const errors = reservationError ? [...failures, reservationError.message] : failures;
-      let snapshot;
+      let valid;
       try {
-        snapshot = await inspect();
+        valid = await candidateCurrent();
       } catch (error) {
         if (!errors.length) throw error;
         throw new Error([...errors, error.message].join('; '), {cause: error});
       }
-      const valid = snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
-        snapshot.policy === policy;
       if (!valid && errors.length) throw new Error(errors.join('; '));
       return valid;
     };
@@ -193,6 +198,9 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   }
   if (failures.length) throw new Error(failures.join('; '));
   core.info(`Queue candidate ${group.head}: missing CI dispatch reconciled.`);
+  // Separate from registration, the scheduled writer can recover a lost runner.
+  await recoverRunner({github, context, group, core, expected, runs, statuses, current: candidateCurrent,
+    budget: () => hasDispatchBudget(github)});
 }
 
 function candidateBranch(refs, baseRef, head, prefix) {
