@@ -24,6 +24,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 const DISPATCH_CONCURRENCY = 4;
+const VALIDATION_BATCH = 2 * DISPATCH_CONCURRENCY;
 
 // GitHub normally starts queue CI through merge_group. In our integration probes,
 // admission using GITHUB_TOKEN created the candidate but did not start that CI.
@@ -114,10 +115,10 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   };
 
   let needsBudget = initial.speculative;
-  for (let offset = 0; offset < expected.length; offset += DISPATCH_CONCURRENCY) {
+  for (let offset = 0; offset < expected.length; offset += VALIDATION_BATCH) {
     const batch = [];
     let reservationError;
-    for (const workflow of expected.slice(offset, offset + DISPATCH_CONCURRENCY)) {
+    for (const workflow of expected.slice(offset, offset + VALIDATION_BATCH)) {
       try {
         const lane = planReservation(workflow);
         if (lane) batch.push(lane);
@@ -139,18 +140,31 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     }
     if (!await current()) return;
 
-    // All reservations must settle before validating the candidate again. A
-    // slow receipt can span a queue rebuild even when its siblings are ready.
-    const reservations = await Promise.allSettled(batch.map(async ({statusContext, attempt}) => {
-      counts.reservations++;
-      await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
-        context: statusContext, state: 'pending',
-        description: `Queue dispatch attempt ${attempt}; base ${base}.`});
-    }));
-    const reserved = batch.filter((lane, index) => reservations[index].status === 'fulfilled');
-    reservationError ??= reservations.find(result => result.status === 'rejected')?.reason;
-    if (reserved.length && await current()) {
-      await Promise.all(reserved.map(async ({workflow}) => {
+    // Share the pre-reservation snapshot across two waves. Drain each
+    // wave before starting the next so no more than four writes overlap.
+    const reserved = [];
+    for (let i = 0; i < batch.length; i += DISPATCH_CONCURRENCY) {
+      const wave = batch.slice(i, i + DISPATCH_CONCURRENCY);
+      const results = await Promise.allSettled(wave.map(async ({statusContext, attempt}) => {
+        counts.reservations++;
+        await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
+          context: statusContext, state: 'pending',
+          description: `Queue dispatch attempt ${attempt}; base ${base}.`});
+      }));
+      reserved.push(...wave.filter((_, index) => results[index].status === 'fulfilled'));
+      reservationError ??= results.find(result => result.status === 'rejected')?.reason;
+      if (reservationError) break;
+    }
+
+    // Recheck after every reservation has settled and before each dispatch
+    // wave. A hold or rebuild during the first wave must stop the second.
+    for (let i = 0; i < reserved.length; i += DISPATCH_CONCURRENCY) {
+      if (!await current()) {
+        if (reservationError) throw reservationError;
+        return;
+      }
+      const wave = reserved.slice(i, i + DISPATCH_CONCURRENCY);
+      await Promise.all(wave.map(async ({workflow}) => {
         try {
           counts.dispatches++;
           await github.rest.actions.createWorkflowDispatch({...context.repo,
@@ -161,8 +175,6 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
           failures.push(`${workflow}: ${error.message}`);
         }
       }));
-    } else if (!reservationError) {
-      return;
     }
     if (reservationError) throw reservationError;
   }

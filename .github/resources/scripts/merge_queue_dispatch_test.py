@@ -109,6 +109,7 @@ const writes = [], dispatches = [], requests = [], inventoryRequests = [], opera
 const counts = new Map();
 const summaries = [];
 let candidateReplaced = false;
+let activeWrites = 0, peakWrites = 0;
 let activeDispatches = 0, peakDispatches = 0, completedDispatches = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function graphqlPR(pr) {{
@@ -169,7 +170,10 @@ const github = {{rest: {{
       await new Promise(resolve => setImmediate(resolve));
       candidateReplaced = true;
     }}
+    activeWrites++;
+    peakWrites = Math.max(peakWrites, activeWrites);
     if (f.statusWriteDelayMs) await delay(f.statusWriteDelayMs);
+    activeWrites--;
     return {{data:{{...options,created_at:{json.dumps(NOW)}}}}};
   }}}},
 }}, paginate:async (route,options) => {{
@@ -261,8 +265,8 @@ process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/un
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
   queueOnly:f.queueOnly, now:()=>Date.parse({json.dumps(NOW)})}})
-.then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})))
-.catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})));
+.then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})))
+.catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})));
 """
         completed = subprocess.run(
             ['node'], input=script, text=True, capture_output=True, check=True
@@ -891,15 +895,15 @@ class QueueDispatchTest(unittest.TestCase):
         self.assertNotIn('error', result)
         self.assertEqual(len(result['dispatches']), 32)
         routes = [request['route'] for request in result['requests']]
-        # Initial validation plus two fresh snapshots for each four-lane batch.
+        # Initial snapshot plus three validations per eight-lane batch.
         # Each fresh boundary is one GraphQL snapshot plus active-rules REST;
         # native/dispatched workflow and status discovery add three reads.
-        self.assertEqual(len(result['requests']), 37)
-        self.assertEqual(routes.count('dispatchSnapshot'), 17)
+        self.assertEqual(len(result['requests']), 29)
+        self.assertEqual(routes.count('dispatchSnapshot'), 13)
         self.assertEqual(routes.count('queue'), 0)
         self.assertEqual(routes.count('policies'), 0)
         self.assertEqual(routes.count('pr'), 0)
-        self.assert_candidate_counts(result, 17, 32, 32)
+        self.assert_candidate_counts(result, 13, 32, 32)
 
     def assert_candidate_counts(
         self, result, validations, reservations, dispatches
@@ -926,11 +930,42 @@ class QueueDispatchTest(unittest.TestCase):
             replaceOnReservation='ci-queue-dispatch/lane-3.yml',
         )
         self.assertNotIn('error', result)
-        self.assertEqual(len(result['writes']), 4)
+        self.assertEqual(len(result['writes']), 8)
         self.assertEqual(
             [call['workflow_id'] for call in result['dispatches']], []
         )
-        self.assert_candidate_counts(result, 3, 4, 0)
+        self.assert_candidate_counts(result, 3, 8, 0)
+
+    def test_rebuild_between_dispatch_waves_stops_second_wave(self) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(9)
+            ],
+            refs={
+                'heads/gh-readonly-queue/master/pr-7-abcdef': [
+                    HEAD,
+                    HEAD,
+                    HEAD,
+                    OTHER,
+                ]
+            },
+        )
+        self.assertNotIn('error', result, result)
+        self.assert_candidate_counts(result, 4, 8, 4)
+        self.assertEqual(result['completedDispatches'], 4)
+
+    def test_full_35_lane_validation_count(self) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(35)
+            ],
+            statusWriteDelayMs=1,
+            dispatchDelayMs=1,
+        )
+        self.assertNotIn('error', result, result)
+        self.assert_candidate_counts(result, 15, 35, 35)
+        self.assertEqual(result['peakWrites'], 4)
+        self.assertEqual(result['peakDispatches'], 4)
 
     def test_missing_workflows_use_bounded_parallel_dispatch(self):
         result = dispatch(
@@ -986,7 +1021,7 @@ class QueueDispatchTest(unittest.TestCase):
             prAfterReservation=pr(labels=[{'name': 'do-not-merge/hold'}]),
         )
         self.assertIn('error', result)
-        self.assertEqual(len(result['writes']), 4)
+        self.assertEqual(len(result['writes']), 8)
         self.assertEqual(result['dispatches'], [])
 
     def assert_never_publishes_success(self, result):

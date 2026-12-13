@@ -785,8 +785,9 @@ image tags as part of the Git branch rename.
 
 Queue dispatch reads candidate/base refs, the current default branch, queue
 membership, and approval policy together through a fresh GraphQL snapshot, then
-checks the active queue rule. Each batch shares one validation before its
-reservation writes and a fresh validation after all the writes settle.
+checks the active queue rule. Up to eight workflows share a validation before
+reservation writes. Wait for all reservations to settle, then revalidate
+before each wave of up to four dispatches, including the second wave.
 Subsequent batches recheck the live refs and policy.
 At most four workflow operations run concurrently within the serialized queue
 writer, and every started operation settles before the controller returns or
