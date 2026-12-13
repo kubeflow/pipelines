@@ -42,7 +42,7 @@ def source(name):
 
 
 class CacheFixtureImageTest(unittest.TestCase):
-    def test_mlflow_executes_checkout_sdk_without_runtime_install(self):
+    def test_mlflow_executes_checkout_sdk_without_runtime_install(self) -> None:
         image = 'kfp-mlflow-fixture:checkout'
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run(
@@ -276,8 +276,12 @@ class CacheFixtureImageTest(unittest.TestCase):
         return output.getvalue()
 
     def run_image_preparation(
-        self, archive, failure='', platform='linux/amd64', mode='cache'
-    ):
+        self,
+        archive: bytes,
+        failure: str = '',
+        platform: str = 'linux/amd64',
+        mode: str = 'cache',
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             binaries = work / 'bin'
@@ -329,7 +333,9 @@ class CacheFixtureImageTest(unittest.TestCase):
             )
             return result, log.read_text()
 
-    def test_mlflow_builds_checkout_wheel_and_loads_matching_image(self):
+    def test_mlflow_builds_checkout_wheel_and_loads_matching_image(
+        self,
+    ) -> None:
         result, commands = self.run_image_preparation(
             self.image_archive(), mode='mlflow'
         )

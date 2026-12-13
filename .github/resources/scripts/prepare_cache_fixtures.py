@@ -60,7 +60,13 @@ def fixture_image(base, version):
     return f'kfp-cache-fixture:{version}-python{base.split(":")[1]}'
 
 
-def transform(name, documents, image=None, *, fixtures=FIXTURES):
+def transform(
+    name: str,
+    documents: list[dict],
+    image: str | None = None,
+    *,
+    fixtures: dict[str, dict[str, tuple[str, str]]] = FIXTURES,
+) -> list[dict]:
     """Change only the image and SDK installer prefix."""
     if name not in fixtures or not documents:
         raise ValueError(f'Unsupported pipeline fixture: {name}')
