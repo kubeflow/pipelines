@@ -239,9 +239,10 @@ Admission compares current evidence with that verified fingerprint, so a running
 or failed retry cannot reuse an older green. After a `failed_checks` removal, the controller
 rechecks the PR head, CI, approvals, holds and enforcement. Manual removals
 never qualify. The first retry waits 15 minutes from removal. Only failures
-confined to job setup, checkout or recognized image pulls get second and third
-retries, after 30 and 60 minutes from the respective removals. The controller
-uses failed job and step names on the removed candidate's dispatched workflows.
+confined to job setup, checkout or recognized Python, uv and Go setup steps
+get second and third retries, after 30 and 60 minutes from the respective
+removals. Image pulls inside composite actions cannot qualify independently.
+The controller uses failed job and step names on the removed candidate's dispatched workflows.
 It never downloads logs or executes candidate code. Generic test failures
 (including possible flakes), mixed failures and missing job evidence get at
 most one retry. Recognized lint, formatting, type check and compilation failures
@@ -250,12 +251,18 @@ precedence over the job name, even for a lint or formatting job.
 
 Two other PRs on the same branch with the same failed workflow, job and step
 in runs created within the past hour pause retries until the next healthy sweep.
-Each failed step has its own set of affected PRs. Only completed runs with
-conclusions `failure`, `timed_out`, `startup_failure` or `action_required`
-qualify for a job lookup. A sweep checks up to six such peer runs per candidate
-and pauses if more evidence is needed. The controller stops automatic retries
-if the candidate has more than six failed workflows or jobs. A stop records
-a diagnostic `queue-retry-stopped` receipt
+Each failed step has its own set of affected PRs. A failed job with no steps
+matches only the same job and workflow with no steps and gets at most one retry.
+The controller samples up to six failed runs and six failed jobs on the candidate.
+Larger sets cannot qualify for extra retries. Unless the sample identifies a
+deterministic failure, they get one retry after any outage pause.
+
+Only completed runs with conclusions `failure`, `timed_out`, `startup_failure`
+or `action_required` qualify for a peer job lookup. The controller lists recent
+runs once per workflow per decision, probes up to six such peer runs and pauses
+if more evidence is needed. It rereads the evidence before reserving a retry.
+
+A stop records a pending `merge-queue-admission` diagnostic on the PR head
 before attempting one comment with job links. Check the Actions run if the
 comment could not be posted. This receipt is never evidence of passing CI.
 

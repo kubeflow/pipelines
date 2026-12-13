@@ -469,8 +469,8 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
     }
     return reservation.admission;
   }
-  const stopped = `Stopped ${pr.base.ref}; CI attempts ${fingerprint}.`;
-  if (statuses.some(item => item.context === 'queue-retry-stopped' && item.description === stopped)) return null;
+  const stopped = `Queue retries stopped for ${pr.base.ref}; CI attempts ${fingerprint}.`;
+  if (statuses.some(item => item.context === 'merge-queue-admission' && item.description === stopped)) return null;
   const event = await retryRemoval(github, context, pr, consumed, now, fingerprint);
   if (!event) return null;
   // Compensating dequeues do not record an acknowledged admission.

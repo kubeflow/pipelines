@@ -2549,13 +2549,15 @@ class AutomaticRetryTest(unittest.TestCase):
                 now='2026-11-13T14:00:00Z',
             )
             self.assertEqual(
-                [w['route'] for w in result['writes']],
-                ['status', 'comment'],
-                result,
+                [w['route'] for w in result['writes']], ['comment'], result
             )
+            receipt = result['diagnostics'][0]
+            self.assertEqual(receipt['context'], 'merge-queue-admission')
+            self.assertEqual(receipt['state'], 'pending')
+            self.assertIn('retries stopped', receipt['description'])
             self.assertIn(
                 '/actions/runs/201/job/301',
-                result['writes'][1]['options']['body'],
+                result['writes'][0]['options']['body'],
             )
 
     def test_mixed_failures_do_not_extend_budget_or_repeat_comment(
@@ -2571,9 +2573,10 @@ class AutomaticRetryTest(unittest.TestCase):
             }
         )
         result = run_case(**fixture)
-        receipt, comment = result['writes']
+        receipt = result['diagnostics'][0]
+        (comment,) = result['writes']
         self.assertIn('/job/302', comment['options']['body'])
-        fixture['statuses'][0].insert(0, receipt['options'])
+        fixture['statuses'][0].insert(0, receipt)
         self.assertEqual(run_case(**fixture)['writes'], [])
 
     def test_wrong_queue_candidate_cannot_grant_extra_attempt(self) -> None:
@@ -2604,8 +2607,99 @@ class AutomaticRetryTest(unittest.TestCase):
                 result = run_case(**fixture)
                 self.assertEqual(
                     [w['route'] for w in result['writes']],
-                    ['status', 'comment'],
+                    ['comment'],
                 )
+
+    def test_pre_commit_provisioning_steps_can_retry(self) -> None:
+        for step in [
+            f'Run actions/checkout@{BASE}',
+            f'Run actions/setup-python@{BASE}',
+            f'Run astral-sh/setup-uv@{BASE}',
+            'Run ./.github/actions/setup-go',
+        ]:
+            with self.subTest(step=step):
+                fixture = self.failed_candidate(step, 1)
+                fixture['failedJobs'][201][0]['name'] = 'pre-commit'
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+        fixture = self.failed_candidate('Run pre-commit on changed files')
+        fixture['failedJobs'][201][0]['name'] = 'pre-commit'
+        self.assertEqual(
+            [w['route'] for w in run_case(**fixture)['writes']], ['comment']
+        )
+
+    def test_broad_failures_pause_then_allow_one_retry(self) -> None:
+        for kind in ['runs', 'jobs']:
+            with self.subTest(kind=kind):
+                fixture = self.outage_fixture()
+                for i in range(1, 7):
+                    job = dict(
+                        fixture['failedJobs'][201][0],
+                        id=301 + i,
+                        name=f'worker-{i}',
+                    )
+                    if kind == 'runs':
+                        fixture['failedRuns'].append(
+                            dict(
+                                fixture['failedRuns'][0],
+                                id=201 + i,
+                                workflow_id=51 + i,
+                            )
+                        )
+                        fixture['failedJobs'][201 + i] = [job]
+                    else:
+                        fixture['failedJobs'][201].append(job)
+                paused = run_case(**fixture)
+                self.assertNotIn('error', paused)
+                self.assertEqual(paused['writes'], [])
+                self.assertFalse(
+                    any(
+                        'retries stopped' in row['description']
+                        for row in paused['diagnostics']
+                    )
+                )
+                fixture['recent'] = []
+                result = run_case(**fixture)
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+                if kind == 'jobs':
+                    self.assertEqual(
+                        sum(c['route'] == 'recent' for c in result['calls']), 2
+                    )
+                else:
+                    self.assertFalse(
+                        any(
+                            c['route'] == 'jobs'
+                            and c['options']['run_id'] == 207
+                            for c in result['calls']
+                        )
+                    )
+                fixture['statuses'] = self.failed_candidate('Set up job', 1)[
+                    'statuses'
+                ]
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertEqual(
+                    [w['route'] for w in result['writes']], ['comment']
+                )
+
+    def test_step_less_jobs_pause_together_and_have_unknown_budget(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture('startup_failure')
+        for jobs in fixture['failedJobs'].values():
+            jobs[0].update(name='pre-commit', steps=[])
+        self.assertEqual(run_case(**fixture)['writes'], [])
+        fixture['failedJobs'][8][0]['steps'] = [
+            {'name': 'Set up job', 'conclusion': 'failure'}
+        ]
+        result = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in result['writes']], result)
+        fixture['statuses'] = self.failed_candidate('Set up job', 1)['statuses']
+        result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+        self.assertEqual([w['route'] for w in result['writes']], ['comment'])
 
     def outage_fixture(self, conclusion: str = 'failure') -> dict:
         fixture = self.failed_candidate('Set up job')
