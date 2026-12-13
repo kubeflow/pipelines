@@ -195,7 +195,7 @@ function candidateBranch(refs, baseRef, head, prefix) {
 
 // Return only validated queue identities. The publisher must still recheck
 // the current ref, policy, inventory and attempts before granting success.
-async function candidateGroups(github, context, baseRef) {
+async function candidateGroups(github, context, baseRef, reportFailure) {
   const entries = await readQueue(github, context, baseRef);
   const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
   if (!heads.size) return [];
@@ -205,8 +205,13 @@ async function candidateGroups(github, context, baseRef) {
   });
   const groups = [];
   for (const head of heads) {
-    const branch = candidateBranch(refs, baseRef, head, prefix);
-    if (branch) groups.push({head, branch, baseRef});
+    try {
+      const branch = candidateBranch(refs, baseRef, head, prefix);
+      if (branch) groups.push({head, branch, baseRef});
+    } catch (error) {
+      // A ref collision affects only this head. Keep validated siblings.
+      reportFailure(`${baseRef} ${head}: ${error.message}`);
+    }
   }
   return groups;
 }
@@ -217,7 +222,7 @@ async function statusCandidates({github, context, core, root = process.env.GITHU
   for (const baseRef of await discovery.branches()) {
     try {
       await discovery.verifyRule(baseRef);
-      groups.push(...await candidateGroups(github, context, baseRef));
+      groups.push(...await candidateGroups(github, context, baseRef, message => core.setFailed(message)));
     } catch (error) {
       // Keep healthy branches publishable when another queue is unavailable.
       core.setFailed(`${baseRef}: ${error.message}`);
@@ -234,7 +239,8 @@ async function dispatchCandidates({github, context, discovery, root = process.en
     // A broken queue must not prevent other enabled branches from progressing.
     try {
       await discovery.verifyRule(baseRef);
-      for (const group of await candidateGroups(github, context, baseRef)) {
+      const groups = await candidateGroups(github, context, baseRef, message => failures.push(message));
+      for (const group of groups) {
         const {head} = group;
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});

@@ -59,6 +59,12 @@ class AdmissionWorkflowTest(unittest.TestCase):
         self.assertIn('github.event.repository.default_branch', discover['if'])
         self.assertEqual(set(discover['permissions'].values()), {'read'})
         self.assertEqual(publish['needs'], 'discover')
+        reconcile = next(
+            step
+            for step in publish['steps']
+            if 'reconcile(' in step.get('with', {}).get('script', '')
+        )
+        self.assertEqual(reconcile.get('if'), 'always() && !cancelled()')
         self.assertEqual(publish['strategy']['fail-fast'], 'false')
         event = self.workflow['jobs']['check_merge_group_status']['concurrency']
         self.assertEqual(

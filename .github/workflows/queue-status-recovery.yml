@@ -59,6 +59,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r .github/scripts/requirements.txt
       - name: Reconcile the exact candidate
+        if: always() && !cancelled()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           CANDIDATE: ${{ toJSON(matrix.candidate) }}
