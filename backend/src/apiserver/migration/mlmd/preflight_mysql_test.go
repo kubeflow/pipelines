@@ -193,19 +193,6 @@ func TestMySQLMigrationRejectsCompressedCachingColumnLayout(t *testing.T) {
 	}
 }
 
-func emptyReleasedDatabase(t *testing.T) *sql.DB {
-	t.Helper()
-	db, _, _, _ := releasedDatabase(t)
-	// Finish both mutations and release their metadata locks before migration.
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.ExecContext(t.Context(), "DELETE FROM tasks; DELETE FROM run_details")
-	require.NoError(t, err)
-	require.NoError(t, tx.Commit())
-	return db
-}
-
 func TestMySQLMigrationPreflightSource(t *testing.T) {
 	ctx := context.Background()
 	fixture := readMigrationFixture(t)
@@ -243,14 +230,18 @@ func TestMySQLMigrationPreflightSource(t *testing.T) {
 	}
 
 	t.Run("empty_installation", func(t *testing.T) {
-		db := emptyReleasedDatabase(t)
+		db, _, _, _ := releasedDatabase(t)
+		_, err := db.Exec("DELETE FROM tasks; DELETE FROM run_details")
+		require.NoError(t, err)
 		report, err := mlmd.Migrate(ctx, cases[0].mutate(fixtureClient{}), db, fixtureMigrationOptions)
 		require.NoError(t, err)
 		require.Zero(t, report.Tasks)
 	})
 
 	t.Run("empty_installation_with_orphan", func(t *testing.T) {
-		db := emptyReleasedDatabase(t)
+		db, _, _, _ := releasedDatabase(t)
+		_, err := db.Exec("DELETE FROM tasks; DELETE FROM run_details")
+		require.NoError(t, err)
 
 		const executionID int64 = 1
 		source := fixtureClient{

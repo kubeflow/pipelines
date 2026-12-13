@@ -148,7 +148,7 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 	// MySQL can queue writes behind a waiting rename, including on the
 	// foreign-key parent. Check immediately before DDL, with the bounded
 	// metadata lock timeout still in place for locks acquired after the check.
-	blocker, err := dialect.findTaskSwapMetadataLock(ctx, db)
+	blocker, err := dialect.describeTaskSwapMetadataLock(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -158,9 +158,15 @@ func (dialect migrationDialect) checkTaskSwapMetadataLocks(ctx context.Context, 
 	return nil
 }
 
+func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+	blocker, err := dialect.describeTaskSwapMetadataLock(ctx, db)
+	table, _, _ := strings.Cut(blocker, " (")
+	return table, err
+}
+
 // Capture the owner in the same snapshot as the refusal. A transient lock can
 // vanish before a second query, and missing ownership must still block the swap.
-func (dialect migrationDialect) findTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
+func (dialect migrationDialect) describeTaskSwapMetadataLock(ctx context.Context, db *gorm.DB) (string, error) {
 	query := `SELECT @@GLOBAL.performance_schema AND EXISTS (
 		SELECT 1 FROM performance_schema.setup_instruments
 		WHERE NAME='wait/lock/metadata/sql/mdl' AND ENABLED='YES'
