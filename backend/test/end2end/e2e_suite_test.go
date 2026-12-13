@@ -20,9 +20,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
-	"time"
 
 	apiserver "github.com/kubeflow/pipelines/backend/src/common/client/api_server/v2"
 	"github.com/kubeflow/pipelines/backend/test/config"
@@ -136,7 +134,7 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	// Create Experiment so that we can use it to associate pipeline runs with
-	experimentName := fmt.Sprintf("E2EExperiment-%s", strconv.FormatInt(time.Now().UnixNano(), 10))
+	experimentName := "E2EExperiment-" + testutil.NewTestResourceNameSuffix(GinkgoParallelProcess())
 	experiment := testutil.CreateExperiment(experimentClient, experimentName, testutil.GetNamespace())
 	experimentID = &experiment.ExperimentID
 })
