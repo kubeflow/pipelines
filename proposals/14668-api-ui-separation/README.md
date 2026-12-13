@@ -29,6 +29,7 @@
   - [Route replacement matrix](#frontend-route-replacement-matrix)
 - [KFP Local](#kfp-local-considerations)
 - [Tests](#test-plan)
+  - [Load testing before changing the log default](#load-testing-before-changing-the-log-default)
 - [Graduation](#graduation-criteria)
 - [Decisions](#decisions-required-before-implementation)
 - [History](#implementation-history)
@@ -47,6 +48,8 @@ KFP APIs. Backend services authorize each operation and resolve the resources it
 aligned run authorization and fallback across both log readers. KFP already had a
 log API. The remaining milestone is to deliver live and archived logs through
 that API with direct UI access to Pods, Workflows and archive storage denied.
+**Keep API log delivery opt-in until both deployment modes pass the
+[load tests](#load-testing-before-changing-the-log-default).**
 
 Other capabilities can migrate in parallel. Test each route with direct access denied
 in standalone and multi-user installations. Remove shared credentials and dependencies
@@ -152,8 +155,9 @@ interrupted stream ends the request.
 
 To complete the transition, use `STREAM_LOGS_FROM_SERVER_API` to forward the same
 browser request to `GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. Verify the
-[log delivery tests](#logs-and-source-identity) with direct UI access denied before
-removing the Node reader and its temporary context exchange. Artifact, viewer,
+[log delivery tests](#logs-and-source-identity) with direct UI access denied.
+[Qualify capacity](#load-testing-before-changing-the-log-default) before switching
+the default or retiring the Node reader and its context exchange. Artifact, viewer,
 diagnostics and deployment work can proceed independently of the log migration.
 
 ### User Stories
@@ -370,7 +374,8 @@ as the backend takes over the remaining direct reads.
    bucket or an unmarked 404. Test both outcomes with direct UI access denied.
 4. Deny direct UI Pod, Workflow and archive access for this flow. Prove successful
    live and archived reads, denied cross-tenant reads and cancellation from the browser.
-   Remove the direct reader and record any shared privileges still needed elsewhere.
+   Record any shared privileges still needed elsewhere. Follow the
+   [rollout order](#implementation-ownership-and-dependencies) before removal.
 
 The first milestone covers the live and archived run/node route, including the
 browser checks that failures stop the sequence. Test successful log-artifact fallback
@@ -391,6 +396,29 @@ an attempt ID exists. Keep the verified run/node read available where the existi
 binding suffices. If the binding is ambiguous, report live logs unavailable and do
 not treat that result as a source miss. If the run finishes before reconciliation,
 allow only independently verified archive reads. Rehearse both outcomes before cutover.
+
+#### Protect API capacity
+
+Run Details [polls active task logs][log-poll] every ten seconds and the browser
+[reads the full response][log-text]. With 100 viewers each fetching 10 MiB every
+ten seconds, the API would send about 100 MiB/s before compression. A follow
+avoids repeated downloads but holds an upstream connection even while idle.
+
+Under [#15517], bound concurrent log streams per replica. In multi-user mode,
+also enforce per-caller and per-namespace limits. Reserve capacity for finite
+reads so long follows cannot starve them. Start testing with 32 active streams
+per replica, 30 minutes per stream and 10 MiB of decoded output per read.
+These are candidate limits.
+Choose the split and fair shares from measured capacity. Apply backpressure and
+stop upstream work on cancellation, timeout or revocation. Report an interrupted
+response if a limit is hit after bytes have been sent.
+
+Reject excess requests promptly with HTTP 429 and `Retry-After`. Under [#15520],
+respect that delay with jitter, cancel abandoned reads and avoid overlapping
+refreshes. A 429 never permits fallback. Track active reads by type, time to first
+byte, duration, bytes, rejected requests and cancellations per replica. Evaluate
+scaling against active streams and latency as well as CPU. Keep the API contract
+stable if measurements justify routing log traffic to separate replicas.
 
 ### Artifact content API and storage authority
 
@@ -517,8 +545,10 @@ immediately. Other teams can ship independently of the log work.
 rules from [#15553] through backend delivery ([#15517]) and Run Details ([#15520]).
 Use [#15521] to deny the UI direct access to Pods, Workflows and archive storage.
 Verify live and archived bytes and cancellation in both deployment modes, plus
-cross-tenant denial in multi-user mode. Once these checks pass, remove the direct
-Node log reader and `archive_context` exchange and repeat the checks.
+cross-tenant denial in multi-user mode. [#15521] must also publish passing
+[load-test results](#load-testing-before-changing-the-log-default) before [#15520]
+changes the default. After the switch, verify the rollout, remove the direct Node
+log reader and `archive_context` exchange, then repeat the checks.
 
 **Milestone 2. Migrate the remaining capabilities in parallel.** Pair each change
 with its browser and Node tests in [#15520].
@@ -615,8 +645,44 @@ requests after denial, test slow consumers and concurrent previews, and record p
 memory, latency and limits. Verify the deployed service account, mounts, image contents
 and denied egress in both installation modes.
 
+### Load testing before changing the log default
+
+**Require a passing report from [#15521] before making
+`STREAM_LOGS_FROM_SERVER_API=true` the default in code or manifests, or removing
+the direct reader.** This applies to the existing run/node route. Opt-in testing
+and independent work can proceed while the report is pending.
+
+1. **Establish the baseline.** Before testing, declare the supported reader count,
+   log sizes, request rates and resource budgets for each deployment mode. Hold
+   replica counts, resource limits, data and background traffic fixed. Measure
+   run listing, task metadata reads and run submission without logs. Repeat with
+   the same log workload through the direct and API paths to quantify the change.
+2. **Exercise the candidate.** In standalone and multi-user installations, deny
+   the UI direct access during the API runs. Step through 10, 50, 100 and 250
+   concurrent readers and the declared capacity. Mix small and large live and
+   archived logs, ten-second full reads and long-lived API follows. Include slow
+   consumers, disconnects, idle streams, a busy tenant and sustained overload.
+   Drive past the admission limit even if all four steps fit.
+3. **Check the supported load.** For each unrelated operation, require p95 latency
+   to increase by **less than 10%** over its no-log baseline at the same offered
+   rate. Require successful throughput and error rates to stay within agreed
+   budgets so rejections cannot hide latency. Require correct log delivery,
+   no starvation and stable memory within budget during a sustained run.
+4. **Check overload and recovery.** Reject excess reads with 429 and a retry delay,
+   keep other tenants and ordinary API operations responsive and verify finite
+   reads still progress. Confirm upstream connections and stream slots are released
+   after disconnects. Verify latency and active counts recover when load subsides.
+
+Publish the commands, revisions, configuration, run durations, repeated measurements
+and pass/fail results by mode and load level. Include API and Node CPU, memory,
+connections, stream metrics and Kubernetes, database and object-store demand.
+Link the report from the default-change PR. Missing or failing evidence keeps the
+current default in place. Rerun after material changes to the serving path or limits.
+
 ## Graduation Criteria
 
+- The log default changed only after both deployment modes passed the published
+  [capacity checks](#load-testing-before-changing-the-log-default).
 - Each supported operation passes equivalent allow, deny and recovery tests through
   both the UI and backend. Retired routes have a documented disposition.
 - The production UI has no Kubernetes workload privileges, mounted storage secrets,
@@ -645,6 +711,7 @@ and denied egress in both installation modes.
 - 2026-12-12: Added operation contracts, compatibility checks and route replacements.
 - 2026-12-12: Defined the first milestone by backend log delivery with UI access denied.
 - 2026-12-13: [#15553] [merged on `main`][log-merge]. Backend-only delivery remains open.
+- 2026-12-13: Required load testing before switching the log reader default.
 
 ## Drawbacks
 
@@ -694,5 +761,7 @@ implementation decisions.
 [log-api-origin]: https://github.com/kubeflow/pipelines/pull/4493
 [log-rollout]: https://github.com/kubeflow/pipelines/pull/4493#pullrequestreview-509168011
 [log-merge]: https://github.com/kubeflow/pipelines/commit/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659
+[log-poll]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L238-L263
+[log-text]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/lib/Apis.ts#L85-L108
 [log-default]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/server/configs.ts#L244
 [#15553]: https://github.com/kubeflow/pipelines/pull/15553
