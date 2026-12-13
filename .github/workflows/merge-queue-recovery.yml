@@ -16,6 +16,15 @@ on:
 permissions:
   contents: read
 jobs:
+  queue_status_recovery:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/queue-status-recovery.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+
   queue_recovery:
     if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     # Exact-head wakeups share the queue writer with scheduled catch-up.

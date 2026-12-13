@@ -193,31 +193,62 @@ function candidateBranch(refs, baseRef, head, prefix) {
   return matches[0]?.ref.slice(11);
 }
 
+// Return only validated queue identities. The publisher must still recheck
+// the current ref, policy, inventory and attempts before granting success.
+async function candidateGroups(github, context, baseRef, reportFailure) {
+  const entries = await readQueue(github, context, baseRef);
+  const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
+  if (!heads.size) return [];
+  const prefix = `heads/gh-readonly-queue/${baseRef}/`;
+  const refs = await github.paginate(github.rest.git.listMatchingRefs, {
+    ...context.repo, ref: prefix, per_page: 100,
+  });
+  const groups = [];
+  for (const head of heads) {
+    try {
+      const branch = candidateBranch(refs, baseRef, head, prefix);
+      if (branch) groups.push({head, branch, baseRef});
+    } catch (error) {
+      // A ref collision affects only this head. Keep validated siblings.
+      reportFailure(`${baseRef} ${head}: ${error.message}`);
+    }
+  }
+  return groups;
+}
+
+async function statusCandidates({github, context, core, root = process.env.GITHUB_WORKSPACE}) {
+  const discovery = discoveryPolicy({github, context, root});
+  const groups = [];
+  for (const baseRef of await discovery.branches()) {
+    try {
+      await discovery.verifyRule(baseRef);
+      groups.push(...await candidateGroups(github, context, baseRef, message => core.setFailed(message)));
+    } catch (error) {
+      // Keep healthy branches publishable when another queue is unavailable.
+      core.setFailed(`${baseRef}: ${error.message}`);
+    }
+  }
+  return groups;
+}
+
 async function dispatchCandidates({github, context, discovery, root = process.env.GITHUB_WORKSPACE, core,
-  loadInventory = loadBaseInventory, now = () => Date.now()}) {
+  publish = true, loadInventory = loadBaseInventory, now = () => Date.now()}) {
   const failures = [];
   discovery ??= discoveryPolicy({github, context, root});
   for (const baseRef of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
       await discovery.verifyRule(baseRef);
-      const entries = await readQueue(github, context, baseRef);
-      const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
-      if (!heads.size) continue; // GitHub may not have built an enqueued entry yet.
-      const prefix = `heads/gh-readonly-queue/${baseRef}/`;
-      const refs = await github.paginate(github.rest.git.listMatchingRefs, {
-        ...context.repo, ref: prefix, per_page: 100,
-      });
-      for (const head of heads) {
-        const branch = candidateBranch(refs, baseRef, head, prefix);
-        if (!branch) continue; // Ref creation/deletion can race discovery.
-        const group = {head, branch, baseRef};
+      const groups = await candidateGroups(github, context, baseRef, message => failures.push(message));
+      for (const group of groups) {
+        const {head} = group;
         try {
           await dispatchGroup({github, context, group, root, core, loadInventory, now});
         } catch (error) {
           failures.push(`${head}: ${error.message}`);
         }
-        // Existing runs still need a verdict when a missing lane fails to start.
+        if (!publish) continue;
+        // Standalone callers can still request a verdict after dispatch failures.
         try {
           await reconcile({github, context, group, root, core, loadInventory});
         } catch (error) {
@@ -383,8 +414,8 @@ async function reconcileEvent(options) {
   try { await sweep({...options, discovery}); } catch (error) { errors.push(error.message); }
   // A failed admission API call for one PR must not strand other candidates.
   // Candidate inspection independently fails closed on any unresolved holds.
-  try { await dispatchCandidates({...options, discovery}); } catch (error) { errors.push(error.message); }
+  try { await dispatchCandidates({...options, discovery, publish:false}); } catch (error) { errors.push(error.message); }
   if (errors.length) throw new Error(errors.join('; '));
 }
 
-module.exports = {dispatchGroup, dispatchCandidates, cancelObsoleteCandidates, reconcileQueue};
+module.exports = {statusCandidates, dispatchGroup, dispatchCandidates, cancelObsoleteCandidates, reconcileQueue};

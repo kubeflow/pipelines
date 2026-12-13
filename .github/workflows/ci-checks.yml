@@ -75,6 +75,15 @@ permissions:
   contents: read
 
 jobs:
+  queue_status_recovery:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/queue-status-recovery.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+
   recovery_candidates:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest

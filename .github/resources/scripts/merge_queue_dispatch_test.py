@@ -257,7 +257,7 @@ const loadInventory = async options => {{
   if (f.inventoryError) throw new Error('Inventory unavailable');
   return {{inventory:f.inventory,workflowFiles:f.workflowFiles}};
 }};
-const core = {{info:message=>{{
+const core = {{setFailed:message=>operations.push({{route:"setFailed",message}}),info:message=>{{
   if (message.startsWith('{{')) summaries.push(JSON.parse(message));
 }},warning:()=>{{}},error:()=>{{}}}};
 const workspaceRoot = {json.dumps(str(root))};
@@ -366,18 +366,33 @@ class QueueRecoveryTest(unittest.TestCase):
             ['main', 'release-2.18'],
         )
 
-    def test_schedule_still_discovers_candidates_and_publishes_status(self):
+    def test_scheduled_writer_discovers_without_publishing_status(self) -> None:
         result = dispatch(method='reconcileQueue', runs=[good_run()])
         self.assertNotIn('error', result, result)
         routes = [r['route'] for r in result['requests']]
         self.assertIn('matchingRefs', routes)
         self.assertIn('pulls', routes)
-        self.assertTrue(
-            any(
-                w['context'] == 'ci-passed' and w['state'] == 'success'
-                for w in result['writes']
-            )
+        self.assertNotIn('ci-passed', [w['context'] for w in result['writes']])
+
+    def test_status_discovery_is_read_only_and_binds_the_exact_ref(
+        self,
+    ) -> None:
+        result = dispatch(method='statusCandidates')
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(
+            result['result'],
+            [
+                {
+                    'head': HEAD,
+                    'baseRef': 'master',
+                    'branch': 'gh-readonly-queue/master/pr-7-abcdef',
+                }
+            ],
         )
+        empty = dispatch(method='statusCandidates', matchingRefs=[])
+        self.assertEqual(empty['result'], [])
 
     def test_scheduled_recovery_retries_only_expired_missing_lane(self):
         for branch in ['main', 'release-2.18']:
@@ -861,6 +876,50 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertNotIn('error', result)
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'], [])
+
+    def test_ambiguous_head_does_not_strand_its_sibling(self) -> None:
+        fixture = {
+            'queues': [
+                queue(
+                    [
+                        entry(headCommit={'oid': HEAD}),
+                        entry(number=8, position=2, headCommit={'oid': OTHER}),
+                    ]
+                )
+            ],
+            'prs': {'7': pr(), '8': pr(number=8)},
+            'matchingRefs': [
+                {
+                    'ref': f'refs/heads/gh-readonly-queue/master/pr-{suffix}',
+                    'object': {'type': 'commit', 'sha': sha},
+                }
+                for suffix, sha in [
+                    ('7-abcdef', HEAD),
+                    ('8-one', OTHER),
+                    ('8-two', OTHER),
+                ]
+            ],
+        }
+        discovery = dispatch(method='statusCandidates', **fixture)
+        self.assertEqual(
+            [group['head'] for group in discovery['result']], [HEAD]
+        )
+        failures = [
+            op['message']
+            for op in discovery['operations']
+            if op['route'] == 'setFailed'
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertIn(OTHER, failures[0])
+        self.assertIn('Ambiguous queue candidate ref', failures[0])
+        result = dispatch(method='dispatchCandidates', **fixture)
+        self.assertIn(OTHER, result['error'])
+        self.assertIn('Ambiguous queue candidate ref', result['error'])
+        self.assertEqual(
+            [d['inputs']['queue_head_sha'] for d in result['dispatches']],
+            [HEAD],
+        )
+        self.assertEqual({w['sha'] for w in result['writes']}, {HEAD})
 
     def test_ambiguous_candidate_refs_fail_closed(self):
         result = dispatch(

@@ -1153,6 +1153,13 @@
       "merge_group": null
     },
     {
+      "path": ".github/workflows/queue-status-recovery.yml",
+      "name": "Recover merge queue statuses",
+      "header_sha256": "f4ff734bc9ca0c7546aef53f6d783c309c5ffd69e5958eda1a776c694d7ae3f1",
+      "pull_request": null,
+      "merge_group": null
+    },
+    {
       "path": ".github/workflows/readthedocs-builds.yml",
       "name": "KFP Readthedocs Release Readiness",
       "header_sha256": "43c997c3eae50d1c24b8aa233a193646e8bc61c304419aea417017549664a467",
