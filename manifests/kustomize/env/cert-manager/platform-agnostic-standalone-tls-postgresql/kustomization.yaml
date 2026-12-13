@@ -7,6 +7,8 @@ resources:
 
 namespace: kubeflow
 
-# The same pod-to-pod TLS as ../platform-agnostic-standalone-tls, on PostgreSQL.
+# The same pod-to-pod TLS as ../platform-agnostic-standalone-tls, on PostgreSQL,
+# plus TLS between the API server and PostgreSQL.
 components:
   - ../platform-agnostic-standalone-tls/patches
+  - ../postgresql-tls

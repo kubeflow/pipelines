@@ -39,8 +39,12 @@ Use the same pattern with
 
 ## Pod-to-pod TLS
 
-For a standalone installation with TLS between the KFP components, use
+For a standalone installation with TLS between the KFP components and to the
+bundled PostgreSQL, use
 [`cert-manager/platform-agnostic-standalone-tls-postgresql`](../cert-manager/platform-agnostic-standalone-tls-postgresql/README.md)
-in place of `platform-agnostic-postgresql`. It inherits the same required
-`sslmode` choice. Its TLS covers the traffic between KFP components, not the
-API server's connection to PostgreSQL, which the `sslmode` above protects.
+in place of `platform-agnostic-postgresql`. It provisions the PostgreSQL
+certificates with cert-manager and sets `sslmode=verify-full` itself.
+
+To add only the database TLS to another overlay built on this one, use the
+[`cert-manager/postgresql-tls`](../cert-manager/postgresql-tls/README.md)
+component.

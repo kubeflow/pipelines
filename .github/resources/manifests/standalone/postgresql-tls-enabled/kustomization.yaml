@@ -5,13 +5,6 @@ resources:
   - ../../../../../manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls-postgresql
   - ../../base
 
-# The Kind PostgreSQL instance does not use TLS, so CI disables sslmode.
-configMapGenerator:
-  - name: pipeline-install-config
-    behavior: merge
-    literals:
-      - postgresExtraParams={"sslmode":"disable"}
-
 images:
   - name: ghcr.io/kubeflow/kfp-api-server
     newName: kind-registry:5000/apiserver
