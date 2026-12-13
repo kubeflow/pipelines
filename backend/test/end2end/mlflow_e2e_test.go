@@ -48,6 +48,7 @@ func newMLflowTestContext(worker int) (*apitests.TestContext, string) {
 }
 
 func TestMLflowFixtureNamesAtSameInstant(t *testing.T) {
+	// Freeze time so timestamp-based names collide deterministically, even across workers.
 	synctest.Test(t, func(t *testing.T) {
 		seen := make(map[string]bool)
 		for _, worker := range []int{1, 2, 1} {
