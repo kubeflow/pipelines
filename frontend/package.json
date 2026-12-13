@@ -136,7 +136,7 @@
     "prettier": "^3.10.2",
     "rollup-plugin-visualizer": "^7.3.0",
     "semver": "^7.8.6",
-    "storybook": "^11.0.0",
+    "storybook": "^11.0.3",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
