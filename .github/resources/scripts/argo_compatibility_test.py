@@ -32,9 +32,19 @@ class ArgoCompatibilityTest(unittest.TestCase):
         job = yaml.safe_load(
             workflow.read_text())['jobs']['api-test-standalone']
         matrix = job['strategy']['matrix']
-        pins = [(ROOT / 'third_party/argo' / name).read_text().strip()
-                for name in ('VERSION', 'COMPATIBILITY_VERSION')]
-        self.assertCountEqual(matrix['argo_version'], pins)
+        pins = [
+            '${{ needs.build.outputs.argo_compatibility_version }}',
+            '${{ needs.build.outputs.argo_version }}',
+        ]
+        self.assertEqual(matrix['argo_version'], pins)
+        self.assertCountEqual(
+            [
+                row['argo_version']
+                for row in matrix['include']
+                if 'argo_version' in row
+            ],
+            pins,
+        )
         self.assertEqual(
             job['env']['ARGO_COMPATIBILITY_TESTS'],
             "${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' "
@@ -43,6 +53,24 @@ class ArgoCompatibilityTest(unittest.TestCase):
         (check,) = [s for s in job['steps'] if MANIFEST in s.get('run', '')]
         self.assertIn("env.ARGO_COMPATIBILITY_TESTS == 'true'", check['if'])
         self.assertIn('verify_migrated_specs.py', check['run'])
+
+    def test_readiness_exports_both_argo_pins(self) -> None:
+        path = ROOT / '.github/workflows/image-builds.yml'
+        workflow = yaml.safe_load(path.read_text())
+        job = workflow['jobs']['image-artifacts-ready']
+        step = next(s for s in job['steps'] if s.get('id') == 'argo')
+        self.assertNotIn('if', step)
+        self.assertNotIn('continue-on-error', step)
+        self.assertIn(
+            'sync_argo_versions.py --github-output >> "$GITHUB_OUTPUT"',
+            step['run'])
+        outputs = workflow[True]['workflow_call']['outputs']
+        for name in ('argo_compatibility_version', 'argo_version'):
+            self.assertEqual(job['outputs'][name],
+                             '${{ steps.argo.outputs.' + name + ' }}')
+            self.assertEqual(
+                outputs[name]['value'],
+                '${{ jobs.image-artifacts-ready.outputs.' + name + ' }}')
 
     def test_each_kfp_behavior_must_pass_once(self) -> None:
         required = json.loads((ROOT / MANIFEST).read_text())

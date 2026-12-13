@@ -8,6 +8,12 @@ on:
         required: false
         default: false
     outputs:
+      argo_compatibility_version:
+        description: Retained Argo runtime for the checked-out revision
+        value: ${{ jobs.image-artifacts-ready.outputs.argo_compatibility_version }}
+      argo_version:
+        description: Default Argo runtime for the checked-out revision
+        value: ${{ jobs.image-artifacts-ready.outputs.argo_version }}
       IMAGE_ARTIFACTS_READY:
         description: 'Required branch image artifacts are published for this run.'
         value: ${{ jobs.image-artifacts-ready.outputs.ready }}
@@ -40,10 +46,15 @@ jobs:
       actions: read
       contents: read
     outputs:
+      argo_compatibility_version: ${{ steps.argo.outputs.argo_compatibility_version }}
+      argo_version: ${{ steps.argo.outputs.argo_version }}
       ready: ${{ steps.ready.outputs.ready }}
       receipt: ${{ steps.ready.outputs.receipt }}
     steps:
       - uses: actions/checkout@v7
+      - name: Read Argo runtime pins
+        id: argo
+        run: python3 .github/resources/scripts/sync_argo_versions.py --github-output >> "$GITHUB_OUTPUT"
       - name: Ensure GitHub CLI is available
         run: bash .github/resources/scripts/setup-github-cli.sh
       - name: Verify branch image artifacts
