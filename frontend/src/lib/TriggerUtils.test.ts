@@ -397,7 +397,19 @@ describe('TriggerUtils', () => {
       const trigger: TriggerSchedule = {
         periodic_schedule: { interval_second: (80 * 24 * 60 * 60).toString() },
       };
-      expect(triggerDisplayString(trigger)).toBe('Every 2 months, 2 weeks, and 3 days');
+      expect(triggerDisplayString(trigger)).toBe('Every 2 months, 2 weeks, and 6 days');
+    });
+
+    it.each([
+      [30, 'Every 1 months'],
+      [31, 'Every 1 months, and 1 days'],
+      [37, 'Every 1 months, and 1 weeks'],
+      [365, 'Every 12 months, and 5 days'],
+    ])('counts only the days left after months and weeks (%i days)', (days, expected) => {
+      const trigger: TriggerSchedule = {
+        periodic_schedule: { interval_second: (days * 24 * 60 * 60).toString() },
+      };
+      expect(triggerDisplayString(trigger)).toBe(expected);
     });
   });
 });

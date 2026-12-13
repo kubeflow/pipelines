@@ -291,7 +291,7 @@ export function triggerDisplayString(trigger?: TriggerSchedule): string {
       const secInMonth = secInDay * 30;
       const months = Math.floor(+intervalSecond / secInMonth);
       const weeks = Math.floor((+intervalSecond % secInMonth) / secInWeek);
-      const days = Math.floor((+intervalSecond % secInWeek) / secInDay);
+      const days = Math.floor(((+intervalSecond % secInMonth) % secInWeek) / secInDay);
       const hours = Math.floor((+intervalSecond % secInDay) / secInHour);
       const minutes = Math.floor((+intervalSecond % secInHour) / secInMin);
       const seconds = Math.floor(+intervalSecond % secInMin);
