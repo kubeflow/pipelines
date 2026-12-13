@@ -53,7 +53,8 @@ for (const mode of ['standalone', 'multi']) {
       assert.equal(logs.length, t.viewers * (burst ? 1 : 2));
       assert.equal(t.duration, burst ? 5000 : 20000);
       assert.equal(t.rows.length, logs.length + t.duration / 100);
-      assert.equal(t.after.deniedReads, 0);
+      const uiSamples = [t.before, ...t.samples, t.after];
+      for (const sample of uiSamples) assert.equal(sample.deniedReads, 0);
       const good = logs.filter((r) => !r.error);
       const delivered = (predicate) =>
         good.filter(predicate).length + '/' + logs.filter(predicate).length;
@@ -92,7 +93,7 @@ for (const mode of ['standalone', 'multi']) {
         format((good.reduce((sum, r) => sum + r.bytes, 0) * 1000) / t.elapsed / mib),
         ...controls,
         bad - logs.length + good.length,
-        format(Math.max(...t.samples.map((s) => s.rss)) / mib),
+        format(Math.max(...uiSamples.map((s) => s.rss)) / mib),
         format(Math.max(...pods.map((p) => p.rss)) / mib),
         ((cpu(t.after) - cpu(t.before)) / t.elapsed / 1000).toFixed(2),
         seconds > 0 && !burst ? ((end.cpuNs - start.cpuNs) / 1e9 / seconds).toFixed(2) : 'n/a',

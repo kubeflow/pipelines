@@ -33,7 +33,8 @@ Keep the JSON lines with the commit,
 image IDs, tool versions and machine limits. Redirect stderr to avoid timing the terminal.
 The reporter rejects incomplete series and exits nonzero for request failures after printing
 the tables. Check both exit codes. A clean run only establishes response correctness for
-this workload.
+this workload. Run the reporter checks without a cluster with
+`node --test test/frontend-integration-test/log-load/report.test.mjs` from the repository root.
 
 ## Workload
 
@@ -66,6 +67,7 @@ in the raw rows for scheduler delay, `error` for failed responses, and `retry` f
 The raw data includes per-tenant timings, one-second UI samples (including open connections),
 and five-second kubelet CPU, RSS and network counters for KFP, Kubernetes, MariaDB and storage.
 CPU is average cores over the sampled interval. RSS is the largest sampled resident size.
+The UI peak includes the initial sample and the final sample after requests drain.
 Kubelet timestamps can lag trial boundaries. API CPU is omitted for short bursts.
 
 The host UI uses kubectl port forwarding to the API and storage. This affects connection
