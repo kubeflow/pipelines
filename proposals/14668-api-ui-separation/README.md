@@ -5,7 +5,8 @@
 - **Tracking issue:** [#14668]
 - **Target:** Incremental delivery on `main` for 3.0
 - **Baseline:** [December 11 source](https://github.com/kubeflow/pipelines/commit/b1a5ba6c0207c4a186175dc42a89257f7ab79786).
-  Pinned links identify reviewed behavior. Relative links open the proposal tree.
+  Pinned links identify reviewed behavior. The log section also records the subsequent
+  merge of [#15553]. Relative links open the proposal tree.
 
 ## Contents
 
@@ -42,10 +43,10 @@ when the production UI has no Kubernetes permissions, storage credentials or dir
 network path to those services. The browser and Node/Express server use authenticated
 KFP APIs. Backend services authorize each operation and resolve the resources it needs.
 
-Run Details logs are the first test of this boundary. The first implementation PR,
-[#15553], ties the existing readers to the same run and caller. The next step is to
-have the backend stream both live and archived logs while the UI has no direct access
-to Pods, Workflows or archive storage.
+**[#15553] has [merged into `main`][log-merge].** The first implementation PR
+aligned run authorization and fallback across both log readers. KFP already had a
+log API. The remaining milestone is to deliver live and archived logs through
+that API with direct UI access to Pods, Workflows and archive storage denied.
 
 Other capabilities can migrate in parallel. Test each route with direct access denied
 in standalone and multi-user installations. Remove shared credentials and dependencies
@@ -119,14 +120,27 @@ alone does not establish that boundary.
 
 ### From run authorization to backend log delivery
 
+KFP added the [run log API in 2020][log-api-origin] so [CLI and SDK clients][log-request]
+could read logs without the UI server. It supported live Pod logs and archived logs.
+The [original rollout plan][log-rollout] kept
+the new API opt-in while deployments verified it. The goal was to replace the UI
+reader once the API could cover its use cases.
+
 When a user opens **Logs** in Run Details, the browser sends a run ID and a Pod
-name to `/k8s/pod/logs`. [#15553] changes how the server decides whether the caller
-may read those logs. The remaining work moves the read itself behind the API.
+name to `/k8s/pod/logs`. The deployment selects the reader for both live and
+archived logs. With [`STREAM_LOGS_FROM_SERVER_API=false`][log-default] (the default),
+Node reads the source directly. With `true`, Node forwards to the API. A failed API
+request never switches the deployment back to the direct reader.
+
+Before [#15553], namespace access alone could allow the direct reader to open logs
+without checking the specific run. Run Details could also try another source after
+a denial. Moving traffic to the API required consistent rules for both readers
+while older deployments still used Node.
 
 | Stage | Who authorizes the read? | Who reads the bytes? |
 | --- | --- | --- |
 | [Before][routes] | The direct UI path checks namespace access in multi-user mode. The API path checks the run. | Node or the Go API, depending on deployment settings. |
-| [#15553] | Both paths use the API's run authorization. The direct path requests verified run context with `archive_context=true`. | Node still reads Pod logs and archives in direct mode. The API reads them in proxy mode. |
+| **Merged** [#15553] | Both paths use the API's run authorization. The direct path requests verified run context with `archive_context=true`. | Node still reads Pod logs and archives in direct mode. The API reads them in proxy mode. |
 | [Milestone 1][#15517] | The backend checks the caller and source on the existing run/node log route. | The backend streams the bytes. Node only forwards the request and response. |
 
 In multi-user mode, [#15553] checks `runs.readLog` against the run's persisted
@@ -140,7 +154,7 @@ To complete the transition, use `STREAM_LOGS_FROM_SERVER_API` to forward the sam
 browser request to `GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. Verify the
 [log delivery tests](#logs-and-source-identity) with direct UI access denied before
 removing the Node reader and its temporary context exchange. Artifact, viewer,
-diagnostics and deployment work can proceed independently of [#15553].
+diagnostics and deployment work can proceed independently of the log migration.
 
 ### User Stories
 
@@ -332,11 +346,10 @@ A non-main stream cannot fall back to the main archive. Retire the temporary
 `runid` and migrate them to a verified binding or document retirement. A namespace
 and Pod name alone cannot authorize an alternate log path.
 
-The existing [Go reader][reader] checks the live
-Pod's run label, sends imported history directly to the archive and guards against
-fallback after writing bytes. The [Node server][routes] also has a direct reader and
-a `STREAM_LOGS_FROM_SERVER_API` proxy. The [browser][browser-logs] can try an executor
-log artifact and driver logs after a failed Pod request.
+The [Go reader][reader] already supported live and archived logs. The
+[merged change][log-merge] also made the [browser][browser-logs] distinguish
+an authorized missing Pod source from other failures. Preserve those semantics
+as the backend takes over the remaining direct reads.
 
 1. Verify the original caller's `runs.readLog`, persisted workflow and namespace, and
    trusted live Pod identity. Bind archive keys to the operator-approved run scope.
@@ -631,6 +644,7 @@ and denied egress in both installation modes.
 - 2026-12-11: Separated core read tests from final deployment qualification.
 - 2026-12-12: Added operation contracts, compatibility checks and route replacements.
 - 2026-12-12: Defined the first milestone by backend log delivery with UI access denied.
+- 2026-12-13: [#15553] [merged on `main`][log-merge]. Backend-only delivery remains open.
 
 ## Drawbacks
 
@@ -657,7 +671,7 @@ implementation decisions.
 [compat]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/api_compat.go
 [routes]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/server/app.ts#L246-L407
 [reader]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/resource/resource_manager.go#L1709-L1778
-[browser-logs]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L617-L699
+[browser-logs]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L635-L703
 [preview]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/frontend/server/handlers/artifact-preview.ts
 [migration]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/migration/mlmd/README.md#production-cutover
 [notes]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/a1f73ab8a8cfff3af0e743bf6ed59f3d1067bc62/proposals/14668-api-ui-separation/README.md
@@ -676,4 +690,9 @@ implementation decisions.
 [#15519]: https://github.com/kubeflow/pipelines/issues/15519
 [#15520]: https://github.com/kubeflow/pipelines/issues/15520
 [#15521]: https://github.com/kubeflow/pipelines/issues/15521
+[log-request]: https://github.com/kubeflow/pipelines/issues/4468
+[log-api-origin]: https://github.com/kubeflow/pipelines/pull/4493
+[log-rollout]: https://github.com/kubeflow/pipelines/pull/4493#pullrequestreview-509168011
+[log-merge]: https://github.com/kubeflow/pipelines/commit/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659
+[log-default]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/server/configs.ts#L244
 [#15553]: https://github.com/kubeflow/pipelines/pull/15553
