@@ -2351,3 +2351,26 @@ func TestParameterValuesToInterfaces_UsesInputMap(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"accuracy": 0.99}, gotOutputs)
 	assert.NotEqual(t, gotInputs, gotOutputs)
 }
+
+func TestLocalPathForURI_OCINoCollision(t *testing.T) {
+	t.Setenv("ARTIFACT_LOCAL_PATH", "")
+	tests := []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{"underscore", "oci://quay.io/org/my_model:latest", "/oci/quay.io_org_my%5Fmodel:latest/models"},
+		{"nested path", "oci://quay.io/org/my/model:latest", "/oci/quay.io_org_my_model:latest/models"},
+                {"adjacent underscore then slash", "oci://quay.io/org/a_/b:latest", "/oci/quay.io_org_a%5F_b:latest/models"},
+                {"slash then adjacent underscore", "oci://quay.io/org/a/_b:latest", "/oci/quay.io_org_a_%5Fb:latest/models"},
+                {"percent and underscore", "oci://quay.io/org/a%_b/c:latest", "/oci/quay.io_org_a%25%5Fb_c:latest/models"},
+		{"unchanged URI", "oci://quay.io/org/repo:latest", "/oci/quay.io_org_repo:latest/models"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := LocalPathForURI(tt.uri)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

@@ -1986,7 +1986,12 @@ func LocalPathForURI(uri string) (string, error) {
 		return fmt.Sprintf("%s/s3/", rootPath) + strings.TrimPrefix(uri, "s3://"), nil
 	}
 	if strings.HasPrefix(uri, "oci://") {
-		return fmt.Sprintf("%s/oci/", rootPath) + strings.ReplaceAll(strings.TrimPrefix(uri, "oci://"), "/", "_") + "/models", nil
+		escapedURI := strings.NewReplacer(
+			"%", "%25",
+			"_", "%5F",
+			"/", "_",
+		).Replace(strings.TrimPrefix(uri, "oci://"))
+		return fmt.Sprintf("%s/oci/", rootPath) + escapedURI + "/models", nil
 	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)
 }

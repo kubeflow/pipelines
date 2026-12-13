@@ -118,8 +118,11 @@ class Artifact:
                 _S3_LOCAL_MOUNT_PREFIX + self.uri[len(RemotePrefix.S3.value) :]
             )
         elif self.uri.startswith(RemotePrefix.OCI.value):
-            escaped_uri = self.uri[len(RemotePrefix.OCI.value) :].replace(
-                '/', '_'
+            escaped_uri = (
+                self.uri[len(RemotePrefix.OCI.value) :]
+                .replace('%', '%25')
+                .replace('_', '%5F')
+                .replace('/', '_')
             )
             local_path = _OCI_LOCAL_MOUNT_PREFIX + escaped_uri
 
@@ -162,11 +165,25 @@ def convert_local_path_to_remote_path(path: str) -> str:
     elif path.startswith(_S3_LOCAL_MOUNT_PREFIX):
         return RemotePrefix.S3.value + path[len(_S3_LOCAL_MOUNT_PREFIX) :]
     elif path.startswith(_OCI_LOCAL_MOUNT_PREFIX):
-        remote_path = path[len(_OCI_LOCAL_MOUNT_PREFIX) :].replace('_', '/')
-        if remote_path.endswith('/models'):
-            remote_path = remote_path[: -len('/models')]
-
-        return RemotePrefix.OCI.value + remote_path
+        encoded_path = path[len(_OCI_LOCAL_MOUNT_PREFIX) :]
+        if encoded_path.endswith("/models"):
+            encoded_path = encoded_path[:-len("/models")]
+        decoded_chars = []
+        index = 0
+        while index < len(encoded_path):
+            if encoded_path.startswith("%25", index):
+                decoded_chars.append("%")
+                index += 3
+            elif encoded_path.startswith("%5F", index):
+                decoded_chars.append("_")
+                index += 3
+            elif encoded_path[index] == "_":
+                decoded_chars.append("/")
+                index += 1
+            else:
+                decoded_chars.append(encoded_path[index])
+                index += 1
+        return RemotePrefix.OCI.value + "".join(decoded_chars)
 
     return path
 
