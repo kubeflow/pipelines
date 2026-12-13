@@ -1,6 +1,8 @@
 # This workflow runs tests to verify all the API Server REST Endpoints
 name: API Server Tests
 env:
+  # Allow the in-cluster URL import fixture on the first API server rollout.
+  KFP_API_URL_FIXTURES: 'true'
   API_TESTS_DIR: "./backend/test/v2/api"
   TESTS_LABEL: "ApiServerTests"
   NUMBER_OF_PARALLEL_NODES: 5
@@ -136,7 +138,6 @@ jobs:
           pipeline_store: database
           cache_enabled: 'true'
           db_type: mysql
-          # The test action forwards after URL fixture setup rolls the API pod.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -223,7 +224,6 @@ jobs:
           argo_version: ${{ matrix.argo_version }}
           pod_to_pod_tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           db_type: ${{ matrix.db_type }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -348,7 +348,6 @@ jobs:
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
           argo_version: ${{ matrix.argo_version }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -439,7 +438,6 @@ jobs:
           cache_enabled: ${{ matrix.cache_enabled }}
           multi_user: ${{ matrix.multi_user }}
           db_type: ${{ matrix.db_type }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest

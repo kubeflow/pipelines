@@ -44,9 +44,16 @@ report_iam_conntrack_window() {
   "${C_DIR}/conntrack-window.sh" report "$IAM_CONNTRACK_BASELINE" || true
 }
 
-# Multi-user deployment may exit under `set -e` anywhere between the IAM gate
-# and Profile reconciliation. Preserve that entire conntrack window on failure.
-trap report_iam_conntrack_window EXIT
+fixture_overlay=""
+cleanup() {
+  # Preserve the IAM conntrack window even if Profile reconciliation fails.
+  report_iam_conntrack_window
+  if [[ -n "$fixture_overlay" ]]; then
+    rm -f "$fixture_overlay/kustomization.yaml"
+    rmdir "$fixture_overlay"
+  fi
+}
+trap cleanup EXIT
 
 # Loop over script arguments passed. This uses a single switch-case
 # block with default value in case we want to make alternative deployments
@@ -261,6 +268,33 @@ fi
 
 
 echo "Deploying ${TEST_MANIFESTS}..."
+
+# Wrap the selected CI overlay without mutating shared manifests. Setting this
+# after readiness would restart the API pod just before the tests connect.
+if [[ "${KFP_API_URL_FIXTURES:-false}" == "true" ]]; then
+  fixture_overlay=$(mktemp -d "${TEST_MANIFESTS}.fixtures.XXXXXX")
+  cat > "$fixture_overlay/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../${TEST_MANIFESTS##*/}
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ml-pipeline
+      spec:
+        template:
+          spec:
+            containers:
+              - name: ml-pipeline-api-server
+                env:
+                  - name: PIPELINE_URL_VALIDATION_ENABLED
+                    value: "false"
+EOF
+  TEST_MANIFESTS="$fixture_overlay"
+fi
 
 apply_manifests() {
   kubectl kustomize --load-restrictor LoadRestrictionsNone "${TEST_MANIFESTS}" | kubectl apply -f -
