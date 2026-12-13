@@ -174,6 +174,50 @@ class TestPipelineLookupScope(parameterized.TestCase):
         self.client.upload_pipeline_version.assert_not_called()
 
 
+class TestRecurringRunCreateParameters(unittest.TestCase):
+    def test_parameters_are_parsed_to_json_types(self) -> None:
+        with (
+            mock.patch('kfp.cli.cli.client.Client') as client_class,
+            mock.patch('kfp.cli.output.print_output'),
+        ):
+            result = testing.CliRunner().invoke(
+                cli.cli,
+                [
+                    'recurring-run',
+                    'create',
+                    '--experiment-id',
+                    'experiment-id',
+                    '--job-name',
+                    'job',
+                    '--interval-second',
+                    '60',
+                    'count=3',
+                    'rate=0.5',
+                    'flag=false',
+                    'items=[1, 2]',
+                    'config={"a": 1}',
+                    'name=model=v1',
+                    'digits="123"',
+                ],
+                obj={},
+            )
+
+        self.assertEqual(result.exit_code, 0, result.exception)
+        create = client_class.return_value.create_recurring_run
+        self.assertEqual(
+            create.call_args.kwargs['params'],
+            {
+                'count': 3,
+                'rate': 0.5,
+                'flag': False,
+                'items': [1, 2],
+                'config': {'a': 1},
+                'name': 'model=v1',
+                'digits': '123',
+            },
+        )
+
+
 class TestCliNounAliases(unittest.TestCase):
     def setUp(self):
         runner = testing.CliRunner()

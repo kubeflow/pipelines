@@ -169,7 +169,9 @@ def create(
     # Ensure we only split on the first equals char so the value can contain
     # equals signs too.
     split_args: List = [arg.split('=', 1) for arg in args or []]
-    params: Dict[str, Any] = dict(split_args)
+    params: Dict[str, Any] = {
+        key: parsing.parse_parameter_value(value) for key, value in split_args
+    }
     recurring_run = client_obj.create_recurring_run(
         cron_expression=cron_expression,
         description=description,
