@@ -144,7 +144,7 @@ class ArgoDependabotTest(unittest.TestCase):
             ):
                 bot.additions(tree, 'v4.2.0', 'v4.1.7', set())
 
-    def test_controller_only_proposal_preserves_executor_update(self) -> None:
+    def test_partial_image_proposals_require_exact_blob(self) -> None:
         path = str(bot.VERSION)
         deployment = bot.DEPLOYMENT
         tree = {
@@ -162,24 +162,47 @@ class ArgoDependabotTest(unittest.TestCase):
                 'rev-parse': 'base',
             }[args[1]]
 
-        with (
-            mock.patch.object(bot, 'run', side_effect=command),
-            mock.patch.object(
-                bot.subprocess,
-                'check_output',
-                side_effect=[
-                    b'image: quay.io/argoproj/workflow-controller:v4.1.7',
-                    b'proposal',
-                ],
-            ) as git,
-            mock.patch.object(Path, 'read_bytes', return_value=b'updated'),
-        ):
-            updates = bot.additions(tree, 'v4.1.8', 'v4.1.7', {deployment})
-            self.assertEqual(
-                git.call_args.kwargs['input'],
-                b'image: quay.io/argoproj/workflow-controller:v4.1.8',
+        original = (
+            b'image: quay.io/argoproj/workflow-controller:v4.1.7\n'
+            b'  - quay.io/argoproj/argoexec:v4.1.7\n'
+        )
+        for image in ('workflow-controller', 'argoexec', 'unexpected'):
+            data = comparison('v4.1.8')
+            change = data['files'][0]
+            change['patch'] = change['patch'].replace(
+                'workflow-controller', image
             )
-            self.assertEqual([u['path'] for u in updates], [path, deployment])
+            if image != 'unexpected':
+                self.assertEqual(bot.candidate(data, 'v4.1.7'), 'v4.1.8')
+            expected = original.replace(
+                f'{image}:v4.1.7'.encode(), f'{image}:v4.1.8'.encode()
+            )
+
+            def git(*args: list[str], **kwargs: bytes) -> bytes:
+                if args[0][1] == 'show':
+                    return original
+                return b'proposal' if kwargs['input'] == expected else b'other'
+
+            with (
+                self.subTest(image=image),
+                mock.patch.object(bot, 'run', side_effect=command),
+                mock.patch.object(
+                    bot.subprocess, 'check_output', side_effect=git
+                ),
+                mock.patch.object(Path, 'read_bytes', return_value=b'updated'),
+            ):
+                if image == 'unexpected':
+                    with self.assertRaisesRegex(
+                        ValueError, 'Unexpected Dependabot edit'
+                    ):
+                        bot.additions(tree, 'v4.1.8', 'v4.1.7', {deployment})
+                else:
+                    updates = bot.additions(
+                        tree, 'v4.1.8', 'v4.1.7', {deployment}
+                    )
+                    self.assertEqual(
+                        [u['path'] for u in updates], [path, deployment]
+                    )
 
     def test_commit_bound_to_reviewed_head_and_rechecks_eligibility(
         self,

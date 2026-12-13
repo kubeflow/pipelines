@@ -91,12 +91,37 @@ class SyncArgoVersionsTest(unittest.TestCase):
 
     def test_invalid_pins_do_not_emit_any_outputs(self) -> None:
         retained = self.repo_root / sync_argo_versions.COMPATIBILITY_PATH
-        for tag in ('v4.0.5-rc1', 'v4.0.5\nextra=value', 'v4.1.1', 'v4.2.0'):
+        for tag in (
+            'v3.7.14',
+            'v4.0.1٢',
+            'v4.0.5-rc1',
+            'v4.0.5\nextra=value',
+            'v4.1.1',
+            'v4.2.0',
+        ):
             with self.subTest(tag=tag):
                 retained.write_text(tag + '\n')
                 result = self.github_output()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
+
+    def test_readme_preserves_table_padding(self) -> None:
+        self.add_runtime_files()
+        path = self.repo_root / 'README.md'
+        row = '|  Argo Workflows  |  v4.0,  v4.1   |'
+        padded = path.read_text().replace(
+            '| Argo Workflows | v4.0, v4.1 |', row
+        )
+        path.write_text(padded)
+        self.assertEqual(
+            sync_argo_versions.planned_contents(self.repo_root, 'docs')[path],
+            padded,
+        )
+        path.write_text(padded.replace('v4.1   |', 'v4.2   |'))
+        self.assertEqual(
+            sync_argo_versions.planned_contents(self.repo_root, 'docs')[path],
+            padded,
+        )
 
     def add_runtime_files(self):
         module = 'github.com/argoproj/argo-workflows/v4'

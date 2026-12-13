@@ -24,7 +24,9 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-SEMVER_PATTERN = re.compile(r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)')
+SEMVER_PATTERN = re.compile(
+    r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+)
 MODULE_PATTERN = re.compile(
     r'(?m)^[ \t]*(?:require[ \t]+)?(github\.com/argoproj/argo-workflows/v(\d+))[ \t]+'
     r'(v\d+\.\d+\.\d+)(?:[ \t]+//[^\n]*)?[ \t]*$'
@@ -66,6 +68,10 @@ def _runtime_versions(
         else _validate_version(version)
     )
     retained = _read_version(repo_root / COMPATIBILITY_PATH)
+    if _version_key(retained)[0] != _version_key(current)[0]:
+        raise ValueError(
+            'COMPATIBILITY_VERSION and VERSION must share a major release'
+        )
     if _version_key(retained)[:2] >= _version_key(current)[:2]:
         raise ValueError(
             'COMPATIBILITY_VERSION must select an older minor release than VERSION: '
@@ -233,8 +239,9 @@ def _updated_readme(repo_root: Path, target: str) -> str:
     newer = target.rsplit('.', 1)[0]
     readme = (repo_root / 'README.md').read_text(encoding='utf-8')
     readme, count = re.subn(
-        r'(?m)^\| Argo Workflows \| v\d+\.\d+, v\d+\.\d+ \|$',
-        f'| Argo Workflows | {older}, {newer} |',
+        r'(?m)^([ \t]*\|[ \t]*Argo Workflows[ \t]*\|[ \t]*)'
+        r'v[0-9]+\.[0-9]+([ \t]*,[ \t]*)v[0-9]+\.[0-9]+([ \t]*\|[ \t]*)$',
+        rf'\g<1>{older}\g<2>{newer}\g<3>',
         readme,
     )
     if count != 1:

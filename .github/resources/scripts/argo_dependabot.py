@@ -21,6 +21,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal, Protocol, overload
 
 REPO = 'kubeflow/pipelines'
 SCRIPTS = Path('.github/resources/scripts')
@@ -62,7 +63,7 @@ def eligible(pr: dict, branch: str, base: str) -> bool:
 
 
 def candidate(compare: dict, current: str) -> str | None:
-    """Accept only a verified, single Dependabot proposal for a newer stable tag in the same major."""
+    """Select one verified stable update within the current major."""
     if compare['ahead_by'] != 1 or len(compare['commits']) != 1:
         return None
     commit = compare['commits'][0]
@@ -99,7 +100,7 @@ def candidate(compare: dict, current: str) -> str | None:
 def additions(
     tree: dict, target: str, current: str, files: set[str]
 ) -> list[dict]:
-    """Never overwrite base drift. Only the proposed tag may differ in the PR tree."""
+    """Allow only the proposed tag to differ from the base."""
     if tree['truncated']:
         raise ValueError('Incomplete PR tree')
     entries = {f['path']: f for f in tree['tree']}
@@ -135,26 +136,34 @@ def additions(
         if entry['sha'] != run('git', 'rev-parse', f'HEAD:{path}'):
             if path not in (DEPLOYMENT, 'go.mod'):
                 raise ValueError(f'Conflicting change in {path}')
-            # Account for Dependabot updating only the controller, or only the Go requirement.
             original = subprocess.check_output(['git', 'show', f'HEAD:{path}'])
-            prefix = (
-                b'quay.io/argoproj/workflow-controller:'
-                if path == DEPLOYMENT
-                else b'github.com/argoproj/argo-workflows/'
-                + current.split('.')[0].encode()
-                + b' '
-            )
-            proposed = original.replace(
-                prefix + current.encode(), prefix + target.encode()
-            )
-            expected = (
-                subprocess.check_output(
-                    ['git', 'hash-object', '--stdin'], input=proposed
+            # Dependabot may update either image independently.
+            prefixes = (
+                (
+                    'quay.io/argoproj/workflow-controller:',
+                    'quay.io/argoproj/argoexec:',
                 )
-                .decode()
-                .strip()
+                if path == DEPLOYMENT
+                else (
+                    f'github.com/argoproj/argo-workflows/{current.split(".")[0]} ',
+                )
             )
-            if entry['sha'] != expected:
+            for prefix in prefixes:
+                proposed = original.replace(
+                    (prefix + current).encode(), (prefix + target).encode()
+                )
+                if proposed == original:
+                    continue
+                expected = (
+                    subprocess.check_output(
+                        ['git', 'hash-object', '--stdin'], input=proposed
+                    )
+                    .decode()
+                    .strip()
+                )
+                if entry['sha'] == expected:
+                    break
+            else:
                 raise ValueError(f'Unexpected Dependabot edit in {path}')
         changes.append(
             {
@@ -165,7 +174,23 @@ def additions(
     return changes
 
 
-def coordinate(branch: str, api) -> None:
+class GitHubAPI(Protocol):
+    @overload
+    def __call__(
+        self, path: str, *, pages: Literal[True]
+    ) -> list[list[dict]]: ...
+
+    @overload
+    def __call__(
+        self,
+        path: str,
+        *,
+        pages: Literal[False] = False,
+        data: dict | None = None,
+    ) -> dict: ...
+
+
+def coordinate(branch: str, api: GitHubAPI) -> None:
     base = run('git', 'rev-parse', 'HEAD')
     current = VERSION.read_text().strip()
     if '--github-output' not in (SCRIPTS / 'sync_argo_versions.py').read_text():
@@ -284,7 +309,17 @@ def coordinate(branch: str, api) -> None:
 def main() -> None:
     token = os.environ.pop('GH_TOKEN')
 
-    def api(path: str, *, pages: bool = False, data: dict | None = None):
+    @overload
+    def api(path: str, *, pages: Literal[True]) -> list[list[dict]]: ...
+
+    @overload
+    def api(
+        path: str, *, pages: Literal[False] = False, data: dict | None = None
+    ) -> dict: ...
+
+    def api(
+        path: str, *, pages: bool = False, data: dict | None = None
+    ) -> dict | list[list[dict]]:
         args = ['gh', 'api']
         if pages:
             args.extend(['--paginate', '--slurp'])
