@@ -224,7 +224,8 @@ const github = {{rest: {{
   calls.push({{route,options}});
   if (route === 'runs' && options.head_sha === f.candidateSha) return f.failedRuns;
   if (route === 'jobs') return f.failedJobs[options.run_id];
-  if (route === 'recent') return f.recent || [];
+  if (route === 'recent') return (f.recent || []).filter(run =>
+    options.status === run.status || options.status === run.conclusion);
   if (route === 'runs' && options.event !== 'pull_request') return [];
   if (route === 'runs') return next('runs',f.runs);
   if (route === 'statuses') {{
@@ -2586,8 +2587,32 @@ class AutomaticRetryTest(unittest.TestCase):
             self.assertNotIn('error', result)
             self.assertEqual(result['writes'], [])
 
-    def test_shared_outage_does_not_consume_retry(self) -> None:
+    def test_provisioning_only_overrides_lint_job_name(self) -> None:
+        for job, step in [
+            ('Ruff lint', 'Set up job'),
+            ('Ruff formatting', 'Checkout code'),
+        ]:
+            with self.subTest(job=job):
+                fixture = self.failed_candidate(step, 1)
+                fixture['failedJobs'][201][0]['name'] = job
+                result = run_case(**fixture, now='2026-11-13T13:00:00Z')
+                self.assertIn(
+                    'enqueue', [w['route'] for w in result['writes']], result
+                )
+                fixture = self.failed_candidate('Check sources')
+                fixture['failedJobs'][201][0]['name'] = job
+                result = run_case(**fixture)
+                self.assertEqual(
+                    [w['route'] for w in result['writes']],
+                    ['status', 'comment'],
+                )
+
+    def outage_fixture(self, conclusion: str = 'failure') -> dict:
         fixture = self.failed_candidate('Set up job')
+        fixture['failedRuns'][0]['conclusion'] = conclusion
+        job = fixture['failedJobs'][201][0]
+        job['conclusion'] = conclusion
+        job['steps'][0]['conclusion'] = conclusion
         fixture['recent'] = []
         for number in (8, 9):
             fixture['recent'].append(
@@ -2598,14 +2623,64 @@ class AutomaticRetryTest(unittest.TestCase):
                     created_at='2026-11-13T12:50:00Z',
                 )
             )
-            fixture['failedJobs'][number] = fixture['failedJobs'][201]
+            fixture['failedJobs'][number] = [dict(job)]
+        return fixture
+
+    def test_shared_outage_does_not_consume_retry(self) -> None:
+        for conclusion in [
+            'failure',
+            'timed_out',
+            'startup_failure',
+            'action_required',
+        ]:
+            with self.subTest(conclusion=conclusion):
+                fixture = self.outage_fixture(conclusion)
+                result = run_case(**fixture)
+                self.assertNotIn('error', result)
+                self.assertEqual(result['writes'], [])
+
+                fixture['recent'].pop()
+                resumed = run_case(**fixture)
+                self.assertIn(
+                    'enqueue', [w['route'] for w in resumed['writes']]
+                )
+
+    def test_distinct_steps_do_not_combine_into_one_outage(self) -> None:
+        fixture = self.outage_fixture()
+        first, second = (
+            {'name': name, 'conclusion': 'failure'}
+            for name in ['Run tests', 'Collect test results']
+        )
+        fixture['failedJobs'][201][0]['steps'] = [first, second]
+        fixture['failedJobs'][8][0]['steps'] = [first]
+        fixture['failedJobs'][9][0]['steps'] = [second]
+        result = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in result['writes']], result)
+        fixture['failedJobs'][8][0]['steps'].append(second)
+        self.assertEqual(run_case(**fixture)['writes'], [])
+
+    def test_shared_outage_only_probes_six_failed_peers(self) -> None:
+        fixture = self.outage_fixture()
+        fixture['recent'] = [
+            dict(
+                fixture['recent'][0],
+                id=n,
+                head_branch=f'gh-readonly-queue/master/pr-{n}-{BASE}',
+                conclusion='success' if n == 10 else 'failure',
+            )
+            for n in range(10, 18)
+        ]
+        for n in range(11, 18):
+            fixture['failedJobs'][n] = []
         result = run_case(**fixture)
         self.assertNotIn('error', result)
         self.assertEqual(result['writes'], [])
-
-        fixture['recent'].pop()
-        resumed = run_case(**fixture)
-        self.assertIn('enqueue', [w['route'] for w in resumed['writes']])
+        peers = [
+            call['options']['run_id']
+            for call in result['calls']
+            if call['route'] == 'jobs' and call['options']['run_id'] != 201
+        ]
+        self.assertEqual(peers, list(range(11, 17)))
 
     def test_retry_waits_fifteen_minutes_after_removal(self) -> None:
         result = run_case(**self.fixture(now='2026-11-13T12:44:59Z'))

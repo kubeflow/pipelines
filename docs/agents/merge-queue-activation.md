@@ -245,13 +245,17 @@ uses failed job and step names on the removed candidate's dispatched workflows.
 It never downloads logs or executes candidate code. Generic test failures
 (including possible flakes), mixed failures and missing job evidence get at
 most one retry. Recognized lint, formatting, type check and compilation failures
-stop without a retry.
+stop without a retry. When only provisioning steps fail, those steps take
+precedence over the job name, even for a lint or formatting job.
 
 Two other PRs on the same branch with the same failed workflow, job and step
 in runs created within the past hour pause retries until the next healthy sweep.
-A sweep checks up to six other runs per candidate and pauses if more evidence
-is needed. More than six failed workflows or jobs on the candidate stops
-automatic retries. A stop records a diagnostic `queue-retry-stopped` receipt
+Each failed step has its own set of affected PRs. Only completed runs with
+conclusions `failure`, `timed_out`, `startup_failure` or `action_required`
+qualify for a job lookup. A sweep checks up to six such peer runs per candidate
+and pauses if more evidence is needed. The controller stops automatic retries
+if the candidate has more than six failed workflows or jobs. A stop records
+a diagnostic `queue-retry-stopped` receipt
 before attempting one comment with job links. Check the Actions run if the
 comment could not be posted. This receipt is never evidence of passing CI.
 

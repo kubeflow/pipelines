@@ -20,6 +20,8 @@ const deterministic = /\b(lint|linting|eslint|ruff|pre-commit|format|formatting|
 // provisioning failures, never a whole test suite or a candidate log message.
 const provisioning = /^(Set up job|Checkout( code| repository)?|Pull (base |Docker )?images?)$/i;
 
+const provisioningOnly = ({steps}) => steps.length > 0 && steps.every(step => provisioning.test(step));
+
 function queueNumber(run, branch) {
   const prefix = `gh-readonly-queue/${branch}/pr-`;
   if (run.event !== 'workflow_dispatch' || !run.head_branch?.startsWith(prefix)) return null;
@@ -42,20 +44,25 @@ async function outage(github, context, pr, failure, now, probes) {
   const since = now() - 60 * MINUTE;
   const recent = await github.paginate(github.rest.actions.listWorkflowRuns, {
     ...context.repo, workflow_id:failure.run.workflow_id, event:'workflow_dispatch',
-    status:'failure', created:`>=${new Date(since).toISOString()}`, per_page:100,
+    status:'completed', created:`>=${new Date(since).toISOString()}`, per_page:100,
   });
-  const affected = new Set();
+  const affected = new Map(failure.steps.map(step => [step, new Set()]));
   for (const run of recent) {
+    if (!failed(run)) continue;
     const number = queueNumber(run, pr.base.ref);
-    if (!number || number === pr.number || affected.has(number) || Date.parse(run.created_at) < since) continue;
+    if (!number || number === pr.number || Date.parse(run.created_at) < since) continue;
+    if (failure.steps.every(step => affected.get(step).has(number))) continue;
     if (!probes.has(run.id)) {
       if (probes.size >= MAX_PROBES) return true;
       probes.set(run.id, await failedJobs(github, context, run));
     }
-    const jobs = probes.get(run.id);
-    if (jobs.some(({job, steps}) => job.name === failure.job.name &&
-        steps.some(step => failure.steps.includes(step)))) affected.add(number);
-    if (affected.size >= 2) return true;
+    for (const {job, steps} of probes.get(run.id)) {
+      if (job.name !== failure.job.name) continue;
+      for (const step of steps) {
+        const peers = affected.get(step);
+        if (peers && peers.add(number).size >= 2) return true;
+      }
+    }
   }
   return false;
 }
@@ -77,9 +84,10 @@ async function retryPolicy({github, context, pr, event, now, attempts, notify}) 
     failures.push(...jobs);
   }
   const oversized = inspected > MAX_PROBES || failures.length > MAX_PROBES;
-  const stop = failures.some(({job, steps}) => [job.name, ...steps].some(name => deterministic.test(name)));
-  const transient = !unknown && failures.length > 0 && failures.every(({steps}) =>
-    steps.length && steps.every(step => provisioning.test(step)));
+  // A checkout failure in a lint job is not evidence that lint ran.
+  const stop = failures.some(failure => !provisioningOnly(failure) &&
+    [failure.job.name, ...failure.steps].some(name => deterministic.test(name)));
+  const transient = !unknown && failures.length > 0 && failures.every(provisioningOnly);
   if (oversized || stop || attempts >= (transient ? BACKOFF.length : 1)) {
     if (notify) {
       const reason = oversized ? 'Too many failures to classify safely' :
