@@ -110,18 +110,14 @@ describe('Apis', () => {
     );
   });
 
-  it.each([200, 404])('rejects redirected pod logs before reading a %i body', async (status) => {
-    const response = new Response('<html>sign in</html>', {
-      status,
-      headers: { 'X-KFP-Log-Source': 'unavailable' },
-    });
-    Object.defineProperty(response, 'redirected', { value: true });
-    window.fetch = vi.fn().mockResolvedValue(response);
-
-    await expect(Apis.getPodLogs('a-run-id', 'some-pod-name', 'ns', '')).rejects.toThrow(
-      'Pod log request was redirected',
+  it('propagates a rejected fetch without trying another log source', async () => {
+    const failure = new TypeError('Failed to fetch');
+    const fetch = vi.spyOn(window, 'fetch').mockRejectedValue(failure);
+    await expect(Apis.getPodLogs('a-run-id', 'some-pod-name', 'ns', '')).rejects.toBe(failure);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ redirect: 'error' }),
     );
-    expect(response.bodyUsed).toBe(false);
   });
 
   it('getPodLogs error', async () => {

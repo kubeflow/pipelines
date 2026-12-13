@@ -98,14 +98,12 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
+    // Fetch rejects redirects before returning a response. Keep that failure terminal.
     const response = await crossBrowserFetch(query, {
       cache: 'no-store',
       redirect: 'error',
       signal,
     });
-    if (response.redirected) {
-      throw new Error('Pod log request was redirected. Check your sign-in and retry.');
-    }
     const text = await response.text();
     if (response.ok) {
       return text;
