@@ -84,6 +84,7 @@ class ArtifactDownloadCallersTest(unittest.TestCase):
             )
             self.assertLess(steps.index(producer), steps.index(caller))
             environment = os.environ.copy()
+            environment.update(context.get('env', {}))
             environment['PATH'] = (
                 str(Path(sys.executable).parent)
                 + os.pathsep
@@ -575,17 +576,17 @@ main amd64 "$2"
             self.assertTrue(
                 all(path.stat().st_size for path in output.iterdir())
             )
-        for attempt in ('1', '17'):
-            with self.subTest(attempt=attempt):
+        for scope in ('1', '17', '49144237980'):
+            with self.subTest(scope=scope):
                 actual = self.required_files(
                     '.github/workflows/build-tools-images.yml',
                     'compare-generated',
-                    {'github': {'run_attempt': attempt}},
+                    {'env': {'OUTPUT_SCOPE': scope}},
                 )
                 self.assertEqual(
                     actual,
                     {
-                        f'tool-output-{arch}-{attempt}/{name}'
+                        f'tool-output-{arch}-{scope}/{name}'
                         for arch in architectures
                         for name in filenames
                     },
