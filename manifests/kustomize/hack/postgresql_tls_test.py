@@ -173,6 +173,9 @@ class PostgreSQLTLSTest(unittest.TestCase):
                 self.assertIn(
                     ['hostnossl', 'all', 'all', 'all', 'reject'], rules
                 )
+                self.assertIn(
+                    ['hostssl', 'all', 'all', 'all', 'scram-sha-256'], rules
+                )
                 self.assertTrue(
                     all(
                         rule[0] in ('local', 'hostssl', 'hostnossl')
