@@ -165,6 +165,21 @@ func TestArchiveFallbackUsesAuthorizedLayout(t *testing.T) {
 	}
 }
 
+func TestArchiveHintsUseSameUTCDateAsArchiveKey(t *testing.T) {
+	t.Setenv("KFP_LOG_ARCHIVE_KEY_FORMAT", "")
+	const manifest = `{"metadata":{"creationTimestamp":"2026-11-13T00:15:00+02:00"}}`
+	identity := &RunLogArchiveContext{Namespace: "tenant-a", WorkflowName: "workflow-a"}
+	addArchiveHints(identity, manifest, "pod-a")
+	require.Empty(t, identity.ArchiveKey)
+	require.Equal(t, "2026-11-12T22:15:00Z", identity.WorkflowCreationTimestamp)
+
+	execution, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(manifest))
+	require.NoError(t, err)
+	key, err := scopedArchiveKey(execution, "pod-a", identity)
+	require.NoError(t, err)
+	require.Equal(t, "private-artifacts/tenant-a/workflow-a/2026/11/12/pod-a/main.log", key)
+}
+
 func TestArchiveHintsDoNotReplaceNativeIdentity(t *testing.T) {
 	identity := &RunLogArchiveContext{RunID: "run-a", Namespace: "tenant-a", WorkflowName: "workflow-a"}
 	manifest := `{
