@@ -99,7 +99,7 @@ function getInternalApiGuard(basePath: string, apiPrefix: string): express.Handl
         .slice(1)
         .map((segment) => decodeURIComponent(segment));
     } catch {
-      res.status(400).send('Invalid API path.');
+      res.status(400).type('text/plain').send('Invalid API path.');
       return;
     }
     const routedSegments = segments.join('/').split('/');
@@ -109,7 +109,7 @@ function getInternalApiGuard(basePath: string, apiPrefix: string): express.Handl
         segment === '.' || segment === '..' || (segment === '' && i < routedSegments.length - 1),
     );
     if (isAmbiguous) {
-      res.status(400).send('Invalid API path.');
+      res.status(400).type('text/plain').send('Invalid API path.');
       return;
     }
 

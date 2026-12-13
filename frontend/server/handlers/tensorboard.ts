@@ -119,8 +119,8 @@ export const getTensorboardHandlers = (
     if (podTemplateSpecRaw) {
       try {
         podTemplateSpec = JSON.parse(podTemplateSpecRaw as string);
-      } catch (err) {
-        res.status(400).send(`podtemplatespec is not valid JSON: ${err}`);
+      } catch {
+        res.status(400).type('text/plain').send('podtemplatespec is not valid JSON');
         return;
       }
     }
