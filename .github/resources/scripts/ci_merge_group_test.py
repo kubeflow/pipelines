@@ -96,6 +96,9 @@ const github = {{
     actions: {{listWorkflowRunsForRepo: 'runs', getWorkflowRun: async options => {{
       requests.push({{route: 'trigger', options}});
       if (fixture.triggerError) throw new Error('Trigger API unavailable');
+      if (queueCount && fixture.afterQueueRuns?.[options.run_id]) {{
+        return {{data: fixture.afterQueueRuns[options.run_id]}};
+      }}
       if (fixture.liveRuns && options.run_id in fixture.liveRuns) {{
         return {{data: fixture.liveRuns[options.run_id]}};
       }}
@@ -444,6 +447,7 @@ class MergeGroupTest(unittest.TestCase):
                     result = reconcile(
                         event=event,
                         runs=[event, {**newer, 'conclusion': conclusion}],
+                        liveRuns={101: {**newer, 'conclusion': conclusion}},
                         **options,
                     )
                     self.assertEqual(
@@ -622,10 +626,58 @@ class MergeGroupTest(unittest.TestCase):
                     run_started_at='2026-11-01T12:01:00Z',
                     conclusion='failure',
                 )
-                result = reconcile(runs=[dispatch, newer], **options)
+                result = reconcile(
+                    runs=[dispatch, newer], liveRuns={101: newer}, **options
+                )
                 self.assertEqual(
                     result['writes'][-1]['state'], 'failure', result
                 )
+
+    def test_sibling_publisher_rechecks_failure_after_queue_inspection(self):
+        from merge_queue_admission_test import entry, pr, queue
+
+        failed = good_run(
+            id=101,
+            path='.github/workflows/e2e-test.yml',
+            event='workflow_dispatch',
+            conclusion='failure',
+        )
+        # Position 2 alone also exercises the unsettled queue fallback.
+        for position in [1, 2]:
+            candidate = entry(position=position, headCommit={'oid': HEAD})
+            for attempt, status, conclusion, verdict in [
+                (1, 'completed', 'failure', 'failure'),
+                (2, 'queued', None, 'pending'),
+                (2, 'in_progress', None, 'pending'),
+                (2, 'completed', 'success', 'pending'),
+                (2, 'completed', 'failure', 'failure'),
+            ]:
+                with self.subTest(
+                    position=position, status=status, conclusion=conclusion
+                ):
+                    latest = dict(
+                        failed,
+                        run_attempt=attempt,
+                        status=status,
+                        conclusion=conclusion,
+                    )
+                    result = reconcile(
+                        enabledBranches=['master'],
+                        event=good_run(),
+                        lanes=[lane(), lane(path=failed['path'])],
+                        runs=[good_run(), failed],
+                        # The retry starts during the queue policy lookup.
+                        liveRuns={101: failed},
+                        afterQueueRuns={101: latest},
+                        queues=[queue([candidate])],
+                        queuePRs=[pr()],
+                    )
+                    self.assertNotIn('error', result)
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
 
     def test_triggering_rerun_cannot_reuse_stale_list_success(self):
         for status, conclusion in [

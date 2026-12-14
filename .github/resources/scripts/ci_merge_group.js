@@ -164,7 +164,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
   const trigger = await triggeringRun(github, context, group);
   const reasons = [];
   const attempts = [];
-  let failed = false;
+  const failures = [];
   let active;
   for (const path of expected) {
     const run = matchingRuns(runs, context, group, path)[0];
@@ -176,7 +176,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
       if (run.id !== trigger.id || run.run_attempt < trigger.run_attempt ||
           run.status !== trigger.status || run.conclusion !== trigger.conclusion) {
         reasons.push(`${path}: awaiting current triggering workflow attempt`);
-        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failed = true;
+        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failures.push(trigger);
         continue;
       }
     }
@@ -184,11 +184,11 @@ async function evidence(github, context, group, expected, allowDispatch = false)
     if (!run) reasons.push(`${path}: expected workflow has not registered`);
     else if (run.status !== 'completed' || run.conclusion !== 'success') {
       reasons.push(`${path}: latest run is ${run.status}/${run.conclusion}`);
-      if (run.status === 'completed') failed = true;
+      if (run.status === 'completed') failures.push(run);
       else if (isActive(run) && (!active || run.id === trigger?.id)) active = run;
     }
   }
-  return {passed: reasons.length === 0, failed, reasons, attempts, active, trigger};
+  return {passed: reasons.length === 0, failed: failures.length > 0, failures, reasons, attempts, active, trigger};
 }
 
 async function reconcile({github, context, core, root = process.env.GITHUB_WORKSPACE,
@@ -213,6 +213,21 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}${suffix}`,
   });
   let result;
+  const publishFailure = async () => {
+    // A sibling completion can read the interrupted attempt before the scheduled
+    // writer retries it during queue inspection. Recheck that run directly at
+    // publication. Multiple failures cannot qualify for runner recovery.
+    const [run] = result.failures;
+    if (result.failures.length === 1 && run.event === 'workflow_dispatch' &&
+        run.run_attempt === 1 && run.conclusion === 'failure') {
+      const latest = await currentRun(github, context, group, run);
+      if (latest.status !== 'completed' || latest.conclusion === 'success') {
+        await publish('pending', 'Waiting for current merge-group CI evidence after a retry.');
+        return;
+      }
+    }
+    await publish('failure', result.reasons.join('; '));
+  };
   // The workflow_run publisher runs trusted default-branch code. The candidate
   // ref is only read through APIs; no candidate code or artifact is executed.
   try {
@@ -266,7 +281,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     core.info(JSON.stringify({head: group.head, base, expected, passed: result.passed,
       failed: result.failed, reasons: result.reasons}));
     if (!result.passed) {
-      if (result.failed) await publish('failure', result.reasons.join('; '));
+      if (result.failed) await publishFailure();
       else await markPending();
       return;
     }
@@ -309,7 +324,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     }
   } catch (error) {
     if (error instanceof UnsettledQueuePositions) {
-      if (result?.failed) await publish('failure', result.reasons.join('; '));
+      if (result?.failed) await publishFailure();
       else await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
       return;
     }
