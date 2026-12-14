@@ -90,6 +90,8 @@ class WaitForPodsTest(unittest.TestCase):
             mock.patch.object(sys, 'path', [str(SCRIPT_DIR), *sys.path]),
         ):
             spec.loader.exec_module(self.module)
+        self.module.client.exceptions.ApiException = RuntimeError
+        self.module.urllib3.exceptions.HTTPError = ConnectionError
 
     def test_migration_preserves_first_observed_restart(self) -> None:
         api = self.module.v1
@@ -131,9 +133,29 @@ class WaitForPodsTest(unittest.TestCase):
                     'first exit',
                 )
 
+    def test_partial_restart_log_write_allows_next_poll_to_retry(self) -> None:
+        status = SimpleNamespace(name='mysql', restart_count=1)
+        read = self.module.v1.read_namespaced_pod_log
+        read.return_value = 'complete log'
+        write = Path.write_text
+
+        def interrupted(path: Path, data: str) -> None:
+            write(path, data[:3])
+            raise OSError('interrupted write')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(Path, 'write_text', interrupted),
+                self.assertLogs(level='WARNING'),
+            ):
+                self.module.preserve_restart_log(tmp, 'mysql-test', status)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.module.preserve_restart_log(tmp, 'mysql-test', status)
+            path = Path(tmp) / 'mysql-test-previous.log'
+            self.assertEqual(path.read_text(), 'complete log')
+            self.assertEqual(read.call_count, 2)
+
     def test_missing_previous_log_does_not_block_readiness(self) -> None:
-        self.module.client.exceptions.ApiException = RuntimeError
-        self.module.urllib3.exceptions.HTTPError = ConnectionError
         read = self.module.v1.read_namespaced_pod_log
         read.side_effect = RuntimeError('previous container unavailable')
         with tempfile.TemporaryDirectory() as tmp:

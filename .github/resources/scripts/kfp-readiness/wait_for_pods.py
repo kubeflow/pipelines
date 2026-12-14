@@ -1,6 +1,7 @@
 import logging
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -40,7 +41,9 @@ def log_pods():
             continue
 
 
-def preserve_restart_log(directory, pod_name, status):
+def preserve_restart_log(
+    directory: str, pod_name: str, status: client.V1ContainerStatus
+) -> None:
     # A later restart replaces Kubernetes' previous log, even on a deploy retry.
     if (
         status.name not in ('mysql', 'ml-pipeline-api-server')
@@ -61,7 +64,11 @@ def preserve_restart_log(directory, pod_name, status):
         )
         if previous:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(previous)
+            # Publish only a complete log so a failed write can be retried.
+            with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+                pending = Path(staging) / path.name
+                pending.write_text(previous)
+                pending.replace(path)
     except (
         client.exceptions.ApiException,
         urllib3.exceptions.HTTPError,
