@@ -141,6 +141,9 @@ class NestedWorkflowTest(unittest.TestCase):
         nested = jobs['nested-pipelines']
         original = jobs['end-to-end-scenario-tests']['strategy']['matrix']
         self.assertEqual(nested['uses'], './.github/workflows/e2e-nested.yml')
+        self.assertEqual(
+            nested['with']['argo_version'], '${{ matrix.argo_version }}'
+        )
         self.assertFalse(nested['strategy']['fail-fast'])
         for key in ('argo_version', 'cache_enabled', 'k8s_version'):
             self.assertEqual(nested['strategy']['matrix'][key], original[key])
@@ -180,6 +183,9 @@ class NestedWorkflowTest(unittest.TestCase):
         deploy = next(s for s in first['steps'] if s.get('id') == 'deploy')
         self.assertEqual(
             deploy['with']['kind_health_mode'], '${{ env.HEALTH_MODE }}'
+        )
+        self.assertEqual(
+            deploy['with']['argo_version'], '${{ inputs.argo_version }}'
         )
         tests = first['steps'][-1]
         self.assertEqual(tests['with']['test_label'], 'E2EParallelNested')

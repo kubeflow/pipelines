@@ -331,7 +331,7 @@ jobs:
       matrix:
         k8s_version: ["v1.36.1"]
         cache_enabled: ["true", "false"]
-        argo_version: [ "v4.0.13", "v4.1.7" ]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
     name: End to End E2EParallelNested Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }}
     uses: ./.github/workflows/e2e-nested.yml
     with:

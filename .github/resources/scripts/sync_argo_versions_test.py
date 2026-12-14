@@ -356,7 +356,11 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 workflow = yaml.safe_load(path.read_text())
                 for job in workflow['jobs'].values():
                     matrix = job.get('strategy', {}).get('matrix', {})
-                    for lane in [matrix, *matrix.get('include', [])]:
+                    for lane in [
+                        matrix,
+                        *matrix.get('include', []),
+                        *matrix.get('exclude', []),
+                    ]:
                         if 'argo_version' in lane:
                             pins = lane['argo_version']
                             for pin in (
