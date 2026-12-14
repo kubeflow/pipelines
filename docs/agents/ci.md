@@ -816,7 +816,9 @@ If the dispatch guard is the only failing job in `ci-images.yml` and it
 confirms a stale base, scheduled recovery can redispatch the producer.
 Consumers that passed their guard but failed producer verification are
 ineligible for this retry. Confirm that the exact candidate is still queued
-and the new producer succeeded on that SHA. Compare the consumer's original
+and the new producer succeeded on that SHA. If the producer and consumer use different bases, both bases
+must be verified ancestors of that candidate and the queue refs must match.
+Stop if either ancestry check fails. Compare the consumer's original
 `queue_base_sha` with the current target branch SHA.
 
 - If they match, rerun the entire affected consumer workflow.
