@@ -41,7 +41,7 @@ async function dispatchGroup(options) {
   }
   const counts = {validations: 0, reservations: 0, dispatches: 0};
   try {
-    await dispatchMissingWorkflows(options, counts);
+    return await dispatchMissingWorkflows(options, counts);
   } finally {
     // Keep failed requests and early exits visible without adding API calls.
     try {
@@ -286,7 +286,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   if (failures.length) throw new Error(failures.join('; '));
   core.info(`Queue candidate ${group.head}: missing CI dispatch reconciled.`);
   // Separate from registration, the scheduled writer can recover a lost runner.
-  await recoverRunner({github, context, group, core, expected, runs, statuses, current: candidateCurrent,
+  return recoverRunner({github, context, group, core, expected, runs, statuses, now, current: candidateCurrent,
     budget: () => hasDispatchBudget(github)});
 }
 
@@ -348,7 +348,10 @@ async function dispatchCandidates({github, context, discovery, root = process.en
       for (const group of groups) {
         const {head} = group;
         try {
-          await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          const rerunRequested = await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          // The run list may still show the failed first attempt immediately
+          // after a rerun. Leave this head to workflow_run or the next sweep.
+          if (rerunRequested) continue;
         } catch (error) {
           if (await obsoleteCandidate(github, context, group, error)) {
             core.info(`Skipping obsolete queue dispatch for ${head}.`);

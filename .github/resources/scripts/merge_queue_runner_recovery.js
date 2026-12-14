@@ -14,16 +14,12 @@
 const path = require('node:path');
 const {matchingRuns, queueRuns} = require('./ci_merge_group');
 
-const RECEIPT = 'ci-queue-runner-recovery';
-const TESTS = new Set(['e2e-test.yml', 'e2e-test-frontend.yml', 'api-server-tests.yml',
-  'kfp-kubernetes-native-migration-tests.yaml', 'kfp-sdk-tests.yml', 'presubmit-backend.yml']
-  .map(name => `.github/workflows/${name}`));
+const {bot, interruptedJob, RECEIPT} = require('./merge_queue_runner_interruption');
 const LOST = 'The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.';
-const bot = actor => actor?.id === 41898282 && actor.login === 'github-actions[bot]' && actor.type === 'Bot';
 
 // The scheduled writer is serialized per repository. Use only its existing
 // bot dispatches, never manual runs, candidate logs or workflow-supplied notices.
-async function recoverRunner({github, context, group, core, expected, runs, statuses, current, budget}) {
+async function recoverRunner({github, context, group, core, expected, runs, statuses, current, budget, now = Date.now}) {
   if (context.eventName !== 'schedule' || statuses.some(s => s.context === RECEIPT)) return;
   const repo = context.repo;
   const selected = rows => expected.map(file => matchingRuns(rows, context, group, file)[0])
@@ -31,7 +27,6 @@ async function recoverRunner({github, context, group, core, expected, runs, stat
   const failures = selected(runs);
   if (failures.length !== 1) return;
   const run = failures[0];
-  if (!TESTS.has(run.path)) return;
   const eligible = item => item?.id === run.id && item.path === run.path &&
     item.status === 'completed' && item.head_sha === group.head && item.head_branch === group.branch &&
     item.head_repository?.full_name === `${repo.owner}/${repo.repo}` &&
@@ -41,18 +36,8 @@ async function recoverRunner({github, context, group, core, expected, runs, stat
       bot(s.creator) && s.state === 'pending' && /^Queue dispatch attempt [1-3]; base [0-9a-f]{40}\.$/.test(s.description) &&
       Date.parse(s.created_at) <= Date.parse(run.created_at)) || !await budget()) return;
 
-  const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
-    ...repo, run_id:run.id, attempt_number:1, per_page:100,
-  });
-  if (!Array.isArray(data.jobs) || data.jobs.length !== data.total_count || data.jobs.some(job =>
-    job.run_id !== run.id || job.run_attempt !== 1 || job.head_sha !== group.head || job.status !== 'completed')) return;
-  const failed = data.jobs.filter(job => !['success', 'skipped', 'neutral'].includes(job.conclusion));
-  if (failed.length !== 1) return;
-  const job = failed[0];
-  if (!Number.isSafeInteger(job.id) || job.id <= 0 ||
-      job.conclusion !== 'failure' || !/^GitHub Actions [0-9]+$/.test(job.runner_name) ||
-      !Array.isArray(job.steps) || !job.steps.some(s => s.status === 'in_progress' && s.conclusion === null) ||
-      job.steps.some(s => s.conclusion && !['success', 'skipped'].includes(s.conclusion))) return;
+  const job = await interruptedJob(github, repo, group, run);
+  if (!job || now() < job.completed || now() >= job.deadline) return;
   const {data: notes} = await github.rest.checks.listAnnotations({...repo, check_run_id:job.id, per_page:100});
   if (!Array.isArray(notes) || notes.length !== 1 || notes[0].annotation_level !== 'failure' ||
       notes[0].path !== '.github' || notes[0].message !== LOST) return;
@@ -61,16 +46,20 @@ async function recoverRunner({github, context, group, core, expected, runs, stat
     const live = selected(await queueRuns(github, context, group));
     if (live.length !== 1 || !eligible(live[0])) return false;
     const {data: latest} = await github.rest.actions.getWorkflowRun({...repo, run_id:run.id});
-    return eligible(latest) && await current();
+    return eligible(latest) && await current() && now() < job.deadline;
   };
   if (!await valid()) return;
+  const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+  if (!Number.isSafeInteger(context.runId) || context.runId < 1 ||
+      !Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Missing recovery writer identity');
   // Reserve first. A lost API response must never create a retry loop.
   await github.rest.repos.createCommitStatus({...repo, sha:group.head, context:RECEIPT, state:'pending',
-    description:`Reserved one hosted runner recovery for job ${job.id}.`});
+    description:`Reserved recovery for job ${job.id} by run ${context.runId} attempt ${attempt}.`});
   if (!await valid()) return;
   await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun',
     {...repo, job_id:job.id, request:{retries:0}});
   core.info(`Requested hosted runner recovery for job ${job.id} on ${group.head}.`);
+  return true;
 }
 
 module.exports = {recoverRunner};

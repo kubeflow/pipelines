@@ -129,6 +129,7 @@ class AdmissionWorkflowTest(unittest.TestCase):
                 'pull-requests': 'write',
                 'actions': 'write',
                 'statuses': 'write',
+                'checks': 'read',
             },
         )
         script = self.job['steps'][-1]['with']['script']
@@ -188,9 +189,7 @@ class AdmissionWorkflowTest(unittest.TestCase):
             self.assertEqual(duplicate, first)
             self.assertNotEqual(rebuilt, first)
         self.assertNotIn('needs', job)
-        self.assertEqual(
-            job['permissions'], {**self.job['permissions'], 'checks': 'read'}
-        )
+        self.assertEqual(job['permissions'], self.job['permissions'])
         self.assertEqual(
             job['steps'][0]['with']['ref'], '${{ github.workflow_sha }}'
         )

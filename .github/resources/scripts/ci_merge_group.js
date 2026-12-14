@@ -17,6 +17,7 @@ const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
 const {inspectQueue, MissingQueueCandidate, UnsettledQueuePositions, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
+const {interruptedJob, recoveryPending} = require('./merge_queue_runner_interruption');
 const SHA = /^[0-9a-f]{40}$/;
 
 function candidate(context) {
@@ -164,7 +165,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
   const trigger = await triggeringRun(github, context, group);
   const reasons = [];
   const attempts = [];
-  let failed = false;
+  const failures = [];
   let active;
   for (const path of expected) {
     const run = matchingRuns(runs, context, group, path)[0];
@@ -176,7 +177,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
       if (run.id !== trigger.id || run.run_attempt < trigger.run_attempt ||
           run.status !== trigger.status || run.conclusion !== trigger.conclusion) {
         reasons.push(`${path}: awaiting current triggering workflow attempt`);
-        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failed = true;
+        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failures.push(trigger);
         continue;
       }
     }
@@ -184,15 +185,15 @@ async function evidence(github, context, group, expected, allowDispatch = false)
     if (!run) reasons.push(`${path}: expected workflow has not registered`);
     else if (run.status !== 'completed' || run.conclusion !== 'success') {
       reasons.push(`${path}: latest run is ${run.status}/${run.conclusion}`);
-      if (run.status === 'completed') failed = true;
+      if (run.status === 'completed') failures.push(run);
       else if (isActive(run) && (!active || run.id === trigger?.id)) active = run;
     }
   }
-  return {passed: reasons.length === 0, failed, reasons, attempts, active, trigger};
+  return {passed: reasons.length === 0, failed: failures.length > 0, failures, reasons, attempts, active, trigger};
 }
 
 async function reconcile({github, context, core, root = process.env.GITHUB_WORKSPACE,
-  loadInventory = loadBaseInventory, group: requestedGroup}) {
+  loadInventory = loadBaseInventory, group: requestedGroup, now = Date.now}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
   const candidateRef = async () => {
@@ -212,7 +213,38 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     description: description.slice(0, 140),
     target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}${suffix}`,
   });
+  const publishVerificationError = () =>
+    publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
   let result;
+  const publishFailure = async () => {
+    // A sibling completion can read the interrupted attempt before the scheduled
+    // writer retries it during queue inspection. Recheck that run directly at
+    // publication. Multiple failures cannot qualify for runner recovery.
+    const [run] = result.failures;
+    if (result.failures.length === 1 && run.event === 'workflow_dispatch' &&
+        run.run_attempt === 1 && run.conclusion === 'failure') {
+      // Keep the direct read last, even if the historical lookup fails. Only
+      // the original failure still needs that history to decide eligibility.
+      let historyError;
+      const job = await interruptedJob(github, context.repo, group, run).catch(error => {
+        historyError = error;
+      });
+      const pending = job && await recoveryPending(github, context.repo, group, job, now(), core);
+      const latest = await currentRun(github, context, group, run);
+      if (latest.status !== 'completed' || latest.conclusion === 'success') {
+        await publish('pending', 'Waiting for current merge-group CI evidence after a retry.');
+        return;
+      }
+      if (latest.run_attempt === 1) {
+        if (historyError) throw historyError;
+        if (pending) {
+          await publish('pending', 'Waiting for hosted runner recovery.');
+          return;
+        }
+      }
+    }
+    await publish('failure', result.reasons.join('; '));
+  };
   // The workflow_run publisher runs trusted default-branch code. The candidate
   // ref is only read through APIs; no candidate code or artifact is executed.
   try {
@@ -266,7 +298,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     core.info(JSON.stringify({head: group.head, base, expected, passed: result.passed,
       failed: result.failed, reasons: result.reasons}));
     if (!result.passed) {
-      if (result.failed) await publish('failure', result.reasons.join('; '));
+      if (result.failed) await publishFailure();
       else await markPending();
       return;
     }
@@ -309,15 +341,25 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     }
   } catch (error) {
     if (error instanceof UnsettledQueuePositions) {
-      if (result?.failed) await publish('failure', result.reasons.join('; '));
-      else await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+      if (!result?.failed) {
+        await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+        return;
+      }
+      // Errors here bypass the normal verification handler below. Revoke any
+      // previous success even when the direct retry lookup fails.
+      try {
+        await publishFailure();
+      } catch (lookupError) {
+        await publishVerificationError();
+        throw lookupError;
+      }
       return;
     }
     if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
       core.info(`Skipping obsolete queue verdict for ${group.head}.`);
       return;
     }
-    await publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
+    await publishVerificationError();
     throw error;
   }
 }
