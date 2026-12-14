@@ -475,6 +475,23 @@ render namespace, cluster-scoped, and cluster-install overlays for both versions
 
 ## Common CI failures
 
+Failed test-and-report and SDK regression steps emit a best-effort
+`KFP_FAILURE_V1` notice. Its JSON records the suite, candidate SHA, run ID,
+attempt, failed test count and number of failed tests with recognized signals.
+Suite values are `api` for API server tests, `compiler` for compiler tests,
+`mlflow` for MLflow E2E, `e2e` for other E2E and `sdk` for SDK regression.
+`direct` codes come from JUnit failure or error bodies and messages and the
+failed case’s own `system-err` transcript. Ginkgo also embeds shared `Pod Log`
+and `Workflow Controller Logs` entries in that transcript. Signals in these
+entries and shared pod or SDK logs are `ambient` because they may belong to
+another test. They do not count toward `matched`. SDK log discovery uses
+`sdk-regression*.log` unless an explicit `--log` path overrides it.
+`junit_complete` requires a failed case and readable, parseable reports.
+`logs_complete` requires at least one shared log and successful reads.
+Files over 16 MiB mark their source incomplete. `complete` requires both.
+These signals are diagnostic clues. Reports never include raw test output.
+Missing notices must not affect test results.
+
 - For a green PR that is not queued, inspect its optional `merge-queue-admission`
   status and unresolved review conversations. A cancelled shared `queue_admission`
   job is not a per-PR eligibility result. See [queue admission diagnostics](merge-queue-activation.md#why-a-pr-is-waiting).
