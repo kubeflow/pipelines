@@ -242,9 +242,10 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   the job; normal Go checksum verification remains enabled. Conformance runs
   once after a successful prefetch, so test failures are never retried.
 
-- Multi-user CI pins Kubeflow Community Distribution at `5f0edd216742560ba205775e17b6b522cee53ae2`
-  (Istio 1.31.2), whose manifests use `docker.io/istio` for control-plane,
-  gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
+- Multi-user CI pins the Kubeflow Community Distribution revision in
+  `.github/resources/scripts/deploy-kfp.sh` for Dashboard v2.0.1 and the Istio
+  1.31.3 base manifests. The local overlay updates the control plane, gateway,
+  CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
 
