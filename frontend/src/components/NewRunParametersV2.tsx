@@ -77,6 +77,7 @@ interface NewRunParametersProps {
   initialParameterState?: InitialParameterState;
   handlePipelineRootChange?: (pipelineRoot?: string) => void;
   handleParameterChange?: (parameters: RuntimeParameters) => void;
+  onParameterEdit?: (key: string, value: string) => void;
   setIsValidInput?: (isValid: boolean) => void;
 }
 
@@ -88,6 +89,7 @@ function NewRunParametersV2(props: NewRunParametersProps) {
     handlePipelineRootChange,
     handleParameterChange,
     setIsValidInput,
+    onParameterEdit,
   } = props;
   const clonedPipelineRoot = clonedRuntimeConfig?.pipeline_root;
   const [customPipelineRootChecked, setCustomPipelineRootChecked] = useState(!!clonedPipelineRoot);
@@ -173,6 +175,7 @@ function NewRunParametersV2(props: NewRunParametersProps) {
                 <ParamEditor
                   id={k}
                   onChange={(value) => {
+                    onParameterEdit?.(k, value);
                     const nextUpdatedParameters: RuntimeParameters = {
                       ...updatedParameters,
                       [k]: value,
