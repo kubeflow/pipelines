@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../postgresql-cache-disabled
+
+patches:
+  - path: ../cache-disabled-proxy/apiserver-env.yaml
+    target:
+      kind: Deployment
+      name: ml-pipeline
+  - path: ../proxy/wf-controller-env.yaml
+    target:
+      kind: Deployment
+      name: workflow-controller

@@ -29,7 +29,16 @@ CI_MYSQL_OVERLAYS = (
     'multiuser/cache-disabled',
     'multiuser/artifact-proxy',
 )
-CI_POSTGRESQL_OVERLAYS = ('standalone/postgresql', 'multiuser/postgresql')
+CI_POSTGRESQL_OVERLAYS = (
+    'standalone/postgresql',
+    'standalone/postgresql-cache-disabled',
+    'standalone/postgresql-proxy',
+    'standalone/postgresql-cache-disabled-proxy',
+    'standalone/postgresql-tls-enabled',
+    'multiuser/postgresql',
+    'multiuser/postgresql-cache-disabled',
+    'multiuser/postgresql-artifact-proxy',
+)
 PRODUCTION_OVERLAYS = ('platform-agnostic', 'platform-agnostic-multi-user')
 
 
