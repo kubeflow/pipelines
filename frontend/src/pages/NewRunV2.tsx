@@ -775,9 +775,8 @@ function NewRunV2(props: NewRunV2Props) {
           }
           specParameters={specParameters}
           clonedRuntimeConfig={clonedRuntimeConfig}
-          handleParameterChange={(parameters) => {
-            handleParameterChange(parameters);
-          }}
+          handleParameterChange={handleParameterChange}
+          onParameterEdit={handleParameterEdit}
           setIsValidInput={handleParameterValidityChange}
         />
 
