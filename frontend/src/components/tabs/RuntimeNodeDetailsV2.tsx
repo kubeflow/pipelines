@@ -236,6 +236,7 @@ function TaskNodeDetail({
     data: logsInfo,
     isError: logsQueryFailed,
     error: logsQueryError,
+    refetch: refetchLogs,
   } = useQuery<Map<string, string>, Error>({
     queryKey: queryKeys.taskLogs(
       task?.task_id,
@@ -330,6 +331,7 @@ function TaskNodeDetail({
             bannerMessage={logsBannerMessage}
             bannerAdditionalInfo={logsBannerAdditionalInfo}
             bannerMode={logsDetails ? 'info' : 'error'}
+            onRefresh={logsDetails ? undefined : () => void refetchLogs()}
           />
         )}
         {selectedTab === 3 && (
@@ -699,9 +701,11 @@ export async function getLogsInfo(
   const podErrorMessage = await errorToMessage(podLogsError);
   logsInfo.set(
     LOGS_BANNER_MESSAGE,
-    artifactLogsError || driverLogsError
-      ? 'Failed to retrieve task logs.'
-      : 'Failed to retrieve pod logs.',
+    artifactLogsError
+      ? 'Task logs could not be loaded from the saved artifact.'
+      : driverLogsError
+        ? 'Failed to retrieve task logs.'
+        : 'Failed to retrieve pod logs.',
   );
   const additionalInfo = [`Pod logs error: ${podErrorMessage}`];
   if (artifactLogsError) {
