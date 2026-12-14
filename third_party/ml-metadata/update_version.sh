@@ -17,7 +17,8 @@ echo "${PWD}"
 echo "${TAG_NAME}"
 
 image_files=( "${REPO_ROOT}/manifests/kustomize/base/metadata/base/metadata-grpc-deployment.yaml" \
-              "${REPO_ROOT}/backend/src/v2/Makefile" \
+              "${REPO_ROOT}/manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls/patches/metadata-grpc-deployment.yaml" \
+              "${REPO_ROOT}/.github/workflows/presubmit-backend.yml" \
               )
 for i in "${image_files[@]}"
 do
