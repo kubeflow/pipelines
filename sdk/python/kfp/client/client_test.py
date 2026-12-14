@@ -1147,6 +1147,27 @@ class TestClient(parameterized.TestCase):
 
             self.assertEqual(result, expected_result)
 
+    def test_upload_pipeline_version_pipeline_name_not_found(self):
+        with (
+            patch.object(
+                self.client, 'get_pipeline_id', return_value=None
+            ) as mock_get_pipeline_id,
+            patch.object(
+                self.client._upload_api, 'upload_pipeline_version'
+            ) as mock_upload_api,
+        ):
+            with self.assertRaisesRegex(
+                ValueError, 'Pipeline "missing-pipeline" not found.'
+            ):
+                self.client.upload_pipeline_version(
+                    pipeline_package_path='/mock/tmp/pipeline.yaml',
+                    pipeline_version_name='v1.0',
+                    pipeline_name='missing-pipeline',
+                )
+
+            mock_get_pipeline_id.assert_called_once_with('missing-pipeline')
+            mock_upload_api.assert_not_called()
+
 
 def _no_cached_namespace(self):
     self._context_setting = {'namespace': ''}

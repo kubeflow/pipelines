@@ -1775,6 +1775,8 @@ class Client:
 
         if pipeline_name:
             pipeline_id = self.get_pipeline_id(pipeline_name)
+            if pipeline_id is None:
+                raise ValueError(f'Pipeline "{pipeline_name}" not found.')
         kwargs = dict(
             name=pipeline_version_name,
             pipelineid=pipeline_id,
