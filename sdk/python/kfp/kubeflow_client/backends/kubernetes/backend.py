@@ -1086,12 +1086,20 @@ class KubernetesBackend:
             if not package_path.endswith(('.yaml', '.yml')):
                 return None
             with open(package_path, 'r') as f:
-                doc = yaml.safe_load(f)
-            if isinstance(doc, dict):
-                pipeline_info = doc.get('pipelineInfo', {})
-                name = pipeline_info.get('name')
-                if name and isinstance(name, str) and not name.isspace():
-                    return name
+                for doc in yaml.safe_load_all(f):
+                    if isinstance(doc, dict):
+                        pipeline_info = doc.get('pipelineInfo', {})
+                        name = (
+                            pipeline_info.get('name')
+                            if isinstance(pipeline_info, dict)
+                            else None
+                        )
+                        if (
+                            name
+                            and isinstance(name, str)
+                            and not name.isspace()
+                        ):
+                            return name
         except (OSError, yaml.YAMLError):
             logger.debug(
                 'Could not read pipeline name from %s.',

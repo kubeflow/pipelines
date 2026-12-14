@@ -2058,6 +2058,28 @@ def test__validate_pipeline_name(test_case):
             config={'content': 'pipelineInfo:\n  name: "   "\n'},
             expected_output=None,
         ),
+        TestCase(
+            name='reads name from multi-document yaml with PlatformSpec second',
+            config={
+                'content': (
+                    'pipelineInfo:\n  name: my-pipe\nroot: {}\n'
+                    '---\n'
+                    'platforms:\n  kubernetes: {}\n'
+                )
+            },
+            expected_output='my-pipe',
+        ),
+        TestCase(
+            name='reads name from multi-document yaml with PlatformSpec first',
+            config={
+                'content': (
+                    'platforms:\n  kubernetes: {}\n'
+                    '---\n'
+                    'pipelineInfo:\n  name: my-pipe\nroot: {}\n'
+                )
+            },
+            expected_output='my-pipe',
+        ),
     ],
     ids=lambda tc: tc.name,
 )
