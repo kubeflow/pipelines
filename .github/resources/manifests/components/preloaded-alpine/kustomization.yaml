@@ -18,6 +18,11 @@ replacements:
           - spec.template.spec.initContainers.[name=wait-for-database].image
       - select:
           kind: Deployment
-          name: ml-pipeline-(persistenceagent|scheduledworkflow)
+          name: ml-pipeline-persistenceagent
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-ml-pipeline].image
+      - select:
+          kind: Deployment
+          name: ml-pipeline-scheduledworkflow
         fieldPaths:
           - spec.template.spec.initContainers.[name=wait-for-ml-pipeline].image
