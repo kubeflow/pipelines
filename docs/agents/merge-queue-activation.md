@@ -253,7 +253,11 @@ stop without a retry. When only provisioning steps fail, those steps take
 precedence over the job name, even for a lint or formatting job.
 
 Two other PRs on the same branch with the same failed workflow, job and step
-in runs created within the past hour pause retries until the next healthy sweep.
+in runs created within the past hour pause retries. A pending admission diagnostic
+from the Actions bot lets sweeps skip candidate and peer classification for 15
+minutes for that removal and CI fingerprint. The next sweep after expiry checks
+fresh evidence. An outage on the last attempt defers the stop comment until a
+healthy check, without extending the retry budget.
 Each failed step has its own set of affected PRs. A failed job with no steps
 matches only the same job and workflow with no steps and gets at most one retry.
 The controller samples up to six failed runs and six failed jobs on the candidate.

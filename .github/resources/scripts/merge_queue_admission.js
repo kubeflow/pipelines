@@ -404,7 +404,7 @@ function readStatuses(github, context, pr) {
   });
 }
 
-async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses, notify = false} = {}) {
+async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses, notify = false, onPause} = {}) {
   statuses ??= await readStatuses(github, context, pr);
   const status = statuses.find(status => status.context === 'ci-passed');
   if (status?.state === 'failure' && onFailure) await onFailure({github, context, pr});
@@ -494,7 +494,20 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
   const attempts = retry ? admissions.size - 1 : 0;
   if (retry && attempts < 1) return null;
   if (now() - Date.parse(event.createdAt) < (BACKOFF[attempts] || 0) * MINUTE) return null;
-  if (!await retryPolicy({github, context, pr, event, now, attempts, notify:notify && stopped})) return null;
+  // Cache only a negative decision. A new removal or CI fingerprint must
+  // reclassify, and a retry always needs fresh candidate and peer evidence.
+  const key = createHash('sha256').update(JSON.stringify([fingerprint, event.id])).digest('hex');
+  const pausePrefix = `Queue retries paused for ${key} until `;
+  const pause = statuses.find(item => item.context === 'merge-queue-admission' &&
+    item.state === 'pending' && trusted(item) && item.description?.startsWith(pausePrefix));
+  const cooldown = 15 * MINUTE;
+  const remaining = Date.parse(pause?.description.slice(pausePrefix.length)) - now();
+  if (remaining > 0 && remaining <= cooldown) {
+    onPause?.(pause.description);
+    return null;
+  }
+  if (!await retryPolicy({github, context, pr, event, now, attempts, notify:notify && stopped,
+    onPause: () => onPause?.(pausePrefix + new Date(now() + cooldown).toISOString())})) return null;
   return {fingerprint, removal:event.id};
 }
 
@@ -581,9 +594,11 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
         }});
     });
     const statuses = await readStatuses(github, context, pr);
-    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure, notify:true});
+    let waiting = WAITING_FOR_CI;
+    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure,
+      notify:true, onPause: description => { waiting = description; }});
     if (!admission) {
-      await report(WAITING_FOR_CI);
+      await report(waiting);
       return;
     }
     const unresolved = await unresolvedConversations(github, context, pr);

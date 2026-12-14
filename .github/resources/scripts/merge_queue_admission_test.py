@@ -2730,8 +2730,10 @@ class AutomaticRetryTest(unittest.TestCase):
         result = run_case(**fixture, now='2026-11-13T13:00:00Z')
         self.assertEqual([w['route'] for w in result['writes']], ['comment'])
 
-    def outage_fixture(self, conclusion: str = 'failure') -> dict:
-        fixture = self.failed_candidate('Set up job')
+    def outage_fixture(
+        self, conclusion: str = 'failure', retries: int = 0
+    ) -> dict:
+        fixture = self.failed_candidate('Set up job', retries)
         fixture['failedRuns'][0]['conclusion'] = conclusion
         job = fixture['failedJobs'][201][0]
         job['conclusion'] = conclusion
@@ -2767,6 +2769,49 @@ class AutomaticRetryTest(unittest.TestCase):
                 self.assertIn(
                     'enqueue', [w['route'] for w in resumed['writes']]
                 )
+
+    def test_pause_skips_candidate_and_peer_reads_until_expiry(self) -> None:
+        fixture = self.outage_fixture()
+        paused = run_case(**fixture)
+        marker = dict(
+            paused['diagnostics'][0],
+            creator={'type': 'Bot', 'login': 'github-actions[bot]'},
+            created_at='2026-11-13T13:00:00Z',
+        )
+        fixture['statuses'][0].insert(0, marker)
+        fixture['diagnosticStatuses'] = [marker]
+        fixture['recent'].clear()
+        waiting = run_case(**fixture, now='2026-11-13T13:14:59Z')
+        self.assertNotIn('error', waiting)
+        self.assertEqual(waiting['writes'], [])
+        self.assertEqual(waiting['diagnostics'], [])
+        self.assertFalse(
+            any(
+                c['route'] in ('jobs', 'recent')
+                or c['options'].get('head_sha') == CANDIDATE
+                for c in waiting['calls']
+            )
+        )
+        resumed = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertIn('enqueue', [w['route'] for w in resumed['writes']])
+        event = fixture['removals'][0]['repository']['pullRequest'][
+            'timelineItems'
+        ]['nodes'][0]
+        event['id'] = 'another-removal'
+        fresh = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in fresh['writes']])
+
+    def test_outage_at_retry_limit_defers_stop_without_extra_retry(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture(retries=3)
+        paused = run_case(**fixture)
+        self.assertEqual(paused['writes'], [])
+        self.assertIn('paused', paused['diagnostics'][0]['description'])
+        fixture['recent'].clear()
+        stopped = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertEqual([w['route'] for w in stopped['writes']], ['comment'])
+        self.assertIn('exhausted', stopped['writes'][0]['options']['body'])
 
     def test_distinct_steps_do_not_combine_into_one_outage(self) -> None:
         fixture = self.outage_fixture()
