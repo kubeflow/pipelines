@@ -219,7 +219,7 @@ const github = {{rest: {{
   if (query.includes('query DispatchSnapshot')) {{
     requests.push({{route:'dispatchSnapshot'}});
     if (f.repositoryError) throw new Error('Repository unavailable');
-    if (f.queueError) throw new Error('Queue unavailable');
+    if (f.queueError || (reserved() && f.snapshotReadError)) throw new Error('Queue unavailable');
     const value = structuredClone(next('queue', f.queues));
     const repository = value.repository;
     const refs = reserved() && f.refsAfterReservation || f.refs;
@@ -1443,6 +1443,24 @@ class QueueDispatchTest(unittest.TestCase):
         self.assertEqual(len(resumed['dispatches']), 1)
         self.assertEqual(
             resumed['dispatches'][0]['inputs']['queue_base_sha'], 'd' * 40
+        )
+
+    def test_snapshot_failure_after_reservation_can_resume(self) -> None:
+        fixture = self.stale_guard_fixture()
+        interrupted = dispatch(**fixture, snapshotReadError=True)
+        self.assertIn('Queue unavailable', interrupted['error'])
+        self.assertEqual(interrupted['dispatches'], [])
+        receipt = fixture['statuses'][0]
+        fixture['statuses'] = [
+            dict(write, creator=receipt['creator'])
+            for write in reversed(interrupted['writes'])
+        ] + [receipt]
+        resumed = dispatch(**fixture)
+        self.assertNotIn('error', resumed, resumed)
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['writes'][0]['description'],
+            f'Queue dispatch attempt 3; base {BASE}.',
         )
 
     def test_history_failure_can_resume_only_before_dispatch(self) -> None:

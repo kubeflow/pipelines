@@ -237,7 +237,14 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     // Recheck after every reservation has settled and before each dispatch
     // wave. A hold or rebuild during the first wave must stop the second.
     for (let i = 0; i < reserved.length; i += DISPATCH_CONCURRENCY) {
-      if (!await current()) {
+      let snapshotCurrent = false;
+      try {
+        snapshotCurrent = await current();
+      } catch (error) {
+        // No dispatch in this wave has started. Defer before surfacing the read error.
+        reservationError ??= error;
+      }
+      if (!snapshotCurrent) {
         // Only unsent recoveries may reclaim their reserved dispatch.
         for (const {workflow} of reserved.slice(i)) {
           await deferRecovery(originalRuns.get(workflow));
