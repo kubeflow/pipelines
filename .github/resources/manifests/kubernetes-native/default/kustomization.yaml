@@ -1,6 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/cert-manager/platform-agnostic-k8s-native
