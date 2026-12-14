@@ -337,9 +337,9 @@ function NewRunV2(props: NewRunV2Props) {
   );
   const previousParameterStateRef = React.useRef<{
     specParameters: SpecParameters;
-    runtimeParameters: RuntimeParameters;
     updatedParameters: RuntimeParameters;
     parameterStateKey: string;
+    pipelineRoot?: string;
   } | null>(null);
   const effectiveParameterState = useMemo(() => {
     const previous = previousParameterStateRef.current;
@@ -349,12 +349,13 @@ function NewRunV2(props: NewRunV2Props) {
     return getParameterStateForTemplate(
       specParameters,
       previous.specParameters,
-      previous.runtimeParameters,
       previous.updatedParameters,
     );
   }, [clonedRuntimeConfig, initialParameterState, parameterStateKey, specParameters]);
-  /* eslint-enable react-hooks/preserve-manual-memoization */
-  const initialPipelineRoot = clonedRuntimeConfig?.pipeline_root ?? defaultPipelineRoot;
+  const initialPipelineRoot =
+    clonedRuntimeConfig?.pipeline_root ??
+    previousParameterStateRef.current?.pipelineRoot ??
+    defaultPipelineRoot;
   const [runtimeParameters, handleParameterChange] = useKeyedState<RuntimeParameters>(
     parameterStateKey,
     effectiveParameterState.runtimeParameters,
@@ -367,14 +368,17 @@ function NewRunV2(props: NewRunV2Props) {
     parameterStateKey,
     effectiveParameterState.isValid,
   );
+  const [parameterEditorState, setParameterEditorState] = useState<RuntimeParameters>(
+    effectiveParameterState.updatedParameters,
+  );
   React.useEffect(() => {
     previousParameterStateRef.current = {
       specParameters,
-      runtimeParameters,
-      updatedParameters: effectiveParameterState.updatedParameters,
+      updatedParameters: parameterEditorState,
       parameterStateKey,
+      pipelineRoot,
     };
-  }, [effectiveParameterState.updatedParameters, parameterStateKey, runtimeParameters, specParameters]);
+  }, [parameterEditorState, parameterStateKey, pipelineRoot, specParameters]);
   const labelTextAdjective = isRecurringRun ? 'recurring ' : '';
   const usePipelineFromRunLabel = `Using pipeline from existing ${labelTextAdjective} run.`;
 
@@ -754,7 +758,10 @@ function NewRunV2(props: NewRunV2Props) {
         <NewRunParametersV2
           key={parameterStateKey}
           pipelineRoot={pipelineRoot}
-          initialParameterState={effectiveParameterState}
+          initialParameterState={{
+            ...effectiveParameterState,
+            updatedParameters: parameterEditorState,
+          }}
           handlePipelineRootChange={handlePipelineRootChange}
           titleMessage={
             existingPipeline || cloneOrigin.isClone
