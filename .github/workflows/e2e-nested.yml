@@ -41,6 +41,7 @@ jobs:
       - name: Deploy KFP
         id: deploy
         uses: ./.github/actions/deploy
+        timeout-minutes: 35
         with:
           kind_health_mode: ${{ env.HEALTH_MODE }}
           image_ready_state: ${{ inputs.image_ready_state }}

@@ -16,6 +16,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -305,6 +306,62 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
         self.assertIn('frontend/image.tar', runner.log)
         self.assertIn('runtime-base-images/images.tar', runner.log)
         self.assertIn('after 2 attempt', runner.log)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+    def test_shared_image_timeout_retries_with_clean_files(self):
+        shared = yaml.safe_load(
+            (
+                ACTION_DIRECTORY.parent / 'shared-ci-images/action.yml'
+            ).read_text()
+        )
+        step = next(
+            s for s in shared['runs']['steps'] if s.get('id') == 'download'
+        )
+        timeout = 'attempt-timeout-seconds'
+        self.assertEqual(step['with'][timeout], '600')
+
+        def attempt(path, inputs):
+            step_id = runner.downloads[-1]
+            step = next(
+                s
+                for s in runner.action['runs']['steps']
+                if s.get('id') == step_id
+            )
+            env = {k: runner.render(v) for k, v in step['env'].items()}
+            self.assertFalse((path / 'frontend/image.tar').exists())
+            download(files=self.complete)(path)
+            stalled = step_id == 'primary' or stall_retry
+            result = subprocess.run(
+                [
+                    'node',
+                    '-e',
+                    'setInterval(() => {}, 1000)' if stalled else '',
+                ],
+                env={**os.environ, **env},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if stalled:
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(
+                    f'Artifact download {step_id} timed out after 1s',
+                    result.stdout,
+                )
+                return 'failure'
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return 'success'
+
+        for stall_retry in (False, True):
+            runner = CompositeAction(
+                self.path, [attempt, attempt], self.required
+            )
+            self.assertEqual(runner.inputs[timeout], '')
+            runner.inputs[timeout] = '1'
+            self.assertEqual(
+                runner.run(), 'failure' if stall_retry else 'success'
+            )
+            self.assertEqual(runner.downloads, ['primary', 'retry'])
 
     def test_transport_failure_retries(self):
         runner, result = self.run_action(

@@ -236,6 +236,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 35
         if: ${{ steps.create-cluster.outcome == 'success' && steps.install-dra-driver.outcome != 'failure' }}
         id: deploy
         with:
@@ -362,6 +363,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 35
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           cache_enabled: "false"
@@ -411,6 +413,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 35
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:
@@ -544,6 +547,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 35
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:
