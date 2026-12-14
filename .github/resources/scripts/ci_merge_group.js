@@ -212,6 +212,8 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     description: description.slice(0, 140),
     target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}${suffix}`,
   });
+  const publishVerificationError = () =>
+    publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
   let result;
   const publishFailure = async () => {
     // A sibling completion can read the interrupted attempt before the scheduled
@@ -324,15 +326,25 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     }
   } catch (error) {
     if (error instanceof UnsettledQueuePositions) {
-      if (result?.failed) await publishFailure();
-      else await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+      if (!result?.failed) {
+        await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+        return;
+      }
+      // Errors here bypass the normal verification handler below. Revoke any
+      // previous success even when the direct retry lookup fails.
+      try {
+        await publishFailure();
+      } catch (lookupError) {
+        await publishVerificationError();
+        throw lookupError;
+      }
       return;
     }
     if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
       core.info(`Skipping obsolete queue verdict for ${group.head}.`);
       return;
     }
-    await publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
+    await publishVerificationError();
     throw error;
   }
 }

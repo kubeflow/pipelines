@@ -679,6 +679,33 @@ class MergeGroupTest(unittest.TestCase):
                         result,
                     )
 
+    def test_unsettled_queue_lookup_error_revokes_trusted_success(self):
+        from merge_queue_admission_test import entry, queue
+
+        green = reconcile()['writes'][-1]
+        result = reconcile(
+            enabledBranches=['master'],
+            context={
+                'eventName': 'schedule',
+                'repo': {'owner': 'owner', 'repo': 'repo'},
+                'runId': 123,
+                'payload': {},
+            },
+            group={'head': HEAD, 'branch': BRANCH, 'baseRef': 'master'},
+            priorStatus={
+                'context': 'ci-passed',
+                'state': 'SUCCESS',
+                'description': green['description'],
+                'targetUrl': green['target_url'],
+                'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+            },
+            queues=[queue([entry(position=2, headCommit={'oid': HEAD})])],
+            runs=[good_run(event='workflow_dispatch', conclusion='failure')],
+            triggerError=True,
+        )
+        self.assertEqual(result.get('error'), 'Trigger API unavailable', result)
+        self.assertEqual(['failure'], [w['state'] for w in result['writes']])
+
     def test_triggering_rerun_cannot_reuse_stale_list_success(self):
         for status, conclusion in [
             ('in_progress', None),
