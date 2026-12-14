@@ -133,8 +133,10 @@ class KindHealthTest(unittest.TestCase):
             health.main()
 
 
-class NestedWorkflowTest(unittest.TestCase):
-    def test_automatic_matrix_preserves_nested_coverage(self) -> None:
+class GuardedWorkflowTest(unittest.TestCase):
+    def test_automatic_matrix_preserves_essential_and_nested_coverage(
+        self,
+    ) -> None:
         jobs = yaml.safe_load(
             (ROOT / '.github/workflows/e2e-test.yml').read_text()
         )['jobs']
@@ -148,8 +150,23 @@ class NestedWorkflowTest(unittest.TestCase):
         for key in ('argo_version', 'cache_enabled', 'k8s_version'):
             self.assertEqual(nested['strategy']['matrix'][key], original[key])
         manual, automatic = original['test_label'].split('||')
-        self.assertIn('E2EParallelNested', manual)
-        self.assertNotIn('E2EParallelNested', automatic)
+        for label in ('E2EParallelNested', 'E2EEssential'):
+            self.assertIn(label, manual)
+            self.assertNotIn(label, automatic)
+        self.assertCountEqual(
+            nested['strategy']['matrix']['suite'],
+            [
+                {'label': 'E2EParallelNested', 'workers': '3'},
+                {'label': 'E2EEssential', 'workers': '10'},
+            ],
+        )
+        self.assertEqual(
+            nested['with']['test_label'], '${{ matrix.suite.label }}'
+        )
+        self.assertEqual(
+            nested['with']['num_parallel_nodes'], '${{ matrix.suite.workers }}'
+        )
+        self.assertIn('${{ matrix.suite.label }}', nested['name'])
         for event, ref, enabled in [
             ('pull_request', 'refs/pull/1/merge', True),
             ('merge_group', 'refs/heads/gh-readonly-queue/main/pr-1', True),
@@ -188,8 +205,14 @@ class NestedWorkflowTest(unittest.TestCase):
             deploy['with']['argo_version'], '${{ inputs.argo_version }}'
         )
         tests = first['steps'][-1]
-        self.assertEqual(tests['with']['test_label'], 'E2EParallelNested')
-        self.assertEqual(tests['with']['num_parallel_nodes'], '3')
+        self.assertEqual(
+            tests['with']['test_label'], '${{ inputs.test_label }}'
+        )
+        self.assertEqual(
+            tests['with']['num_parallel_nodes'],
+            '${{ inputs.num_parallel_nodes }}',
+        )
+        self.assertIn('${{ inputs.test_label }}', tests['with']['report_name'])
         self.assertNotIn('continue-on-error', tests)
         for signal, success, expected in [
             ('', True, False),
