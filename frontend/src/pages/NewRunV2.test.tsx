@@ -466,7 +466,7 @@ describe('NewRunV2', () => {
     expect(await screen.findByDisplayValue(NEW_EXPERIMENT.display_name!)).toBeInTheDocument();
   });
 
-  it('resets parameter inputs when the selected template changes', async () => {
+  it('does not retain parameters that are absent from the newly selected template', async () => {
     const { rerender } = renderNewRunV2({
       existingPipelineVersion: OTHER_TEST_PIPELINE_VERSION,
       templateString: v2LWYamlTemplateString,
