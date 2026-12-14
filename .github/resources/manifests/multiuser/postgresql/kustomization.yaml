@@ -6,6 +6,9 @@ kind: Kustomization
 # 1. It uses `platform-agnostic-multi-user-postgresql` as its base
 # 2. It applies CI-specific environment variables
 # 3. It overrides image names to use locally built images from Kind registry
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/platform-agnostic-multi-user-postgresql

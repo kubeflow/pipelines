@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Kind imports the version tag, not the digest used to acquire Alpine.
+replacements:
+  - source:
+      kind: Deployment
+      name: ml-pipeline
+      fieldPath: spec.template.spec.initContainers.[name=wait-for-database].image
+      options:
+        delimiter: '@'
+        index: 0
+    targets:
+      - select:
+          kind: Deployment
+          name: ml-pipeline
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-database].image
+      - select:
+          kind: Deployment
+          name: ml-pipeline-(persistenceagent|scheduledworkflow)
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-ml-pipeline].image

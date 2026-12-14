@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import yaml
@@ -12,7 +13,7 @@ import yaml
 from . import deployed_images as inventory
 
 
-def istio_documents(values):
+def istio_documents(values: dict[str, Any]) -> list[dict[str, Any]]:
     version = values['global']['tag']
     return [
         {
@@ -316,7 +317,7 @@ class InventoryTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         output = self.path / 'checkout'
 
-        def render(command, **kwargs):
+        def render(command: list[str], *, text: bool, timeout: int) -> str:
             if command[-1] == str(root / inventory.ISTIO_OVERLAY):
                 values = json.loads(
                     (root / inventory.ISTIO_INPUTS[1]).read_text()

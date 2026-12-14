@@ -11,6 +11,9 @@ kind: Kustomization
 #    with the pattern used in other CI overlays like `minio`.
 # 3. It overrides the image names to use the locally built images from the
 #    Kind registry, which is standard practice for all CI tests.
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/platform-agnostic-postgresql
