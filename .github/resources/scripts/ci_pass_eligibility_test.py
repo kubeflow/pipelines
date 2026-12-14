@@ -1514,7 +1514,7 @@ async function run(liveTip) {
         self.assert_last_status(result, 'failure')
         self.assertNotIn(['status', 'success', 'head'], result['calls'])
 
-    def test_unmatched_actions_check_waits_for_its_suite(self):
+    def test_unmatched_actions_check_waits_for_its_suite(self) -> None:
         for patch in [
             {},
             {'status': 'queued', 'conclusion': None},
@@ -1548,7 +1548,9 @@ async function run(liveTip) {
         self.assert_last_status(recovered, 'success')
         self.assertNotIn(['status', 'failure', 'head'], recovered['calls'])
 
-    def test_unmatched_actions_check_respects_deadline_and_failures(self):
+    def test_unmatched_actions_check_respects_deadline_and_failures(
+        self,
+    ) -> None:
         expired = exercise(
             {
                 'actionsCheck': {},
@@ -1572,7 +1574,7 @@ async function run(liveTip) {
             with self.subTest(options=options):
                 self.assert_last_status(exercise(options), 'failure')
 
-    def test_unmatched_actions_check_after_green_revokes_success(self):
+    def test_unmatched_actions_check_after_green_revokes_success(self) -> None:
         result = exercise({'actionsCheck': {}, 'onlyAfterGreen': True})
         self.assertIn(['status', 'success', 'head'], result['calls'])
         self.assert_last_status(result, 'pending')
