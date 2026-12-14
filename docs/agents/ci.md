@@ -247,6 +247,12 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
+  When using the local Istio overlay, update the revision in
+  `manifests/kustomize/third-party/istio/install/kustomization.yaml` alongside
+  `KUBEFLOW_MANIFESTS_SHA`. Regenerate `injector-values.json` from the rendered
+  upstream `istio-sidecar-injector` ConfigMap as described in the overlay README.
+  Compare the parsed JSON and verify that only `global.tag` differs. Kustomize
+  replaces the entire `values` key, so a stale copy discards upstream changes.
 
 - The shared deploy action provisions GitHub CLI before image artifact polling. It reuses an installed CLI or downloads a checksum-pinned Linux AMD64/ARM64 release into runner temporary storage and exports its path for later steps. Missing CLI prerequisites fail immediately instead of consuming the artifact wait window.
 

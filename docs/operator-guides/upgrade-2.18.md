@@ -238,9 +238,14 @@ their conditional `REINDEX` guidance; PostgreSQL 18 incremental-backup users
 should take a new full backup after updating. PostgreSQL 14.25 is expected to be
 the final release of the 14 series; this update does not change its support status.
 
-The legacy image also moves from Alpine 3.17 to 3.23. If you use ICU collations,
-check for version mismatches and rebuild affected objects before refreshing their
-recorded collation version. Refreshing the version alone does not repair indexes.
+Both PostgreSQL images change ICU versions from 76.1 in KFP 2.18.3.
+PostgreSQL 18.7 uses Alpine 3.25 with ICU 78.3, and the legacy PostgreSQL
+14.25 image uses Alpine 3.24 with ICU 78.1. KFP's default schema uses libc
+collation and is unaffected by the ICU change. If either database contains
+objects that use ICU collations, check for collation version mismatches
+after upgrading. Rebuild affected objects, including indexes, before
+refreshing the recorded collation version. Refreshing alone does not
+repair indexes.
 See [PostgreSQL collation guidance](https://www.postgresql.org/docs/14/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES).
 
 ### MySQL image compatibility

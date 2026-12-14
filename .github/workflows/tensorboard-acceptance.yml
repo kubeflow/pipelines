@@ -61,7 +61,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       with:
-        node-version: 24.22.1
+        node-version-file: frontend/.nvmrc
     - name: Start actual viewer image
       run: |
         set -euo pipefail
