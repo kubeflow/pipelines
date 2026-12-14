@@ -14,8 +14,7 @@
 const path = require('node:path');
 const {matchingRuns, queueRuns} = require('./ci_merge_group');
 
-const {bot, interruptedJob} = require('./merge_queue_runner_interruption');
-const RECEIPT = 'ci-queue-runner-recovery';
+const {bot, interruptedJob, RECEIPT} = require('./merge_queue_runner_interruption');
 const LOST = 'The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.';
 
 // The scheduled writer is serialized per repository. Use only its existing
@@ -50,9 +49,12 @@ async function recoverRunner({github, context, group, core, expected, runs, stat
     return eligible(latest) && await current() && now() < job.deadline;
   };
   if (!await valid()) return;
+  const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+  if (!Number.isSafeInteger(context.runId) || context.runId < 1 ||
+      !Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Missing recovery writer identity');
   // Reserve first. A lost API response must never create a retry loop.
   await github.rest.repos.createCommitStatus({...repo, sha:group.head, context:RECEIPT, state:'pending',
-    description:`Reserved one hosted runner recovery for job ${job.id}.`});
+    description:`Reserved recovery for job ${job.id} by run ${context.runId} attempt ${attempt}.`});
   if (!await valid()) return;
   await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun',
     {...repo, job_id:job.id, request:{retries:0}});

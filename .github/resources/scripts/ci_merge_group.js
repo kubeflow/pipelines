@@ -17,7 +17,7 @@ const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
 const {inspectQueue, MissingQueueCandidate, UnsettledQueuePositions, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
-const {interruptedJob, HANDOFF_MS} = require('./merge_queue_runner_interruption');
+const {interruptedJob, recoveryPending} = require('./merge_queue_runner_interruption');
 const SHA = /^[0-9a-f]{40}$/;
 
 function candidate(context) {
@@ -223,15 +223,13 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     const [run] = result.failures;
     if (result.failures.length === 1 && run.event === 'workflow_dispatch' &&
         run.run_attempt === 1 && run.conclusion === 'failure') {
-      // Even a direct read can race the writer's next POST. Hold this specific
-      // interruption through the writer's deadline and a short handoff, then
-      // recheck immediately before publishing any expired failure.
       // Keep the direct read last, even if the historical lookup fails. Only
       // the original failure still needs that history to decide eligibility.
       let historyError;
       const job = await interruptedJob(github, context.repo, group, run).catch(error => {
         historyError = error;
       });
+      const pending = job && await recoveryPending(github, context.repo, group, job, now(), core);
       const latest = await currentRun(github, context, group, run);
       if (latest.status !== 'completed' || latest.conclusion === 'success') {
         await publish('pending', 'Waiting for current merge-group CI evidence after a retry.');
@@ -239,7 +237,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       }
       if (latest.run_attempt === 1) {
         if (historyError) throw historyError;
-        if (job && now() >= job.completed && now() < job.deadline + HANDOFF_MS) {
+        if (pending) {
           await publish('pending', 'Waiting for hosted runner recovery.');
           return;
         }

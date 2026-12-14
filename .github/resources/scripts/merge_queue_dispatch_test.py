@@ -279,6 +279,7 @@ const core = {{setFailed:message=>operations.push({{route:"setFailed",message}})
 }},warning:()=>{{}},error:()=>{{}}}};
 const workspaceRoot = {json.dumps(str(root))};
 process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/unused';
+process.env.GITHUB_RUN_ATTEMPT = '2';
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
   queueOnly:f.queueOnly, now:()=>Date.parse(
@@ -342,6 +343,10 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['operations'][1]['options']['job_id'], 741)
         self.assertEqual(result['writes'][0]['sha'], HEAD)
         self.assertEqual(result['writes'][0]['state'], 'pending')
+        self.assertEqual(
+            result['writes'][0]['description'],
+            'Reserved recovery for job 741 by run 123 attempt 2.',
+        )
         # A long-running sibling delays retry eligibility for the whole matrix.
         slow = dict(job, id=742, conclusion='success')
         early = dict(job, completed_at='2026-11-13T11:20:00Z')

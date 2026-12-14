@@ -11,6 +11,7 @@
 
 'use strict';
 
+const RECEIPT = 'ci-queue-runner-recovery';
 const TESTS = new Set(['e2e-test.yml', 'e2e-test-frontend.yml', 'api-server-tests.yml',
   'kfp-kubernetes-native-migration-tests.yaml', 'kfp-sdk-tests.yml', 'presubmit-backend.yml']
   .map(name => `.github/workflows/${name}`));
@@ -46,4 +47,37 @@ async function interruptedJob(github, repo, group, run) {
   return {id: job.id, completed, deadline: completed + RETRY_WINDOW_MS};
 }
 
-module.exports = {bot, interruptedJob, HANDOFF_MS};
+// Only the scheduled writer can reserve a retry, and it must do so before
+// the deadline. Check its exact attempt after the grace period, before the
+// publisher's final read of the failed run. A later writer rerun is unrelated.
+async function recoveryPending(github, repo, group, job, now, core) {
+  if (now < job.completed) return false;
+  if (now < job.deadline + HANDOFF_MS) return true;
+
+  try {
+    const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef,
+      {...repo, ref:group.head, per_page:100});
+    const receipt = statuses.find(s => s.context === RECEIPT && bot(s.creator) && s.state === 'pending');
+    const match = /^Reserved recovery for job ([1-9]\d*) by run ([1-9]\d*) attempt ([1-9]\d*)\.$/.exec(receipt?.description);
+    if (!match || match[1] !== String(job.id)) return false;
+    const runId = Number(match[2]);
+    const attempt = Number(match[3]);
+    if (!Number.isSafeInteger(runId) || !Number.isSafeInteger(attempt)) return false;
+    const {data: writer} = await github.rest.actions.getWorkflowRunAttempt({
+      ...repo, run_id:runId, attempt_number:attempt,
+    });
+    if (writer.id !== runId || writer.run_attempt !== attempt || writer.event !== 'schedule' ||
+        writer.repository?.full_name !== `${repo.owner}/${repo.repo}` ||
+        !['.github/workflows/merge-queue-recovery.yml', '.github/workflows/ci-checks.yml'].includes(writer.path)) {
+      return false;
+    }
+    return writer.status !== 'completed';
+  } catch {
+    // Do not evict a candidate on an inconclusive lookup. A newer attempt
+    // still takes precedence, and the next sweep repeats this check.
+    core.warning('Cannot verify hosted runner recovery ownership. Rechecking on the next sweep.');
+    return true;
+  }
+}
+
+module.exports = {bot, interruptedJob, RECEIPT, recoveryPending};

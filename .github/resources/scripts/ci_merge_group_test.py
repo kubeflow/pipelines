@@ -94,6 +94,11 @@ const github = {{
       return {{data: {{ref: 'refs/' + options.ref, object: {{type: 'commit', sha}}}}}};
     }}}},
     actions: {{listWorkflowRunsForRepo: 'runs',
+      getWorkflowRunAttempt: async options => {{
+        if (fixture.writerError) throw new Error('Writer API unavailable');
+        if (options.run_id !== 456 || options.attempt_number !== 2) throw new Error('Wrong writer');
+        return {{data:fixture.writer}};
+      }},
       listJobsForWorkflowRunAttempt: async () => {{
         if (fixture.jobsError) throw new Error('Jobs API unavailable');
         return {{data: {{jobs: fixture.jobs, total_count: fixture.jobs.length}}}};
@@ -110,7 +115,7 @@ const github = {{
       const snapshots = fixture.triggerSnapshots || [fixture.context.payload.workflow_run];
       return {{data: snapshots[Math.min(triggerCount++, snapshots.length - 1)]}};
     }}}},
-    repos: {{get: async options => {{
+    repos: {{listCommitStatusesForRef: 'receipts', get: async options => {{
       requests.push({{route: 'repository', options}});
       const defaults = fixture.defaultBranches || ['master'];
       return {{data: {{full_name: 'owner/repo',
@@ -126,6 +131,10 @@ const github = {{
     if (route.includes('/rules/branches/')) {{
       if (fixture.rulesError) throw new Error('Rules API unavailable');
       return fixture.rules || [{{type: 'merge_queue'}}];
+    }}
+    if (route === 'receipts') {{
+      if (options.ref !== {json.dumps(HEAD)}) throw new Error('Wrong candidate');
+      return fixture.receipts || [];
     }}
     if (route !== 'runs') throw new Error('Unexpected API route: ' + route);
     if (fixture.runsError) throw new Error('API unavailable');
@@ -760,6 +769,88 @@ class MergeGroupTest(unittest.TestCase):
                         [w['state'] for w in result['writes']],
                         result,
                     )
+
+        # The retry POST started before the deadline and is still in flight
+        # after the nominal handoff. Both publishers still see attempt 1.
+        receipt = dict(
+            context='ci-queue-runner-recovery',
+            creator=run['actor'],
+            state='pending',
+            description='Reserved recovery for job 741 by run 456 attempt 2.',
+        )
+        writer = dict(
+            id=456,
+            run_attempt=2,
+            event='schedule',
+            path='.github/workflows/merge-queue-recovery.yml',
+            repository={'full_name': 'owner/repo'},
+            status='in_progress',
+        )
+        wrong_job = dict(
+            receipt, description=receipt['description'].replace('741', '999')
+        )
+        for source in [{}, scheduled]:
+            for changes, verdict in [
+                ({}, 'pending'),
+                (dict(writer=dict(writer, run_attempt=3)), 'failure'),
+                (dict(writer=dict(writer, event='push')), 'failure'),
+                (
+                    dict(
+                        writer=dict(writer, path='.github/workflows/other.yml')
+                    ),
+                    'failure',
+                ),
+                (
+                    dict(
+                        writer=dict(
+                            writer, repository={'full_name': 'other/repo'}
+                        )
+                    ),
+                    'failure',
+                ),
+                (dict(receipts=[wrong_job]), 'failure'),
+                (dict(writer=dict(writer, status='completed')), 'failure'),
+                (
+                    dict(
+                        writer=dict(
+                            writer, path='.github/workflows/ci-checks.yml'
+                        )
+                    ),
+                    'pending',
+                ),
+                (
+                    dict(receipts=[dict(receipt, creator={'login': 'other'})]),
+                    'failure',
+                ),
+                (dict(liveRuns={100: dict(run, run_attempt=2)}), 'failure'),
+                (dict(writerError=True), 'pending'),
+                (
+                    dict(
+                        writer=dict(writer, status='completed'),
+                        liveRuns={
+                            100: dict(run, run_attempt=2, conclusion='success')
+                        },
+                    ),
+                    'pending',
+                ),
+            ]:
+                with self.subTest(publisher=bool(source), case=changes):
+                    result = reconcile(
+                        **{
+                            **options,
+                            **source,
+                            'now': '2026-11-01T12:17:30Z',
+                            'receipts': [receipt],
+                            'writer': writer,
+                            **changes,
+                        }
+                    )
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+                    self.assertNotIn('error', result)
 
     def test_current_retry_takes_precedence_over_unavailable_jobs(self) -> None:
         from merge_queue_admission_test import entry, pr, queue

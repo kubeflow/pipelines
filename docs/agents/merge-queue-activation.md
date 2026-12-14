@@ -292,14 +292,25 @@ The clock starts at the last job completion in the first attempt, since a long
 matrix sibling can prevent an earlier retry. All completion timestamps must
 be valid. The writer checks the deadline again after reserving the retry.
 
-Both scheduled and event-driven publishers hold a single interrupted first
-attempt pending for up to 16 minutes from that same completion. The extra
-minute allows for a request in flight. The window never restarts on a sweep.
+Both scheduled and event-driven publishers keep a single interrupted first
+attempt pending for the initial 16 minutes from that same completion. This
+covers the retry window and one minute for the reservation to become visible.
 Publishers check the job signature without reading annotations, so an
 interruption lacking the required annotation may also wait, but cannot retry.
-The publisher checks the run directly before reporting a failure. A real retry
-failure remains terminal. If the queue positions are unsettled and verification
-fails, the publisher revokes any prior success before reporting the error.
+
+The reservation records the interrupted job ID and the scheduled writer's
+workflow run ID and attempt number. After the initial window, both publishers
+look for that bot reservation on the exact candidate SHA. They defer the old
+failure while the recorded writer attempt is active, even if the retry request
+takes longer than one minute. A later rerun of the writer cannot extend the
+hold. An inconclusive reservation or writer read leaves the gate pending for
+the next sweep. A completed writer with no retry releases the hold.
+
+The publisher reads the candidate workflow run directly after checking the
+writer. A live or successful retry awaits full verification. A failed retry
+is terminal, even if the writer is still running. If queue positions are
+unsettled and the direct run lookup fails, the publisher revokes any prior
+success before reporting the error.
 
 GitHub may remove the entry before a scheduled sweep sees it. The existing
 post-removal admission policy handles that case separately.
