@@ -2619,8 +2619,10 @@ class AutomaticRetryTest(unittest.TestCase):
         for job, step in [
             ('Ruff lint', 'Set up job'),
             ('Ruff formatting', 'Checkout code'),
+            ('Ruff lint', 'Setup Python with uv'),
+            ('Ruff formatting', 'Setup Python with uv'),
         ]:
-            with self.subTest(job=job):
+            with self.subTest(job=job, step=step):
                 fixture = self.failed_candidate(step, 1)
                 fixture['failedJobs'][201][0]['name'] = job
                 result = run_case(**fixture, now='2026-11-13T13:00:00Z')
@@ -2641,6 +2643,8 @@ class AutomaticRetryTest(unittest.TestCase):
             f'Run actions/setup-python@{BASE}',
             f'Run astral-sh/setup-uv@{BASE}',
             'Run ./.github/actions/setup-go',
+            'Set up Node.js for viewer assets',
+            'Install viewer build dependencies',
         ]:
             with self.subTest(step=step):
                 fixture = self.failed_candidate(step, 1)

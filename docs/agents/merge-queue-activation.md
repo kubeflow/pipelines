@@ -242,8 +242,8 @@ Admission compares current evidence with that verified fingerprint, so a running
 or failed retry cannot reuse an older green. After a `failed_checks` removal, the controller
 rechecks the PR head, CI, approvals, holds and enforcement. Manual removals
 never qualify. The first retry waits 15 minutes from removal. Only failures
-confined to job setup, checkout or recognized Python, uv and Go setup steps
-get second and third retries, after 30 and 60 minutes from the respective
+confined to job setup, checkout or recognized Python, uv, Go and viewer asset
+setup steps get second and third retries, after 30 and 60 minutes from the respective
 removals. Image pulls inside composite actions cannot qualify independently.
 The controller uses failed job and step names on the removed candidate's dispatched workflows.
 It never downloads logs or executes candidate code. Generic test failures

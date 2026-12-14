@@ -20,7 +20,13 @@ const deterministic = /\b(lint|linting|eslint|ruff|pre-commit|format|formatting|
 // provisioning failures, never a whole test suite or a candidate log message.
 const provisioning = /^(Set up job|Checkout( code| repository)?|Set up (Python|Go)|Run (actions\/(checkout|setup-python|setup-go)|astral-sh\/setup-uv)@[0-9a-f]{40}|Run \.\/\.github\/actions\/setup-go)$/i;
 
-const provisioningOnly = ({steps}) => steps.length > 0 && steps.every(step => provisioning.test(step));
+const namedSetupSteps = new Set([
+  'Setup Python with uv',
+  'Set up Node.js for viewer assets',
+  'Install viewer build dependencies',
+]);
+const provisioningOnly = ({steps}) => steps.length > 0 &&
+  steps.every(step => provisioning.test(step) || namedSetupSteps.has(step));
 
 function queueNumber(run, branch) {
   const prefix = `gh-readonly-queue/${branch}/pr-`;
