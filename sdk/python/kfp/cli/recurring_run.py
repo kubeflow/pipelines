@@ -166,10 +166,7 @@ def create(
         experiment = client_obj.create_experiment(experiment_name)
         experiment_id = experiment.experiment_id
 
-    # Ensure we only split on the first equals char so the value can contain
-    # equals signs too.
-    split_args: List = [arg.split('=', 1) for arg in args or []]
-    params: Dict[str, Any] = dict(split_args)
+    params: Dict[str, Any] = parsing.parse_key_value_args(args)
     recurring_run = client_obj.create_recurring_run(
         cron_expression=cron_expression,
         description=description,

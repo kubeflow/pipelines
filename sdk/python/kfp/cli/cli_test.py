@@ -599,5 +599,67 @@ def iris_pipeline():
             self.assertIn('pipelineInfo', doc)
 
 
+class TestRecurringRunCreate(unittest.TestCase):
+    def setUp(self):
+        self.runner = testing.CliRunner()
+
+    @mock.patch('kfp.cli.cli.client.Client')
+    def test_create_invalid_arg_format_exits_cleanly(self, mock_client_cls):
+        result = self.runner.invoke(
+            cli=cli.cli,
+            args=[
+                'recurring-run',
+                'create',
+                '--job-name',
+                'test-job',
+                '--experiment-id',
+                'exp-1',
+                '--interval-second',
+                '60',
+                'bad_arg',
+            ],
+            catch_exceptions=False,
+            obj={},
+        )
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn(
+            "Invalid argument format: 'bad_arg'. Expected 'key=value'.",
+            result.output,
+        )
+        mock_client_cls.return_value.create_recurring_run.assert_not_called()
+
+    @mock.patch('kfp.cli.recurring_run.output.print_output')
+    @mock.patch('kfp.cli.cli.client.Client')
+    def test_create_valid_key_value_args_preserves_equals_in_value(
+        self, mock_client_cls, mock_print_output
+    ):
+        result = self.runner.invoke(
+            cli=cli.cli,
+            args=[
+                'recurring-run',
+                'create',
+                '--job-name',
+                'test-job',
+                '--experiment-id',
+                'exp-1',
+                '--interval-second',
+                '60',
+                'param1=val=with=equals',
+                'param2=123',
+            ],
+            catch_exceptions=False,
+            obj={},
+        )
+        self.assertEqual(result.exit_code, 0)
+        mock_client_cls.return_value.create_recurring_run.assert_called_once()
+        call_kwargs = (
+            mock_client_cls.return_value.create_recurring_run.call_args.kwargs
+        )
+        self.assertEqual(
+            call_kwargs['params'],
+            {'param1': 'val=with=equals', 'param2': '123'},
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

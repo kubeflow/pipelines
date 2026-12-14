@@ -13,7 +13,10 @@
 # limitations under the License.
 import json
 import re
-from typing import Any, Callable
+import sys
+from typing import Any, Callable, Dict, Optional, Sequence
+
+import click
 
 
 def parse_parameter_value(value: str) -> Any:
@@ -52,6 +55,37 @@ def parse_parameter_value(value: str) -> Any:
         pass  # Not a number, return as string
 
     return value
+
+
+def parse_key_value_args(
+    args: Optional[Sequence[str]],
+    *,
+    parse_values: bool = False,
+) -> Dict[str, Any]:
+    """Parse CLI ``key=value`` arguments into a dictionary.
+
+    Validates that each argument contains ``=`` and exits with status 1 on
+    invalid format.
+
+    Args:
+        args: Sequence of ``key=value`` strings from CLI arguments.
+        parse_values: If True, parse values with :func:`parse_parameter_value`.
+
+    Returns:
+        Mapping of parameter names to values.
+    """
+    params: Dict[str, Any] = {}
+    for arg in args or []:
+        if '=' not in arg:
+            click.echo(
+                f"Invalid argument format: '{arg}'. Expected 'key=value'.",
+                err=True,
+            )
+            sys.exit(1)
+        # Split on the first '=' so values can contain '=' characters.
+        key, value = arg.split('=', maxsplit=1)
+        params[key] = parse_parameter_value(value) if parse_values else value
+    return params
 
 
 def get_param_descr(fn: Callable, param_name: str) -> str:
