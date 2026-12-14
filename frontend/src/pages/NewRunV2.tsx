@@ -371,6 +371,9 @@ function NewRunV2(props: NewRunV2Props) {
   const [parameterEditorState, setParameterEditorState] = useState<RuntimeParameters>(
     effectiveParameterState.updatedParameters,
   );
+  const handleParameterEdit = (key: string, value: string) => {
+    setParameterEditorState((previous) => ({ ...previous, [key]: value }));
+  };
   React.useEffect(() => {
     previousParameterStateRef.current = {
       specParameters,
