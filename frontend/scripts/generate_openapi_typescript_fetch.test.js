@@ -1,3 +1,4 @@
+const { spawnSync } = require('node:child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -37,11 +38,21 @@ describe('generate_openapi_typescript_fetch', () => {
         dockerGenerate: async () => events.push('generate'),
         postProcess: () => {},
       });
-      expect(events).toEqual(['pull', 1000, 'pull', 'prepare', 'generate']);
+      expect(events).toEqual(['pull', 5000, 'pull', 'prepare', 'generate']);
     });
 
     it.each([
       ['503 Service Unavailable', 3],
+      ['net/http: TLS handshake timeout', 3],
+      ['Client.Timeout exceeded while awaiting headers', 3],
+      ['context deadline exceeded', 3],
+      ['EOF', 3],
+      ['Get "https://registry.example": EOF', 3],
+      ['unexpected status: 500 Internal Server Error', 3],
+      ['unexpected status code 500', 3],
+      ['500', 3],
+      ['manifest unknown: image:500', 1],
+      ['unauthorized: access denied to EOF-team', 1],
       ['unauthorized: access denied', 1],
       ['manifest unknown', 1],
     ])('bounds attempts for %s', async (stderr, expected) => {
@@ -58,6 +69,54 @@ describe('generate_openapi_typescript_fetch', () => {
         ),
       ).rejects.toThrow(stderr);
       expect(calls).toBe(expected);
+    });
+
+    it('waits five and fifteen seconds before retrying', async () => {
+      const delays = [];
+      await expect(
+        ensureImageAvailable(
+          () => false,
+          async () => {
+            throw new Error('unexpected EOF');
+          },
+          async (ms) => delays.push(ms),
+        ),
+      ).rejects.toThrow('unexpected EOF');
+      expect(delays).toEqual([5000, 15000]);
+    });
+
+    it('shows single-target pull progress and preserves output on failure', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kfp-single-pull-'));
+      try {
+        const script = path.join(root, 'frontend/scripts/generate_openapi_typescript_fetch.js');
+        const sentinel = path.join(root, 'frontend/src/apisv2/experiment/keep.ts');
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        fs.mkdirSync(path.dirname(sentinel), { recursive: true });
+        fs.copyFileSync(require.resolve('./generate_openapi_typescript_fetch.js'), script);
+        fs.writeFileSync(sentinel, 'original');
+        fs.writeFileSync(
+          path.join(root, 'docker'),
+          `#!/bin/sh
+case "$1" in
+  --version) exit 0 ;;
+  image) exit 1 ;;
+  pull) echo "Downloading layer"; echo "manifest unknown" >&2; exit 1 ;;
+esac
+exit 2
+`,
+          { mode: 0o755 },
+        );
+        const result = spawnSync(process.execPath, [script, 'v2:experiment'], {
+          env: { ...process.env, PATH: root },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('Downloading layer');
+        expect(result.stderr).toContain('manifest unknown');
+        expect(fs.readFileSync(sentinel, 'utf8')).toBe('original');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('does not pull a cached image', async () => {

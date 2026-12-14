@@ -155,9 +155,9 @@ function runCommand(command, args) {
 
 const MAX_STDERR_BYTES = 1024 * 1024;
 
-function runCommandAsync(command, args) {
+function runCommandAsync(command, args, stdout = 'ignore') {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(command, args, { stdio: ['ignore', stdout, 'pipe'] });
     const stderrChunks = [];
     let stderrLength = 0;
     child.stderr.on('data', (chunk) => {
@@ -200,20 +200,24 @@ async function ensureImageAvailable(
   sleep = delay,
 ) {
   if (cached()) return;
-  const transient =
-    /\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|connection reset by peer|i\/o timeout|unexpected EOF)\b/i;
-  for (let attempt = 1; ; attempt++) {
-    console.log(`Pulling ${GENERATOR_IMAGE} (attempt ${attempt}/3)...`);
+  const delays = [5000, 15000];
+  const transientTransport =
+    /\b(?:connection reset by peer|i\/o timeout|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|unexpected EOF)\b|(?:^|: )EOF$/im;
+  const transientRegistry =
+    /\b(?:500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b|(?:^|\bstatus(?: code)?[ :]+)500$/im;
+  for (let attempt = 0; ; attempt++) {
+    console.log(`Pulling ${GENERATOR_IMAGE} (attempt ${attempt + 1}/${delays.length + 1})...`);
     try {
-      await run('docker', ['pull', GENERATOR_IMAGE]);
+      await run('docker', ['pull', GENERATOR_IMAGE], 'inherit');
       return;
     } catch (error) {
       const message = error.stderr?.trim() || error.message;
-      if (attempt >= 3 || !transient.test(message)) {
+      const retryable = transientTransport.test(message) || transientRegistry.test(message);
+      if (attempt >= delays.length || !retryable) {
         throw new Error(`Failed to pull ${GENERATOR_IMAGE}: ${message}`, { cause: error });
       }
       console.warn(`Transient Docker pull failure: ${message}`);
-      await sleep(attempt * 1000);
+      await sleep(delays[attempt]);
     }
   }
 }
