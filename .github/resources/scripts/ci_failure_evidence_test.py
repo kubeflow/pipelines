@@ -132,6 +132,7 @@ class FailureEvidenceTest(unittest.TestCase):
         expected = {
             'api-server-tests.yml': ['api'] * 4,
             'compiler-tests.yml': ['compiler'],
+            'e2e-nested.yml': ['e2e'] * 2,
             'e2e-test.yml': ['e2e'] * 3 + ['mlflow'],
         }
         callers = {}
