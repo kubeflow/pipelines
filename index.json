@@ -17,6 +17,14 @@
       "archive": "archives/comparison-14195.zip",
       "sha256": "d4bea9fca683709b177885c2ebdac3d0439ca040360a7d3805b4eea3b9fa65f6",
       "summary": "archives/comparison-14195.md"
+    },
+    {
+      "sourceCommit": "7b77b5a63440da837ceaa379c0d57115d79bc842",
+      "testRevision": "f20f7878ed1648e761820c94a45ecd9e75189640",
+      "archive": "archives/ui-qualification-2026-12-14.zip",
+      "sha256": "ec2cfaa5a78289d4901be60459a538b4e7988261a2f4640f968724c61015b0bb",
+      "verifiedIndexedFiles": 226,
+      "summary": "snapshots/2026-12-14/README.md"
     }
   ]
 }
