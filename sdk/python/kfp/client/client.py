@@ -94,7 +94,8 @@ class RunPipelineResult:
         self.run_id = run_info.run_id
 
     def wait_for_run_completion(self, timeout=None):
-        timeout = timeout or datetime.timedelta.max
+        if timeout is None:
+            timeout = datetime.timedelta.max
         return self._client.wait_for_run_completion(self.run_id, timeout)
 
     def __repr__(self):

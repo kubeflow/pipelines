@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import json
 import os
 import sys
@@ -1695,6 +1696,25 @@ class TestCreateJobConfigPipelineVersionReference(parameterized.TestCase):
                 cache_key=None,
                 pipeline_root=None,
             )
+
+
+class TestRunPipelineResult(parameterized.TestCase):
+
+    @parameterized.parameters(
+        {'timeout': 0, 'expected_timeout': 0},
+        {'timeout': datetime.timedelta(0), 'expected_timeout': datetime.timedelta(0)},
+        {'timeout': None, 'expected_timeout': datetime.timedelta.max},
+    )
+    def test_wait_for_run_completion_timeout(self, timeout, expected_timeout):
+        mock_client = Mock()
+        run_info = Mock(run_id='test-run-id')
+        result = client.RunPipelineResult(client=mock_client, run_info=run_info)
+
+        result.wait_for_run_completion(timeout=timeout)
+
+        mock_client.wait_for_run_completion.assert_called_once_with(
+            'test-run-id', expected_timeout
+        )
 
 
 if __name__ == '__main__':
