@@ -836,6 +836,28 @@ already failed. Discovery and admission cleanup retain their existing error
 handling, including possible dequeue after an enqueue. Invalid identities,
 truncation and policy failures still fail verification.
 
+If the dispatch guard is the only failing job in `ci-images.yml` and it
+confirms a stale base, scheduled recovery can redispatch the producer.
+Consumers that passed their guard but failed producer verification are
+ineligible for this retry. Confirm that the exact candidate is still queued
+and the new producer succeeded on that SHA. If the producer and consumer use different bases, both bases
+must be verified ancestors of that candidate and the queue refs must match.
+Stop if either ancestry check fails. Compare the consumer's original
+`queue_base_sha` with the current target branch SHA.
+
+- If they match, rerun the entire affected consumer workflow.
+- If they differ, a rerun retains the stale input and will fail the guard.
+  Revalidate the candidate and its ancestry, then request a fresh dispatch
+  with the current base SHA and unchanged candidate ref and head SHA.
+  Stop if the candidate changed or no longer contains the base.
+
+On the first live stale-base failure, inspect the original attempt with
+`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
+In the guard job, confirm that `Validate exact queue dispatch identity` failed
+and the successful step name is `Stale queue base <sha>` with the original
+reserved base SHA substituted. A missing or unevaluated marker prevents
+automatic redispatch.
+
 When a candidate disappears during scheduled dispatch or status reconciliation,
 skip the obsolete SHA only after a complete fresh queue read excludes it and
 the exact candidate ref is missing or points elsewhere. A partial queue, an
