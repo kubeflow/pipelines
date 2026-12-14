@@ -570,6 +570,12 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
+  When using the local Istio overlay, update the revision in
+  `manifests/kustomize/third-party/istio/install/kustomization.yaml` alongside
+  `KUBEFLOW_MANIFESTS_SHA`. Regenerate `injector-values.json` from the rendered
+  upstream `istio-sidecar-injector` ConfigMap as described in the overlay README.
+  Compare the parsed JSON and verify that only `global.tag` differs. Kustomize
+  replaces the entire `values` key, so a stale copy discards upstream changes.
 
 - Docker mirror setup only modifies and restarts an active local systemd Docker
   service. Containerized/provider-managed runners without that service retain
@@ -958,6 +964,10 @@ renders the same local target, and rejects missing inputs or mismatched rendered
 images/injection settings. Existing candidates using the pinned remote base
 remain supported. See the overlay README for the injection-settings refresh
 procedure.
+
+For CI, both `deploy-kfp.sh` and `upgrade-test.yml` apply the overlay via
+`apply_ci_istio`. On main the release tooling only renders it for image
+inventory and qualification. It does not deploy Istio.
 
 The bounded Istio qualification overlay requires both injector selectors
 (`global.proxy.image` and `global.proxy_init.image`) to be `proxyv2`, with no
