@@ -1147,7 +1147,10 @@ def preflight_retry_artifacts(api, producer, consumer, architecture, records):
                 'title=KFP shared image artifact unavailable::' + evidence,
                 file=sys.stderr,
             )
-        raise InvalidEvidence(f'Pinned retry artifact {name} is {reason}')
+        message = f'Pinned retry artifact {name} is {reason}'
+        if queue_identity(consumer):
+            message += f'; {producer_recovery(consumer)}'
+        raise InvalidEvidence(message)
     return artifacts
 
 
