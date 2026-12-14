@@ -33,8 +33,8 @@ inputs:
     description: "Workflow run containing the artifacts"
     required: false
     default: ${{ github.run_id }}
-  attempt-timeout-seconds:
-    description: "Optional wall-clock limit per download attempt, in seconds"
+  idle-timeout-seconds:
+    description: "Optional seconds without download progress before an attempt fails"
     default: ''
   retry-delay-seconds:
     description: "Delay before the retry attempt"
@@ -70,7 +70,7 @@ runs:
         NODE_OPTIONS: >-
           --require "${{ github.action_path }}/../../resources/scripts/node_http_accounting.cjs"
           --require "${{ github.action_path }}/download-timeout.cjs"
-        KFP_DOWNLOAD_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
+        KFP_DOWNLOAD_IDLE_SECONDS: ${{ inputs.idle-timeout-seconds }}
         CI_HTTP_ACCOUNTING_SCOPE: artifact_primary
       with:
         name: ${{ inputs.name }}
@@ -120,7 +120,7 @@ runs:
         NODE_OPTIONS: >-
           --require "${{ github.action_path }}/../../resources/scripts/node_http_accounting.cjs"
           --require "${{ github.action_path }}/download-timeout.cjs"
-        KFP_DOWNLOAD_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
+        KFP_DOWNLOAD_IDLE_SECONDS: ${{ inputs.idle-timeout-seconds }}
         CI_HTTP_ACCOUNTING_SCOPE: artifact_retry
       with:
         name: ${{ inputs.name }}

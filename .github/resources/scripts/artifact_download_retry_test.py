@@ -61,7 +61,7 @@ class ArtifactDownloadRetryTest(unittest.TestCase):
                 for step in job.get('steps', [])
                 if step.get('uses') == './.github/actions/deploy'
             ]
-            self.assertEqual(deadlines, [35] * expected, filename)
+            self.assertEqual(deadlines, [45] * expected, filename)
 
     def test_retry_action_preserves_inputs_and_output(self):
         action = RETRY_ACTION.read_text(encoding='utf-8')

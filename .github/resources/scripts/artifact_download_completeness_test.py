@@ -308,6 +308,70 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
         self.assertIn('after 2 attempt', runner.log)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+    def test_download_progress_resets_idle_timeout(self):
+        # Exercise the pinned client's native HTTP response.pipe() path.
+        script = """
+const http = require('node:http');
+const {Writable} = require('node:stream');
+const server = http.createServer((req, res) => {
+  res.write('start');
+  let chunks = 0;
+  const timer = setInterval(() => {
+    res.write('x');
+    if (++chunks === 8) {
+      clearInterval(timer);
+      if (!process.env.STALL) res.end();
+    }
+  }, 200);
+});
+server.listen(0, '127.0.0.1', () => {
+  const url = 'http://127.0.0.1:' + server.address().port + '/private-path';
+  http.get(url, res => {
+    let body = '';
+    // Wait before piping so the observer cannot consume buffered bytes.
+    setTimeout(() => res.pipe(new Writable({
+      write(chunk, encoding, done) { body += chunk; done(); },
+      final(done) {
+        require('node:assert/strict').equal(body, 'startxxxxxxxx');
+        server.close();
+        done();
+      }
+    })), 50);
+  });
+});
+"""
+        for stall in ('', 'yes'):
+            with self.subTest(stall=stall):
+                result = subprocess.run(
+                    [
+                        'node',
+                        '--require',
+                        str(ACTION_DIRECTORY / 'download-timeout.cjs'),
+                        '-e',
+                        script,
+                    ],
+                    env={
+                        **os.environ,
+                        'KFP_DOWNLOAD_IDLE_SECONDS': '1',
+                        'STALL': stall,
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=7,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    1 if stall else 0,
+                    result.stdout + result.stderr,
+                )
+                self.assertIn('bytes=13', result.stdout)
+                self.assertIn('bytes_per_second=', result.stdout)
+                self.assertNotIn('private-path', result.stdout)
+                if stall:
+                    self.assertIn('idle_seconds=1', result.stdout)
+                    self.assertIn('::warning::', result.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
     def test_shared_image_timeout_retries_with_clean_files(self):
         shared = yaml.safe_load(
             (
@@ -317,8 +381,8 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
         step = next(
             s for s in shared['runs']['steps'] if s.get('id') == 'download'
         )
-        timeout = 'attempt-timeout-seconds'
-        self.assertEqual(step['with'][timeout], '600')
+        timeout = 'idle-timeout-seconds'
+        self.assertEqual(step['with'][timeout], '300')
 
         def attempt(path, inputs):
             step_id = runner.downloads[-1]
@@ -345,7 +409,7 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
             if stalled:
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(
-                    f'Artifact download {step_id} timed out after 1s',
+                    f'Artifact download {step_id} stalled for 1s',
                     result.stdout,
                 )
                 return 'failure'

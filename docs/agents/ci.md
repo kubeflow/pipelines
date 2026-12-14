@@ -161,13 +161,16 @@ one selection, hashes every archive, and validates all records with one fresh
 artifact inventory and one live producer-run read before loading either set.
 This reduces verification metadata reads from four to two per deployment job
 for a single-page inventory (and removes a duplicate downloader invocation).
-Each shared CI image download attempt has a ten-minute wall-clock budget,
-including transfer and extraction. A timeout fails that attempt. The existing
-wrapper clears required files before its one retry. Other artifact downloads
-keep their previous behavior. Pipeline E2E jobs, including both nested
-runners, cap the whole Deploy KFP step at 35 minutes. That budget includes
-image preparation and the existing two 15-minute installation attempts.
-Use the last KFP deploy or artifact download message to locate a stall.
+Shared CI image downloads fail an attempt after five minutes without new
+response bytes. Concurrent bundles share the inactivity timer. The wrapper
+clears required files before its one retry. Other downloads keep their previous
+behavior. Each minute and at exit, check the attempt's received bytes, average
+bytes per second and seconds since progress. The timer starts before the first
+response and also covers extraction after the last byte.
+Pipeline E2E jobs, including both nested runners, cap the full Deploy KFP step
+at 45 minutes, including image preparation and installation retries. Even an
+active download must fit within this budget. Use the last phase message to
+locate a stall.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,

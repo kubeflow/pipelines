@@ -62,7 +62,7 @@ runs:
       id: download
       uses: ./.github/actions/download-artifact-with-retry
       with:
-        attempt-timeout-seconds: '600'
+        idle-timeout-seconds: '300'
         artifact-ids: ${{ steps.resolve.outputs.artifact-ids }}
         repository: ${{ steps.resolve.outputs.repository }}
         run-id: ${{ steps.resolve.outputs.run-id }}
