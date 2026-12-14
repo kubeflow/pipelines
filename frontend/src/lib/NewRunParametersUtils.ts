@@ -35,6 +35,65 @@ type ClonedRuntimeConfig = {
   pipeline_root?: string;
 };
 
+/**
+ * Reuses values entered for the previous pipeline when the parameter name and
+ * declared type are still compatible with the newly selected pipeline.
+ * New parameters use their declared defaults; removed or type-changed
+ * parameters are intentionally discarded.
+ */
+export function getParameterStateForTemplate(
+  specParameters: SpecParameters,
+  previousSpecParameters: SpecParameters,
+  previousRuntimeParameters: RuntimeParameters,
+  previousUpdatedParameters: RuntimeParameters,
+): InitialParameterState {
+  const initialState = getInitialParameterState(specParameters);
+  const updatedParameters: RuntimeParameters = { ...initialState.updatedParameters };
+  const runtimeParameters: RuntimeParameters = { ...initialState.runtimeParameters };
+  const errorMessages: ParameterErrorMessages = { ...initialState.errorMessages };
+
+  Object.entries(specParameters).forEach(([key, parameter]) => {
+    const previousParameter = previousSpecParameters[key];
+    if (!previousParameter || previousParameter.parameterType !== parameter.parameterType) {
+      return;
+    }
+    if (!Object.prototype.hasOwnProperty.call(previousUpdatedParameters, key)) {
+      return;
+    }
+
+    const value = previousUpdatedParameters[key];
+    const parsedValue = convertInput(value, parameter.parameterType);
+    const errorMessage = generateInputValidationErrMsg(
+      parsedValue,
+      parameter.parameterType,
+      parameter.isOptional,
+    );
+
+    updatedParameters[key] = value;
+    runtimeParameters[key] = parsedValue;
+    if (errorMessage) {
+      errorMessages[key] = errorMessage;
+    } else {
+      delete errorMessages[key];
+    }
+  });
+
+  // Preserve the live runtime map for matching keys only. Values are parsed
+  // from the editor strings above to avoid retaining values for removed inputs.
+  Object.keys(runtimeParameters).forEach((key) => {
+    if (!Object.prototype.hasOwnProperty.call(specParameters, key)) {
+      delete runtimeParameters[key];
+    }
+  });
+
+  return {
+    errorMessages,
+    isValid: Object.values(errorMessages).every((message) => !message),
+    runtimeParameters,
+    updatedParameters,
+  };
+}
+
 export const protoMap = new Map<string, string>([
   ['NUMBER_DOUBLE', 'double'],
   ['NUMBER_INTEGER', 'integer'],
