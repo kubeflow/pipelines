@@ -94,9 +94,10 @@ const github = {{
       return {{data: {{ref: 'refs/' + options.ref, object: {{type: 'commit', sha}}}}}};
     }}}},
     actions: {{listWorkflowRunsForRepo: 'runs',
-      listJobsForWorkflowRunAttempt: async () => ({{
-        data: {{jobs: fixture.jobs, total_count: fixture.jobs.length}},
-      }}),
+      listJobsForWorkflowRunAttempt: async () => {{
+        if (fixture.jobsError) throw new Error('Jobs API unavailable');
+        return {{data: {{jobs: fixture.jobs, total_count: fixture.jobs.length}}}};
+      }},
       getWorkflowRun: async options => {{
       requests.push({{route: 'trigger', options}});
       if (fixture.triggerError) throw new Error('Trigger API unavailable');
@@ -638,7 +639,9 @@ class MergeGroupTest(unittest.TestCase):
                     result['writes'][-1]['state'], 'failure', result
                 )
 
-    def test_sibling_publisher_rechecks_failure_after_queue_inspection(self):
+    def test_sibling_publisher_rechecks_failure_after_queue_inspection(
+        self,
+    ) -> None:
         from merge_queue_admission_test import entry, pr, queue
 
         failed = good_run(
@@ -684,7 +687,7 @@ class MergeGroupTest(unittest.TestCase):
                         result,
                     )
 
-    def test_runner_retry_handoff_is_bounded_by_job_completion(self):
+    def test_runner_retry_handoff_is_bounded_by_job_completion(self) -> None:
         from merge_queue_admission_test import entry, pr, queue
 
         run = good_run(
@@ -758,7 +761,63 @@ class MergeGroupTest(unittest.TestCase):
                         result,
                     )
 
-    def test_unsettled_queue_lookup_error_revokes_trusted_success(self):
+    def test_current_retry_takes_precedence_over_unavailable_jobs(self) -> None:
+        from merge_queue_admission_test import entry, pr, queue
+
+        run = good_run(
+            event='workflow_dispatch',
+            path='.github/workflows/e2e-test.yml',
+            actor={
+                'id': 41898282,
+                'login': 'github-actions[bot]',
+                'type': 'Bot',
+            },
+            conclusion='failure',
+        )
+        # A lone entry at position 2 exercises the unsettled queue fallback.
+        for position in [1, 2]:
+            candidate = entry(position=position, headCommit={'oid': HEAD})
+            for attempt, status, conclusion, verdict in [
+                (1, 'completed', 'failure', 'failure'),
+                (2, 'in_progress', None, 'pending'),
+                (2, 'completed', 'success', 'pending'),
+                (2, 'completed', 'failure', 'failure'),
+            ]:
+                with self.subTest(
+                    position=position,
+                    status=status,
+                    attempt=attempt,
+                    conclusion=conclusion,
+                ):
+                    latest = dict(
+                        run,
+                        run_attempt=attempt,
+                        status=status,
+                        conclusion=conclusion,
+                    )
+                    result = reconcile(
+                        enabledBranches=['master'],
+                        event=good_run(id=102),
+                        lanes=[lane(), lane(path=run['path'])],
+                        runs=[good_run(id=102), run],
+                        afterQueueRuns={run['id']: latest},
+                        jobsError=True,
+                        queues=[queue([candidate])],
+                        queuePRs=[pr()],
+                    )
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+                    if attempt == 1:
+                        self.assertEqual(
+                            result.get('error'), 'Jobs API unavailable'
+                        )
+                    else:
+                        self.assertNotIn('error', result)
+
+    def test_unsettled_queue_lookup_error_revokes_trusted_success(self) -> None:
         from merge_queue_admission_test import entry, queue
 
         green = reconcile()['writes'][-1]
