@@ -15,24 +15,22 @@
 
 import unittest
 
-from tensorboard_signing_key_test import REPO_ROOT, render, resource
+from tensorboard_signing_key_test import render
+from tensorboard_signing_key_test import REPO_ROOT
+from tensorboard_signing_key_test import resource
 
 
 class MetacontrollerCrdTest(unittest.TestCase):
+
     def test_controller_fields_and_validation(self):
-        objects = render(
-            REPO_ROOT / "manifests/kustomize/third-party/metacontroller/base"
-        )
+        objects = render(REPO_ROOT /
+                         "manifests/kustomize/third-party/metacontroller/base")
 
         def spec_fields(plural):
-            crd = resource(
-                objects, "CustomResourceDefinition", f"{plural}.metacontroller.k8s.io"
-            )
-            version = next(
-                v
-                for v in crd["spec"]["versions"]
-                if v["name"] == "v1alpha1" and v["served"]
-            )
+            crd = resource(objects, "CustomResourceDefinition",
+                           f"{plural}.metacontroller.k8s.io")
+            version = next(v for v in crd["spec"]["versions"]
+                           if v["name"] == "v1alpha1" and v["served"])
             schema = version["schema"]["openAPIV3Schema"]
             return schema["properties"]["spec"]["properties"]
 
@@ -40,22 +38,18 @@ class MetacontrollerCrdTest(unittest.TestCase):
         child = composite["childResources"]["items"]
         decorator = spec_fields("decoratorcontrollers")
         for schema in (
-            child,
-            composite["parentResource"],
-            decorator["resources"]["items"],
-            decorator["attachments"]["items"],
+                child,
+                composite["parentResource"],
+                decorator["resources"]["items"],
+                decorator["attachments"]["items"],
         ):
             self.assertEqual(
-                schema["properties"]["ignoreStatusChanges"]["type"], "boolean"
-            )
+                schema["properties"]["ignoreStatusChanges"]["type"], "boolean")
         resources = decorator["resources"]["items"]["properties"]
         self.assertEqual(resources["allowDeleteParent"]["type"], "boolean")
         self.assertTrue(
-            any(
-                "ignoreStatusChanges" in check["rule"]
-                for check in child["x-kubernetes-validations"]
-            )
-        )
+            any("ignoreStatusChanges" in check["rule"]
+                for check in child["x-kubernetes-validations"]))
 
 
 if __name__ == "__main__":
