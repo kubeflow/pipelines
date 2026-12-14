@@ -191,10 +191,16 @@ jobs:
     const conclusion = status !== 'completed' ? null :
       published && options.drift === 'external-failure' ? 'failure' :
       options.checkConclusion || (options.checksPassed === false && !(options.recoverLast && cycle === options.cycles - 1) ? 'failure' : 'success');
-    return {data: {total_count: 1, check_runs: [{id: 700, name: 'DCO',
+    const checks = [{id: 700, name: 'DCO',
       head_sha: HEAD, app: {id: 1861, slug: 'dco'}, status, conclusion,
       started_at: '2026-09-07T11:00:00Z', completed_at: status === 'completed' ? '2026-09-07T12:00:00Z' : null,
-      check_suite: {id: 900}}]}};
+      check_suite: {id: 900}}];
+    if (options.actionsCheck && (!options.onlyAfterGreen || published)) {
+      checks.push({id: 701, name: 'Unit tests', head_sha: HEAD,
+        app: {id: 15368, slug: 'github-actions'}, check_suite: {id: 901},
+        status: 'completed', conclusion: 'success', ...options.actionsCheck});
+    }
+    return {data: {total_count: checks.length, check_runs: checks}};
   }},
   issues: {listEventsForTimeline: methods.timeline,
     addLabels: async request => {
@@ -1507,6 +1513,70 @@ async function run(liveTip) {
         result = exercise({'checkApiFailure': True})
         self.assert_last_status(result, 'failure')
         self.assertNotIn(['status', 'success', 'head'], result['calls'])
+
+    def test_unmatched_actions_check_waits_for_its_suite(self):
+        for patch in [
+            {},
+            {'status': 'queued', 'conclusion': None},
+            {'conclusion': 'skipped'},
+        ]:
+            with self.subTest(patch=patch):
+                result = exercise({'actionsCheck': patch})
+                self.assert_last_status(result, 'pending')
+                self.assertNotIn(['add-label', ['ci-passed']], result['calls'])
+                self.assertIn('Unit tests', result['descriptions'][-1])
+        run = {
+            'id': 10,
+            'workflow_id': 7,
+            'path': '.github/workflows/tests.yml',
+            'check_suite_id': 901,
+            'head_sha': 'head',
+            'event': 'pull_request',
+            'run_attempt': 1,
+            'created_at': '2026-09-27T10:00:00Z',
+            'run_started_at': '2026-09-27T10:00:00Z',
+            'status': 'completed',
+            'conclusion': 'success',
+        }
+        recovered = exercise(
+            {
+                'actionsCheck': {},
+                'cycles': 2,
+                'discoveredRunsByCycle': [[], [run]],
+            }
+        )
+        self.assert_last_status(recovered, 'success')
+        self.assertNotIn(['status', 'failure', 'head'], recovered['calls'])
+
+    def test_unmatched_actions_check_respects_deadline_and_failures(self):
+        expired = exercise(
+            {
+                'actionsCheck': {},
+                'statusHistory': [
+                    {
+                        'context': 'ci-passed',
+                        'created_at': '2026-09-07T11:00:00Z',
+                    },
+                ],
+            }
+        )
+        self.assert_last_status(expired, 'failure')
+        self.assertIn('15 minutes', expired['descriptions'][-1])
+        for options in [
+            {'actionsCheck': {'conclusion': 'failure'}},
+            {'actionsCheck': {'check_suite': {}}},
+            {'actionsCheck': {}, 'checksPassed': False},
+            {'actionsCheck': {}, 'discoveredRunsFailure': True},
+            {'actionsCheck': {}, 'registrationStartedAt': 'invalid'},
+        ]:
+            with self.subTest(options=options):
+                self.assert_last_status(exercise(options), 'failure')
+
+    def test_unmatched_actions_check_after_green_revokes_success(self):
+        result = exercise({'actionsCheck': {}, 'onlyAfterGreen': True})
+        self.assertIn(['status', 'success', 'head'], result['calls'])
+        self.assert_last_status(result, 'pending')
+        self.assertNotIn({'name': 'ci-passed'}, result['labels'])
 
     def test_registration_deadline_uses_earliest_status_not_latest(self):
         result = exercise(

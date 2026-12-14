@@ -14,6 +14,8 @@
 
 'use strict';
 
+const REGISTRATION_GRACE_MS = 15 * 60 * 1000;
+
 const {missingReleasePreCommit} = require('./merge_queue_policy');
 const {workflowAttempts} = require('./ci_workflow_attempts');
 
@@ -229,7 +231,7 @@ async function verifyExpectedWorkflows({github, owner, repo, pullRequest, baseSh
       (registrationStart !== null && !Number.isFinite(registrationStart)) || !Number.isFinite(now)) {
     throw new Error('Invalid CI registration timestamp; inspect CI Check and retry');
   }
-  const registrationExpired = registrationStart !== null && now - registrationStart >= 15 * 60 * 1000;
+  const registrationExpired = registrationStart !== null && now - registrationStart >= REGISTRATION_GRACE_MS;
   const files = await github.paginate(github.rest.pulls.listFiles, {
     owner, repo, pull_number: pullRequest.number, per_page: 100,
   });
@@ -482,5 +484,5 @@ function loadLocalInventory(root) {
   return {inventory, workflowFiles};
 }
 
-module.exports = {globRegex, matchesPatterns, applicable, validateInventory, invalidRunMetadata,
+module.exports = {REGISTRATION_GRACE_MS, globRegex, matchesPatterns, applicable, validateInventory, invalidRunMetadata,
   verifyExpectedWorkflows, loadLocalInventory, loadBaseInventory, baseArrivedAt, triggerHeader};
