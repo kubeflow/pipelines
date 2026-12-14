@@ -92,6 +92,8 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/image-builds.yml
+    with:
+      read_argo_versions: true
 
   api-test-standalone:
     needs: build

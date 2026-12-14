@@ -2,6 +2,11 @@ name: Build Images
 on:
   workflow_call:
     inputs:
+      read_argo_versions:
+        description: 'Export Argo runtime pins for the API and E2E matrices.'
+        type: boolean
+        required: false
+        default: false
       load_tensorboard_image:
         description: 'Include the default TensorBoard image in the readiness check.'
         type: boolean
@@ -54,6 +59,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Read Argo runtime pins
         id: argo
+        if: inputs.read_argo_versions
         run: python3 .github/resources/scripts/sync_argo_versions.py --github-output >> "$GITHUB_OUTPUT"
       - name: Ensure GitHub CLI is available
         run: bash .github/resources/scripts/setup-github-cli.sh

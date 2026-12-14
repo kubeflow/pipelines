@@ -105,6 +105,8 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/image-builds.yml
+    with:
+      read_argo_versions: true
 
   end-to-end-scenario-tests:
     needs: build

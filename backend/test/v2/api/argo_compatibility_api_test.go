@@ -181,7 +181,7 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 
 		expectRetryLog(createdRun.RunID, "readiness", "readiness=blocked")
 		expectRetryLog(createdRun.RunID, "cleanup", "readiness=blocked")
-		producerUID := retryStagePod(createdRun.RunID, "producer").UID
+		producerUID := retryStagePod(Default, createdRun.RunID, "producer").UID
 		Expect(producerUID).NotTo(BeEmpty())
 		readiness.Data["readiness"] = "ready"
 		_, err = configMaps.Update(context.Background(), readiness, metav1.UpdateOptions{})
@@ -197,10 +197,9 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 			&retryTimeout,
 		)
 		retriedRun := testutil.GetPipelineRun(runClient, &createdRun.RunID)
-		Expect(retriedRun.RunID).To(Equal(createdRun.RunID))
 		expectRetryLog(createdRun.RunID, "readiness", "readiness=ready")
 		expectRetryLog(createdRun.RunID, "cleanup", "readiness=ready")
-		Expect(retryStagePod(createdRun.RunID, "producer").UID).To(Equal(producerUID))
+		Expect(retryStagePod(Default, createdRun.RunID, "producer").UID).To(Equal(producerUID))
 		expectRetryLog(createdRun.RunID, "consumer", "consumed="+string(producerUID))
 		Expect(len(retriedRun.StateHistory)).To(BeNumerically(">", stateHistoryLengthBeforeRetry))
 		Expect(runtimeStateAppearsAfter(retriedRun.StateHistory, stateHistoryLengthBeforeRetry, run_model.V2beta1RuntimeStateRUNNING)).To(BeTrue())
@@ -326,20 +325,26 @@ var _ = Describe("Argo runtime compatibility >", Serial, Label(constants.POSITIV
 	})
 })
 
-func retryStagePod(runID, stage string) *corev1.Pod {
+func retryStagePod(g Gomega, runID, stage string) *corev1.Pod {
 	GinkgoHelper()
 	pods, err := k8Client.CoreV1().Pods(testutil.GetNamespace()).List(context.Background(), metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=%s,kfp-retry-stage=%s", commonutil.LabelKeyWorkflowRunId, runID, stage),
 	})
-	Expect(err).NotTo(HaveOccurred())
-	Expect(pods.Items).To(HaveLen(1), "expected one %s pod for run %s", stage, runID)
-	return &pods.Items[0]
+	g.Expect(err).NotTo(HaveOccurred())
+	var current []*corev1.Pod
+	for i := range pods.Items {
+		if pods.Items[i].DeletionTimestamp == nil {
+			current = append(current, &pods.Items[i])
+		}
+	}
+	g.Expect(current).To(HaveLen(1), "expected one non-terminating %s pod for run %s", stage, runID)
+	return current[0]
 }
 
 func expectRetryLog(runID, stage, expected string) {
 	GinkgoHelper()
-	pod := retryStagePod(runID, stage)
 	Eventually(func(g Gomega) {
+		pod := retryStagePod(g, runID, stage)
 		logs, err := readArgoCompatibilityRunLog(runID, pod.Name)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(logs).To(ContainSubstring(expected))

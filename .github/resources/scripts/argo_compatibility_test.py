@@ -59,7 +59,12 @@ class ArgoCompatibilityTest(unittest.TestCase):
         workflow = yaml.safe_load(path.read_text())
         job = workflow['jobs']['image-artifacts-ready']
         step = next(s for s in job['steps'] if s.get('id') == 'argo')
-        self.assertNotIn('if', step)
+        inputs = workflow[True]['workflow_call']['inputs']
+        self.assertIs(inputs['read_argo_versions']['default'], False)
+        self.assertEqual(step['if'], 'inputs.read_argo_versions')
+        for caller in ('api-server-tests.yml', 'e2e-test.yml'):
+            jobs = yaml.safe_load((path.parent / caller).read_text())['jobs']
+            self.assertIs(jobs['build']['with']['read_argo_versions'], True)
         self.assertNotIn('continue-on-error', step)
         self.assertIn(
             'sync_argo_versions.py --github-output >> "$GITHUB_OUTPUT"',

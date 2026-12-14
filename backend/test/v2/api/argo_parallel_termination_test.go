@@ -77,8 +77,11 @@ func verifyParallelTermination(diagnosticRunID *string) {
 	// Argo can report a terminated workflow as failed. Retained pods must also be terminal.
 	Eventually(func(g Gomega) {
 		g.Expect(getState(g)).To(BeElementOf(run_model.V2beta1RuntimeStateCANCELED, run_model.V2beta1RuntimeStateFAILED))
+		var terminated []string
 		for _, pod := range listExecutors(g) {
+			terminated = append(terminated, pod.Labels[branchLabel])
 			g.Expect(pod.Status.Phase).To(BeElementOf(corev1.PodFailed, corev1.PodSucceeded), "executor %s", pod.Name)
 		}
+		g.Expect(terminated).To(ConsistOf("left", "right"))
 	}, 2*time.Minute, time.Second).Should(Succeed())
 }
