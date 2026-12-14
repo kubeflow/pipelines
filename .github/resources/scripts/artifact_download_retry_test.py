@@ -18,6 +18,8 @@ import re
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 RETRY_ACTION = (
     REPOSITORY_ROOT / '.github/actions/download-artifact-with-retry/action.yml'
@@ -49,6 +51,18 @@ def runtime_images():
 
 
 class ArtifactDownloadRetryTest(unittest.TestCase):
+    def test_pipeline_e2e_deployments_have_an_outer_deadline(self) -> None:
+        for filename, expected in [('e2e-test.yml', 4), ('e2e-nested.yml', 2)]:
+            workflow = REPOSITORY_ROOT / '.github/workflows' / filename
+            jobs = yaml.safe_load(workflow.read_text())['jobs']
+            deadlines = [
+                step.get('timeout-minutes')
+                for job in jobs.values()
+                for step in job.get('steps', [])
+                if step.get('uses') == './.github/actions/deploy'
+            ]
+            self.assertEqual(deadlines, [45] * expected, filename)
+
     def test_retry_action_preserves_inputs_and_output(self):
         action = RETRY_ACTION.read_text(encoding='utf-8')
 

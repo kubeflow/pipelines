@@ -578,8 +578,8 @@
     },
     {
       "path": ".github/workflows/e2e-nested.yml",
-      "name": "Nested pipeline tests",
-      "header_sha256": "d90721014fbfd9ec54d8b6f7df784c0e32bba626a5aba3db59da58f3344afd0a",
+      "name": "Essential and nested pipeline tests",
+      "header_sha256": "b1d8578b534e83b691e6631777b70d5c50adee8e5997f347804bca02265f54c3",
       "pull_request": null,
       "merge_group": null
     },
