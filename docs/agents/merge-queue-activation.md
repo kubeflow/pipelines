@@ -109,6 +109,10 @@ GitHub still enforces DCO and the other configured required checks.
 
 Before automatic admission, the controller checks for dependency manifests or
 lockfiles (including GitHub workflow and action definitions) changed by both the incoming PR and an earlier PR in the same queue.
+The check also covers `.github/resources/ci-workflow-inventory.json` on
+branches that still track it. On `main`, keep the workflow YAML edits and
+drop that generated file when updating older PRs. Queue cleanup regenerates
+the inventory in memory without writing to the PR branch.
 Two PRs can edit the same file and merge cleanly. For an overlap, the controller
 tests the combined changes with Git and defers the incoming PR only if Git
 reports a conflict on an overlapping dependency file. Other ready PRs can still

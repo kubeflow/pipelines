@@ -199,7 +199,7 @@ Benchmark elapsed image-ready time before runner-work savings: run baseline and
 shared scenarios separately so they do not compete for the same runner slots.
 
 When adding consumers or changing paths, update the producer trigger union and
-architecture planner, regenerate `ci-workflow-inventory.json`, and retain the
+architecture planner and retain the
 `Shared CI Images` completion subscription in `ci-checks.yml`. Run the
 `shared_ci_images_test.py`, `shared_ci_bundle_test.py`,
 `shared_ci_combined_verification_test.py`,
