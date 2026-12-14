@@ -7,10 +7,12 @@ package storage
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -19,7 +21,9 @@ import (
 func recurringRunAdoptionQuery(q dialect.QuoteFunction, jobID string) sq.SelectBuilder {
 	run := dialect.QualifiedColumn(q, "run_details")
 	ref := dialect.QualifiedColumn(q, "resource_references")
-	query := sq.Select().From(q("run_details"))
+	candidate := dialect.QualifiedColumn(q, "candidates")
+	query := sq.Select().FromSelect(recurringRunAssociation(q, jobID), q("candidates")).
+		Join(q("run_details") + " ON " + run("UUID") + " = " + candidate("UUID"))
 	for _, column := range []string{"UUID", "DisplayName", "Name", "ImportedFrom", "CreatedAtInSec", "ScheduledAtInSec"} {
 		query = query.Column(run(column))
 	}
@@ -39,7 +43,7 @@ func recurringRunAdoptionQuery(q dialect.QuoteFunction, jobID string) sq.SelectB
 			Where(sq.Eq{ref("ResourceType"): model.RunResourceType, ref("ReferenceType"): field.reference})
 		query = query.Column(sq.Expr("COALESCE(NULLIF("+run(field.column)+", ''), (?), '')", fallback))
 	}
-	return query.Where(recurringRunAssociation(q, jobID)).OrderBy(run("UUID"))
+	return query.OrderBy(run("UUID"))
 }
 
 // VisitRunsForRecurringRunAdoption streams scheduling evidence in one cancellable
@@ -66,7 +70,34 @@ func (s *RunStore) visitRunsForRecurringRunAdoption(ctx context.Context, jobID s
 	if err != nil {
 		return fail(err)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	defer conn.Close()
+	// A driver disconnect can leave MySQL executing the SELECT. Pin the
+	// session so the ID belongs to this query.
+	if s.dbDialect.Name() == "mysql" {
+		var id uint64
+		if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+			return fail(err)
+		}
+		defer func() {
+			if ctx.Err() == nil {
+				return
+			}
+			// Discard the session before requesting a control connection.
+			// Returning it for reuse could interrupt an unrelated request,
+			// and keeping it pinned can exhaust the pool during cancellation.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			control, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := s.db.ExecContext(control, fmt.Sprintf("KILL QUERY %d", id)); err != nil {
+				glog.Warningf("Failed to cancel recurring run adoption query on MySQL session %d: %v", id, err)
+			}
+		}()
+	}
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fail(err)
 	}
