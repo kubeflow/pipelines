@@ -772,7 +772,18 @@ function NewRunV2(props: NewRunV2Props) {
           }
           specParameters={specParameters}
           clonedRuntimeConfig={clonedRuntimeConfig}
-          handleParameterChange={handleParameterChange}
+          handleParameterChange={(parameters) => {
+            handleParameterChange(parameters);
+            setParameterEditorState((previous) => {
+              const next = { ...previous };
+              Object.entries(parameters).forEach(([key, value]) => {
+                if (Object.prototype.hasOwnProperty.call(specParameters, key)) {
+                  next[key] = typeof value === 'string' ? value : String(value ?? '');
+                }
+              });
+              return next;
+            });
+          }}
           setIsValidInput={handleParameterValidityChange}
         />
 
