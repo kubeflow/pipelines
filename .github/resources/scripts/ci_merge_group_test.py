@@ -93,7 +93,11 @@ const github = {{
       if (sha === null) throw Object.assign(new Error('Ref not found'), {{status: 404}});
       return {{data: {{ref: 'refs/' + options.ref, object: {{type: 'commit', sha}}}}}};
     }}}},
-    actions: {{listWorkflowRunsForRepo: 'runs', getWorkflowRun: async options => {{
+    actions: {{listWorkflowRunsForRepo: 'runs',
+      listJobsForWorkflowRunAttempt: async () => ({{
+        data: {{jobs: fixture.jobs, total_count: fixture.jobs.length}},
+      }}),
+      getWorkflowRun: async options => {{
       requests.push({{route: 'trigger', options}});
       if (fixture.triggerError) throw new Error('Trigger API unavailable');
       if (queueCount && fixture.afterQueueRuns?.[options.run_id]) {{
@@ -161,7 +165,8 @@ const loadInventory = async options => {{
 const core = {{info: value => infos.push(value), warning: value => infos.push(value),
   setOutput: () => {{}}, error: value => infos.push(value)}};
 gate.reconcile({{github, context: fixture.context, core, loadInventory,
-  root: fixture.policyRoot || process.argv[2], group: fixture.group}})
+  root: fixture.policyRoot || process.argv[2], group: fixture.group,
+  now: () => Date.parse(fixture.now || '2026-11-01T12:00:00Z')}})
   .then(result => console.log(JSON.stringify({{result, writes, requests, inventoryRequests, infos}})))
   .catch(error => console.log(JSON.stringify({{error: error.message, writes, requests, inventoryRequests, infos}})));
 """
@@ -672,6 +677,80 @@ class MergeGroupTest(unittest.TestCase):
                         queues=[queue([candidate])],
                         queuePRs=[pr()],
                     )
+                    self.assertNotIn('error', result)
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+
+    def test_runner_retry_handoff_is_bounded_by_job_completion(self):
+        from merge_queue_admission_test import entry, pr, queue
+
+        run = good_run(
+            event='workflow_dispatch',
+            path='.github/workflows/e2e-test-frontend.yml',
+            actor={
+                'id': 41898282,
+                'login': 'github-actions[bot]',
+                'type': 'Bot',
+            },
+            conclusion='failure',
+        )
+        job = dict(
+            id=741,
+            run_id=run['id'],
+            run_attempt=1,
+            head_sha=HEAD,
+            status='completed',
+            conclusion='failure',
+            completed_at='2026-11-01T12:00:00Z',
+            runner_name='GitHub Actions 123',
+            steps=[dict(status='in_progress', conclusion=None)],
+        )
+        slow = dict(
+            job,
+            id=742,
+            conclusion='success',
+            completed_at='2026-11-01T12:25:00Z',
+        )
+        sibling = good_run(id=102, path='.github/workflows/kfp-sdk-tests.yml')
+        options = dict(
+            enabledBranches=['master'],
+            lanes=[lane(path=run['path']), lane(path=sibling['path'])],
+            runs=[run, sibling],
+            jobs=[job],
+            event=sibling,
+            liveRuns={100: run},
+            queues=[queue([entry(headCommit={'oid': HEAD})])],
+            queuePRs=[pr()],
+        )
+        scheduled = dict(
+            context={
+                'eventName': 'schedule',
+                'repo': {'owner': 'owner', 'repo': 'repo'},
+                'runId': 123,
+                'payload': {},
+            },
+            group={'head': HEAD, 'branch': BRANCH, 'baseRef': 'master'},
+        )
+        # The last read can still show attempt 1 just as the writer requests
+        # a retry. Neither publisher should emit a transient failure then.
+        for source in [{}, scheduled]:
+            for changes, verdict in [
+                (dict(jobs=[job, slow], now='2026-11-01T12:40:59Z'), 'pending'),
+                (dict(jobs=[job, slow], now='2026-11-01T12:41:00Z'), 'failure'),
+                (dict(jobs=[job, dict(slow, completed_at=None)]), 'failure'),
+                (dict(now='2026-11-01T12:14:59Z'), 'pending'),
+                (dict(now='2026-11-01T12:15:59Z'), 'pending'),
+                (dict(now='2026-11-01T12:16:00Z'), 'failure'),
+                (dict(jobs=[dict(job, completed_at='invalid')]), 'failure'),
+                (dict(jobs=[dict(job, completed_at=None)]), 'failure'),
+                (dict(jobs=[dict(job, runner_name='self-hosted')]), 'failure'),
+                (dict(liveRuns={100: dict(run, run_attempt=2)}), 'failure'),
+            ]:
+                with self.subTest(scheduled=bool(source), changes=changes):
+                    result = reconcile(**{**options, **source, **changes})
                     self.assertNotIn('error', result)
                     self.assertEqual(
                         [verdict],

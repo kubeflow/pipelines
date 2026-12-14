@@ -286,9 +286,21 @@ investigation. No candidate code or logs run in the controller.
 Recovery requires the dispatch API budget and rechecks the queue, refs, policy
 and latest attempt around a `ci-queue-runner-recovery` reservation. An ambiguous
 response consumes the reservation. A rerun still needs the ordinary CI verdict.
-Once GitHub accepts a rerun, the sweep skips reconciliation for that head
-because the run list may still show the first failure. A completion event or
-a later sweep reconciles the result.
+
+The writer has 15 minutes (three nominal sweep intervals) to request the retry.
+The clock starts at the last job completion in the first attempt, since a long
+matrix sibling can prevent an earlier retry. All completion timestamps must
+be valid. The writer checks the deadline again after reserving the retry.
+
+Both scheduled and event-driven publishers hold a single interrupted first
+attempt pending for up to 16 minutes from that same completion. The extra
+minute allows for a request in flight. The window never restarts on a sweep.
+Publishers check the job signature without reading annotations, so an
+interruption lacking the required annotation may also wait, but cannot retry.
+The publisher checks the run directly before reporting a failure. A real retry
+failure remains terminal. If the queue positions are unsettled and verification
+fails, the publisher revokes any prior success before reporting the error.
+
 GitHub may remove the entry before a scheduled sweep sees it. The existing
 post-removal admission policy handles that case separately.
 

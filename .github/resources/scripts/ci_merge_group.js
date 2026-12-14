@@ -17,6 +17,7 @@ const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
 const {inspectQueue, MissingQueueCandidate, UnsettledQueuePositions, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
+const {interruptedJob, HANDOFF_MS} = require('./merge_queue_runner_interruption');
 const SHA = /^[0-9a-f]{40}$/;
 
 function candidate(context) {
@@ -192,7 +193,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
 }
 
 async function reconcile({github, context, core, root = process.env.GITHUB_WORKSPACE,
-  loadInventory = loadBaseInventory, group: requestedGroup}) {
+  loadInventory = loadBaseInventory, group: requestedGroup, now = Date.now}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
   const candidateRef = async () => {
@@ -222,7 +223,15 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     const [run] = result.failures;
     if (result.failures.length === 1 && run.event === 'workflow_dispatch' &&
         run.run_attempt === 1 && run.conclusion === 'failure') {
+      // Even a direct read can race the writer's next POST. Hold this specific
+      // interruption through the writer's deadline and a short handoff, then
+      // recheck immediately before publishing any expired failure.
+      const job = await interruptedJob(github, context.repo, group, run);
       const latest = await currentRun(github, context, group, run);
+      if (job && latest.run_attempt === 1 && now() >= job.completed && now() < job.deadline + HANDOFF_MS) {
+        await publish('pending', 'Waiting for hosted runner recovery.');
+        return;
+      }
       if (latest.status !== 'completed' || latest.conclusion === 'success') {
         await publish('pending', 'Waiting for current merge-group CI evidence after a retry.');
         return;

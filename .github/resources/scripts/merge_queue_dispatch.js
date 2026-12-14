@@ -286,7 +286,7 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   if (failures.length) throw new Error(failures.join('; '));
   core.info(`Queue candidate ${group.head}: missing CI dispatch reconciled.`);
   // Separate from registration, the scheduled writer can recover a lost runner.
-  return recoverRunner({github, context, group, core, expected, runs, statuses, current: candidateCurrent,
+  return recoverRunner({github, context, group, core, expected, runs, statuses, now, current: candidateCurrent,
     budget: () => hasDispatchBudget(github)});
 }
 
