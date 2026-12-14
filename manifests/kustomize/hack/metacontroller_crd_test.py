@@ -19,12 +19,12 @@ from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
 
 class MetacontrollerCrdTest(unittest.TestCase):
-    def test_controller_fields_and_validation(self):
+    def test_controller_fields_and_validation(self) -> None:
         objects = render(
             REPO_ROOT / 'manifests/kustomize/third-party/metacontroller/base'
         )
 
-        def spec_fields(plural):
+        def spec_fields(plural: str) -> dict[str, dict]:
             crd = resource(
                 objects,
                 'CustomResourceDefinition',

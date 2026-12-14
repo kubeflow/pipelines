@@ -12,6 +12,11 @@ labels:
   pairs:
     kustomize.component: metacontroller
 
+# Applying the v4.22.7 schema does not upgrade a running controller. In
+# particular, v4.18.1 ignores childResources[].ignoreStatusChanges even
+# though the API accepts it. Keep new fields unset until the v4.22.7
+# rollout completes. The child status CEL constraint applies immediately.
+#
 # Update metacontroller CRD:
 # Copy the upstream file at the controller image tag to crd.yaml.
 # Upstream file: https://github.com/metacontroller/metacontroller/blob/v4.22.7/manifests/production/metacontroller-crds-v1.yaml

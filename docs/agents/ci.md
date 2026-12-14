@@ -570,12 +570,16 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
-  When using the local Istio overlay, update the revision in
-  `manifests/kustomize/third-party/istio/install/kustomization.yaml` alongside
-  `KUBEFLOW_MANIFESTS_SHA`. Regenerate `injector-values.json` from the rendered
-  upstream `istio-sidecar-injector` ConfigMap as described in the overlay README.
-  Compare the parsed JSON and verify that only `global.tag` differs. Kustomize
-  replaces the entire `values` key, so a stale copy discards upstream changes.
+  `deploy-kfp.sh` sources the pin from `.github/resources/scripts/ci-istio.sh`.
+  Check the final `kubectl apply -k` target in `apply_ci_istio`. For a remote
+  `common/istio/istio-install/base` target, advance `KUBEFLOW_MANIFESTS_SHA`
+  in that helper. No local overlay or injector copy is required.
+  Only for revisions that install `manifests/kustomize/third-party/istio/install`,
+  update the revision in that directory's `kustomization.yaml` too. Follow the
+  overlay README to regenerate `injector-values.json` from the rendered
+  upstream `istio-sidecar-injector` ConfigMap. Compare the parsed JSON and
+  verify that only `global.tag` differs. Kustomize replaces the entire
+  `values` key, so a stale copy discards upstream changes.
 
 - Docker mirror setup only modifies and restarts an active local systemd Docker
   service. Containerized/provider-managed runners without that service retain
@@ -957,17 +961,16 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 The release deployment script can select the local
 `manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
-1.31 image patches without upgrading the prerequisite manifest API surface. Its
-three runtime images, CNI version setting, and injected-sidecar version must
-match. The release inventory retains and hashes the overlay and injector values,
-renders the same local target, and rejects missing inputs or mismatched rendered
-images/injection settings. Existing candidates using the pinned remote base
-remain supported. See the overlay README for the injection-settings refresh
-procedure.
+1.31 image patches only when the candidate explicitly installs that overlay.
+Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio`. When its
+last command applies the pinned remote `istio-install/base`, CI installs
+that remote base and release inventory renders the same URL. Editing local
+overlay files has no effect on those candidates.
 
-For CI, both `deploy-kfp.sh` and `upgrade-test.yml` apply the overlay via
-`apply_ci_istio`. On main the release tooling only renders it for image
-inventory and qualification. It does not deploy Istio.
+Release inventory reads the captured installer to select the render target.
+It does not deploy Istio. Only for a local install does it retain and hash
+the overlay and injector values, render the local target and enforce
+agreement among the three runtime images, CNI and injected sidecars.
 
 The bounded Istio qualification overlay requires both injector selectors
 (`global.proxy.image` and `global.proxy_init.image`) to be `proxyv2`, with no
