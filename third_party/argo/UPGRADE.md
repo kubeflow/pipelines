@@ -22,6 +22,16 @@ executor together to a supported 4.x patch and follow the
 Track the broader migration work in
 [the KFP 3.0 compatibility issue](https://github.com/kubeflow/pipelines/issues/14139).
 
+## Update only the compatibility patch
+
+Edit [COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) to select a stable patch
+on the retained minor. Leave [VERSION](./VERSION) unchanged. From the repository
+root, run the updater without `ARGO_VERSION` so it reads both pins from disk.
+
+```bash
+env -u ARGO_VERSION make -C third_party/argo update
+```
+
 ## Upgrade the current release
 
 From the repository root, select an exact stable tag:
