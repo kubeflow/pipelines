@@ -308,7 +308,7 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
         self.assertIn('after 2 attempt', runner.log)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
-    def test_download_progress_resets_idle_timeout(self):
+    def test_download_progress_resets_idle_timeout(self) -> None:
         # Exercise the pinned client's native HTTP response.pipe() path.
         script = """
 const http = require('node:http');
@@ -372,7 +372,7 @@ server.listen(0, '127.0.0.1', () => {
                     self.assertIn('::warning::', result.stdout)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
-    def test_shared_image_timeout_retries_with_clean_files(self):
+    def test_shared_image_timeout_retries_with_clean_files(self) -> None:
         shared = yaml.safe_load(
             (
                 ACTION_DIRECTORY.parent / 'shared-ci-images/action.yml'
@@ -384,7 +384,7 @@ server.listen(0, '127.0.0.1', () => {
         timeout = 'idle-timeout-seconds'
         self.assertEqual(step['with'][timeout], '300')
 
-        def attempt(path, inputs):
+        def attempt(path: Path, inputs: dict[str, str]) -> str:
             step_id = runner.downloads[-1]
             step = next(
                 s

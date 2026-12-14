@@ -51,7 +51,7 @@ def runtime_images():
 
 
 class ArtifactDownloadRetryTest(unittest.TestCase):
-    def test_pipeline_e2e_deployments_have_an_outer_deadline(self):
+    def test_pipeline_e2e_deployments_have_an_outer_deadline(self) -> None:
         for filename, expected in [('e2e-test.yml', 4), ('e2e-nested.yml', 2)]:
             workflow = REPOSITORY_ROOT / '.github/workflows' / filename
             jobs = yaml.safe_load(workflow.read_text())['jobs']
