@@ -203,8 +203,12 @@ or invalid inputs cannot fall back to ordinary manual execution. A required
 validation job checks the queue ref, actual workflow SHA, target branch, and live
 base SHA against those inputs. Queue runs execute the full automatic test lanes,
 ignoring manual test filters, and do not publish images. Artifact reuse requires
-matching queue ref, candidate SHA, and base identity across native and dispatched
-producers and consumers.
+the same repository, queue ref, candidate SHA and target ref. If a prior entry
+merges between producer and consumer dispatch, their base SHAs may differ.
+In that case the shared image resolver verifies that both are ancestors of
+the same candidate. An unavailable comparison never proves ancestry. This
+also applies to later sweeps and imported readiness state. Run IDs, attempts,
+artifact provenance and checksum checks remain mandatory.
 
 Recovery is scheduled every five minutes to revisit admission, discover newly
 created or rebuilt candidates, dispatch missing lanes, and reconcile candidate
@@ -222,9 +226,11 @@ The following retry limits apply to workflow registration only. A confirmed
 hosted runner disconnect has a separate [job retry](#hosted-runner-recovery)
 after registration. The registration controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
-three dispatch attempts. These receipts are not passing CI evidence. Registered
-failed or cancelled runs are never automatically retried; use an intentional
-Actions rerun after investigating. Exhausted registration retries require
+three dispatch attempts. These receipts are not passing CI evidence. The only registered-run
+exception is a confirmed stale base in the dispatch guard. Scheduled recovery
+may issue one fresh dispatch with the current base for each affected workflow
+if the exact candidate still contains that base. A normal Actions rerun
+retains the stale inputs. Other failures and cancellations need investigation. Exhausted registration retries require
 operator investigation rather than an unbounded dispatch loop.
 
 Successful enqueue also records `queue-admission-attempt` on the PR head,
