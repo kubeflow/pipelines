@@ -19,7 +19,8 @@ import requests from 'supertest';
 import { UIServer } from './app.js';
 import { loadConfigs } from './configs.js';
 import { TEST_ONLY as K8S_TEST_EXPORT } from './k8s-helper.js';
-import { createServer, IncomingHttpHeaders, Server } from 'http';
+import { once } from 'node:events';
+import { createServer, get, IncomingHttpHeaders, Server } from 'http';
 import { commonSetup } from './integration-tests/test-helper.js';
 
 const mockedFetch = vi.fn();
@@ -669,6 +670,54 @@ describe('UIServer apis', () => {
         await new Promise<void>((resolve) => kfpApiServer.close(() => resolve()));
       }
     });
+
+    it.each(['before headers', 'after first bytes'])(
+      'cancels the upstream log read on browser disconnect %s',
+      async (phase) => {
+        kfpApiServer = createServer().listen(0);
+        await waitForListening(kfpApiServer);
+        const upstream = kfpApiServer.address();
+        if (!upstream || typeof upstream === 'string') throw new Error('Expected API port');
+        app = new UIServer(
+          loadConfigs(argv, {
+            ML_PIPELINE_SERVICE_HOST: '127.0.0.1',
+            ML_PIPELINE_SERVICE_PORT: String(upstream.port),
+            STREAM_LOGS_FROM_SERVER_API: 'true',
+            ENABLE_AUTHZ: 'true',
+          }),
+        );
+        const ui = app.start(0);
+        await waitForListening(ui);
+        const address = ui.address();
+        if (!address || typeof address === 'string') throw new Error('Expected UI port');
+
+        const request = once(kfpApiServer, 'request');
+        const client = get(
+          `http://127.0.0.1:${address.port}/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a`,
+        );
+        // A client abort before headers emits ECONNRESET on the client socket.
+        client.on('error', (error) => {
+          expect(error).toMatchObject({ code: 'ECONNRESET' });
+        });
+        try {
+          const [, upstreamResponse] = await request;
+          const closed = once(upstreamResponse, 'close');
+          if (phase === 'after first bytes') {
+            const response = once(client, 'response');
+            upstreamResponse.write('first line\n');
+            const [downstream] = await response;
+            const [chunk] = await once(downstream, 'data');
+            expect(chunk.toString()).toBe('first line\n');
+          }
+          client.destroy();
+          await closed;
+          expect(upstreamResponse.writableEnded).toBe(false);
+        } finally {
+          client.destroy();
+          kfpApiServer.closeAllConnections();
+        }
+      },
+    );
 
     it('prevents caching of proxy validation errors', async () => {
       app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));

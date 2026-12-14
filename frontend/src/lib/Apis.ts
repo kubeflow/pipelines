@@ -87,6 +87,7 @@ export class Apis {
     podName: string,
     podNamespace: string,
     createdAt: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     let query = `k8s/pod/logs?podname=${encodeURIComponent(podName)}&runid=${encodeURIComponent(
       runId,
@@ -97,10 +98,12 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
-    const response = await crossBrowserFetch(query, { cache: 'no-store', redirect: 'error' });
-    if (response.redirected) {
-      throw new Error('Pod log request was redirected. Check your sign-in and retry.');
-    }
+    // Fetch rejects redirects before returning a response. Keep that failure terminal.
+    const response = await crossBrowserFetch(query, {
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
     const text = await response.text();
     if (response.ok) {
       return text;
@@ -224,12 +227,14 @@ export class Apis {
     providerInfo,
     namespace,
     peek,
+    signal,
   }: {
     path: StoragePath;
     artifactUriQuery?: string;
     namespace?: string;
     providerInfo?: string;
     peek?: number;
+    signal?: AbortSignal;
   }): Promise<string> {
     let query = this.buildReadFileUrl({
       path,
@@ -239,7 +244,7 @@ export class Apis {
       peek,
       isDownload: false,
     });
-    return this._fetch(query);
+    return this._fetch(query, undefined, undefined, { signal });
   }
 
   /** Reads only the registered artifact's bounded, producer-generated preview. */
