@@ -1,6 +1,8 @@
 import logging
+import os
 import subprocess
 import time
+from pathlib import Path
 
 import urllib3
 from kubernetes import client, config
@@ -38,10 +40,45 @@ def log_pods():
             continue
 
 
+def preserve_restart_log(directory, pod_name, status):
+    # A later restart replaces Kubernetes' previous log, even on a deploy retry.
+    if (
+        status.name not in ('mysql', 'ml-pipeline-api-server')
+        or not status.restart_count
+    ):
+        return
+    path = Path(directory) / f'{pod_name}-previous.log'
+    try:
+        if path.exists():
+            return
+        previous = v1.read_namespaced_pod_log(
+            pod_name,
+            namespace,
+            container=status.name,
+            previous=True,
+            tail_lines=150,
+            _request_timeout=3,
+        )
+        if previous:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(previous)
+    except (
+        client.exceptions.ApiException,
+        urllib3.exceptions.HTTPError,
+        OSError,
+    ) as error:
+        logging.warning(
+            'Could not save previous log for %s (%s)',
+            pod_name,
+            type(error).__name__,
+        )
+
+
 def get_pod_statuses():
     pods = v1.list_namespaced_pod(namespace=namespace)
     statuses = {}
     observed_pods = []
+    diagnostics = os.environ.get('KFP_MIGRATION_DIAGNOSTICS')
     for pod in pods.items:
         pod_name = pod.metadata.name
         labels = pod.metadata.labels or {}
@@ -58,6 +95,8 @@ def get_pod_statuses():
             waiting_messages = []
             for status in container_statuses:
                 total += 1
+                if diagnostics:
+                    preserve_restart_log(diagnostics, pod_name, status)
                 if status.ready:
                     ready += 1
             for status in init_container_statuses + container_statuses:

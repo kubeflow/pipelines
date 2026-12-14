@@ -91,6 +91,60 @@ class WaitForPodsTest(unittest.TestCase):
         ):
             spec.loader.exec_module(self.module)
 
+    def test_migration_preserves_first_observed_restart(self) -> None:
+        api = self.module.v1
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, {'KFP_MIGRATION_DIAGNOSTICS': tmp}),
+        ):
+            for container in ('mysql', 'ml-pipeline-api-server'):
+                status = SimpleNamespace(
+                    name=container,
+                    ready=False,
+                    restart_count=1,
+                    state=SimpleNamespace(waiting=None),
+                )
+                pod = SimpleNamespace(
+                    metadata=SimpleNamespace(
+                        name=container + '-pod', labels={}, uid='uid'
+                    ),
+                    status=SimpleNamespace(
+                        phase='Running',
+                        container_statuses=[status],
+                        init_container_statuses=[],
+                    ),
+                )
+                api.list_namespaced_pod.return_value.items = [pod]
+                api.read_namespaced_pod_log.reset_mock()
+                api.read_namespaced_pod_log.return_value = 'first exit'
+                self.module.get_pod_statuses()
+                status.restart_count = 2
+                self.module.get_pod_statuses()
+                api.read_namespaced_pod_log.assert_called_once()
+                self.assertTrue(
+                    api.read_namespaced_pod_log.call_args.kwargs['previous']
+                )
+                self.assertEqual(
+                    (
+                        Path(tmp) / (pod.metadata.name + '-previous.log')
+                    ).read_text(),
+                    'first exit',
+                )
+
+    def test_missing_previous_log_does_not_block_readiness(self) -> None:
+        self.module.client.exceptions.ApiException = RuntimeError
+        self.module.urllib3.exceptions.HTTPError = ConnectionError
+        read = self.module.v1.read_namespaced_pod_log
+        read.side_effect = RuntimeError('previous container unavailable')
+        with tempfile.TemporaryDirectory() as tmp:
+            status = SimpleNamespace(name='mysql', restart_count=0)
+            self.module.preserve_restart_log(tmp, 'mysql-test', status)
+            read.assert_not_called()
+            status.restart_count = 1
+            with self.assertLogs(level='WARNING'):
+                self.module.preserve_restart_log(tmp, 'mysql-test', status)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
     def test_agent_classification_preserves_readiness_and_diagnostics(self):
         component_label = 'workflows.argoproj.io/component'
         cases = [
