@@ -95,7 +95,7 @@ jobs:
           "CREATE USER 'mlmd_transfer'@'%' IDENTIFIED WITH mysql_native_password BY 'mlmd_test'; GRANT ALL ON mlmd_transfer_test.* TO 'mlmd_transfer'@'%';"
         docker run --detach --rm --name transfer-mlmd --network host \
           --entrypoint /bin/metadata_store_server \
-          gcr.io/tfx-oss-public/ml_metadata_store_server:1.21.0 \
+          gcr.io/tfx-oss-public/ml_metadata_store_server:1.14.0 \
           --grpc_port=8080 --mysql_config_database=mlmd_transfer_test \
           --mysql_config_host=127.0.0.1 --mysql_config_port="$MYSQL_TEST_PORT" \
           --mysql_config_user=mlmd_transfer --mysql_config_password=mlmd_test \
