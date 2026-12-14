@@ -6,10 +6,9 @@ Use the complete update command for both Dependabot proposals and manual upgrade
 
 ## KFP 3.0 support boundary
 
-Master supports Argo Workflows 4.0.x and 4.1.x, with exact patch versions pinned in
-`COMPATIBILITY_VERSION` and `VERSION`. The default runtime uses 4.1.x; API and
-end-to-end CI also exercise the 4.0.x compatibility runtime. Keep each lane on its
-latest stable patch through coordinated upgrades, not floating image tags.
+The [compatibility matrix](../../README.md#dependencies-compatibility-matrix)
+lists the supported minor releases. API and end-to-end CI exercise the default
+runtime in `VERSION` and the older runtime in `COMPATIBILITY_VERSION`.
 
 [Upstream maintains the two most recent minor releases](https://argo-workflows.readthedocs.io/en/latest/releases/).
 As of October 2026 these are 4.0 and 4.1. Reassess the support floor when upstream
@@ -39,25 +38,37 @@ resolution leaves them unchanged. It uses the installed Go compiler and rejects
 an implicit compiler or Argo module-major change. Handle major migrations and
 compiler upgrades explicitly before using this command.
 
-The existing workflow also remains available: edit [VERSION](./VERSION), then run
-`make -C third_party/argo update`. To change the older supported release, edit
-[COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) before running the command. Keep
-it older than the current release. Both supported CI lanes remain enabled.
+The API and end-to-end matrices read both pin files at runtime through
+`sync_argo_versions.py --github-output`. The updater synchronizes the preload
+images without editing files in `.github/workflows`.
 
-Dependabot deliberately proposes the Argo Go module separately from the generic
-Go minor/patch batch. Its module and image proposals still need this command to
-update repository-specific references, including the executor command argument
-and upstream CRD Git refs. Run it with the proposal's target version and review
-one complete upgrade before approval. Normal version and security proposals
-remain enabled.
+Patch updates retain the older minor in
+[COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION). Before moving to a new minor,
+review the proposed support change with maintainers. Select a stable patch
+from the immediately preceding minor in `COMPATIBILITY_VERSION` and pass the
+new tag to the update command above. For example, before moving from 4.1 to
+4.2, retain 4.1 for compatibility. The updater rejects a 4.0 and 4.2 pair.
+Review the updated README matrix and require passing API and end-to-end runs
+on both pins. Major upgrades require a separate migration.
+
+## Dependabot proposals
+
+Dependabot may propose only a Go module or image update. Start a maintainer
+branch from the intended target branch and run the complete update command
+above with the proposed tag. Open a pull request with the synchronized changes,
+including the executor argument and CRD references. Verify that native PR checks
+run on the final commit before closing any superseded proposal.
+
+Do not push to the Dependabot branch with a workflow's `GITHUB_TOKEN`.
+That push can leave the new head without PR checks, and additional commits
+can prevent Dependabot from rebasing the proposal. A manual API or end-to-end
+run cannot substitute for the required PR checks. Follow each release branch's
+own support matrix and upgrade instructions.
 
 ## Verify the upgrade
 
-1. Refresh the tested patch versions in the public [compatibility notice](../../README.md)
-   for every upgrade; this notice is checked by the consistency tests and is not
-   rewritten by the update command. Update the compatibility matrix when either
-   supported release line changes. Review upstream release notes and migration
-   requirements; pin synchronization does not establish compatibility.
+1. Review the proposed README matrix and upstream release notes for changes to
+   compatibility or migration requirements.
 2. Check the synchronized references and review the full diff:
 
    ```bash

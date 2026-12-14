@@ -445,6 +445,13 @@ Keep fixture grants scoped to that account and namespace and authorization enabl
 
 ## Pinned Argo deployment manifests
 
+Use the [Argo upgrade guide](../../third_party/argo/UPGRADE.md) for coordinated
+updates. Standalone and native API matrices and end-to-end scenarios read
+both checked-in pins through shared image readiness. Keep the preceding minor
+in the compatibility lane when advancing the default on main. Verify the four
+required Argo compatibility specs in each eligible standalone run with
+`verify_migrated_specs.py` and `.github/resources/argo-compatibility-specs.json`.
+
 The Shared CI Images source job prepares the exact versions in
 `third_party/argo/VERSION` and `COMPATIBILITY_VERSION` once per producer attempt.
 Each upstream Git fetch gets three attempts, a 180-second per-attempt timeout,
