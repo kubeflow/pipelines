@@ -71,6 +71,7 @@ async function recoverRunner({github, context, group, core, expected, runs, stat
   await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun',
     {...repo, job_id:job.id, request:{retries:0}});
   core.info(`Requested hosted runner recovery for job ${job.id} on ${group.head}.`);
+  return true;
 }
 
 module.exports = {recoverRunner};

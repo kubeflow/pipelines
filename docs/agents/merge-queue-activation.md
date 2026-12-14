@@ -271,15 +271,24 @@ smoke test; isolated success does not establish every lifecycle case below.
 Scheduled recovery can rerun one interrupted job per live candidate SHA.
 It checks the latest required workflows and accepts only a single failed
 first attempt dispatched by the controller. The allowlist covers backend,
-SDK, API server, native migration, frontend and pipeline tests. The job must
-have an unfinished step, no failed step and the exact hosted-runner disconnect
-annotation. The scheduled job uses `checks: read` for that annotation.
+SDK, API server, native migration, frontend integration (`e2e-test-frontend.yml`)
+and pipeline tests. The frontend integration, native migration and SDK matrices
+use GitHub's default fail-fast behavior. A cancelled sibling disqualifies the
+run from recovery, even if a runner disconnect caused the cancellation.
+
+The interrupted job must have an unfinished step, no failed step and the
+exact hosted-runner disconnect annotation. Both the scheduled CI checks
+caller and the dedicated recovery workflow grant their queue writers
+`checks: read` for that annotation.
 Test failures, ordinary timeouts, cancellations and manual dispatches need
 investigation. No candidate code or logs run in the controller.
 
 Recovery requires the dispatch API budget and rechecks the queue, refs, policy
 and latest attempt around a `ci-queue-runner-recovery` reservation. An ambiguous
 response consumes the reservation. A rerun still needs the ordinary CI verdict.
+Once GitHub accepts a rerun, the sweep skips reconciliation for that head
+because the run list may still show the first failure. A completion event or
+a later sweep reconciles the result.
 GitHub may remove the entry before a scheduled sweep sees it. The existing
 post-removal admission policy handles that case separately.
 

@@ -340,8 +340,28 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['operations'][1]['options']['job_id'], 741)
         self.assertEqual(result['writes'][0]['sha'], HEAD)
         self.assertEqual(result['writes'][0]['state'], 'pending')
+        # The list API still reports the failed first attempt after the POST.
+        sweep = dispatch(method='dispatchCandidates', **fixture)
+        self.assertNotIn('error', sweep)
+        self.assertEqual(
+            [op['route'] for op in sweep['operations']], ['status', 'retry']
+        )
+        self.assertEqual(sweep['writes'], result['writes'])
         for change in [
             dict(eventName='workflow_run'),
+            dict(statuses=[dict(receipt, created_at='2026-11-01T12:00:01Z')]),
+            dict(jobs=[dict(job, runner_name='self-hosted')]),
+            dict(
+                jobs=[
+                    dict(
+                        job,
+                        steps=[
+                            dict(status='completed', conclusion='failure'),
+                            *job['steps'],
+                        ],
+                    )
+                ]
+            ),
             dict(statuses=[]),
             dict(statuses=[receipt, result['writes'][0]]),
             dict(statuses=[dict(receipt, creator={'login': 'other'})]),
