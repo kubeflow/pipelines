@@ -44,7 +44,6 @@ type ClonedRuntimeConfig = {
 export function getParameterStateForTemplate(
   specParameters: SpecParameters,
   previousSpecParameters: SpecParameters,
-  previousRuntimeParameters: RuntimeParameters,
   previousUpdatedParameters: RuntimeParameters,
 ): InitialParameterState {
   const initialState = getInitialParameterState(specParameters);
@@ -78,8 +77,8 @@ export function getParameterStateForTemplate(
     }
   });
 
-  // Preserve the live runtime map for matching keys only. Values are parsed
-  // from the editor strings above to avoid retaining values for removed inputs.
+  // Rebuild runtime values from the active schema so removed and changed inputs
+  // cannot leak into the request payload.
   Object.keys(runtimeParameters).forEach((key) => {
     if (!Object.prototype.hasOwnProperty.call(specParameters, key)) {
       delete runtimeParameters[key];
