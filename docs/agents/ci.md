@@ -539,10 +539,10 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   replicas at zero. Update both pins together after checking runtime provenance,
   operator-supported version, and all four file/S3 and cache-enabled/disabled
   combinations. The separate `red-hat-data-services` image selection is unchanged.
-- Multi-user CI uses the Kubeflow Community Distribution revision pinned in
-  `.github/resources/scripts/deploy-kfp.sh` for Dashboard v2.0.1 and Istio
-  1.31.3. Its manifests use `docker.io/istio` for control-plane,
-  gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
+- Multi-user CI pins the Kubeflow Community Distribution revision in
+  `.github/resources/scripts/ci-istio.sh` for Dashboard v2.0.1 and the Istio
+  1.31.3 base manifests. The local overlay updates the control plane, gateway,
+  CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
 
@@ -907,7 +907,7 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 ### Istio prerequisite patch coverage
 
-The release deployment script can select the local
+The CI and release deployment scripts use the local
 `manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
 1.31 image patches without upgrading the prerequisite manifest API surface. Its
 three runtime images, CNI version setting, and injected-sidecar version must

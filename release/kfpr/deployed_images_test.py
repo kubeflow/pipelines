@@ -12,6 +12,31 @@ import yaml
 from . import deployed_images as inventory
 
 
+def istio_documents(values):
+    version = values['global']['tag']
+    return [
+        {
+            'kind': 'Pod',
+            'spec': {
+                'containers': [
+                    {'image': name + ':' + version}
+                    for name in sorted(inventory.ISTIO_REPOSITORIES)
+                ]
+            },
+        },
+        {
+            'kind': 'ConfigMap',
+            'metadata': {'name': 'istio-sidecar-injector'},
+            'data': {'values': json.dumps(values)},
+        },
+        {
+            'kind': 'ConfigMap',
+            'metadata': {'name': 'istio-cni-config'},
+            'data': {'CURRENT_AGENT_VERSION': version},
+        },
+    ]
+
+
 def write_inventory_fixture(directory, image='example.org/controller:v1'):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -290,10 +315,18 @@ class InventoryTest(unittest.TestCase):
         # The scheduled inventory parses these scripts from each branch head.
         root = Path(__file__).resolve().parents[2]
         output = self.path / 'checkout'
-        rendered = 'spec:\n  containers:\n  - image: example.org/app:v1\n'
+
+        def render(command, **kwargs):
+            if command[-1] == str(root / inventory.ISTIO_OVERLAY):
+                values = json.loads(
+                    (root / inventory.ISTIO_INPUTS[1]).read_text()
+                )
+                return yaml.safe_dump_all(istio_documents(values))
+            return 'spec:\n  containers:\n  - image: example.org/app:v1\n'
+
         with (
             mock.patch.object(
-                inventory.subprocess, 'check_output', return_value=rendered
+                inventory.subprocess, 'check_output', side_effect=render
             ),
             mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
         ):
@@ -307,6 +340,7 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(
             set(prerequisites), {*inventory.PREREQUISITES, 'cert-manager'}
         )
+        self.assertEqual(prerequisites['istio'], inventory.ISTIO_OVERLAY)
         self.assertTrue(prerequisites['profiles'].endswith('?ref=' + sha))
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
@@ -688,27 +722,7 @@ class IstioPatchInventoryTest(unittest.TestCase):
         sources[inventory.ISTIO_INPUTS[0]] = yaml.safe_dump(self.overlay)
         sources[inventory.ISTIO_INPUTS[1]] = json.dumps(values)
         _, self.inputs['prerequisites'] = inventory._pins(sources)
-        self.documents = [
-            {
-                'kind': 'Pod',
-                'spec': {
-                    'containers': [
-                        {'image': name + ':' + version}
-                        for name in sorted(inventory.ISTIO_REPOSITORIES)
-                    ]
-                },
-            },
-            {
-                'kind': 'ConfigMap',
-                'metadata': {'name': 'istio-sidecar-injector'},
-                'data': {'values': json.dumps(values)},
-            },
-            {
-                'kind': 'ConfigMap',
-                'metadata': {'name': 'istio-cni-config'},
-                'data': {'CURRENT_AGENT_VERSION': version},
-            },
-        ]
+        self.documents = istio_documents(values)
 
     def discover(self):
         self.renders['prerequisite/istio'] = yaml.safe_dump_all(self.documents)
