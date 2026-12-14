@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -179,6 +180,9 @@ func NewArchivedRunRetryError(runID string) error {
 type RunStoreInterface interface {
 	// CreateRun creates a run entry. Does not create children tasks.
 	CreateRun(run *model.Run) (*model.Run, error)
+
+	// GetRunLogScope resolves the namespace and workflow without hydrating the run.
+	GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error)
 
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
@@ -453,6 +457,44 @@ func (s *RunStore) buildSelectRunsQuery(selectCount bool, opts *list.Options,
 		return "", nil, util.NewInternalServerError(err, "Failed to list runs: %v", err)
 	}
 	return sql, args, err
+}
+
+// GetRunLogScope resolves only the fields needed for readLog. Preserve the
+// legacy reference fallback from scanRowsToRuns before using the experiment.
+func (s *RunStore) GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error) {
+	q := s.dbDialect.QuoteIdentifier
+	refJoin := func(alias string) string {
+		return fmt.Sprintf("%s AS %s ON %s.%s = r.%s AND %s.%s = ? AND %s.%s = ?",
+			q("resource_references"), alias, alias, q("ResourceUUID"), q("UUID"),
+			alias, q("ResourceType"), alias, q("ReferenceType"))
+	}
+	experimentID := fmt.Sprintf("COALESCE(NULLIF(r.%s, ''), er.%s)", q("ExperimentUUID"), q("ReferenceUUID"))
+	builder := s.dbDialect.QueryBuilder().
+		Select("r."+q("Namespace"), "r."+q("Name"), "nr."+q("ReferenceUUID"), "e."+q("Namespace")).
+		From(q("run_details")+" AS r").
+		LeftJoin(refJoin("nr"), model.RunResourceType, model.NamespaceResourceType).
+		LeftJoin(refJoin("er"), model.RunResourceType, model.ExperimentResourceType).
+		LeftJoin(fmt.Sprintf("%s AS e ON e.%s = %s", q("experiments"), q("UUID"), experimentID)).
+		Where(sq.Eq{"r." + q("UUID"): runID})
+	query, args, err := s.dbDialect.FinalizeSelect(builder)
+	if err != nil {
+		return "", "", util.NewInternalServerError(err, "Failed to build run log scope query")
+	}
+	var namespaceRef, experimentNamespace sql.NullString
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&namespace, &workflow, &namespaceRef, &experimentNamespace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", util.NewResourceNotFoundError("Run", runID)
+	}
+	if err != nil {
+		return "", "", util.NewInternalServerError(err, "Failed to read run log scope")
+	}
+	if namespace == "" {
+		namespace = namespaceRef.String
+	}
+	if namespace == "" || namespace == model.NoNamespace {
+		namespace = experimentNamespace.String
+	}
+	return namespace, workflow, nil
 }
 
 // GetRun Get the run manifest from Workflow CRD.
