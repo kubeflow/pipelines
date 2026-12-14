@@ -229,9 +229,9 @@ jobs:
           source .github/resources/scripts/ci-mysql.sh
           mysql_bootstrap=$(new_ci_mysql_context) || mysql_bootstrap=""
           kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=$release"
-          kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
-          # The pinned MySQL deployment has no readiness probe.
+          # A crash-looping first install may need recovery before rollout can finish.
           wait_for_mysql_tcp kubeflow deployment/mysql 240 "$mysql_bootstrap"
+          kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
           kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
 
       - name: Install Istio for the maintenance ingress test

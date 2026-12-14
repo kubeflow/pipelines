@@ -37,6 +37,10 @@ kubectl() {
       echo "PATCH ${!#}"
       PATCHED=yes
       if [[ "$PATCH_ERROR" == yes ]]; then return 1; fi ;;
+    *'rollout status deployment/mysql'*)
+      # A crash-looping MySQL pod stays unavailable until recovery.
+      [[ "$READY" == yes || "$PATCHED" == yes ]] || return 1
+      [[ "$ROLLOUT_ERROR" != yes ]] || return 1 ;;
     *'rollout status deployment/ml-pipeline'*) echo api-rollout ;;
   esac
 }
@@ -44,7 +48,9 @@ kubectl() {
 
 
 class MySQLFixtureTest(unittest.TestCase):
-    def deploy(self, script=DEPLOY, **overrides):
+    def deploy(
+        self, script: str = DEPLOY, **overrides: str
+    ) -> subprocess.CompletedProcess[str]:
         deployment = yaml.safe_load(
             (
                 ROOT
@@ -62,6 +68,7 @@ class MySQLFixtureTest(unittest.TestCase):
             READY='retry',
             CODE='MY-010457',
             PATCH_ERROR='no',
+            ROLLOUT_ERROR='no',
             DEPLOYMENT=json.dumps(deployment),
         )
         env.update(overrides)
@@ -74,7 +81,7 @@ class MySQLFixtureTest(unittest.TestCase):
             timeout=10,
         )
 
-    def test_partial_initialization_retries_once_before_api(self):
+    def test_partial_initialization_retries_once_before_api(self) -> None:
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count('PATCH '), 1)
@@ -95,7 +102,7 @@ class MySQLFixtureTest(unittest.TestCase):
         )
         self.assertEqual(patch[1]['value'], 'ci-retry-test-uid')
 
-    def test_shared_deploy_handles_missing_previous_log(self):
+    def test_shared_deploy_handles_missing_previous_log(self) -> None:
         script = (ROOT / '.github/resources/scripts/deploy-kfp.sh').read_text()
         start = script.index('source "${C_DIR}/ci-mysql.sh"')
         end = script.index('# The TLS and kubernetes-native lanes', start)
@@ -115,7 +122,7 @@ retry() { :; }
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.count('PATCH '), expected)
 
-    def test_no_reset_for_existing_or_unrelated_failure(self):
+    def test_no_reset_for_existing_or_unrelated_failure(self) -> None:
         for changes in [
             dict(EXISTING='persistentvolumeclaim/mysql-pv-claim'),
             dict(CODE='MY-010119'),
@@ -128,7 +135,7 @@ retry() { :; }
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('PATCH ', result.stdout)
 
-    def test_existing_subpath_cannot_be_replaced(self):
+    def test_existing_subpath_cannot_be_replaced(self) -> None:
         deployment = yaml.safe_load(
             (
                 ROOT
@@ -143,12 +150,18 @@ retry() { :; }
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('PATCH ', result.stdout)
 
-    def test_healthy_startup_never_changes_mount(self):
+    def test_healthy_startup_never_changes_mount(self) -> None:
         result = self.deploy(READY='yes')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('PATCH ', result.stdout)
 
-    def test_patch_failure_and_repeated_failure_stay_red(self):
+    def test_failed_mysql_rollout_after_sql_stops_api(self) -> None:
+        result = self.deploy(READY='yes', ROLLOUT_ERROR='yes')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MySQL TCP query ready', result.stdout)
+        self.assertNotIn('api-rollout', result.stdout)
+
+    def test_patch_failure_and_repeated_failure_stay_red(self) -> None:
         for changes in [dict(READY='no'), dict(PATCH_ERROR='yes')]:
             with self.subTest(changes=changes):
                 result = self.deploy(**changes)
