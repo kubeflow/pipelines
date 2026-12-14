@@ -11,6 +11,12 @@
       "archive": "archives/kfp-ui-modernization-evidence-a058b109.tar.gz",
       "sha256": "7cac429d045e7b2870c3199a76642f391667664abfcfb7f29fbc40352ca95bde",
       "verifiedIndexedFiles": 41
+    },
+    {
+      "sourceCommit": "226860f46430378c9358c46160a4f7308a1e3d31",
+      "archive": "archives/comparison-14195.zip",
+      "sha256": "d4bea9fca683709b177885c2ebdac3d0439ca040360a7d3805b4eea3b9fa65f6",
+      "summary": "archives/comparison-14195.md"
     }
   ]
 }
