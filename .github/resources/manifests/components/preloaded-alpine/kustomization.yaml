@@ -13,16 +13,31 @@ replacements:
     targets:
       - select:
           kind: Deployment
-          name: ml-pipeline|metadata-grpc-deployment
+          name: ml-pipeline
         fieldPaths:
           - spec.template.spec.initContainers.[name=wait-for-database].image
       - select:
           kind: Deployment
-          name: ml-pipeline-(persistenceagent|scheduledworkflow)
+          name: metadata-grpc-deployment
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-database].image
+      - select:
+          kind: Deployment
+          name: ml-pipeline-persistenceagent
         fieldPaths:
           - spec.template.spec.initContainers.[name=wait-for-ml-pipeline].image
       - select:
           kind: Deployment
-          name: ml-pipeline|metadata-writer
+          name: ml-pipeline-scheduledworkflow
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-ml-pipeline].image
+      - select:
+          kind: Deployment
+          name: ml-pipeline
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-metadata-grpc].image
+      - select:
+          kind: Deployment
+          name: metadata-writer
         fieldPaths:
           - spec.template.spec.initContainers.[name=wait-for-metadata-grpc].image
