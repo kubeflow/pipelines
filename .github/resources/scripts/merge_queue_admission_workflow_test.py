@@ -188,7 +188,9 @@ class AdmissionWorkflowTest(unittest.TestCase):
             self.assertEqual(duplicate, first)
             self.assertNotEqual(rebuilt, first)
         self.assertNotIn('needs', job)
-        self.assertEqual(job['permissions'], self.job['permissions'])
+        self.assertEqual(
+            job['permissions'], {**self.job['permissions'], 'checks': 'read'}
+        )
         self.assertEqual(
             job['steps'][0]['with']['ref'], '${{ github.workflow_sha }}'
         )

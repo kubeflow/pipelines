@@ -217,7 +217,10 @@ candidate, base and queue policy before reserving those workflows, writes at
 most four reservations at once and waits for all writes to settle. It validates
 again before each wave of up to four dispatches. A replacement detected at that boundary stops the batch and all
 later batches for that candidate. Each subsequent batch reads a fresh snapshot.
-The controller waits at least 120
+
+The following retry limits apply to workflow registration only. A confirmed
+hosted runner disconnect has a separate [job retry](#hosted-runner-recovery)
+after registration. The registration controller waits at least 120
 seconds for run registration before retrying a missing run, with a maximum of
 three dispatch attempts. These receipts are not passing CI evidence. Registered
 failed or cancelled runs are never automatically retried; use an intentional
@@ -256,6 +259,23 @@ after candidate failure. Temporary rules and branches were removed. See
 and quota/runtime measurements. Explicit controller wakeups and temporary branch
 aliases mean production event routing and scheduled recovery still need a cutover
 smoke test; isolated success does not establish every lifecycle case below.
+
+### Hosted runner recovery
+
+Scheduled recovery can rerun one interrupted job per live candidate SHA.
+It checks the latest required workflows and accepts only a single failed
+first attempt dispatched by the controller. The allowlist covers backend,
+SDK, API server, native migration, frontend and pipeline tests. The job must
+have an unfinished step, no failed step and the exact hosted-runner disconnect
+annotation. The scheduled job uses `checks: read` for that annotation.
+Test failures, ordinary timeouts, cancellations and manual dispatches need
+investigation. No candidate code or logs run in the controller.
+
+Recovery requires the dispatch API budget and rechecks the queue, refs, policy
+and latest attempt around a `ci-queue-runner-recovery` reservation. An ambiguous
+response consumes the reservation. A rerun still needs the ordinary CI verdict.
+GitHub may remove the entry before a scheduled sweep sees it. The existing
+post-removal admission policy handles that case separately.
 
 ## Prepared Tide change
 
