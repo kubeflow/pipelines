@@ -20,6 +20,13 @@ from pathlib import Path
 
 MAX_BYTES = 16 * 1024 * 1024
 
+# Ginkgo's JUnit timeline prints report headers at column zero and indents
+# their contents. Both of these hooks collect logs shared by parallel specs.
+SHARED_ENTRY = re.compile(
+    r'^(?:Pod Log|Workflow Controller Logs) - .*?(?=^\S|\Z)',
+    re.MULTILINE | re.DOTALL,
+)
+
 
 def signals(text: str, suite: str) -> set[str]:
     found = set()
@@ -69,9 +76,16 @@ def evidence(suite: str, directory: Path, log: Path | None) -> dict:
                     ),
                     suite,
                 )
-                # Ginkgo attaches the failed spec's transcript here.
                 for transcript in case.findall('system-err'):
-                    codes.update(signals(transcript.text or '', suite))
+                    text = transcript.text or ''
+                    start = 0
+                    for entry in SHARED_ENTRY.finditer(text):
+                        codes.update(
+                            signals(text[start : entry.start()], suite)
+                        )
+                        ambient.update(signals(entry.group(), suite))
+                        start = entry.end()
+                    codes.update(signals(text[start:], suite))
                 direct.update(codes)
                 matched += bool(codes)
         except (ET.ParseError, OSError):

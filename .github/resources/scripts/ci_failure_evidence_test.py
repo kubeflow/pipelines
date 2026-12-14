@@ -129,22 +129,29 @@ class FailureEvidenceTest(unittest.TestCase):
                 self.check_callers(report['env']['SUITE'])
 
     def check_callers(self, expression: str) -> None:
-        for filename, expected in [
-            ('api-server-tests.yml', ['api'] * 4),
-            ('compiler-tests.yml', ['compiler']),
-            ('e2e-test.yml', ['e2e'] * 3 + ['mlflow']),
-        ]:
-            workflow = yaml.safe_load(
-                (SCRIPT.parents[2] / 'workflows' / filename).read_text()
-            )
+        expected = {
+            'api-server-tests.yml': ['api'] * 4,
+            'compiler-tests.yml': ['compiler'],
+            'e2e-test.yml': ['e2e'] * 3 + ['mlflow'],
+        }
+        callers = {}
+        action = './.github/actions/test-and-report'
+        for path in (SCRIPT.parents[2] / 'workflows').iterdir():
+            if path.suffix not in {'.yml', '.yaml'}:
+                continue
+            text = path.read_text()
+            if action not in text:
+                continue
+            workflow = yaml.safe_load(text)
             suites = []
             for job in workflow['jobs'].values():
                 for step in job.get('steps', []):
-                    if step.get('uses') != './.github/actions/test-and-report':
+                    if step.get('uses') != action:
                         continue
                     inputs = step['with']
                     directory = render(
-                        inputs['test_directory'], {'env': workflow['env']}
+                        inputs['test_directory'],
+                        {'env': workflow.get('env', {})},
                     )
                     suites.append(
                         render(
@@ -159,7 +166,8 @@ class FailureEvidenceTest(unittest.TestCase):
                             },
                         )
                     )
-            self.assertCountEqual(suites, expected)
+            if suites:
+                callers[path.name] = sorted(suites)
             for suite in set(suites):
                 self.assertEqual(
                     self.emit(suite, '<testcase><failure/></testcase>')[
@@ -167,6 +175,41 @@ class FailureEvidenceTest(unittest.TestCase):
                     ],
                     suite,
                 )
+
+        self.assertEqual(callers, expected)
+
+    def test_shared_ginkgo_entries_are_ambient(self) -> None:
+        for suite, entry in [
+            ('api', 'Pod Log'),
+            ('e2e', 'Workflow Controller Logs'),
+        ]:
+            with self.subTest(entry=entry):
+                result = self.emit(
+                    suite,
+                    '<testcase><failure>assertion</failure><system-err>'
+                    f'{entry} - suite_test.go:183 @ 12/14/26 00:56:34.921\n'
+                    '  private-data\n\n  Temporary failure in name resolution\n'
+                    '  Failed to pull image 503</system-err></testcase>',
+                )
+                self.assertEqual(result['direct'], [])
+                self.assertEqual(result['matched'], 0)
+                self.assertEqual(
+                    result['ambient'],
+                    ['dns_temporary_failure', 'image_service_unavailable'],
+                )
+
+    def test_test_log_after_shared_entry_stays_direct(self) -> None:
+        result = self.emit(
+            'api',
+            '<testcase><failure/><system-err>'
+            'Pod Log - suite_test.go:183 @ 12/14/26 00:56:34.921\n'
+            '  Failed to pull image 503\n'
+            'Test Log - suite_test.go:185 @ 12/14/26 00:56:34.922\n'
+            '  Temporary failure in name resolution</system-err></testcase>',
+        )
+        self.assertEqual(result['direct'], ['dns_temporary_failure'])
+        self.assertEqual(result['matched'], 1)
+        self.assertEqual(result['ambient'], ['image_service_unavailable'])
 
     def test_only_failed_case_stderr_is_direct(self) -> None:
         result = self.emit(

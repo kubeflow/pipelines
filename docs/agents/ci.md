@@ -474,8 +474,10 @@ attempt, failed test count and number of failed tests with recognized signals.
 Suite values are `api` for API server tests, `compiler` for compiler tests,
 `mlflow` for MLflow E2E, `e2e` for other E2E and `sdk` for SDK regression.
 `direct` codes come from JUnit failure or error bodies and messages and the
-failed case’s own `system-err` transcript. `ambient` codes come from shared pod
-or SDK logs and may belong to another test. SDK log discovery uses
+failed case’s own `system-err` transcript. Ginkgo also embeds shared `Pod Log`
+and `Workflow Controller Logs` entries in that transcript. Signals in these
+entries and shared pod or SDK logs are `ambient` because they may belong to
+another test. They do not count toward `matched`. SDK log discovery uses
 `sdk-regression*.log` unless an explicit `--log` path overrides it.
 `junit_complete` requires a failed case and readable, parseable reports.
 `logs_complete` requires at least one shared log and successful reads.
