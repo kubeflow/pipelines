@@ -65,6 +65,16 @@ can prevent Dependabot from rebasing the proposal. A manual API or end-to-end
 run cannot substitute for the required PR checks. Follow each release branch's
 own support matrix and upgrade instructions.
 
+## Reviewing retained patches
+
+Check upstream patch releases for the retained minor during release
+preparation and when a relevant fix ships. Dependabot does not propose
+updates to `COMPATIBILITY_VERSION`. Use Go at least as new as the version
+in [go.mod](../../go.mod) because the updater runs `go mod tidy` with
+`GOTOOLCHAIN=local`. Even for a compatibility-only patch, [verify the
+upgrade](#verify-the-upgrade), including README review and the API and E2E
+runs on both pins.
+
 ## Verify the upgrade
 
 1. Review the proposed README matrix and upstream release notes for changes to
