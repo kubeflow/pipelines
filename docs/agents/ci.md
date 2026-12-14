@@ -161,6 +161,17 @@ one selection, hashes every archive, and validates all records with one fresh
 artifact inventory and one live producer-run read before loading either set.
 This reduces verification metadata reads from four to two per deployment job
 for a single-page inventory (and removes a duplicate downloader invocation).
+Shared CI image downloads fail an attempt after five minutes without new
+response bytes. Concurrent bundles share the inactivity timer. The wrapper
+clears required files before its one retry. Other downloads keep their previous
+behavior. Each minute and at exit, check the attempt's received bytes, average
+bytes per second and seconds since progress. The timer starts before the first
+response and also covers extraction after the last byte.
+Pipeline E2E jobs, including both nested runners, cap the full Deploy KFP step
+at 45 minutes, including image preparation and installation retries. Even an
+active download must fit within this budget. Use the last phase message to
+locate a stall.
+
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
 application download plus verification therefore uses four REST requests instead
@@ -205,7 +216,7 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 
 - The bundled MySQL database stays on 8.4 LTS. Pin its exact patch and multi-platform index digest in `manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml` and keep `.github/resources/runtime-base-images.txt` identical after registry-name normalization. Dependabot ignores versions outside 8.4, while patch and digest refreshes remain enabled. Review future proposals for both references; the preload consistency test rejects drift. Major/LTS migrations require explicit authentication, persisted-data upgrade, and recovery validation, not an image-only bump.
 - The analyzer lockfile is generated with gh-aw v1.4.8 (`gh aw compile ai-analyzer`); keep `.github/aw/actions-lock.json` with the generated update. The compiler reserves job-wide OIDC token issuance in activation and conclusion for its admission protocol, even when admission is disabled. The agent and detection jobs only receive the Copilot inference grant. The `github/gh-aw-actions/setup` version in the lockfile must equal its `compiler_version`, because the setup action only trusts the firewall and Copilot CLI releases its own compiler pins. A Dependabot bump of the setup action alone fails every analyzer run before the agent starts; recompile with the matching gh-aw instead. `analyzer_lock_versions_test.py` enforces this. Actionlint v1.7.12 does not yet understand GitHub's `concurrency.queue`, `copilot-requests` permission, or `job.workflow_sha`. `.github/actionlint.yaml` ignores only those exact diagnostics in `ai-analyzer.lock.yml`; `actionlint_compatibility_test.py` checks the exception scope and generated values. Remove these exceptions once actionlint supports the fields; do not exclude the generated workflow from linting. The compiler excludes collector endpoint/header credentials from both the primary agent and threat-detection sandboxes while retaining host/API-proxy telemetry; `analyzer_telemetry_isolation_test.py` guards both boundaries.
-- Automatic `E2EParallelNested` tests use `e2e-nested.yml` with three workers per cache and Argo combination. After image loading, three or more slow etcd WAL syncs in 90 seconds plus a scheduler/controller-manager restart or an unsuccessful API readiness probe trigger a 30-second observation window. Two or more new slow syncs move that configuration to one fresh runner with the same image state. A second degraded runner fails the lane. Inconclusive probes continue through normal deployment and tests. Deployment and test failures never request replacement. Manual dispatch retains its label and worker overrides.
+- Automatic `E2EEssential` and `E2EParallelNested` tests use `e2e-nested.yml` with ten and three workers respectively per cache and Argo combination. After image loading, three or more slow etcd WAL syncs in 90 seconds plus a scheduler/controller-manager restart or an unsuccessful API readiness probe trigger a 30-second observation window. Two or more new slow syncs move that configuration to one fresh runner with the same image state. A second degraded runner fails the lane. Inconclusive probes continue through normal deployment and tests. Deployment and test failures never request replacement. Manual dispatch retains its label and worker overrides.
 - The backend test workflow and shared `test-and-report` action prefetch root Go modules through `download-go-modules.sh`. It preserves an explicit `GOPROXY`, otherwise defaults to `https://proxy.golang.org|direct`, and leaves checksum verification unchanged. Downloads get up to three attempts with ten-second delays inside one five-minute deadline plus a ten-second termination grace. The backend workflow downloads before its single-run module-tidy check and test suite; the shared action downloads after cache restore and before API setup. Exhaustion or timeout stops the job before tests; test execution itself is never retried.
 - Generated API validation watches `backend/api/hack/**`, including the Go compatibility generator. Canonical v2 generation also refreshes v2beta1 Go import shims; the test-only frozen legacy descriptor snapshot is never regenerated from v2.
 - Namespace transfer regression tests run with backend CI, including MySQL/PostgreSQL history checks through `KFP_HISTORY_MYSQL_TEST_DSN` and `KFP_HISTORY_POSTGRES_TEST_DSN`. Tests allocate isolated databases/schemas and require create/drop permissions. Self-service HTTP and authorization tests cover bounded archives, preview/apply and namespace isolation; frontend CI covers the export/import page. Local engine integration subtests skip without their DSNs.
@@ -474,6 +485,23 @@ When changing Argo pins or resource layouts, run the artifact/workflow tests and
 render namespace, cluster-scoped, and cluster-install overlays for both versions.
 
 ## Common CI failures
+
+Failed test-and-report and SDK regression steps emit a best-effort
+`KFP_FAILURE_V1` notice. Its JSON records the suite, candidate SHA, run ID,
+attempt, failed test count and number of failed tests with recognized signals.
+Suite values are `api` for API server tests, `compiler` for compiler tests,
+`mlflow` for MLflow E2E, `e2e` for other E2E and `sdk` for SDK regression.
+`direct` codes come from JUnit failure or error bodies and messages and the
+failed case’s own `system-err` transcript. Ginkgo also embeds shared `Pod Log`
+and `Workflow Controller Logs` entries in that transcript. Signals in these
+entries and shared pod or SDK logs are `ambient` because they may belong to
+another test. They do not count toward `matched`. SDK log discovery uses
+`sdk-regression*.log` unless an explicit `--log` path overrides it.
+`junit_complete` requires a failed case and readable, parseable reports.
+`logs_complete` requires at least one shared log and successful reads.
+Files over 16 MiB mark their source incomplete. `complete` requires both.
+These signals are diagnostic clues. Reports never include raw test output.
+Missing notices must not affect test results.
 
 - For a green PR that is not queued, inspect its optional `merge-queue-admission`
   status and unresolved review conversations. A cancelled shared `queue_admission`
@@ -796,7 +824,7 @@ image tags as part of the Git branch rename.
 - Scheduled recovery keeps the paginated REST PR listing and batches exact upstream-repository commit-status reads in sequential GraphQL groups of at most 50 unique heads. Missing or malformed commit evidence fails discovery; absent status contexts remain recovery candidates. Three times per hour discovery uses batched check-run counts to defer idle failed PRs to the hourly full sweep (see [external-check recovery](ci-passed.md#external-check-recovery)). The ordinary recovery path also checks always-required, unfiltered PR lanes before starting a full assessment for a head whose aggregate status is already failure. A confirmed missing, failed, or old-base required lane can retain that existing failure. Pending statuses always receive full recovery, preserving missing-workflow deadlines and newly failed checks. Active attempts receive ordinary recovery. If a successful rerun has just finished and the check counts still include a superseded failure, a narrow sweep can defer the PR until the hourly sweep. This read-only check shares trusted base metadata only within one sweep; it never publishes success, caches mutable run evidence across sweeps, or changes the recovery interval. Run `ci_recovery_preflight_test.py` with the CI gate regressions when changing this selection.
 - Image-artifact readiness revalidates every REST page using ETags in a temporary per-wait cache. Only complete successful responses are returned; a 304 requires an exact-URL prior response. `list-image-artifacts.sh` and the shared-image polling client apply the same last-page rule: a stored last page that is full is read unconditionally, so it cannot end the inventory before a new page. This reduces primary quota consumption, not HTTP request count or secondary-limit pressure. Preserve the configured polling cadence, producer/grace handling, and parallel image-build/cluster preparation.
 
-- Merge-queue admission is inactive unless `.github/merge-queue-policy.json` explicitly enables a development branch and GitHub reports an active `merge_queue` ruleset rule. Admission, explicit queue CI dispatch, and `ci-passed` writes use builtin `GITHUB_TOKEN`; no additional App or PAT is required. Recovery runs every five minutes, subject to GitHub scheduling delays. Per-candidate/workflow dispatch receipts allow 120 seconds for run registration and at most three dispatch attempts; only a [confirmed hosted runner disconnect](merge-queue-activation.md#hosted-runner-recovery) qualifies for an automatic job rerun. A successful enqueue consumes the workflow snapshot fingerprint attached to the trusted PR success in `queue-admission-attempt`. If GitHub removes that candidate for failed checks, admission may retry once after a 15-minute cooldown, with unchanged head, fresh successful CI evidence, approvals and no holds. A durable `queue-admission-retry` reservation is written before enqueueing; the same fingerprint cannot retry again, even when an API response is lost. Manual removals do not qualify. Current run IDs, attempts, states and conclusions must still match the published fingerprint; a deliberate PR-workflow rerun followed by verified success starts a new admission budget. Preserve Prow approval and hold policy, current-head CI/retarget verification, and queue-candidate rechecks. See [activation and offline Tide patch](merge-queue-activation.md). Run `ci_merge_queue_policy_test.py`, `merge_queue_admission_test.py`, `merge_queue_admission_workflow_test.py`, `ci_merge_group_test.py`, `merge_queue_dispatch_test.py`, `merge_queue_dispatch_workflows_test.py`, and `prepare_tide_merge_queue_test.py` when changing this boundary.
+- Merge-queue admission is inactive unless `.github/merge-queue-policy.json` explicitly enables a development branch and GitHub reports an active `merge_queue` ruleset rule. Admission, explicit queue CI dispatch, and `ci-passed` writes use builtin `GITHUB_TOKEN`; no additional App or PAT is required. Recovery runs every five minutes, subject to GitHub scheduling delays. Per-candidate/workflow dispatch receipts allow 120 seconds for run registration and at most three dispatch attempts; only a [confirmed hosted runner disconnect](merge-queue-activation.md#hosted-runner-recovery) qualifies for an automatic job rerun. A successful enqueue consumes the workflow snapshot fingerprint attached to the trusted PR success in `queue-admission-attempt`. For failed checks, [queue recovery](merge-queue-activation.md) allows one retry after 15 minutes and two more after 30 and 60 minutes only for recognized provisioning failures. Deterministic checks stop recovery. Shared failures pause it. Each retry needs a durable `queue-admission-retry` reservation and a later acknowledged admission before another attempt is possible. Manual removals do not qualify. Current run IDs, attempts, states and conclusions must still match the published fingerprint; a deliberate PR-workflow rerun followed by verified success starts a new admission budget. Preserve Prow approval and hold policy, current-head CI/retarget verification, and queue-candidate rechecks. See [activation and offline Tide patch](merge-queue-activation.md). Run `ci_merge_queue_policy_test.py`, `merge_queue_admission_test.py`, `merge_queue_admission_workflow_test.py`, `ci_merge_group_test.py`, `merge_queue_dispatch_test.py`, `merge_queue_dispatch_workflows_test.py`, and `prepare_tide_merge_queue_test.py` when changing this boundary.
 
 Queue dispatch reads candidate/base refs, the current default branch, queue
 membership, and approval policy together through a fresh GraphQL snapshot, then
@@ -818,6 +846,28 @@ the candidate pending if positions remain unsettled, unless required CI
 already failed. Discovery and admission cleanup retain their existing error
 handling, including possible dequeue after an enqueue. Invalid identities,
 truncation and policy failures still fail verification.
+
+If the dispatch guard is the only failing job in `ci-images.yml` and it
+confirms a stale base, scheduled recovery can redispatch the producer.
+Consumers that passed their guard but failed producer verification are
+ineligible for this retry. Confirm that the exact candidate is still queued
+and the new producer succeeded on that SHA. If the producer and consumer use different bases, both bases
+must be verified ancestors of that candidate and the queue refs must match.
+Stop if either ancestry check fails. Compare the consumer's original
+`queue_base_sha` with the current target branch SHA.
+
+- If they match, rerun the entire affected consumer workflow.
+- If they differ, a rerun retains the stale input and will fail the guard.
+  Revalidate the candidate and its ancestry, then request a fresh dispatch
+  with the current base SHA and unchanged candidate ref and head SHA.
+  Stop if the candidate changed or no longer contains the base.
+
+On the first live stale-base failure, inspect the original attempt with
+`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
+In the guard job, confirm that `Validate exact queue dispatch identity` failed
+and the successful step name is `Stale queue base <sha>` with the original
+reserved base SHA substituted. A missing or unevaluated marker prevents
+automatic redispatch.
 
 When a candidate disappears during scheduled dispatch or status reconciliation,
 skip the obsolete SHA only after a complete fresh queue read excludes it and

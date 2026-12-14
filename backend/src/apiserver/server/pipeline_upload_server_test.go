@@ -40,6 +40,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -1128,4 +1129,43 @@ func TestPipelineUploadAuthorizationErrorDoesNotExposeInfrastructureDetails(t *t
 			assert.NotContains(t, err.Error(), "permission to create")
 		})
 	}
+}
+
+type contextCheckingSubjectAccessReviewClient struct {
+	seenErr error
+}
+
+func (c *contextCheckingSubjectAccessReviewClient) Create(ctx context.Context, _ *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	c.seenErr = ctx.Err()
+	if c.seenErr != nil {
+		return nil, c.seenErr
+	}
+	return &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+}
+
+func TestCanUploadVersionedPipeline_PropagatesRequestContext(t *testing.T) {
+	for _, key := range []string{common.MultiUserMode, common.KubeflowUserIDHeader} {
+		previous := viper.Get(key)
+		t.Cleanup(func() { viper.Set(key, previous) })
+	}
+	viper.Set(common.MultiUserMode, true)
+	viper.Set(common.KubeflowUserIDHeader, "kubeflow-userid")
+
+	clients, _ := setupClientManagerAndServer()
+	defer clients.Close()
+	reviewClient := &contextCheckingSubjectAccessReviewClient{}
+	clients.SubjectAccessReviewClientFake = reviewClient
+	server := updateClientManager(clients, util.NewFakeUUIDGeneratorOrFatal(fakeVersionUUID, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "/apis/v2beta1/pipelines/upload?namespace=tenant-ns", nil).WithContext(ctx)
+	req.Header.Set("kubeflow-userid", common.GetKubeflowUserIDPrefix()+"tenant@example.com")
+
+	err := server.canUploadVersionedPipeline(req, "", &authorizationv1.ResourceAttributes{
+		Namespace: "tenant-ns",
+		Verb:      common.RbacResourceVerbCreate,
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, reviewClient.seenErr, context.Canceled)
 }

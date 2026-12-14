@@ -1,8 +1,14 @@
-name: Nested pipeline tests
+name: Essential and nested pipeline tests
 
 on:
   workflow_call:
     inputs:
+      test_label:
+        type: string
+        required: true
+      num_parallel_nodes:
+        type: string
+        required: true
       image_ready_state:
         type: string
         required: true
@@ -41,6 +47,7 @@ jobs:
       - name: Deploy KFP
         id: deploy
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         with:
           kind_health_mode: ${{ env.HEALTH_MODE }}
           image_ready_state: ${{ inputs.image_ready_state }}
@@ -57,9 +64,9 @@ jobs:
         with:
           cache_enabled: ${{ inputs.cache_enabled }}
           test_directory: ./backend/test/end2end
-          test_label: E2EParallelNested
-          num_parallel_nodes: '3'
-          report_name: E2EParallelNestedTests_K8s=${{ inputs.k8s_version }}_cacheEnabled=${{ inputs.cache_enabled }}_argoVersion=${{ inputs.argo_version }}_proxy=false
+          test_label: ${{ inputs.test_label }}
+          num_parallel_nodes: ${{ inputs.num_parallel_nodes }}
+          report_name: ${{ inputs.test_label }}Tests_K8s=${{ inputs.k8s_version }}_cacheEnabled=${{ inputs.cache_enabled }}_argoVersion=${{ inputs.argo_version }}_proxy=false
 
   replacement:
     needs: initial
