@@ -186,7 +186,8 @@ class PythonPackagingTest(unittest.TestCase):
                 for line in (ROOT / path).read_text().splitlines()
                 if line.startswith('google-api-core')
             ]
-            for version, expected in (('3.9', '2.30.3'), ('3.13', '2.45.0')):
+            for version, expected in (('3.9', '2.30.3'), ('3.10', '2.46.1'),
+                                      ('3.13', '2.46.1')):
                 with self.subTest(path=path, python=version):
                     selected = [
                         r for r in requirements
@@ -197,7 +198,7 @@ class PythonPackagingTest(unittest.TestCase):
                     ]
                     self.assertEqual(len(selected), 1)
                     self.assertIn(expected, selected[0].specifier)
-                    if version == '3.13':
+                    if version != '3.9':
                         self.assertNotIn('2.28.1', selected[0].specifier)
 
     def test_release_locks_cover_supported_python_and_windows(self) -> None:
