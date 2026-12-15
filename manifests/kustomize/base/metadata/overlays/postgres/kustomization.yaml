@@ -25,8 +25,8 @@ generatorOptions:
 images:
 - name: postgres
   newName: postgres
-  newTag: 14.25-alpine3.23
-  digest: sha256:abe3efc5218a8fcd8f9160de2d6d945ccd150afc8409d37611b82be3c395e46d
+  newTag: 14.25-alpine3.24
+  digest: sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
 
 replacements:
 - source:

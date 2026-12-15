@@ -29,6 +29,7 @@ runs:
       with:
         python-version: '3.11'
     - name: Deploy previous release
+      id: source
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -100,6 +101,34 @@ runs:
       run: |
         kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
         kubectl -n kubeflow rollout status deployment/ml-pipeline-ui --timeout=240s
+    - name: Verify legacy Python visualization cleanup
+      shell: bash
+      env:
+        LEGACY_VISUALIZATION: ${{ steps.source.outputs.legacy_visualization }}
+      run: |
+        set -euo pipefail
+        if [[ "$LEGACY_VISUALIZATION" == true ]]; then
+          # Match the operator upgrade guide. Plain apply leaves the old server running.
+          kubectl -n kubeflow delete deployment,service,serviceaccount ml-pipeline-visualizationserver --ignore-not-found
+          kubectl -n kubeflow delete authorizationpolicy,destinationrule ml-pipeline-visualizationserver --ignore-not-found
+        fi
+        remaining=$(kubectl -n kubeflow get deployment,service,serviceaccount,authorizationpolicy,destinationrule ml-pipeline-visualizationserver --ignore-not-found -o name)
+        if [[ -n "$remaining" ]]; then
+          echo "Legacy visualization resources remain: $remaining" >&2
+          exit 1
+        fi
+        # Deployment deletion can return while its Pods are still terminating.
+        deadline=$((SECONDS + 120))
+        while true; do
+          pods=$(kubectl -n kubeflow get pods -l app=ml-pipeline-visualizationserver -o name)
+          [[ -z "$pods" ]] && break
+          if (( SECONDS >= deadline )); then
+            echo "Legacy visualization Pods remain: $pods" >&2
+            exit 1
+          fi
+          sleep 2
+        done
+        kubectl -n kubeflow rollout status deployment/ml-pipeline-viewer-crd --timeout=180s
     - name: Verify historical browser journeys and submit new runs
       shell: bash
       env:

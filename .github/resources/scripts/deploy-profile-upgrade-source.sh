@@ -101,3 +101,11 @@ resources:
   - resources.yaml
 YAML
 bash .github/resources/scripts/deploy-kfp.sh --multi-user --cache-disabled --db-type mysql
+
+# The last release shipping the Python server was 2.18.3. Check the fixture
+# before testing cleanup so a missing source deployment cannot pass silently.
+if [[ "$source_version" =~ ^2\.18\.[0-3]$ ]]; then
+  kubectl -n kubeflow get deployment,service,serviceaccount,authorizationpolicy,destinationrule ml-pipeline-visualizationserver
+  kubectl -n kubeflow rollout status deployment/ml-pipeline-visualizationserver --timeout=180s
+  echo "legacy_visualization=true" >> "$GITHUB_OUTPUT"
+fi
