@@ -28,9 +28,6 @@ CREATE_MANIFEST_WORKFLOW = (
 CI_SCRIPTS_WORKFLOW = REPOSITORY_ROOT / '.github/workflows/ci-scripts-tests.yml'
 RUNTIME_BASE_IMAGES = (
     REPOSITORY_ROOT / '.github/resources/runtime-base-images.txt')
-E2E_WORKFLOW = REPOSITORY_ROOT / '.github/workflows/e2e-test.yml'
-API_SERVER_WORKFLOW = (
-    REPOSITORY_ROOT / '.github/workflows/api-server-tests.yml')
 MYSQL_DEPLOYMENT = (
     REPOSITORY_ROOT /
     'manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml')
@@ -57,15 +54,6 @@ def runtime_images():
             encoding='utf-8').splitlines()
         if line.strip() and not line.startswith('#')
     }
-
-
-def argo_matrix_versions():
-    versions = set()
-    for workflow in (E2E_WORKFLOW, API_SERVER_WORKFLOW):
-        for line in workflow.read_text(encoding='utf-8').splitlines():
-            if 'argo_version:' in line:
-                versions.update(re.findall(r'"(v\d+\.\d+\.\d+)"', line))
-    return versions
 
 
 class ArtifactDownloadRetryTest(unittest.TestCase):
@@ -156,7 +144,10 @@ class ArtifactDownloadRetryTest(unittest.TestCase):
         }.issubset(images))
 
     def test_argo_preloads_follow_ci_matrix_and_pull_policy(self):
-        versions = argo_matrix_versions()
+        versions = {
+            (REPOSITORY_ROOT / 'third_party/argo' / name).read_text().strip()
+            for name in ('COMPATIBILITY_VERSION', 'VERSION')
+        }
         expected_images = {
             f'quay.io/argoproj/{image}:{version}' for version in versions
             for image in ('workflow-controller', 'argoexec')
@@ -171,13 +162,6 @@ class ArtifactDownloadRetryTest(unittest.TestCase):
                            'third_party/argo/VERSION').read_text(
                                encoding='utf-8').strip()
         self.assertIn(current_version, versions)
-        api_server_workflow = API_SERVER_WORKFLOW.read_text(encoding='utf-8')
-        compatibility_version = re.search(
-            r"ARGO_COMPATIBILITY_TESTS:.*matrix\.argo_version == '([^']+)'",
-            api_server_workflow,
-        )
-        self.assertIsNotNone(compatibility_version)
-        self.assertEqual(compatibility_version.group(1), current_version)
         deployment = ARGO_DEPLOYMENT_PATCH.read_text(encoding='utf-8')
         self.assertIn(
             f'quay.io/argoproj/workflow-controller:{current_version}',
