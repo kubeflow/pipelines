@@ -151,20 +151,20 @@ make kind-cluster-agnostic
    defaults to `kubeflow-user-example-com`. If you're targeting a different
    cluster / namespace, make sure to update the `VITE_NAMESPACE`
    environment variable.
-4. Install
-   [mod-header](https://chromewebstore.google.com/detail/modheader-modify-http-hea/idgpnmonknjnojddfkpgkljpfnnfcklj?hl=en)
-   for Chrome.
-5. Open the mod-header modal.
-6. If you're targeting the cluster installed in step 1, add a header with a key
-   of `kubeflow-userid` and a value of `user@example.com`. If you're targeting a
-   different cluster / namespace, add the corresponding userid / namespace.
-7. Add `localhost:3001` to the filter field in the modal.
-8. Run the commands from the [Single-user](#single-user) section above, e.g.
+4. Install a browser extension that can modify HTTP request headers (or use
+   your browser or local proxy's request-header rules).
+5. Configure a request header rule in the extension:
+   - If you're targeting the cluster installed in step 1, add a header with a
+     key of `kubeflow-userid` and a value of `user@example.com`. If you're
+     targeting a different cluster / namespace, add the corresponding userid /
+     namespace.
+   - Filter/scope the rule to `localhost:3001`.
+6. Run the commands from the [Single-user](#single-user) section above, e.g.
    `npm run start:proxy-and-server`.
-9. Navigate to http://localhost:3001. The UI running on your host machine should
+7. Navigate to http://localhost:3001. The UI running on your host machine should
    now be able to communicate to a KFP backend deployed in multi-user mode.
-10. If you want the local UI server to target a single-user cluster again,
-    you'll need to run the following first:
+8. If you want the local UI server to target a single-user cluster again,
+   you'll need to run the following first:
 
     ```bash
     unset VITE_NAMESPACE
