@@ -269,7 +269,7 @@ func TestArchiveContextResolvesLegacyNamespace(t *testing.T) {
 				_, err = clients.DB().Exec(`INSERT INTO resource_references (ResourceUUID,ResourceType,ReferenceUUID,ReferenceName,ReferenceType,Relationship,Payload) VALUES (?,?,?,?,?,?,?)`, ref.ResourceUUID, ref.ResourceType, ref.ReferenceUUID, "", ref.ReferenceType, ref.Relationship, string(payload))
 				require.NoError(t, err)
 			}
-			identity, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+			identity, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 			if mode == "unresolved" {
 				require.Error(t, err)
 				require.Nil(t, identity)
@@ -404,7 +404,7 @@ func TestImportedArchiveOnlyLogs(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, "IMPORTED_SHARED_STORAGE_LOG\n", dst.String())
 					require.Equal(t, []string{key}, objects.getFileReaderPaths)
-					scope, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+					scope, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 					require.NoError(t, err)
 					require.True(t, scope.ArchiveOnly)
 					require.Equal(t, "workflow-a", scope.WorkflowName)
@@ -427,7 +427,7 @@ func TestStandaloneNativeLogContextRetainsLegacyReader(t *testing.T) {
 	_, err := clients.DB().Exec(`UPDATE run_details SET Namespace = '', Name = '' WHERE UUID = ?`, run.UUID)
 	require.NoError(t, err)
 	manager.k8sCoreClient = nil
-	scope, err := manager.GetRunLogArchiveContext(run.UUID, "pod-a")
+	scope, err := manager.GetRunLogArchiveContext(t.Context(), run.UUID, "pod-a")
 	require.NoError(t, err)
 	require.False(t, scope.ArchiveOnly)
 	require.Equal(t, run.UUID, scope.RunID)

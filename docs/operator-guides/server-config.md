@@ -652,6 +652,31 @@ The write timeout is longer than the read budget because a timed-out write is no
 
 Each retry and each success after a retry is logged at the default (info) level, and every call that ends in a final failure, an exhausted budget or a caller cancellation after it started is logged as a warning. Log lines contain the operation name, attempt count, gRPC status code and elapsed time. Credentials and request payloads are not logged.
 
+## Run log capacity
+
+Each API server replica admits up to 32 run log requests across the v2 and
+v2beta1 routes, including archive context requests. At most 16 requests can
+follow live logs. A slow follow occupies its slot until the handler returns.
+The request context expires after 30 minutes. Clients should treat interrupted
+streams as incomplete.
+
+Excess requests receive HTTP 429 before the server looks up the run. Wait at
+least the number of seconds in `Retry-After` (currently two) and stagger retries.
+Do not switch log sources on overload. These limits apply to API requests even
+when the UI uses the direct reader for log bytes.
+
+Pod, SubjectAccessReview and TokenReview calls for logs use separate client-go
+rate limiters with the same `ClientQPS` and `ClientBurst` settings as their
+ordinary API counterparts. Allow for the additional request budget when sizing
+the Kubernetes API. Both paths still share the KFP database pool.
+
+Monitor `kfp_run_log_active`, `kfp_run_log_rejected_total`,
+`kfp_run_log_canceled_total` and `kfp_run_log_duration_seconds` by replica and
+request kind (`finite`, `follow`, `context`). For log bytes, also track
+`kfp_run_log_first_byte_seconds` and `kfp_run_log_bytes_total`. Compare these
+with database utilization and latency for unrelated calls before increasing
+replica counts.
+
 ## Archived log ownership
 
 Multi-user archived-log reads require run `readLog` authorization and an

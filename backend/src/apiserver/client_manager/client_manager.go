@@ -348,10 +348,7 @@ func (c *ClientManager) init(options *Options) error {
 	// for every invocation. In multi-user mode, each request also requires Kubernetes
 	// authentication and authorization, so client-go's 5 QPS / 10 burst defaults are
 	// insufficient for highly parallel workloads.
-	clientParams := util.ClientParameters{
-		QPS:   common.GetFloat64ConfigWithDefault(clientQPS, 10),
-		Burst: common.GetIntConfigWithDefault(clientBurst, 20),
-	}
+	clientParams := kubernetesClientParameters()
 
 	c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
 
@@ -383,6 +380,28 @@ func (c *ClientManager) init(options *Options) error {
 	glog.Infof("Client manager initialized successfully")
 
 	return nil
+}
+
+func kubernetesClientParameters() util.ClientParameters {
+	return util.ClientParameters{
+		QPS:   common.GetFloat64ConfigWithDefault(clientQPS, 10),
+		Burst: common.GetIntConfigWithDefault(clientBurst, 20),
+	}
+}
+
+// LogResourceManager reserves the ordinary API clients for non-log traffic.
+// The log clients have independent token buckets with the same configured limits.
+func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
+	timeout := common.GetDurationConfig(initConnectionTimeout)
+	params := kubernetesClientParameters()
+	core := client.CreateKubernetesCoreOrFatal(timeout, params)
+	var sar client.SubjectAccessReviewInterface
+	var authenticators []auth.Authenticator
+	if common.IsMultiUserMode() {
+		sar = client.CreateSubjectAccessReviewClientOrFatal(timeout, params)
+		authenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, params))
+	}
+	return resource.NewLogResourceManager(c, core, sar, authenticators)
 }
 
 func (c *ClientManager) Close() {

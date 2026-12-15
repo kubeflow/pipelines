@@ -12,6 +12,7 @@
 package resource
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,8 +47,8 @@ type RunLogArchiveContext struct {
 
 // GetRunLogArchiveContext resolves persisted run scope and optional archive hints.
 // The caller must authorize readLog for runID before using the result.
-func (r *ResourceManager) GetRunLogArchiveContext(runID, nodeID string) (*RunLogArchiveContext, error) {
-	run, err := r.GetRun(runID)
+func (r *ResourceManager) GetRunLogArchiveContext(ctx context.Context, runID, nodeID string) (*RunLogArchiveContext, error) {
+	run, err := r.runStore.GetRunWithoutTasks(ctx, runID)
 	if err != nil {
 		return nil, err
 	}

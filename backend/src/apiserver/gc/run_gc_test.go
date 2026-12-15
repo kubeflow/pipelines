@@ -80,6 +80,9 @@ func (f *fakeRunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchS
 
 // Stubs for the remaining RunStoreInterface methods.
 func (f *fakeRunStore) CreateRun(_ *model.Run) (*model.Run, error) { return nil, nil }
+func (f *fakeRunStore) GetRunWithoutTasks(context.Context, string) (*model.Run, error) {
+	return nil, nil
+}
 func (f *fakeRunStore) GetRunLogScope(context.Context, string) (string, string, error) {
 	return "", "", nil
 }

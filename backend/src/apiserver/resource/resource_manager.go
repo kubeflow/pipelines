@@ -308,6 +308,21 @@ func (c *storedWorkflowIdentityCache) delete(runID string) {
 	c.recency.Remove(entry.element)
 }
 
+// NewLogResourceManager shares storage with the main API but uses dedicated
+// client-go rate limiters for log traffic, including authentication.
+func NewLogResourceManager(c ClientManagerInterface, core client.KubernetesCoreInterface, sar client.SubjectAccessReviewInterface, authenticators []kfpauth.Authenticator) *ResourceManager {
+	return &ResourceManager{
+		experimentStore:           c.ExperimentStore(),
+		resourceReferenceStore:    c.ResourceReferenceStore(),
+		runStore:                  c.RunStore(),
+		logArchive:                c.LogArchive(),
+		objectStore:               c.ObjectStore(),
+		k8sCoreClient:             core,
+		subjectAccessReviewClient: sar,
+		authenticators:            authenticators,
+	}
+}
+
 func NewResourceManager(clientManager ClientManagerInterface, options *ResourceManagerOptions) *ResourceManager {
 	rm := &ResourceManager{
 		experimentStore:           clientManager.ExperimentStore(),
@@ -1709,7 +1724,7 @@ var ErrLogSourceUnavailable = errors.New("log source is unavailable")
 // ReadLog reads an imported archive or tries a live pod before an archive.
 // Only a missing pod or log stream can select the archive before the first byte.
 func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId string, follow bool, dst io.Writer) error {
-	run, err := r.GetRun(runId)
+	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
 	if err != nil {
 		return util.NewBadRequestError(err, "Failed to read logs for run %v due to run fetching error", runId)
 	}
@@ -1726,7 +1741,7 @@ func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId stri
 		}
 		return r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst, identity)
 	}
-	namespace, err := r.getNamespaceFromRunId(runId)
+	namespace, err := r.getNamespaceFromRun(run)
 	if err != nil {
 		return util.NewBadRequestError(err, "Failed to read logs for run %v due to namespace fetching error", runId)
 	}
