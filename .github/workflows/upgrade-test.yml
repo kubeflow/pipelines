@@ -226,11 +226,12 @@ jobs:
           release=555bfa60a70da88c594960bdacfd78fa7c061043
           kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=$release"
           kubectl wait crd/applications.app.k8s.io --for=condition=Established --timeout=60s
+          source .github/resources/scripts/ci-mysql.sh
+          mysql_bootstrap=$(new_ci_mysql_context) || mysql_bootstrap=""
           kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=$release"
+          # A crash-looping first install may need recovery before rollout can finish.
+          wait_for_mysql_tcp kubeflow deployment/mysql 240 "$mysql_bootstrap"
           kubectl -n kubeflow rollout status deployment/mysql --timeout=240s
-          # The pinned MySQL deployment has no readiness probe.
-          source .github/resources/scripts/mlmd-upgrade-helpers.sh
-          wait_for_mysql_tcp kubeflow deployment/mysql 240
           kubectl -n kubeflow rollout status deployment/ml-pipeline --timeout=240s
 
       - name: Install Istio for the maintenance ingress test

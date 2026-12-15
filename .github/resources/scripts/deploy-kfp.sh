@@ -297,12 +297,22 @@ apply_manifests() {
   kubectl kustomize --load-restrictor LoadRestrictionsNone "${TEST_MANIFESTS}" | kubectl apply -f -
 }
 
+source "${C_DIR}/ci-mysql.sh"
+mysql_bootstrap=""
+if [[ "$DB_TYPE" != pgx && "$MULTI_USER" == false ]]; then
+  mysql_bootstrap=$(new_ci_mysql_context) || mysql_bootstrap=""
+fi
+
 # Retry: the cert-manager webhook may briefly reject CRs after its pods are ready.
 retry 5 5 apply_manifests || EXIT_CODE=$?
 if [[ $EXIT_CODE -ne 0 ]]
 then
   echo "Deploy unsuccessful. Failure applying ${TEST_MANIFESTS}."
   exit 1
+fi
+
+if [[ -n "$mysql_bootstrap" ]]; then
+  wait_for_mysql_tcp kubeflow deployment/mysql 240 "$mysql_bootstrap" || exit 1
 fi
 
 # The TLS and kubernetes-native lanes apply Certificate resources above.
