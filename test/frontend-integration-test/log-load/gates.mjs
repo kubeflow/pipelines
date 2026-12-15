@@ -91,6 +91,7 @@ export async function verifyFinite(api, ui, tenant) {
 
 export async function openFollow(api, tenant, pod, signal, reject = false) {
   const url = api + '/apis/v2/runs/run-' + tenant + '/nodes/' + pod + '/log?follow=true';
+  const started = performance.now();
   const response = await fetch(url, { signal, headers: headers(tenant), redirect: 'error' });
   if (reject) {
     await response.body.cancel();
@@ -103,7 +104,6 @@ export async function openFollow(api, tenant, pod, signal, reject = false) {
   const reader = response.body.getReader();
   const prefix = 'live-' + tenant + '-' + pod;
   let text = '';
-  const started = performance.now();
   while (text.length < prefix.length) {
     const { done, value } = await reader.read();
     assert.ok(!done, 'Stream closed before first record');

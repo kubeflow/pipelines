@@ -48,3 +48,16 @@ test('a successful status with another tenant’s bytes fails the finite check',
   t.mock.method(globalThis, 'fetch', () => new Response('live-a-live-pod'));
   await assert.rejects(verifyFinite('http://api', 'http://ui', 'b'));
 });
+
+test('follow startup time includes waiting for response headers', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', () => {
+    now = 8100;
+    return new Response('live-a-growing');
+  });
+  await assert.rejects(
+    openFollow('http://fixture', 'a', 'growing', AbortSignal.timeout(1000)),
+    /Slow first record/,
+  );
+});
