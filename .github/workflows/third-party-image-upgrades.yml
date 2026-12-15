@@ -125,8 +125,9 @@ jobs:
             kustomize build "manifests/kustomize/env/$overlay" > "$RUNNER_TEMP/storage-overlay.yaml"
             SEAWEEDFS_RENDERED="$RUNNER_TEMP/storage-overlay.yaml" python -m unittest discover -s manifests/kustomize/third-party/seaweedfs/base/seaweedfs -p 'admin_credentials_manifest_test.py'
           done
-          for overlay in standalone/default multiuser/default kubernetes-native/default; do
-            kustomize build --load-restrictor LoadRestrictionsNone ".github/resources/manifests/$overlay" > "$RUNNER_TEMP/storage-overlay.yaml"
+          for overlay in .github/resources/manifests/{standalone,multiuser,kubernetes-native}/*/kustomization.yaml; do
+            echo "Checking $overlay"
+            kustomize build --load-restrictor LoadRestrictionsNone "${overlay%/*}" > "$RUNNER_TEMP/storage-overlay.yaml"
             SEAWEEDFS_RENDERED="$RUNNER_TEMP/storage-overlay.yaml" CI_PRELOADED_STORAGE=true python -m unittest discover -s manifests/kustomize/third-party/seaweedfs/base/seaweedfs -p 'admin_credentials_manifest_test.py'
           done
       - name: Download the verified branch image containing the Go migrator
