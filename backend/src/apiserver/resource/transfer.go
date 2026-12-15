@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 
 	kubernetesmodel "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
 	"google.golang.org/protobuf/proto"
@@ -129,7 +130,7 @@ func (r *ResourceManager) exportTransferCatalogScope(ctx context.Context, namesp
 		if err := ctx.Err(); err != nil {
 			return nil, nil, transferOperationError(err, "Cannot export the namespace")
 		}
-		rows, _, next, err := r.pipelineStore.ListPipelines(filter, opts)
+		rows, _, next, err := r.pipelineStore.ListPipelines(filter, opts, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -538,9 +539,7 @@ func transferOperationError(err error, message string) error {
 	return util.NewInternalServerError(err, "%s", message)
 }
 
-// Deleted catalog entries are safe to omit when a run retained its inline spec.
-// Existing resources outside the selected namespace are never copied or treated
-// as deleted; the whole export is rejected without disclosing their contents.
+// A retained inline definition survives deletion or revocation of its source.
 func (r *ResourceManager) normalizeTransferReferences(b *history.NamespaceBundle) error {
 	pipelines := map[string]bool{}
 	versions := map[string]bool{}
@@ -550,42 +549,78 @@ func (r *ResourceManager) normalizeTransferReferences(b *history.NamespaceBundle
 	for _, v := range b.Versions {
 		versions[v.UUID] = true
 	}
-	normalize := func(s *model.PipelineSpec) error {
-		missing := false
+	shared := func(p *model.Pipeline) bool {
+		return common.IsMultiUserMode() && slices.Contains(p.SharedNamespaces, b.Namespace)
+	}
+	// Foreign references may survive revocation or a change in shared-read mode.
+	foreign := func(p *model.Pipeline) bool {
+		return common.IsMultiUserMode() && !r.IsEmptyNamespace(p.Namespace) && p.Namespace != b.Namespace
+	}
+	normalize := func(s *model.PipelineSpec, owner string) error {
+		missing, sharedName := false, ""
+		foreignRef := false
 		if s.PipelineId != "" && !pipelines[s.PipelineId] {
-			_, err := r.pipelineStore.GetPipeline(s.PipelineId)
+			p, err := r.pipelineStore.GetPipeline(s.PipelineId)
 			if !util.IsUserErrorCodeMatch(err, codes.NotFound) {
 				if err != nil {
 					return err
 				}
-				return transferPrecondition("A referenced pipeline is outside the selected catalog; check namespace ownership and retry")
+				if !shared(p) {
+					if foreign(p) {
+						foreignRef = true
+					} else {
+						return transferPrecondition("%s references pipeline %q outside the selected catalog; it belongs to another namespace", owner, p.Name)
+					}
+				}
+				sharedName = p.Name
 			}
 			missing = true
 			s.PipelineId = ""
 		}
 		if s.PipelineVersionId != "" && !versions[s.PipelineVersionId] {
-			_, err := r.pipelineStore.GetPipelineVersion(s.PipelineVersionId)
+			v, err := r.pipelineStore.GetPipelineVersion(s.PipelineVersionId)
 			if !util.IsUserErrorCodeMatch(err, codes.NotFound) {
 				if err != nil {
 					return err
 				}
-				return transferPrecondition("A referenced pipeline version is outside the selected catalog; check namespace ownership and retry")
+				parent, err := r.pipelineStore.GetPipeline(v.PipelineId)
+				if err != nil {
+					return err
+				}
+				if !shared(parent) {
+					if foreign(parent) {
+						foreignRef = true
+					} else {
+						return transferPrecondition("%s references pipeline version %q outside the selected catalog; it belongs to another namespace", owner, v.Name)
+					}
+				}
+				if sharedName == "" {
+					sharedName = v.Name
+				}
 			}
 			missing = true
 			s.PipelineVersionId = ""
 		}
 		if missing && s.PipelineSpecManifest == "" {
-			return transferPrecondition("A deleted pipeline definition has no retained inline specification")
+			if foreignRef {
+				return transferPrecondition("%s references a pipeline that is not shared with this namespace. Restore access and pin a version, or recreate it from a pipeline in this namespace before exporting", owner)
+			}
+			if sharedName != "" {
+				return transferPrecondition("%s follows the latest version of shared pipeline %q, which is not part of this namespace's catalog. Pin it to a pipeline version, or recreate it from a pipeline in this namespace, and export again", owner, sharedName)
+			}
+			return transferPrecondition("%s references a deleted pipeline definition and has no retained inline specification", owner)
 		}
 		return nil
 	}
 	for i := range b.Entries {
-		if err := normalize(&b.Entries[i].Run.PipelineSpec); err != nil {
+		run := &b.Entries[i].Run
+		if err := normalize(&run.PipelineSpec, fmt.Sprintf("Run %q (%s)", run.DisplayName, run.UUID)); err != nil {
 			return err
 		}
 	}
 	for i := range b.Schedules {
-		if err := normalize(&b.Schedules[i].PipelineSpec); err != nil {
+		job := &b.Schedules[i]
+		if err := normalize(&job.PipelineSpec, fmt.Sprintf("Recurring run %q (%s)", job.DisplayName, job.UUID)); err != nil {
 			return err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/go-openapi/runtime"
 	cr "github.com/go-openapi/runtime/client"
 	"github.com/go-openapi/strfmt"
+	"github.com/go-openapi/swag/stringutils"
 )
 
 // NewUploadPipelineParams creates a new UploadPipelineParams object,
@@ -78,6 +79,11 @@ type UploadPipelineParams struct {
 
 	// Namespace.
 	Namespace *string
+
+	// SharedNamespaces.
+	//
+	// Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing.
+	SharedNamespaces []string
 
 	// Tags.
 	//
@@ -201,6 +207,17 @@ func (o *UploadPipelineParams) SetNamespace(namespace *string) {
 	o.Namespace = namespace
 }
 
+// WithSharedNamespaces adds the sharedNamespaces to the upload pipeline params.
+func (o *UploadPipelineParams) WithSharedNamespaces(sharedNamespaces []string) *UploadPipelineParams {
+	o.SetSharedNamespaces(sharedNamespaces)
+	return o
+}
+
+// SetSharedNamespaces adds the sharedNamespaces to the upload pipeline params.
+func (o *UploadPipelineParams) SetSharedNamespaces(sharedNamespaces []string) {
+	o.SharedNamespaces = sharedNamespaces
+}
+
 // WithTags adds the tags to the upload pipeline params.
 func (o *UploadPipelineParams) WithTags(tags *string) *UploadPipelineParams {
 	o.SetTags(tags)
@@ -315,6 +332,17 @@ func (o *UploadPipelineParams) WriteToRequest(r runtime.ClientRequest, reg strfm
 		}
 	}
 
+	if o.SharedNamespaces != nil {
+
+		// binding items for shared_namespaces
+		joinedSharedNamespaces := o.bindParamSharedNamespaces(reg)
+
+		// query array param shared_namespaces
+		if err := r.SetQueryParam("shared_namespaces", joinedSharedNamespaces...); err != nil {
+			return err
+		}
+	}
+
 	if o.Tags != nil {
 
 		// query param tags
@@ -340,4 +368,21 @@ func (o *UploadPipelineParams) WriteToRequest(r runtime.ClientRequest, reg strfm
 		return errors.CompositeValidationError(res...)
 	}
 	return nil
+}
+
+// bindParamUploadPipeline binds the parameter shared_namespaces.
+func (o *UploadPipelineParams) bindParamSharedNamespaces(formats strfmt.Registry) []string {
+	sharedNamespacesIR := o.SharedNamespaces
+
+	var sharedNamespacesIC []string
+	for _, sharedNamespacesIIR := range sharedNamespacesIR { // explode []string
+
+		sharedNamespacesIIV := sharedNamespacesIIR // string as string
+		sharedNamespacesIC = append(sharedNamespacesIC, sharedNamespacesIIV)
+	}
+
+	// items.CollectionFormat: "multi"
+	sharedNamespacesIS := stringutils.JoinByFormat(sharedNamespacesIC, "multi")
+
+	return sharedNamespacesIS
 }

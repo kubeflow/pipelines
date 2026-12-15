@@ -20,6 +20,13 @@ import {
   GoogleRpcStatusToJSON,
   GoogleRpcStatusToJSONTyped,
 } from './GoogleRpcStatus';
+import type { V2PipelineSharing } from './V2PipelineSharing';
+import {
+  V2PipelineSharingFromJSON,
+  V2PipelineSharingFromJSONTyped,
+  V2PipelineSharingToJSON,
+  V2PipelineSharingToJSONTyped,
+} from './V2PipelineSharing';
 
 /**
  *
@@ -85,6 +92,12 @@ export interface V2Pipeline {
    * @memberof V2Pipeline
    */
   tags?: { [key: string]: string };
+  /**
+   *
+   * @type {V2PipelineSharing}
+   * @memberof V2Pipeline
+   */
+  sharing?: V2PipelineSharing;
 }
 
 /**
@@ -111,6 +124,7 @@ export function V2PipelineFromJSONTyped(json: any, ignoreDiscriminator: boolean)
     namespace: json['namespace'] == null ? undefined : json['namespace'],
     error: json['error'] == null ? undefined : GoogleRpcStatusFromJSON(json['error']),
     tags: json['tags'] == null ? undefined : json['tags'],
+    sharing: json['sharing'] == null ? undefined : V2PipelineSharingFromJSON(json['sharing']),
   };
 }
 
@@ -136,5 +150,6 @@ export function V2PipelineToJSONTyped(
     namespace: value['namespace'],
     error: GoogleRpcStatusToJSON(value['error']),
     tags: value['tags'],
+    sharing: V2PipelineSharingToJSON(value['sharing']),
   };
 }

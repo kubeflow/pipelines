@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -159,6 +160,20 @@ func (s *BaseRunServer) createRun(ctx context.Context, run *model.Run) (*model.R
 	replay, err := s.resourceManager.GetRecurringRunReplay(ctx, run)
 	if err != nil {
 		return nil, util.Wrap(err, "Failed to acknowledge the recurring run")
+	}
+	// Freeze this execution's latest version before checking grants. The
+	// recurring run itself continues to follow the latest version.
+	if replay == nil && common.IsMultiUserMode() && run.PipelineVersionId == "" {
+		id, versionID := pipelineReferenceIDs(&run.PipelineSpec)
+		if versionID != "" {
+			run.PipelineVersionId = versionID
+		} else if id != "" {
+			version, err := s.resourceManager.GetDefaultPipelineVersion(id)
+			if err != nil {
+				return nil, util.Wrap(err, "Failed to resolve the referenced pipeline version")
+			}
+			run.PipelineVersionId = version.UUID
+		}
 	}
 	pipelineSpec := run.PipelineSpec
 	if replay != nil && pipelineSpec.PipelineId != "" {
@@ -988,11 +1003,7 @@ func (s *BaseRunServer) authorizeRunScope(ctx context.Context, runID string, res
 	return nil
 }
 
-func canAccessReferencedPipeline(ctx context.Context, resourceManager *resource.ResourceManager, pipelineSpec *model.PipelineSpec, destinationNamespace string) error {
-	if !common.IsMultiUserMode() {
-		// Skip authz if not multi-user mode.
-		return nil
-	}
+func pipelineReferenceIDs(pipelineSpec *model.PipelineSpec) (string, string) {
 	pipelineVersionID := pipelineSpec.PipelineVersionId
 	pipelineID := pipelineSpec.PipelineId
 	hasExplicitPipelineVersionID := pipelineVersionID != ""
@@ -1012,6 +1023,15 @@ func canAccessReferencedPipeline(ctx context.Context, resourceManager *resource.
 			pipelineID = resourceNames[common.PipelineIDResourceNameKey]
 		}
 	}
+	return pipelineID, pipelineVersionID
+}
+
+func canAccessReferencedPipeline(ctx context.Context, resourceManager *resource.ResourceManager, pipelineSpec *model.PipelineSpec, destinationNamespace string) error {
+	if !common.IsMultiUserMode() {
+		// Skip authz if not multi-user mode.
+		return nil
+	}
+	pipelineID, pipelineVersionID := pipelineReferenceIDs(pipelineSpec)
 	resourceAttributes := &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbGet}
 	// Run creation resolves a version before a pipeline ID, so authorization must
 	// follow the same order when both are supplied.
@@ -1043,24 +1063,29 @@ func canAccessReferencedPipeline(ctx context.Context, resourceManager *resource.
 	return authorizeReferencedPipelineAccess(ctx, resourceManager, pipelineID, destinationNamespace, resourceAttributes)
 }
 
-// authorizeReferencedPipelineAccess first applies the caller's normal pipeline
-// authorization, then ensures that a private pipeline cannot be used to create
-// a run in another namespace. This second check is required for trusted
-// controllers whose service account can read pipelines cluster-wide: otherwise
-// a namespaced custom resource could make the controller act as a confused
-// deputy for a pipeline owned by a different tenant. Shared pipelines remain
-// available in every namespace. MULTIUSER_SHARED_READ intentionally permits
-// cross-namespace references because that mode makes private pipeline reads
-// globally available.
+// authorizeReferencedPipelineAccess checks only the destination grant for each execution.
+// Without the destination guard, a namespaced custom resource could use a controller
+// with cluster-wide read access as a confused deputy for another tenant's pipeline.
+// MULTIUSER_SHARED_READ permits cross-namespace references because it makes
+// private pipeline reads globally available.
 func authorizeReferencedPipelineAccess(ctx context.Context, resourceManager *resource.ResourceManager, pipelineID string, destinationNamespace string, resourceAttributes *authorizationv1.ResourceAttributes) error {
-	pipeline, err := authorizePipelineAccessAndGet(ctx, resourceManager, pipelineID, resourceAttributes)
+	pipeline, err := resourceManager.GetPipeline(pipelineID)
 	if err != nil {
+		return util.Wrapf(err, "Failed to access pipeline %s. Check if it exists and have a namespace assigned", pipelineID)
+	}
+	granted := slices.Contains(pipeline.SharedNamespaces, destinationNamespace)
+	resourceAttributes.Name = pipeline.Name
+	resourceAttributes.Namespace = pipeline.Namespace
+	if granted {
+		resourceAttributes.Namespace = destinationNamespace
+	}
+	if err := authorizePipelineAccess(ctx, resourceManager, "", resourceAttributes); err != nil {
 		return err
 	}
-	if !common.IsMultiUserSharedReadMode() && !resourceManager.IsEmptyNamespace(pipeline.Namespace) && pipeline.Namespace != destinationNamespace {
+	if !common.IsMultiUserSharedReadMode() && !resourceManager.IsEmptyNamespace(pipeline.Namespace) && pipeline.Namespace != destinationNamespace && !granted {
 		return util.NewPermissionDeniedError(
-			fmt.Errorf("pipeline namespace %q does not match destination namespace %q", pipeline.Namespace, destinationNamespace),
-			"A private pipeline can only be referenced by runs in its own namespace",
+			fmt.Errorf("pipeline namespace %q does not match destination namespace %q and the pipeline is not shared with it", pipeline.Namespace, destinationNamespace),
+			"A private pipeline can only be referenced by runs in its own namespace or in a namespace it is shared with",
 		)
 	}
 	return nil

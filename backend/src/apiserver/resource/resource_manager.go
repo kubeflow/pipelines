@@ -492,12 +492,8 @@ func (r *ResourceManager) UnarchiveExperiment(experimentId string) error {
 }
 
 // ListPipelines returns a list of pipelines.
-func (r *ResourceManager) ListPipelines(filterContext *model.FilterContext, opts *list.Options, tagFilters ...map[string]string) ([]*model.Pipeline, int, string, error) {
-	var resolvedTagFilters map[string]string
-	if len(tagFilters) > 0 {
-		resolvedTagFilters = tagFilters[0]
-	}
-	pipelines, totalSize, nextPageToken, err := r.pipelineStore.ListPipelines(filterContext, opts, resolvedTagFilters)
+func (r *ResourceManager) ListPipelines(filterContext *model.FilterContext, opts *list.Options, options *model.PipelineListOptions) ([]*model.Pipeline, int, string, error) {
+	pipelines, totalSize, nextPageToken, err := r.pipelineStore.ListPipelines(filterContext, opts, options)
 	if err != nil {
 		err = util.Wrapf(err, "Failed to list pipelines with context %v, options %v", filterContext, opts)
 	}
@@ -580,17 +576,17 @@ const MaxTagValueLength = model.MaxTagValueLength
 // MaxTagsPerEntity is the maximum number of tags allowed on a single pipeline or pipeline version.
 const MaxTagsPerEntity = model.MaxTagsPerEntity
 
-// UpdatePipeline updates mutable fields of a pipeline (display_name, tags).
-// Both fields are updated in a single transaction via UpdatePipelineFields.
-func (r *ResourceManager) UpdatePipeline(pipelineID string, displayName string, tags map[string]string) (*model.Pipeline, error) {
+// UpdatePipeline commits the display name, tags and sharing together.
+// Nil collections preserve the existing values and empty collections clear them.
+func (r *ResourceManager) UpdatePipeline(pipelineID string, displayName string, tags map[string]string, sharedNamespaces []string) (*model.Pipeline, error) {
 	if pipelineID == "" {
 		return nil, util.NewInvalidInputError("pipeline id cannot be empty when updating pipeline")
 	}
 	if err := model.ValidateTags(tags); err != nil {
 		return nil, err
 	}
-	// Update fields and tags in a single transaction to prevent deadlocks.
-	if err := r.pipelineStore.UpdatePipelineFields(pipelineID, displayName, tags); err != nil {
+	fields := storage.PipelineUpdate{DisplayName: displayName, Tags: tags, SharedNamespaces: sharedNamespaces}
+	if err := r.pipelineStore.UpdatePipelineFields(pipelineID, fields); err != nil {
 		return nil, util.Wrap(err, "Failed to update pipeline")
 	}
 	// Return the updated pipeline.

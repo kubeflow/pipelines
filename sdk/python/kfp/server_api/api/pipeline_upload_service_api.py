@@ -57,6 +57,8 @@ class PipelineUploadServiceApi(object):
         :type namespace: str
         :param tags: JSON-encoded map of key-value pairs for pipeline tags.
         :type tags: str
+        :param shared_namespaces: Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing.
+        :type shared_namespaces: list[str]
         :param code_source_url: Optional URL to the pipeline source code.
         :type code_source_url: str
         :param async_req: Whether to execute the request asynchronously.
@@ -97,6 +99,8 @@ class PipelineUploadServiceApi(object):
         :type namespace: str
         :param tags: JSON-encoded map of key-value pairs for pipeline tags.
         :type tags: str
+        :param shared_namespaces: Consumer namespaces that can read and run this private pipeline. Repeat the parameter or separate names with commas. Empty names are invalid. Only the owner namespace (namespace) can create versions or change sharing.
+        :type shared_namespaces: list[str]
         :param code_source_url: Optional URL to the pipeline source code.
         :type code_source_url: str
         :param async_req: Whether to execute the request asynchronously.
@@ -127,6 +131,7 @@ class PipelineUploadServiceApi(object):
             'description',
             'namespace',
             'tags',
+            'shared_namespaces',
             'code_source_url'
         ]
         all_params.extend(
@@ -166,6 +171,9 @@ class PipelineUploadServiceApi(object):
             query_params.append(('namespace', local_var_params['namespace']))  # noqa: E501
         if 'tags' in local_var_params and local_var_params['tags'] is not None:  # noqa: E501
             query_params.append(('tags', local_var_params['tags']))  # noqa: E501
+        if 'shared_namespaces' in local_var_params and local_var_params['shared_namespaces'] is not None:  # noqa: E501
+            query_params.append(('shared_namespaces', local_var_params['shared_namespaces']))  # noqa: E501
+            collection_formats['shared_namespaces'] = 'multi'  # noqa: E501
         if 'code_source_url' in local_var_params and local_var_params['code_source_url'] is not None:  # noqa: E501
             query_params.append(('code_source_url', local_var_params['code_source_url']))  # noqa: E501
 

@@ -74,6 +74,13 @@
             "in": "query",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "include_shared_with_namespace",
+            "description": "Include pipelines explicitly shared with the requested namespace alongside\nits own. This does not add global (namespace-less) pipelines. Ignored for\nnamespace=\"\" and in single-user mode. Repeat this option on each page.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
           }
         ],
         "tags": [
@@ -213,7 +220,7 @@
           },
           {
             "name": "pipeline",
-            "description": "Required input. Pipeline object with updated fields.\npipeline_id is required to identify the pipeline.\nMutable fields: display_name, tags.",
+            "description": "Required input. Pipeline object with updated fields.\npipeline_id is required to identify the pipeline.\nMutable fields: display_name, tags, sharing.",
             "in": "body",
             "required": true,
             "schema": {
@@ -250,9 +257,13 @@
                     "type": "string"
                   },
                   "description": "Optional. User-defined tags as key-value pairs associated with the pipeline.\nTags can be used to label and categorize pipelines.\nConstraints:\n  - Maximum 20 tags per pipeline.\n  - Both key and value are limited to 63 characters.\n  - Keys cannot be empty and must not contain the '.' character.\nTags can be filtered on when listing pipelines using the filter parameter\nwith keys prefixed by \"tags.\"\n(e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\")."
+                },
+                "sharing": {
+                  "$ref": "#/definitions/v2PipelineSharing",
+                  "description": "Optional. Additional namespaces that can read and run this pipeline.\nThe pipeline's own namespace remains its owner: only principals authorized\nin that namespace can create versions, update, delete, or change sharing.\nOnly callers authorized in the owner namespace see the grant list.\nConsumers can read versions and create runs and recurring runs.\nOnly private (namespaced) pipelines can be shared this way. In UpdatePipeline,\nomit this field to keep sharing unchanged; set it (even with no namespaces)\nto replace the consumer list."
                 }
               },
-              "description": "Required input. Pipeline object with updated fields.\npipeline_id is required to identify the pipeline.\nMutable fields: display_name, tags."
+              "description": "Required input. Pipeline object with updated fields.\npipeline_id is required to identify the pipeline.\nMutable fields: display_name, tags, sharing."
             }
           }
         ],
@@ -738,8 +749,25 @@
             "type": "string"
           },
           "description": "Optional. User-defined tags as key-value pairs associated with the pipeline.\nTags can be used to label and categorize pipelines.\nConstraints:\n  - Maximum 20 tags per pipeline.\n  - Both key and value are limited to 63 characters.\n  - Keys cannot be empty and must not contain the '.' character.\nTags can be filtered on when listing pipelines using the filter parameter\nwith keys prefixed by \"tags.\"\n(e.g., filter predicate key \"tags.team\" with string_value \"ml-ops\")."
+        },
+        "sharing": {
+          "$ref": "#/definitions/v2PipelineSharing",
+          "description": "Optional. Additional namespaces that can read and run this pipeline.\nThe pipeline's own namespace remains its owner: only principals authorized\nin that namespace can create versions, update, delete, or change sharing.\nOnly callers authorized in the owner namespace see the grant list.\nConsumers can read versions and create runs and recurring runs.\nOnly private (namespaced) pipelines can be shared this way. In UpdatePipeline,\nomit this field to keep sharing unchanged; set it (even with no namespaces)\nto replace the consumer list."
         }
       }
+    },
+    "v2PipelineSharing": {
+      "type": "object",
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces that can read and run the pipeline. Must be valid Kubernetes\nnamespace names, must not include the owner namespace, and are limited to\n20 entries."
+        }
+      },
+      "description": "Consumer namespaces that a private pipeline is shared with."
     },
     "v2PipelineVersion": {
       "type": "object",

@@ -2205,7 +2205,7 @@ func TestUpdatePipeline_ClearTags(t *testing.T) {
 	assert.Equal(t, map[string]string{"team": "ml-ops", "env": "prod"}, retrieved.Tags)
 
 	// Clear tags by passing an empty map (not nil).
-	updated, err := manager.UpdatePipeline(createdPipeline.UUID, "", map[string]string{})
+	updated, err := manager.UpdatePipeline(createdPipeline.UUID, "", map[string]string{}, nil)
 	assert.Nil(t, err)
 	assert.Empty(t, updated.Tags, "Tags should be empty after clearing with empty map")
 
@@ -2236,7 +2236,7 @@ func TestUpdatePipeline_NilTagsNoChange(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Update with nil tags should not change existing tags.
-	updated, err := manager.UpdatePipeline(createdPipeline.UUID, "new-name", nil)
+	updated, err := manager.UpdatePipeline(createdPipeline.UUID, "new-name", nil, nil)
 	assert.Nil(t, err)
 	assert.Equal(t, map[string]string{"team": "ml-ops"}, updated.Tags, "Tags should remain unchanged when nil is passed")
 	assert.Equal(t, "new-name", updated.DisplayName)

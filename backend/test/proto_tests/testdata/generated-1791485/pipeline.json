@@ -10,5 +10,6 @@
     "message": "This a successful pipeline.",
     "details": []
   },
-  "tags": {}
+  "tags": {},
+  "sharing": null
 }

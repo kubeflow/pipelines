@@ -195,6 +195,7 @@ Class | Method | HTTP request | Description
  - [V2MetadataValue](docs/V2MetadataValue.md)
  - [V2PeriodicSchedule](docs/V2PeriodicSchedule.md)
  - [V2Pipeline](docs/V2Pipeline.md)
+ - [V2PipelineSharing](docs/V2PipelineSharing.md)
  - [V2PipelineTask](docs/V2PipelineTask.md)
  - [V2PipelineVersion](docs/V2PipelineVersion.md)
  - [V2PipelineVersionReference](docs/V2PipelineVersionReference.md)

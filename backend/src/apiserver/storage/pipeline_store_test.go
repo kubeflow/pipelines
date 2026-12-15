@@ -1847,7 +1847,7 @@ func TestUpdatePipelineFields_DisplayNameOnly(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Update only display name, tags should remain nil (unchanged)
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "new-display-name", nil)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{DisplayName: "new-display-name"})
 	assert.Nil(t, err)
 
 	retrieved, err := pipelineStore.GetPipeline(created.UUID)
@@ -1865,7 +1865,7 @@ func TestUpdatePipelineFields_AddTags(t *testing.T) {
 	assert.Nil(t, err)
 
 	tags := map[string]string{"env": "prod", "team": "ml"}
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", tags)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: tags})
 	assert.Nil(t, err)
 
 	loadedTags, err := pipelineStore.GetPipelineTags(created.UUID)
@@ -1883,12 +1883,12 @@ func TestUpdatePipelineFields_ReplaceTags(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Set initial tags
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", map[string]string{"env": "dev"})
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: map[string]string{"env": "dev"}})
 	assert.Nil(t, err)
 
 	// Replace with new tags
 	newTags := map[string]string{"team": "ml-ops"}
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", newTags)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: newTags})
 	assert.Nil(t, err)
 
 	loadedTags, err := pipelineStore.GetPipelineTags(created.UUID)
@@ -1906,11 +1906,11 @@ func TestUpdatePipelineFields_ClearTags(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Set tags first
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", map[string]string{"env": "prod"})
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: map[string]string{"env": "prod"}})
 	assert.Nil(t, err)
 
 	// Clear with empty map
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", map[string]string{})
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: map[string]string{}})
 	assert.Nil(t, err)
 
 	loadedTags, err := pipelineStore.GetPipelineTags(created.UUID)
@@ -1929,11 +1929,11 @@ func TestUpdatePipelineFields_NilTagsPreservesExisting(t *testing.T) {
 
 	// Set tags
 	originalTags := map[string]string{"env": "prod"}
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "", originalTags)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{Tags: originalTags})
 	assert.Nil(t, err)
 
 	// Update with nil tags should preserve existing tags
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "updated-name", nil)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{DisplayName: "updated-name"})
 	assert.Nil(t, err)
 
 	loadedTags, err := pipelineStore.GetPipelineTags(created.UUID)
@@ -1955,7 +1955,7 @@ func TestUpdatePipelineFields_DisplayNameAndTags(t *testing.T) {
 	assert.Nil(t, err)
 
 	tags := map[string]string{"env": "staging"}
-	err = pipelineStore.UpdatePipelineFields(created.UUID, "new-name", tags)
+	err = pipelineStore.UpdatePipelineFields(created.UUID, PipelineUpdate{DisplayName: "new-name", Tags: tags})
 	assert.Nil(t, err)
 
 	retrieved, err := pipelineStore.GetPipeline(created.UUID)
@@ -2098,7 +2098,7 @@ func TestListPipelines_WithTagFilter(t *testing.T) {
 	assert.Nil(t, err)
 
 	// Filter by env=prod — should return only pipeline_foo
-	pipelines, totalSize, _, err := pipelineStore.ListPipelines(&model.FilterContext{}, opts, map[string]string{"env": "prod"})
+	pipelines, totalSize, _, err := pipelineStore.ListPipelines(&model.FilterContext{}, opts, &model.PipelineListOptions{TagFilters: map[string]string{"env": "prod"}})
 	assert.Nil(t, err)
 	assert.Equal(t, 1, totalSize)
 	assert.Equal(t, 1, len(pipelines))
@@ -2106,7 +2106,7 @@ func TestListPipelines_WithTagFilter(t *testing.T) {
 	assert.Equal(t, "pipeline_foo", pipelines[0].Name)
 
 	// Filter by env=staging — should return nothing
-	pipelines, totalSize, _, err = pipelineStore.ListPipelines(&model.FilterContext{}, opts, map[string]string{"env": "staging"})
+	pipelines, totalSize, _, err = pipelineStore.ListPipelines(&model.FilterContext{}, opts, &model.PipelineListOptions{TagFilters: map[string]string{"env": "staging"}})
 	assert.Nil(t, err)
 	assert.Equal(t, 0, totalSize)
 	assert.Equal(t, 0, len(pipelines))
@@ -2323,7 +2323,7 @@ func TestDeletePipelineAndVersions(t *testing.T) {
 	require.Nil(t, err)
 
 	pipelineTags := map[string]string{"env": "prod"}
-	err = pipelineStore.UpdatePipelineFields(pipeline.UUID, "", pipelineTags)
+	err = pipelineStore.UpdatePipelineFields(pipeline.UUID, PipelineUpdate{Tags: pipelineTags})
 	require.Nil(t, err)
 
 	pipelineStore.SetUUIDGenerator(util.NewFakeUUIDGeneratorOrFatal(DefaultFakePipelineIdTwo, nil))
@@ -2350,7 +2350,7 @@ func TestDeletePipelineAndVersions(t *testing.T) {
 	require.Nil(t, err)
 
 	otherPipelineTags := map[string]string{"env": "staging"}
-	err = pipelineStore.UpdatePipelineFields(otherPipeline.UUID, "", otherPipelineTags)
+	err = pipelineStore.UpdatePipelineFields(otherPipeline.UUID, PipelineUpdate{Tags: otherPipelineTags})
 	require.Nil(t, err)
 
 	pipelineStore.SetUUIDGenerator(util.NewFakeUUIDGeneratorOrFatal(DefaultFakePipelineIdSix, nil))
@@ -2443,7 +2443,7 @@ func TestDeletePipelineAndVersions_RollbackOnPipelineDeleteFailure(t *testing.T)
 	require.Nil(t, err)
 
 	pipelineTags := map[string]string{"env": "prod", "team": "ml"}
-	err = pipelineStore.UpdatePipelineFields(pipeline.UUID, "", pipelineTags)
+	err = pipelineStore.UpdatePipelineFields(pipeline.UUID, PipelineUpdate{Tags: pipelineTags})
 	require.Nil(t, err)
 
 	pipelineStore.SetUUIDGenerator(util.NewFakeUUIDGeneratorOrFatal(DefaultFakePipelineIdTwo, nil))
