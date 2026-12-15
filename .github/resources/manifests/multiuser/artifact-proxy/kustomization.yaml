@@ -6,8 +6,8 @@ resources:
   - ../../base
 
 components:
-  - ../../components/preloaded-storage-bootstrap
   - ../../components/preloaded-mysql
+  - ../../components/preloaded-storage-bootstrap
 
 images:
   - name: ghcr.io/kubeflow/kfp-profile-controller
