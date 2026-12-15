@@ -155,6 +155,19 @@ class WaitForPodsTest(unittest.TestCase):
             self.assertEqual(path.read_text(), 'complete log')
             self.assertEqual(read.call_count, 2)
 
+    def test_invalid_utf8_in_previous_log_does_not_block_readiness(
+        self,
+    ) -> None:
+        read = self.module.v1.read_namespaced_pod_log
+        read.side_effect = UnicodeDecodeError(
+            'utf-8', bytes([255]), 0, 1, 'invalid byte'
+        )
+        status = SimpleNamespace(name='mysql', restart_count=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertLogs(level='WARNING'):
+                self.module.preserve_restart_log(tmp, 'mysql-test', status)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
     def test_missing_previous_log_does_not_block_readiness(self) -> None:
         read = self.module.v1.read_namespaced_pod_log
         read.side_effect = RuntimeError('previous container unavailable')

@@ -72,6 +72,7 @@ def preserve_restart_log(
     except (
         client.exceptions.ApiException,
         urllib3.exceptions.HTTPError,
+        UnicodeError,
         OSError,
     ) as error:
         logging.warning(
