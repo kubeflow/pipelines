@@ -2,11 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { openFollow, verifyFinite } from './gates.mjs';
-import { bridge } from './isolated-ui.mjs';
+import { bridge, serveUI } from './isolated-ui.mjs';
+
+test('closing the control pipe stops a UI that never reports readiness', async (t) => {
+  const input = new PassThrough();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  t.after(() => child.kill('SIGKILL'));
+  const exit = once(child, 'exit', { signal: AbortSignal.timeout(3000) });
+  const stopped = assert.rejects(serveUI(child, '', input), /Isolated UI failed to start/);
+  input.end();
+  await exit;
+  await stopped;
+});
 
 test('the bridge forwards first bytes and closes upstream when the consumer aborts', async (t) => {
   const server = createServer((req, res) => {
