@@ -25,13 +25,15 @@ only the image tag change.
 
 ```bash
 (
-  set -eo pipefail
+  set -o pipefail
   overlay=manifests/kustomize/third-party/istio/install
-  upstream=$(yq -r '.resources[0]' "$overlay/kustomization.yaml")
+  upstream=$(yq -er '.resources[0]' "$overlay/kustomization.yaml") || exit 1
   kustomize build "$upstream" |
     yq -o=json 'select(.kind == "ConfigMap" and .metadata.name == "istio-sidecar-injector") | .data.values | from_json' - |
-    jq -es --slurpfile localValues "$overlay/injector-values.json" '
-      length == 1 and (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
+    jq -s --slurpfile localValues "$overlay/injector-values.json" '
+      if length != 1 then error("Expected one upstream injector")
+      else (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
+      end
     '
-)
+) || echo "Could not compare injector values. Check the errors above." >&2
 ```
