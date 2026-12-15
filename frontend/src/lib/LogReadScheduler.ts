@@ -33,6 +33,10 @@ class LogReadScheduler {
   private readonly waiting = new Set<() => void>();
   private resumeAt = 0;
 
+  checkCooldown() {
+    if (Date.now() < this.resumeAt) throw new Error('Log service busy. Retry later.');
+  }
+
   private async acquire(signal: AbortSignal) {
     signal.throwIfAborted();
     if (this.active < 4) {
@@ -66,7 +70,7 @@ class LogReadScheduler {
       await this.acquire(signal);
       acquired = true;
       signal.throwIfAborted();
-      if (Date.now() < this.resumeAt) throw new Error('Log service busy. Retry later.');
+      this.checkCooldown();
       return await read(signal);
     } catch (error) {
       if (error instanceof RateLimitError) {

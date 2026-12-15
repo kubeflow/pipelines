@@ -263,8 +263,12 @@ function TaskNodeDetail({
       if (!task) {
         throw new Error('No task is found.');
       }
+      if (task.state === PipelineTaskTaskState.CACHED) return getLogsInfo(task);
       if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
-      return logReads(client).run(signal, (active) => getLogsInfo(task, runId, namespace, active));
+      const reads = logReads(client);
+      return reads.run(signal, (active) =>
+        getLogsInfo(task, runId, namespace, active, () => reads.checkCooldown()),
+      );
     },
     enabled: !!task && selectedTab === 2,
     subscribed: selectedTab === 2,
@@ -282,6 +286,7 @@ function TaskNodeDetail({
     },
     // Live logs and transient "not available yet" responses must recover while the task runs.
     ...polling,
+    networkMode: task?.state === PipelineTaskTaskState.CACHED ? 'always' : polling.networkMode,
   });
 
   const driverLogUri = getDriverLogUri(task);
@@ -682,6 +687,7 @@ export async function getLogsInfo(
   runId?: string,
   namespace?: string,
   signal?: AbortSignal,
+  checkCooldown?: () => void,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   if (task.state === PipelineTaskTaskState.CACHED) {
@@ -718,6 +724,8 @@ export async function getLogsInfo(
   }
 
   signal?.throwIfAborted();
+  // Another task may have received a 429 while the executor request was in flight.
+  checkCooldown?.();
   const executorLogsArtifact = getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
   let driverLogsError: unknown;

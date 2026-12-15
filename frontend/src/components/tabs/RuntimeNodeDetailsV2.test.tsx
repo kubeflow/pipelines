@@ -661,6 +661,71 @@ describe('RuntimeNodeDetailsV2', () => {
     }
   });
 
+  it('shows cached output during another task’s log cooldown', async () => {
+    const view = renderTask(createTask());
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+      );
+    fireEvent.click(screen.getByText('Logs'));
+    await screen.findByText('Failed to retrieve pod logs.');
+    view.rerender(
+      taskView(createTask({ task_id: 'cached-task', state: PipelineTaskTaskState.CACHED })),
+    );
+    expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['artifact', 'driver'])(
+    'blocks a pending %s fallback during another task’s log cooldown',
+    async (source) => {
+      const waiting = createTask({
+        pods: [
+          { name: 'executor', type: PipelineTaskTaskPodType.EXECUTOR },
+          { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+        ],
+        outputs:
+          source === 'artifact'
+            ? {
+                artifacts: [
+                  { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://bucket/logs.txt' }] },
+                ],
+              }
+            : undefined,
+      });
+      render(
+        <CommonTestWrapper>
+          {[waiting, createTask({ task_id: 'busy-task' })].map((task) => (
+            <RuntimeNodeDetailsV2
+              key={task.task_id}
+              layers={['root']}
+              runId={TEST_RUN_ID}
+              element={executionElement}
+              elementRuntimeInfo={{ task }}
+              namespace={TEST_NAMESPACE}
+            />
+          ))}
+        </CommonTestWrapper>,
+      );
+      const pending = Promise.withResolvers<Response>();
+      const fetch = vi
+        .spyOn(window, 'fetch')
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(
+          new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+        )
+        .mockResolvedValueOnce(new Response('unexpected fallback'));
+      for (const tab of screen.getAllByText('Logs')) fireEvent.click(tab);
+      await screen.findByText('Failed to retrieve pod logs.');
+      await act(async () => pending.resolve(unavailableLogSource()));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await waitFor(() =>
+        expect(screen.getAllByText('Failed to retrieve pod logs.')).toHaveLength(2),
+      );
+    },
+  );
+
   it('honors Retry-After across manual and automatic refresh and resumes on the same source', async () => {
     vi.useFakeTimers();
     renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
