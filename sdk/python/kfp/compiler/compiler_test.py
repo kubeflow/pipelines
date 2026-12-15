@@ -6164,6 +6164,39 @@ class TestResourceConfig(unittest.TestCase):
         self.assertIn('resourceCount', resources['accelerator'])
         self.assertNotIn('count', resources['accelerator'])
 
+    def test_cpu_request_exceeds_limit_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Task 'return-1': CPU request '4' is greater than CPU limit '1'",
+        ):
+
+            @dsl.pipeline
+            def bad_cpu_pipeline():
+                return_1().set_cpu_request('4').set_cpu_limit('1')
+
+            _ = bad_cpu_pipeline.pipeline_spec
+
+    def test_memory_request_exceeds_limit_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Task 'return-1': memory request '8Gi' is greater than memory limit '2Gi'",
+        ):
+
+            @dsl.pipeline
+            def bad_memory_pipeline():
+                return_1().set_memory_request('8Gi').set_memory_limit('2Gi')
+
+            _ = bad_memory_pipeline.pipeline_spec
+
+    def test_equal_cpu_memory_different_units_allowed(self):
+        @dsl.pipeline
+        def equal_units_pipeline():
+            return_1().set_cpu_request('500m').set_cpu_limit(
+                '0.5'
+            ).set_memory_request('1024Mi').set_memory_limit('1Gi')
+
+        _ = equal_units_pipeline.pipeline_spec
+
 
 class TestPlatformConfig(unittest.TestCase):
     def test_no_platform_config(self):

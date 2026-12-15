@@ -992,6 +992,11 @@ def build_container_spec_for_task(
     # will check if the value is a placeholder and if not, it will also set the value on the old deprecated fields
     # without the resource_ prefix to work on older KFP installations.
     if task.container_spec.resources is not None:
+        const_cpu_request = None
+        const_cpu_limit = None
+        const_memory_request = None
+        const_memory_limit = None
+
         if task.container_spec.resources.cpu_request is not None:
             placeholder = convert_to_placeholder(
                 task.container_spec.resources.cpu_request
@@ -999,11 +1004,10 @@ def build_container_spec_for_task(
             container_spec.resources.resource_cpu_request = placeholder
 
             if task.container_spec.resources.cpu_request == placeholder:
-                container_spec.resources.cpu_request = (
-                    compiler_utils._cpu_to_float(
-                        task.container_spec.resources.cpu_request
-                    )
+                const_cpu_request = compiler_utils._cpu_to_float(
+                    task.container_spec.resources.cpu_request
                 )
+                container_spec.resources.cpu_request = const_cpu_request
         if task.container_spec.resources.cpu_limit is not None:
             placeholder = convert_to_placeholder(
                 task.container_spec.resources.cpu_limit
@@ -1011,11 +1015,10 @@ def build_container_spec_for_task(
             container_spec.resources.resource_cpu_limit = placeholder
 
             if task.container_spec.resources.cpu_limit == placeholder:
-                container_spec.resources.cpu_limit = (
-                    compiler_utils._cpu_to_float(
-                        task.container_spec.resources.cpu_limit
-                    )
+                const_cpu_limit = compiler_utils._cpu_to_float(
+                    task.container_spec.resources.cpu_limit
                 )
+                container_spec.resources.cpu_limit = const_cpu_limit
         if task.container_spec.resources.memory_request is not None:
             placeholder = convert_to_placeholder(
                 task.container_spec.resources.memory_request
@@ -1023,11 +1026,10 @@ def build_container_spec_for_task(
             container_spec.resources.resource_memory_request = placeholder
 
             if task.container_spec.resources.memory_request == placeholder:
-                container_spec.resources.memory_request = (
-                    compiler_utils._memory_to_float(
-                        task.container_spec.resources.memory_request
-                    )
+                const_memory_request = compiler_utils._memory_to_float(
+                    task.container_spec.resources.memory_request
                 )
+                container_spec.resources.memory_request = const_memory_request
         if task.container_spec.resources.memory_limit is not None:
             placeholder = convert_to_placeholder(
                 task.container_spec.resources.memory_limit
@@ -1035,10 +1037,38 @@ def build_container_spec_for_task(
             container_spec.resources.resource_memory_limit = placeholder
 
             if task.container_spec.resources.memory_limit == placeholder:
-                container_spec.resources.memory_limit = (
-                    compiler_utils._memory_to_float(
-                        task.container_spec.resources.memory_limit
-                    )
+                const_memory_limit = compiler_utils._memory_to_float(
+                    task.container_spec.resources.memory_limit
+                )
+                container_spec.resources.memory_limit = const_memory_limit
+
+        for label, req_val, lim_val, req_str, lim_str in (
+            (
+                'CPU',
+                const_cpu_request,
+                const_cpu_limit,
+                task.container_spec.resources.cpu_request,
+                task.container_spec.resources.cpu_limit,
+            ),
+            (
+                'memory',
+                const_memory_request,
+                const_memory_limit,
+                task.container_spec.resources.memory_request,
+                task.container_spec.resources.memory_limit,
+            ),
+        ):
+            if (
+                req_val is not None
+                and lim_val is not None
+                and not math.isclose(req_val, lim_val)
+                and req_val > lim_val
+            ):
+                raise ValueError(
+                    f"Task '{task.name}': {label} request '{req_str}' is "
+                    f"greater than {label} limit '{lim_str}'. Kubernetes "
+                    'rejects pods whose request exceeds the limit; lower the '
+                    'request or raise the limit.'
                 )
         if task.container_spec.resources.accelerator_count is not None:
             ac_type = None
