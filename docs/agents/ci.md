@@ -584,12 +584,8 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
-  `deploy-kfp.sh` sources the pin from `.github/resources/scripts/ci-istio.sh`.
-  Check the final `kubectl apply -k` target in `apply_ci_istio`. For a remote
-  `common/istio/istio-install/base` target, advance `KUBEFLOW_MANIFESTS_SHA`
-  in that helper. No local overlay or injector copy is required.
-  Only for revisions that install `manifests/kustomize/third-party/istio/install`,
-  update the revision in that directory's `kustomization.yaml` too. Follow the
+  Update the revision in `manifests/kustomize/third-party/istio/install/kustomization.yaml`
+  alongside the helper. Follow the
   overlay README to regenerate `injector-values.json` from the rendered
   upstream `istio-sidecar-injector` ConfigMap. Compare the parsed JSON and
   verify that only `global.tag` differs. Kustomize replaces the entire
@@ -1028,18 +1024,14 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 ### Istio prerequisite patch coverage
 
-The CI and release deployment scripts use the local
-`manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
-1.31 image patches only when the candidate explicitly installs that overlay.
-Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio`. When its
-last command applies the pinned remote `istio-install/base`, CI installs
-that remote base and release inventory renders the same URL. Editing local
-overlay files has no effect on those candidates.
+Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio` to install
+`manifests/kustomize/third-party/istio/install` with the Istio 1.31 image patches.
 
-Release inventory reads the captured installer to select the render target.
-It does not deploy Istio. Only for a local install does it retain and hash
-the overlay and injector values, render the local target and enforce
-agreement among the three runtime images, CNI and injected sidecars.
+Release inventory renders the target selected by the captured installer.
+It does not deploy Istio. For this overlay, inventory retains and hashes
+the overlay and injector values and checks agreement among the three
+runtime images, CNI and injected sidecars. Older installers that apply the
+pinned remote `istio-install/base` directly use that URL for inventory.
 
 The bounded Istio qualification overlay requires both injector selectors
 (`global.proxy.image` and `global.proxy_init.image`) to be `proxyv2`, with no

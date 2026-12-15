@@ -1,6 +1,7 @@
 # Istio prerequisite patch
 
-The multi-user deployment script uses this overlay to run Istio 1.31.5 with the
+Both `deploy-kfp.sh` and `upgrade-test.yml` install this overlay through
+`apply_ci_istio` to run Istio 1.31.5 with the
 pinned community-distribution 1.31 manifests. It preserves the existing CRDs,
 RBAC, mesh configuration, and injection template. The profile prerequisite uses
 the same distribution commit and Dashboard 2.0.1.
@@ -14,3 +15,20 @@ Chart-version labels continue to identify the underlying manifest version.
 Release image inventory captures this overlay and injector configuration and
 renders the same installation target. Do not replace the images only: newly
 injected sidecars would otherwise continue using the old version.
+
+When changing the distribution pin, run this check from the repository root
+with Kustomize, yq v4 and jq. It renders the pinned upstream injector and
+compares the full values object after substituting the local tag. If it
+prints `false`, regenerate the local file from that ConfigMap and reapply
+only the image tag change.
+
+```bash
+set -eo pipefail
+overlay=manifests/kustomize/third-party/istio/install
+upstream=$(yq -r '.resources[0]' "$overlay/kustomization.yaml")
+kustomize build "$upstream" |
+  yq -o=json 'select(.kind == "ConfigMap" and .metadata.name == "istio-sidecar-injector") | .data.values | from_json' - |
+  jq -es --slurpfile localValues "$overlay/injector-values.json" '
+    length == 1 and (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
+  '
+```

@@ -13,16 +13,31 @@
 # limitations under the License.
 """Guard the served Metacontroller schema against accidental downgrades."""
 
+import hashlib
 import unittest
 
 from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
+BASE = REPO_ROOT / 'manifests/kustomize/third-party/metacontroller/base'
+
 
 class MetacontrollerCrdTest(unittest.TestCase):
-    def test_controller_fields_and_validation(self) -> None:
-        objects = render(
-            REPO_ROOT / 'manifests/kustomize/third-party/metacontroller/base'
+    def test_crd_matches_upstream_release(self) -> None:
+        tag = 'v4.22.7'
+        digest = (
+            '4acc1b4899fcc7321ab7b2deff76a11a8ea6858877fc5e79df344eb57e35da45'
         )
+        self.assertIn(
+            f'https://github.com/metacontroller/metacontroller/blob/{tag}/'
+            'manifests/production/metacontroller-crds-v1.yaml',
+            (BASE / 'kustomization.yaml').read_text(),
+        )
+        self.assertEqual(
+            hashlib.sha256((BASE / 'crd.yaml').read_bytes()).hexdigest(), digest
+        )
+
+    def test_controller_fields_and_validation(self) -> None:
+        objects = render(BASE)
 
         def spec_fields(plural: str) -> dict[str, dict]:
             crd = resource(
