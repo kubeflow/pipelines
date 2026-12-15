@@ -35,7 +35,7 @@ import (
 )
 
 // Avoid Docker Hub pull limits on new nodes: https://github.com/kubeflow/pipelines/issues/4099
-const defaultCacheImage = "mirror.gcr.io/library/alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+const defaultCacheImage = "mirror.gcr.io/library/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 
 const (
 	KFPCacheEnabledLabelKey    string = "pipelines.kubeflow.org/cache_enabled"

@@ -36,13 +36,13 @@ PROFILES = {
     '18':
         Profile(
             'third-party/postgresql/base', 'postgres', 'postgres-pvc', 'user',
-            'docker.io/postgres:18.3-alpine3.22@sha256:af27ebd3413839ccfdcdf88e91ca76ad82117e52192067b76de9bb5be7ea6e04'
+            'docker.io/postgres:18.7-alpine3.23@sha256:339a86bf416979bb4d3d2e30a1f9e096e7302564faff4151b804cf53463059d5'
         ),
     '14':
         Profile(
             'base/metadata/overlays/postgres', 'metadata-postgres-db',
             'metadata-postgres', 'root',
-            'docker.io/postgres:14.7-alpine3.17@sha256:07985c5c5e01ee550b30c67a2cf806f8b08b32f74e3f24c4cbef31305ef5776d'
+            'docker.io/postgres:14.25-alpine3.23@sha256:abe3efc5218a8fcd8f9160de2d6d945ccd150afc8409d37611b82be3c395e46d'
         ),
 }
 

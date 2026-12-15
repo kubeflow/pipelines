@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the upstream agent from immutable source with patched, locked dependencies.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 ARG AGENT_COMMIT=6264998ae706281fd068e8f3eeb3cbd42046c5b6
 WORKDIR /src
 RUN git clone https://github.com/google/inverting-proxy.git . \
@@ -38,8 +38,8 @@ WORKDIR /src/kubernetes
 RUN git clone --depth=1 --branch "${KUBECTL_VERSION}" https://github.com/kubernetes/kubernetes.git . \
     && test "$(git rev-parse HEAD)" = "${KUBECTL_COMMIT}" \
     && rm -rf vendor \
-    && GOFLAGS=-mod=mod go get golang.org/x/net@v0.62.0 \
-      golang.org/x/crypto@v0.59.0 golang.org/x/sys@v0.50.0 golang.org/x/text@v0.44.0 \
+    && GOFLAGS=-mod=mod go get golang.org/x/net@v0.64.0 \
+      golang.org/x/crypto@v0.60.0 golang.org/x/sys@v0.50.0 golang.org/x/text@v0.44.0 \
       go.opentelemetry.io/otel@v1.47.0 \
       go.opentelemetry.io/otel/trace@v1.47.0 \
       go.opentelemetry.io/otel/metric@v1.47.0 \

@@ -1,8 +1,8 @@
-docker.io/alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+docker.io/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 python:3.11
 docker.io/library/python:3.12@sha256:4d1caded1f729ae443eb803f26ffde7b61e696aeaef62f099abb6dd6b14257c7
 registry.access.redhat.com/ubi9/python-311:latest
-docker.io/library/mysql:8.4.13@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+docker.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
 quay.io/argoproj/workflow-controller:v3.7.18
 quay.io/argoproj/argoexec:v3.7.18
 quay.io/argoproj/workflow-controller:v4.1.7

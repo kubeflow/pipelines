@@ -1,6 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../../../../manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls
   - ../../base
@@ -23,9 +26,6 @@ images:
     newTag: latest
   - name: ghcr.io/kubeflow/kfp-viewer-crd-controller
     newName: kind-registry:5000/viewer-crd-controller
-    newTag: latest
-  - name: ghcr.io/kubeflow/kfp-visualization-server
-    newName: kind-registry:5000/visualization-server
     newTag: latest
   - name: ghcr.io/kubeflow/kfp-cache-deployer
     newName: kind-registry:5000/cache-deployer
