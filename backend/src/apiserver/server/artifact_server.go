@@ -774,8 +774,11 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 	authorizedNamespaces := make(map[string]struct{})
 
 	authorizeRunID := func(runID string) error {
-		if runID == "" {
+		if !common.IsMultiUserMode() {
 			return nil
+		}
+		if runID == "" {
+			return util.NewInvalidInputError("a task cannot have an empty run ID in multi-user mode")
 		}
 		if _, ok := authorizedRunIDs[runID]; ok {
 			return nil
@@ -790,9 +793,12 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 		return nil
 	}
 
-	authorizeNamespace := func(namespace string) error {
-		if namespace == "" {
+	authorizeNamespace := func(artifactID, namespace string) error {
+		if !common.IsMultiUserMode() {
 			return nil
+		}
+		if s.resourceManager.IsEmptyNamespace(namespace) {
+			return util.NewInvalidInputError("artifact %v has an empty namespace", artifactID)
 		}
 		if _, ok := authorizedNamespaces[namespace]; ok {
 			return nil
@@ -849,7 +855,7 @@ func (s *ArtifactServer) authorizeArtifactTaskAccess(ctx context.Context, taskID
 			if !ok {
 				return util.Wrap(util.NewResourceNotFoundError("artifact", artifactID), "Failed to get artifact for authorization")
 			}
-			if err := authorizeNamespace(artifact.Namespace); err != nil {
+			if err := authorizeNamespace(artifactID, artifact.Namespace); err != nil {
 				return err
 			}
 		}
