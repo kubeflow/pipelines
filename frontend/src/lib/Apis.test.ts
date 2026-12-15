@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { Apis } from './Apis';
+import { Apis, RateLimitError } from './Apis';
 import { StorageService } from './StoragePath';
 
 const fetchSpy = (response: string) => {
@@ -78,6 +78,17 @@ describe('Apis', () => {
         redirect: 'error',
       },
     );
+  });
+
+  it('preserves Retry-After when the 429 response body is interrupted', async () => {
+    const response = new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+    vi.spyOn(response, 'text').mockRejectedValue(new TypeError('interrupted'));
+    window.fetch = vi.fn().mockResolvedValue(response);
+    const now = vi.spyOn(Date, 'now').mockReturnValueOnce(1000);
+    const result = Apis.getPodLogs('run', 'pod', 'ns', '');
+    await expect(result).rejects.toBeInstanceOf(RateLimitError);
+    await expect(result).rejects.toMatchObject({ retryAt: 121_000 });
+    now.mockRestore();
   });
 
   it('getPodLogs in a specific namespace', async () => {

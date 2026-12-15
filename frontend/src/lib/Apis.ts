@@ -116,12 +116,15 @@ export class Apis {
       redirect: 'error',
       signal,
     });
+    if (response.status === 429) {
+      // An interrupted error body must not discard the server's cooldown.
+      const message = await response.text().catch(() => '');
+      throw new RateLimitError(message, response.headers.get('Retry-After'));
+    }
     const text = await response.text();
     if (response.ok) {
       return text;
     }
-    if (response.status === 429)
-      throw new RateLimitError(text, response.headers.get('Retry-After'));
     // A missing route or a concealed authorization failure can also return 404.
     if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
       throw new LogSourceUnavailableError(text);
