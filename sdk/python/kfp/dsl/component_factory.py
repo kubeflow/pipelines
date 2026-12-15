@@ -17,6 +17,7 @@ import errno
 import gzip
 import inspect
 import io
+import ipaddress
 import itertools
 import os
 import pathlib
@@ -89,8 +90,57 @@ def _python_function_name_to_component_name(name):
     return name_with_spaces[0].upper() + name_with_spaces[1:]
 
 
-class TrustedHostTypeError(TypeError):
-    """A pip trusted-host entry cannot be used to construct pip arguments."""
+class InvalidTrustedHostError(ValueError):
+    """A trusted-host option cannot be written to a pip command."""
+
+
+def _is_valid_trusted_host(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    # A bare IPv6 address has no port. Brackets disambiguate an IPv6 port.
+    if not value.startswith('[') and value.count(':') > 1:
+        ipv6 = value
+    else:
+        match = re.fullmatch(
+            r'(?:([A-Za-z0-9._-]+)|\[([^\[\]]+)\])(?::0*([0-9]{1,5}))?',
+            value,
+        )
+        if not match:
+            return False
+        hostname, ipv6, port = match.groups()
+        if port is not None and not 1 <= int(port) <= 65535:
+            return False
+    if ipv6 is not None:
+        # IPv6Address permits arbitrary text as a scope ID.
+        _, separator, scope = ipv6.partition('%')
+        if separator and not re.fullmatch(r'[A-Za-z0-9_.-]+', scope):
+            return False
+        try:
+            ipaddress.IPv6Address(ipv6)
+        except ipaddress.AddressValueError:
+            return False
+        return True
+    labels = hostname.removesuffix('.').split('.')
+    return all(
+        label and len(label) <= 63 and label[0] != '-' and label[-1] != '-'
+        for label in labels
+    )
+
+
+def validate_pip_trusted_hosts(hosts: Optional[List[str]]) -> None:
+    if hosts is None:
+        return
+    if not isinstance(hosts, (list, tuple)):
+        raise InvalidTrustedHostError(
+            'pip_trusted_hosts must be a list of host strings.'
+        )
+    for index, host in enumerate(hosts):
+        if not _is_valid_trusted_host(host):
+            raise InvalidTrustedHostError(
+                f'pip_trusted_hosts[{index}] must be a hostname or IP address. '
+                'Use brackets for an IPv6 address with a port. '
+                'Ports must be between 1 and 65535.'
+            )
 
 
 def make_index_url_options(
@@ -119,11 +169,7 @@ def make_index_url_options(
     if not pip_index_urls:
         return ''
 
-    for index, trusted_host in enumerate(pip_trusted_hosts or []):
-        if not isinstance(trusted_host, str):
-            raise TrustedHostTypeError(
-                f'pip_trusted_hosts[{index}] must be a host string.'
-            )
+    validate_pip_trusted_hosts(pip_trusted_hosts)
 
     index_url = pip_index_urls[0]
     extra_index_urls = pip_index_urls[1:]

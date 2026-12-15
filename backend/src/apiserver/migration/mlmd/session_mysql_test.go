@@ -154,17 +154,34 @@ func verifyLateMetadataLock(t *testing.T, budget time.Duration) {
 		<-finished
 	}()
 
-	require.Eventually(t, func() bool {
-		var pending int
-		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
-			WHERE DB=? AND STATE='Waiting for table metadata lock' AND INFO=?`, schema, fault.statement).Scan(&pending)
-		return err == nil && pending == 1
+	// Check the actual DDL session while it is blocked, before the migrator
+	// restores lock_wait_timeout and returns the connection to its pool.
+	var threadID uint64
+	var lockWait int
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		err := db.QueryRowContext(ctx, `SELECT t.THREAD_ID, v.VARIABLE_VALUE
+			FROM performance_schema.threads t
+			JOIN performance_schema.variables_by_thread v ON v.THREAD_ID=t.THREAD_ID
+			WHERE t.PROCESSLIST_DB=? AND t.PROCESSLIST_STATE='Waiting for table metadata lock'
+			AND t.PROCESSLIST_INFO=? AND v.VARIABLE_NAME='lock_wait_timeout'`, schema, fault.statement).Scan(&threadID, &lockWait)
+		assert.NoError(c, err)
 	}, 10*time.Second, 10*time.Millisecond, "the real migration must send the rename after the blocker is acquired")
+	assert.Equal(t, 1, lockWait, "the DDL session must cap the metadata lock wait at one second")
 
 	// Allow the writes to complete after the bounded DDL wait so the test
 	// records their actual latency, even when qualification misses its budget.
 	results := probeForegroundCutoverWrites(t, ctx, db, 5*time.Second, experimentID, taskID, runID)
 	<-finished
+	// The Performance Schema timer is in picoseconds. History may be disabled
+	// or evicted, so keep the client-side budget check independent of it.
+	var nanos int64
+	err = db.QueryRowContext(ctx, `SELECT TIMER_WAIT DIV 1000 FROM performance_schema.events_statements_history
+		WHERE THREAD_ID=? AND SQL_TEXT=? AND MYSQL_ERRNO=1205 ORDER BY EVENT_ID DESC LIMIT 1`, threadID, fault.statement).Scan(&nanos)
+	if err != nil {
+		t.Logf("RENAME server timing unavailable for thread %d: %v", threadID, err)
+	} else {
+		t.Logf("RENAME thread=%d lock_wait_timeout=%ds server elapsed=%s foreground budget=%s", threadID, lockWait, time.Duration(nanos), budget)
+	}
 	require.ErrorContains(t, migrationErr, "MySQL lock wait expired during MLMD migration")
 	require.Equal(t, 1, fault.statements, "the migrator must leave retry to the operator")
 	var staged int

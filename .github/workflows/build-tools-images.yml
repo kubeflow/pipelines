@@ -79,6 +79,7 @@ jobs:
       - uses: ./.github/actions/build-tools-images
         with:
           arch: ${{ matrix.arch }}
+          check-only: 'true'
 
   build-tools:
     name: Build tools images (${{ matrix.arch }})
@@ -160,6 +161,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    # A partial check rerun keeps the successful sibling from the same run.
+    # Publication still requires both architectures from the current attempt.
+    env:
+      OUTPUT_SCOPE: ${{ needs.build-tools-check.result == 'success' && github.run_id || github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -167,18 +172,14 @@ jobs:
       - name: List required generated tool outputs
         id: tool-outputs
         shell: bash
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: bash .github/resources/scripts/ci-image-artifacts.sh --github-output tool-output-artifacts "$RUN_ATTEMPT"
+        run: bash .github/resources/scripts/ci-image-artifacts.sh --github-output tool-output-artifacts "$OUTPUT_SCOPE"
       - uses: ./.github/actions/download-artifact-with-retry
         with:
-          pattern: tool-output-*-${{ github.run_attempt }}
+          pattern: tool-output-*-${{ env.OUTPUT_SCOPE }}
           path: tool-output
           required-files: ${{ steps.tool-outputs.outputs.required-files }}
       - name: Require architecture-independent generated output
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: diff -ru "tool-output/tool-output-amd64-$RUN_ATTEMPT" "tool-output/tool-output-arm64-$RUN_ATTEMPT"
+        run: diff -ru "tool-output/tool-output-amd64-$OUTPUT_SCOPE" "tool-output/tool-output-arm64-$OUTPUT_SCOPE"
 
   publish-tools:
     name: Publish verified tooling indexes

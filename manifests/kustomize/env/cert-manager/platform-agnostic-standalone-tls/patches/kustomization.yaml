@@ -1,0 +1,53 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Standalone pod-to-pod TLS, shared by the MySQL and PostgreSQL TLS overlays.
+resources:
+  - ../../base-tls-certs/
+
+patches:
+  - path: driver-agent-trust.yaml
+    target:
+      kind: ConfigMap
+      name: workflow-controller-configmap
+  - path: ml-pipeline-apiserver-deployment.yaml
+    target:
+      kind: Deployment
+      name: ml-pipeline
+  - path: ml-pipeline-apiserver-service.yaml
+    target:
+      kind: Service
+      name: ml-pipeline
+  - path: ml-pipeline-scheduledworkflow-deployment.yaml
+    target:
+      kind: Deployment
+      name: ml-pipeline-scheduledworkflow
+  - path: ml-pipeline-persistenceagent-deployment.yaml
+    target:
+      kind: Deployment
+      name: ml-pipeline-persistenceagent
+  - path: ml-pipeline-driver-plugin-cm.yaml
+    target:
+      kind: ConfigMap
+      name: ml-pipeline-driver-agent
+  - path: ml-pipeline-ui-deployment.yaml
+    target:
+      kind: Deployment
+      name: ml-pipeline-ui
+
+replacements:
+- source:
+    kind: ConfigMap
+    name: pipeline-install-config
+    fieldPath: metadata.namespace
+  targets:
+  - select:
+      kind: Certificate
+      name: kfp-api-tls-cert
+    fieldPaths:
+    - spec.dnsNames.1
+    - spec.dnsNames.2
+    - spec.dnsNames.3
+    options:
+      delimiter: .
+      index: 1

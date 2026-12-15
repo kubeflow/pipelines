@@ -13,7 +13,10 @@
 # limitations under the License.
 """Check that CI MySQL references resolve from the shared image archive."""
 
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
 from tensorboard_signing_key_test import REPO_ROOT, render, resource
 
@@ -29,7 +32,16 @@ CI_MYSQL_OVERLAYS = (
     'multiuser/cache-disabled',
     'multiuser/artifact-proxy',
 )
-CI_POSTGRESQL_OVERLAYS = ('standalone/postgresql', 'multiuser/postgresql')
+CI_POSTGRESQL_OVERLAYS = (
+    'standalone/postgresql',
+    'standalone/postgresql-cache-disabled',
+    'standalone/postgresql-proxy',
+    'standalone/postgresql-cache-disabled-proxy',
+    'standalone/postgresql-tls-enabled',
+    'multiuser/postgresql',
+    'multiuser/postgresql-cache-disabled',
+    'multiuser/postgresql-artifact-proxy',
+)
 PRODUCTION_OVERLAYS = ('platform-agnostic', 'platform-agnostic-multi-user')
 
 
@@ -108,6 +120,50 @@ class CiMysqlImageTest(unittest.TestCase):
             with self.subTest(overlay=overlay):
                 container = mysql_container(self.production_resources[overlay])
                 self.assertEqual(container['image'], self.base_image)
+
+
+class PostgresqlTlsPreloadTest(unittest.TestCase):
+    def test_only_ci_strips_helper_digests(self) -> None:
+        version = '3.99'
+        tag = f'docker.io/alpine:{version}'
+        digest = 'sha256:' + 'a' * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder in (
+                'manifests/kustomize',
+                '.github/resources/manifests',
+            ):
+                shutil.copytree(REPO_ROOT / folder, root / folder)
+            production = (
+                root
+                / 'manifests/kustomize/env/cert-manager'
+                / 'platform-agnostic-standalone-tls-postgresql'
+            )
+            ci = (
+                root
+                / '.github/resources/manifests/standalone/postgresql-tls-enabled'
+            )
+            # Simulate a production pin even when the checked-in image is tag-only.
+            with (production / 'kustomization.yaml').open('a') as config:
+                config.write(
+                    '\nimages:\n  - name: docker.io/alpine\n'
+                    f"    newTag: '{version}'\n    digest: {digest}\n"
+                )
+            for path, expected in ((production, f'{tag}@{digest}'), (ci, tag)):
+                with self.subTest(overlay=path.name):
+                    helpers = [
+                        container['image']
+                        for obj in render(
+                            path, allow_external_patches=path == ci
+                        )
+                        if obj['kind'] == 'Deployment'
+                        for container in obj['spec']['template']['spec'].get(
+                            'initContainers', []
+                        )
+                        if container['name']
+                        in ('wait-for-database', 'wait-for-ml-pipeline')
+                    ]
+                    self.assertEqual(helpers, [expected] * 3)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 import re
 import tarfile
 import unittest
@@ -223,7 +224,7 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
         extra_index_url = (
             'https://mirror.example.com/simple?token=xyz&region=eu'
         )
-        trusted_host = 'packages.example.com&mirror'
+        trusted_host = '[2001:db8::1]:8443'
 
         result = component_factory.make_index_url_options(
             [index_url, extra_index_url],
@@ -281,6 +282,28 @@ class TestGetPackagesToInstallCommand(unittest.TestCase):
                 ]
             ),
         )
+
+    def test_lightweight_rejects_credentials_before_writing_spec(self):
+        with TemporaryDirectory() as directory:
+            spec = pathlib.Path(directory, 'train.yaml')
+
+            def train() -> str:
+                return 'ready'
+
+            with self.assertRaisesRegex(
+                ValueError, r'pip_trusted_hosts\[1\]'
+            ) as error:
+                dsl.component(
+                    base_image='python:3.11',
+                    pip_index_urls=['https://pypi.org/simple'],
+                    pip_trusted_hosts=[
+                        'pypi.org',
+                        'user:dummy-password@mirror.example',
+                    ],
+                    output_component_file=str(spec),
+                )(train)
+            self.assertNotIn('dummy-password', str(error.exception))
+            self.assertFalse(spec.exists())
 
     def test_lightweight_command_quotes_ipv6_trusted_host(self):
         command = component_factory._get_packages_to_install_command(

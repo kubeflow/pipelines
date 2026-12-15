@@ -1597,6 +1597,8 @@ export async function streamDirectoryAsTarGz(
       const entry = archive.pack.entry({ name: safeName, size }, (err) =>
         err ? reject(err) : resolve(),
       );
+      // Destroying a pack on disconnect also errors its active entry.
+      entry.once('error', reject);
       objStream.once('error', reject);
       objStream.pipe(entry);
     });

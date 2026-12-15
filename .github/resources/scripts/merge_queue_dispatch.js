@@ -13,9 +13,10 @@
 'use strict';
 
 const path = require('node:path');
+const {recoverRunner} = require('./merge_queue_runner_recovery');
 const {enabledBranches, discoveryPolicy} = require('./merge_queue_policy');
 const {readQueue, inspectDispatchSnapshot, sweep} = require('./merge_queue_admission');
-const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef} = require('./ci_merge_group');
+const {expectedWorkflows, queueRuns, matchingRuns, reconcile, candidate, readRef, obsoleteCandidate} = require('./ci_merge_group');
 const {loadBaseInventory, loadLocalInventory, invalidRunMetadata} = require('./ci_expected_workflows');
 const {isCompletedRun} = require('./ci_workflow_attempts');
 const {withConditionalRequests} = require('./github_conditional_requests');
@@ -24,6 +25,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const REGISTRATION_GRACE_MS = 120000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 const DISPATCH_CONCURRENCY = 4;
+const VALIDATION_BATCH = 2 * DISPATCH_CONCURRENCY;
 
 // GitHub normally starts queue CI through merge_group. In our integration probes,
 // admission using GITHUB_TOKEN created the candidate but did not start that CI.
@@ -39,13 +41,67 @@ async function dispatchGroup(options) {
   }
   const counts = {validations: 0, reservations: 0, dispatches: 0};
   try {
-    await dispatchMissingWorkflows(options, counts);
+    return await dispatchMissingWorkflows(options, counts);
   } finally {
     // Keep failed requests and early exits visible without adding API calls.
     try {
       core.info(JSON.stringify({event: 'queue_candidate_dispatch', candidate: group.head, ...counts}));
     } catch { /* Accounting must preserve the dispatch result. */ }
   }
+}
+
+// Reserve half of both hourly budgets for required checks and queue recovery.
+async function hasDispatchBudget(github) {
+  try {
+    const {data: {resources}} = await github.rest.rateLimit.get();
+    return ['core', 'graphql'].every(name => {
+      const budget = resources[name];
+      return Number.isSafeInteger(budget?.limit) && budget.limit > 0 &&
+        Number.isSafeInteger(budget.remaining) && budget.remaining <= budget.limit &&
+        budget.remaining >= budget.limit / 2;
+    });
+  } catch {
+    return false;
+  }
+}
+
+const bot = actor => actor?.login === 'github-actions[bot]' && actor.type === 'Bot';
+const deferred = id => `Queue recovery stopped before dispatch for run ${id}.`;
+
+// Only an explicit, trusted pre-POST failure can reopen a reserved retry.
+// Keep the original receipt for identity checks and consume the final slot.
+function recoveryPlan(history, run) {
+  const [latest, second, first] = history;
+  if (latest?.state === 'error' && bot(latest.creator) && latest.description === deferred(run.id) &&
+      second?.state === 'pending' && bot(second.creator) &&
+      /^Queue dispatch attempt 2; base [0-9a-f]{40}\.$/.test(second.description)) {
+    return {receipt: first, attempt: 3};
+  }
+  return {receipt: latest, attempt: 2};
+}
+
+// Retry only the controller's first dispatch, with explicit proof from the
+// guard. A generic validation failure could also mean a replaced candidate.
+async function staleBaseOnly(github, context, group, run, receipt, base) {
+  const oldBase = /^Queue dispatch attempt 1; base ([0-9a-f]{40})\.$/.exec(receipt?.description)?.[1];
+  if (!oldBase || oldBase === base || receipt.state !== 'pending' || !bot(receipt.creator) ||
+      typeof receipt.created_at !== 'string' || !Number.isFinite(Date.parse(receipt.created_at)) ||
+      Date.parse(receipt.created_at) > Date.parse(run.created_at) ||
+      run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.conclusion !== 'failure' ||
+      run.run_attempt !== 1 || !bot(run.actor) || !bot(run.triggering_actor)) return false;
+
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+    ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+  });
+  if (!Array.isArray(jobs) || jobs.length >= 1000 || jobs.some(job =>
+    job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== group.head ||
+    job.status !== 'completed')) return false;
+  const failed = jobs.filter(job => !['success', 'skipped'].includes(job.conclusion));
+  if (failed.length !== 1 || failed[0].name !== 'queue-dispatch-guard / validate' ||
+      failed[0].conclusion !== 'failure' || !Array.isArray(failed[0].steps)) return false;
+  const steps = failed[0].steps;
+  return steps.some(step => step.name === 'Validate exact queue dispatch identity' && step.conclusion === 'failure') &&
+    steps.some(step => step.name === `Stale queue base ${oldBase}` && step.conclusion === 'success');
 }
 
 async function dispatchMissingWorkflows({github, context, group, core, root = process.env.GITHUB_WORKSPACE,
@@ -68,19 +124,40 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
   if (!Array.isArray(statuses) || statuses.length >= 1000) {
     throw new Error('Incomplete queue dispatch reservations');
   }
-  const current = async () => {
-    const snapshot = await inspect();
-    return snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
-      snapshot.policy === policy;
-  };
   const failures = [];
-  const planReservation = workflow => {
-    // Registered attempts, including failures/cancellations, are never silently
-    // rerun. Latest evidence is handled by the publisher; deliberate retries use
-    // Actions' rerun UI. The reservation handles only missing dispatch responses.
-    if (matchingRuns(runs, context, group, workflow).length) return null;
+  const originalRuns = new Map();
+  const deferRecovery = async original => {
+    if (original?.attempt === 2) {
+      await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
+        context: original.statusContext, state: 'error', description: deferred(original.run.id)});
+    }
+  };
+  const stillOriginal = async (workflow, original) => {
+    const latest = matchingRuns(await queueRuns(github, context, group), context, group, workflow);
+    return latest.length === 1 && latest[0].id === original.id && latest[0].run_attempt === original.run_attempt &&
+      latest[0].status === 'completed' && latest[0].conclusion === 'failure';
+  };
+  let comparison;
+  const planReservation = async workflow => {
     const statusContext = `ci-queue-dispatch/${path.basename(workflow)}`;
-    const previous = statuses.find(status => status.context === statusContext);
+    const history = statuses.filter(status => status.context === statusContext);
+    const previous = history[0];
+    const registered = matchingRuns(runs, context, group, workflow);
+    if (registered.length) {
+      if (registered.length !== 1) return null;
+      const {receipt, attempt} = recoveryPlan(history, registered[0]);
+      if (!await staleBaseOnly(github, context, group, registered[0], receipt, base)) return null;
+      // All lanes share the same immutable pair. A rebuild or divergent base
+      // needs a new candidate, never a replay of the old one.
+      comparison ??= github.rest.repos.compareCommitsWithBasehead({
+        ...context.repo, basehead: `${base}...${group.head}`, per_page: 1,
+      });
+      const {data} = await comparison;
+      if (data.status !== 'ahead' || data.behind_by !== 0 || !(data.ahead_by > 0)) return null;
+      if (!await stillOriginal(workflow, registered[0])) return null;
+      originalRuns.set(workflow, {run: registered[0], attempt, statusContext});
+      return {workflow, statusContext, attempt};
+    }
     let attempt = 1;
     if (previous) {
       const receipt = /^Queue dispatch attempt ([1-3]); base ([0-9a-f]{40})\.$/.exec(previous.description || '');
@@ -98,12 +175,19 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
     return {workflow, statusContext, attempt};
   };
 
-  for (let offset = 0; offset < expected.length; offset += DISPATCH_CONCURRENCY) {
+  const candidateCurrent = async () => {
+    const snapshot = await inspect();
+    return snapshot !== null && snapshot.head === group.head && snapshot.base === base &&
+      snapshot.policy === policy;
+  };
+
+  let needsBudget = initial.speculative;
+  for (let offset = 0; offset < expected.length; offset += VALIDATION_BATCH) {
     const batch = [];
     let reservationError;
-    for (const workflow of expected.slice(offset, offset + DISPATCH_CONCURRENCY)) {
+    for (const workflow of expected.slice(offset, offset + VALIDATION_BATCH)) {
       try {
-        const lane = planReservation(workflow);
+        const lane = await planReservation(workflow);
         if (lane) batch.push(lane);
       } catch (error) {
         reservationError ??= error;
@@ -113,21 +197,80 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
       if (reservationError) throw reservationError;
       continue;
     }
+    const current = async () => {
+      // A retired candidate can explain failed validation, never earlier write errors.
+      const errors = reservationError ? [...failures, reservationError.message] : failures;
+      let valid;
+      try {
+        valid = await candidateCurrent();
+      } catch (error) {
+        if (!errors.length) throw error;
+        throw new Error([...errors, error.message].join('; '), {cause: error});
+      }
+      if (!valid && errors.length) throw new Error(errors.join('; '));
+      return valid;
+    };
+    // Probe once per follower with missing work, before writing any receipts.
+    if (needsBudget) {
+      if (!await hasDispatchBudget(github)) {
+        core.info(`Deferring queue candidate ${group.head}: API budget low or unavailable.`);
+        return;
+      }
+      needsBudget = false;
+    }
     if (!await current()) return;
 
-    // All reservations must settle before validating the candidate again. A
-    // slow receipt can span a queue rebuild even when its siblings are ready.
-    const reservations = await Promise.allSettled(batch.map(async ({statusContext, attempt}) => {
-      counts.reservations++;
-      await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
-        context: statusContext, state: 'pending',
-        description: `Queue dispatch attempt ${attempt}; base ${base}.`});
-    }));
-    const reserved = batch.filter((lane, index) => reservations[index].status === 'fulfilled');
-    reservationError ??= reservations.find(result => result.status === 'rejected')?.reason;
-    if (reserved.length && await current()) {
-      await Promise.all(reserved.map(async ({workflow}) => {
+    // Share the pre-reservation snapshot across two waves. Drain each
+    // wave before starting the next so no more than four writes overlap.
+    const reserved = [];
+    for (let i = 0; i < batch.length; i += DISPATCH_CONCURRENCY) {
+      const wave = batch.slice(i, i + DISPATCH_CONCURRENCY);
+      const results = await Promise.allSettled(wave.map(async ({statusContext, attempt}) => {
+        counts.reservations++;
+        await github.rest.repos.createCommitStatus({...context.repo, sha: group.head,
+          context: statusContext, state: 'pending',
+          description: `Queue dispatch attempt ${attempt}; base ${base}.`});
+      }));
+      reserved.push(...wave.filter((_, index) => results[index].status === 'fulfilled'));
+      const writeFailure = results.find(result => result.status === 'rejected');
+      if (writeFailure) {
+        reservationError ??= writeFailure.reason;
+        break;
+      }
+    }
+
+    // Recheck after every reservation has settled and before each dispatch
+    // wave. A hold or rebuild during the first wave must stop the second.
+    for (let i = 0; i < reserved.length; i += DISPATCH_CONCURRENCY) {
+      let snapshotCurrent = false;
+      try {
+        snapshotCurrent = await current();
+      } catch (error) {
+        // No dispatch in this wave has started. Defer before surfacing the read error.
+        reservationError ??= error;
+      }
+      if (!snapshotCurrent) {
+        // Only unsent recoveries may reclaim their reserved dispatch.
+        for (const {workflow} of reserved.slice(i)) {
+          await deferRecovery(originalRuns.get(workflow));
+        }
+        if (reservationError) throw reservationError;
+        return;
+      }
+      const wave = reserved.slice(i, i + DISPATCH_CONCURRENCY);
+      await Promise.all(wave.map(async ({workflow}) => {
         try {
+          // A rerun can supersede the failed attempt while the receipt is being written.
+          const original = originalRuns.get(workflow);
+          if (original) {
+            try {
+              if (!await stillOriginal(workflow, original.run)) return;
+            } catch (error) {
+              // Never reopen the receipt on a dispatch error: the POST may have succeeded.
+              await deferRecovery(original);
+              throw error;
+            }
+          }
           counts.dispatches++;
           await github.rest.actions.createWorkflowDispatch({...context.repo,
             workflow_id: path.basename(workflow), ref: group.branch,
@@ -137,13 +280,14 @@ async function dispatchMissingWorkflows({github, context, group, core, root = pr
           failures.push(`${workflow}: ${error.message}`);
         }
       }));
-    } else if (!reservationError) {
-      return;
     }
     if (reservationError) throw reservationError;
   }
   if (failures.length) throw new Error(failures.join('; '));
   core.info(`Queue candidate ${group.head}: missing CI dispatch reconciled.`);
+  // Separate from registration, the scheduled writer can recover a lost runner.
+  return recoverRunner({github, context, group, core, expected, runs, statuses, now, current: candidateCurrent,
+    budget: () => hasDispatchBudget(github)});
 }
 
 function candidateBranch(refs, baseRef, head, prefix) {
@@ -154,33 +298,70 @@ function candidateBranch(refs, baseRef, head, prefix) {
   return matches[0]?.ref.slice(11);
 }
 
+// Return only validated queue identities. The publisher must still recheck
+// the current ref, policy, inventory and attempts before granting success.
+async function candidateGroups(github, context, baseRef, reportFailure) {
+  const entries = await readQueue(github, context, baseRef);
+  const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
+  if (!heads.size) return [];
+  const prefix = `heads/gh-readonly-queue/${baseRef}/`;
+  const refs = await github.paginate(github.rest.git.listMatchingRefs, {
+    ...context.repo, ref: prefix, per_page: 100,
+  });
+  const groups = [];
+  for (const head of heads) {
+    try {
+      const branch = candidateBranch(refs, baseRef, head, prefix);
+      if (branch) groups.push({head, branch, baseRef});
+    } catch (error) {
+      // A ref collision affects only this head. Keep validated siblings.
+      reportFailure(`${baseRef} ${head}: ${error.message}`);
+    }
+  }
+  return groups;
+}
+
+async function statusCandidates({github, context, core, root = process.env.GITHUB_WORKSPACE}) {
+  const discovery = discoveryPolicy({github, context, root});
+  const groups = [];
+  for (const baseRef of await discovery.branches()) {
+    try {
+      await discovery.verifyRule(baseRef);
+      groups.push(...await candidateGroups(github, context, baseRef, message => core.setFailed(message)));
+    } catch (error) {
+      // Keep healthy branches publishable when another queue is unavailable.
+      core.setFailed(`${baseRef}: ${error.message}`);
+    }
+  }
+  return groups;
+}
+
 async function dispatchCandidates({github, context, discovery, root = process.env.GITHUB_WORKSPACE, core,
-  loadInventory = loadBaseInventory, now = () => Date.now()}) {
+  publish = true, loadInventory = loadBaseInventory, now = () => Date.now()}) {
   const failures = [];
   discovery ??= discoveryPolicy({github, context, root});
   for (const baseRef of await discovery.branches()) {
     // A broken queue must not prevent other enabled branches from progressing.
     try {
       await discovery.verifyRule(baseRef);
-      const entries = await readQueue(github, context, baseRef);
-      const heads = new Set(entries.map(entry => entry.headCommit?.oid).filter(Boolean));
-      if (!heads.size) continue; // GitHub may not have built an enqueued entry yet.
-      const prefix = `heads/gh-readonly-queue/${baseRef}/`;
-      const refs = await github.paginate(github.rest.git.listMatchingRefs, {
-        ...context.repo, ref: prefix, per_page: 100,
-      });
-      for (const head of heads) {
-        const branch = candidateBranch(refs, baseRef, head, prefix);
-        if (!branch) continue; // Ref creation/deletion can race discovery.
-        const group = {head, branch, baseRef};
+      const groups = await candidateGroups(github, context, baseRef, message => failures.push(message));
+      for (const group of groups) {
+        const {head} = group;
         try {
-          // Start fallback workflows only for the front candidate on each branch.
-          // Still publish native or previously dispatched evidence at every position.
-          if (head === entries[0].headCommit?.oid) {
-            await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          const rerunRequested = await dispatchGroup({github, context, group, root, core, loadInventory, now});
+          // The run list may still show the failed first attempt immediately
+          // after a rerun. Leave this head to workflow_run or the next sweep.
+          if (rerunRequested) continue;
+        } catch (error) {
+          if (await obsoleteCandidate(github, context, group, error)) {
+            core.info(`Skipping obsolete queue dispatch for ${head}.`);
+            continue;
           }
-          // Recovery does not depend on workflow_run delivery. This trusted
-          // scheduled controller can independently publish evidence.
+          failures.push(`${head}: ${error.message}`);
+        }
+        if (!publish) continue;
+        // Standalone callers can still request a verdict after dispatch failures.
+        try {
           await reconcile({github, context, group, root, core, loadInventory});
         } catch (error) {
           failures.push(`${head}: ${error.message}`);
@@ -345,8 +526,8 @@ async function reconcileEvent(options) {
   try { await sweep({...options, discovery}); } catch (error) { errors.push(error.message); }
   // A failed admission API call for one PR must not strand other candidates.
   // Candidate inspection independently fails closed on any unresolved holds.
-  try { await dispatchCandidates({...options, discovery}); } catch (error) { errors.push(error.message); }
+  try { await dispatchCandidates({...options, discovery, publish:false}); } catch (error) { errors.push(error.message); }
   if (errors.length) throw new Error(errors.join('; '));
 }
 
-module.exports = {dispatchGroup, dispatchCandidates, cancelObsoleteCandidates, reconcileQueue};
+module.exports = {statusCandidates, dispatchGroup, dispatchCandidates, cancelObsoleteCandidates, reconcileQueue};

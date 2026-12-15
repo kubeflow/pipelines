@@ -75,15 +75,19 @@ export type JSONArray = JSONValue[];
 const crossBrowserFetch: FetchAPI = (url, init) =>
   fetch(url, { credentials: 'same-origin', ...init });
 
+/** The run was authorized, but the requested log source was absent. */
+export class LogSourceUnavailableError extends Error {}
+
 export class Apis {
   /**
    * Get pod logs
    */
-  public static getPodLogs(
+  public static async getPodLogs(
     runId: string,
     podName: string,
     podNamespace: string,
     createdAt: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     let query = `k8s/pod/logs?podname=${encodeURIComponent(podName)}&runid=${encodeURIComponent(
       runId,
@@ -94,7 +98,21 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
-    return this._fetch(query);
+    // Fetch rejects redirects before returning a response. Keep that failure terminal.
+    const response = await crossBrowserFetch(query, {
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
+    const text = await response.text();
+    if (response.ok) {
+      return text;
+    }
+    // A missing route or a concealed authorization failure can also return 404.
+    if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
+      throw new LogSourceUnavailableError(text);
+    }
+    throw new Error(text);
   }
 
   /**
@@ -209,12 +227,14 @@ export class Apis {
     providerInfo,
     namespace,
     peek,
+    signal,
   }: {
     path: StoragePath;
     artifactUriQuery?: string;
     namespace?: string;
     providerInfo?: string;
     peek?: number;
+    signal?: AbortSignal;
   }): Promise<string> {
     let query = this.buildReadFileUrl({
       path,
@@ -224,7 +244,7 @@ export class Apis {
       peek,
       isDownload: false,
     });
-    return this._fetch(query);
+    return this._fetch(query, undefined, undefined, { signal });
   }
 
   /** Reads only the registered artifact's bounded, producer-generated preview. */

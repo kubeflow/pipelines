@@ -28,11 +28,13 @@ on:
       - '.github/resources/scripts/**'
       - '.github/resources/scripts/artifact-files.sh'
       - '.github/resources/scripts/ci-image-artifacts.sh'
+      - '.github/scripts/requirements.txt'
       - '.github/workflows/api-server-tests.yml'
       - '.github/workflows/arm64-presubmit.yml'
       - '.github/workflows/ci-images.yml'
       - '.github/workflows/shared-ci-images-ready.yml'
       - '.github/workflows/e2e-test-frontend.yml'
+      - '.github/workflows/e2e-nested.yml'
       - '.github/workflows/e2e-test.yml'
       - '.github/workflows/image-builds.yml'
       - '.github/workflows/kfp-kubernetes-native-migration-tests.yaml'
@@ -163,6 +165,13 @@ jobs:
             argo-manifests/argo-manifests.json
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          python-version: '3.13'
+      - name: Install workflow parser for PR architecture selection
+        if: github.event_name == 'pull_request'
+        run: python3 -m pip install -r .github/scripts/requirements.txt
       - name: Select required architectures
         id: plan
         env:

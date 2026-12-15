@@ -29,6 +29,7 @@ from unittest import mock
 
 import argo_manifest_artifacts as argo
 from shared_ci_images_test import FakeAPI, identity
+from shared_ci_merge_group_test import queue_identity
 
 RESOURCE_PATHS = (
     'manifests/base/workflow-controller',
@@ -313,6 +314,39 @@ class ArgoArtifactTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'mismatch'):
                     self.verify()
                 self.write_metadata(metadata)
+
+    def test_queue_argo_verification_after_base_advance(self) -> None:
+        producer = queue_identity(branch='main', event='workflow_dispatch')
+        consumer = queue_identity(20, branch='main', event='workflow_dispatch')
+        state = dict(self.state, identity=producer, consumer=consumer)
+        self.write_metadata(dict(self.metadata(), identity=producer))
+        api = FakeAPI(producer)
+        api.current_run['head_branch'] = producer['ref'].removeprefix(
+            'refs/heads/'
+        )
+        api.contains = mock.Mock(return_value=True)
+
+        def verify() -> dict:
+            return argo.verify(self.output, state, self.root, api, consumer)
+
+        self.assertEqual(verify()['identity'], producer)
+        api.contains.assert_not_called()
+        consumer['merge_group']['base_sha'] = 'd' * 40
+        self.assertEqual(verify()['identity'], producer)
+        self.assertEqual(
+            api.contains.call_args_list,
+            [
+                mock.call(
+                    source['merge_group']['base_sha'], consumer['source_sha']
+                )
+                for source in (producer, consumer)
+            ],
+        )
+        api.contains.side_effect = [True, False]
+        with self.assertRaisesRegex(
+            argo.shared.InvalidEvidence, 'Producer merge group mismatch'
+        ):
+            verify()
 
     def test_consumer_source_mismatch_is_rejected(self) -> None:
         self.consumer['source_sha'] = 'f' * 40

@@ -209,23 +209,34 @@ class PipelineChannel(abc.ABC):
         """Returns the hash of a PipelineChannel."""
         return hash(self.pattern)
 
+    def _condition_operation(self, op: str, other) -> 'ConditionOperation':
+        """Builds a ConditionOperation, rejecting a None operand."""
+        if other is None:
+            raise ValueError(
+                f"Cannot use '{op}' to compare a pipeline channel with None: "
+                'None is not a supported operand in dsl.If / dsl.Elif / '
+                'dsl.Condition comparisons. Compare against a supported '
+                'value such as a string, number or boolean instead.'
+            )
+        return ConditionOperation(op, self, other)
+
     def __eq__(self, other):
-        return ConditionOperation('==', self, other)
+        return self._condition_operation('==', other)
 
     def __ne__(self, other):
-        return ConditionOperation('!=', self, other)
+        return self._condition_operation('!=', other)
 
     def __lt__(self, other):
-        return ConditionOperation('<', self, other)
+        return self._condition_operation('<', other)
 
     def __le__(self, other):
-        return ConditionOperation('<=', self, other)
+        return self._condition_operation('<=', other)
 
     def __gt__(self, other):
-        return ConditionOperation('>', self, other)
+        return self._condition_operation('>', other)
 
     def __ge__(self, other):
-        return ConditionOperation('>=', self, other)
+        return self._condition_operation('>=', other)
 
 
 class PipelineParameterChannel(PipelineChannel):
@@ -265,7 +276,7 @@ class PipelineParameterChannel(PipelineChannel):
           ValueError: If both task_name and value are set.
           TypeError: If the channel type is not a parameter type.
         """
-        if task_name and value:
+        if task_name and value is not None:
             raise ValueError('task_name and value cannot be both set.')
 
         if not type_utils.is_parameter_type(channel_type):

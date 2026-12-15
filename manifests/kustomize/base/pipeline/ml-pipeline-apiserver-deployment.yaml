@@ -275,6 +275,18 @@ spec:
                   name: pipeline-install-config
                   key: RUNS_GC_INTERVAL
                   optional: true
+            - name: RUNS_GC_INDEX_BUILD_TIMEOUT
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: RUNS_GC_INDEX_BUILD_TIMEOUT
+                  optional: true
+            - name: RUNS_GC_INDEX_PREPARE_ONLY
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: RUNS_GC_INDEX_PREPARE_ONLY
+                  optional: true
             - name: RUNS_GC_BATCH_SIZE
               valueFrom:
                 configMapKeyRef:

@@ -511,8 +511,7 @@ func TestArtifactServer_ReplayAfterRetryCleanupFailsPrecondition(t *testing.T) {
 	_, _, _, generation, err := clientManager.RunStore().ClaimRunForRetry(runID, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), generation)
-	require.NoError(t, clientManager.ArtifactTaskStore().DeleteOutputArtifactTasksByTaskIDs([]string{task.UUID}))
-	require.NoError(t, clientManager.TaskStore().ResetTasksForRetry([]string{task.UUID}))
+	require.NoError(t, clientManager.TaskStore().ResetTasksForRetry(runID, generation, []string{task.UUID}))
 
 	_, err = s.CreateArtifact(context.Background(), staleRequest)
 	require.Error(t, err)
@@ -909,14 +908,6 @@ func (s *countingArtifactTaskStore) GetArtifactTask(id string) (*model.ArtifactT
 func (s *countingArtifactTaskStore) ListArtifactTasks(filterContexts []*model.FilterContext, ioType *model.IOType, opts *list.Options) ([]*model.ArtifactTask, int, string, error) {
 	s.listCalls++
 	return s.inner.ListArtifactTasks(filterContexts, ioType, opts)
-}
-
-func (s *countingArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteOutputArtifactTasksByTaskIDs(taskIDs)
-}
-
-func (s *countingArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	return s.inner.DeleteInputArtifactTasksByTaskIDs(taskIDs)
 }
 
 func TestArtifactServer_ListArtifactTasks_RejectsEmptyRunIDs(t *testing.T) {
