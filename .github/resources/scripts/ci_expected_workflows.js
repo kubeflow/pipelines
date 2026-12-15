@@ -426,6 +426,10 @@ async function fetchBaseInventory({github, owner, repo, pullRequest, baseSha, ro
     if (totalBytes > 8 * 1024 * 1024) throw new Error('Trusted workflow data exceeds size limit');
     records.push({path: `.github/workflows/${entry.name}`, content: blob.text});
   }
+  return parseWorkflowRecords(root, records);
+}
+
+function parseWorkflowRecords(root, records) {
   const {spawnSync} = require('node:child_process');
   const path = require('node:path');
   const parsed = spawnSync('python3', [path.join(root,
@@ -468,16 +472,17 @@ function loadLocalInventory(root) {
   const fs = require('fs');
   const path = require('path');
   const crypto = require('crypto');
-  const inventory = JSON.parse(fs.readFileSync(
-    path.join(root, '.github/resources/ci-workflow-inventory.json'), 'utf8'));
   const directory = path.join(root, '.github/workflows');
-  const workflowFiles = fs.readdirSync(directory).filter(name => /\.ya?ml$/.test(name)).map(name => {
-    const content = fs.readFileSync(path.join(directory, name));
-    return {
-      path: `.github/workflows/${name}`,
-      header_sha256: crypto.createHash('sha256').update(triggerHeader(content.toString('utf8'))).digest('hex'),
-    };
-  });
+  const records = fs.readdirSync(directory).filter(name => /\.ya?ml$/.test(name)).map(name => ({
+    path: `.github/workflows/${name}`,
+    content: fs.readFileSync(path.join(directory, name), 'utf8'),
+  }));
+  // Derive filters from this checkout, keeping the independent header check.
+  const {inventory} = parseWorkflowRecords(root, records);
+  const workflowFiles = records.map(file => ({
+    path: file.path,
+    header_sha256: crypto.createHash('sha256').update(triggerHeader(file.content)).digest('hex'),
+  }));
   validateInventory(inventory, workflowFiles);
   return {inventory, workflowFiles};
 }

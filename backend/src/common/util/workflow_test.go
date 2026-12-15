@@ -17,6 +17,7 @@ package util
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	argofake "github.com/argoproj/argo-workflows/v4/pkg/client/clientset/versioned/fake"
 	argoinformer "github.com/argoproj/argo-workflows/v4/pkg/client/informers/externalversions"
 	argolister "github.com/argoproj/argo-workflows/v4/pkg/client/listers/workflow/v1alpha1"
+	"github.com/argoproj/argo-workflows/v4/workflow/packer"
 	swfapi "github.com/kubeflow/pipelines/backend/src/crd/pkg/apis/scheduledworkflow/v1beta1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1869,6 +1871,48 @@ func TestWorkflow_Validate(t *testing.T) {
 	// ignoreEntrypoint = true → should succeed even without entrypoint
 	err = workflow.Validate(true, true)
 	assert.Nil(t, err)
+}
+
+func TestWorkflow_DecompressStoredTaskGraph(t *testing.T) {
+	// Exercise Argo's real compression path without constructing a megabyte-scale workflow.
+	t.Setenv("MAX_WORKFLOW_SIZE", "8192")
+	root := workflowapi.NodeStatus{ID: "run", Name: "run", Type: workflowapi.NodeTypeDAG, Phase: workflowapi.NodeSucceeded}
+	nodes := workflowapi.Nodes{}
+	for i := 0; i < 64; i++ {
+		id := fmt.Sprintf("run-%d", i)
+		root.Children = append(root.Children, id)
+		nodes[id] = workflowapi.NodeStatus{
+			ID: id, Name: fmt.Sprintf("run.task-%d", i), DisplayName: fmt.Sprintf("task-%d", i),
+			Type: workflowapi.NodeTypePod, TemplateName: "executor", Phase: workflowapi.NodeSucceeded,
+			BoundaryID: root.ID,
+			Outputs: &workflowapi.Outputs{Artifacts: workflowapi.Artifacts{{
+				Name:             "main-logs",
+				ArtifactLocation: workflowapi.ArtifactLocation{S3: &workflowapi.S3Artifact{Key: id + "/main.log"}},
+			}}},
+		}
+	}
+	nodes[root.ID] = root
+	workflow := NewWorkflow(&workflowapi.Workflow{
+		ObjectMeta: metav1.ObjectMeta{Name: root.Name},
+		Status:     workflowapi.WorkflowStatus{Phase: workflowapi.WorkflowSucceeded, Nodes: nodes},
+	})
+	require.NoError(t, packer.CompressWorkflowIfNeeded(ArgoContext(), workflow.Workflow))
+	require.NotEmpty(t, workflow.Status.CompressedNodes)
+	require.Empty(t, workflow.Status.Nodes)
+
+	stored, err := NewExecutionSpecJSON(ArgoWorkflow, []byte(workflow.ToStringForStore()))
+	require.NoError(t, err)
+	require.NoError(t, stored.Decompress())
+	status := stored.ExecutionStatus()
+	tasks := status.NodeStatuses()
+	require.Len(t, tasks, len(nodes))
+	assert.Equal(t, root.Children, tasks[root.ID].Children)
+	task := tasks["run-63"]
+	assert.Equal(t, root.ID, task.BoundaryID)
+	assert.Equal(t, "task-63", task.DisplayName)
+	assert.Equal(t, "Succeeded", task.State)
+	assert.Equal(t, "run-executor-63", task.ID)
+	assert.Equal(t, "run-63/main.log", status.FindObjectStoreArtifactKeyOrEmpty(task.ID, "main-logs"))
 }
 
 func TestWorkflow_Decompress(t *testing.T) {

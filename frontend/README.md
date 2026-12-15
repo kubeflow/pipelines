@@ -258,8 +258,9 @@ checks archive hints against the operator-configured store, bucket, and authoriz
 namespace/workflow path. Tenant Workflow status and ConfigMaps cannot change
 that authorization policy. No data copy or per-run migration is required.
 
-`KFP_LOG_ARCHIVE_KEY_FORMAT` configures the authorized archive layout on both the
-UI and API server. Its default matches the shipped Argo layout:
+For multi-user runs and imported histories in either deployment mode,
+`KFP_LOG_ARCHIVE_KEY_FORMAT` configures the authorized archive layout on the UI
+and API server. Its default matches the shipped Argo layout.
 
 ```text
 private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}
@@ -269,11 +270,22 @@ The reader appends `/main.log`. Custom formats must include namespace, workflow
 name, and Pod name as separate path segments. Optional date segments locate old
 objects; they are not required to match the run's SQL creation timestamp. Retained
 history can locate retry-child Pod logs within the authorized workflow path.
+If no archive key is recorded, a date-based format requires a stored Workflow
+creation timestamp. For these reads, neither server can substitute the task date
+from the browser's `createdat` parameter.
 Configure the format consistently on both components and match the actual stored
 layout. Layouts without namespace/workflow partitions cannot be enabled simply
 by allowlisting an endpoint; use a separately authorized logging/storage system
 for those objects. This setting validates reads; it does not change Argo's write
 configuration or move existing objects.
+
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. The direct UI reader
+checks the live Argo Workflow. Its configured archive fallback uses
+`ARGO_KEYFORMAT` unless repository lookup is enabled and the namespace's
+`artifact-repositories` ConfigMap supplies a `keyFormat` in
+`data.artifact-repositories`. To use a key saved with the run after Workflow
+deletion, set `STREAM_LOGS_FROM_SERVER_API=true` on the UI. See the
+[archive fallback settings](../docs/operator-guides/server-config.md#upgrade-checks-for-custom-log-archives).
 
 Roll out the API server before the UI, then complete both rollouts. Verify a live
 native run, an archived run whose Pod has been deleted, and an imported run if

@@ -5,7 +5,7 @@
   "private": true,
   "packageManager": "npm@11.17.0",
   "engines": {
-    "node": "26.14.0"
+    "node": "26.15.0"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -35,7 +35,7 @@
     "react-virtualized-auto-sizer": "^2.0.4",
     "recharts": "^3.11.3",
     "runtypes": "^7.0.5",
-    "ts-proto": "^2.23.13",
+    "ts-proto": "^2.24.3",
     "typestyle": "^2.4.0",
     "url": "^0.11.4"
   },
@@ -105,7 +105,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@storybook/addon-links": "^11.0.3",
-    "@storybook/react-vite": "^11.0.2",
+    "@storybook/react-vite": "^11.0.3",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",

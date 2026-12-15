@@ -745,7 +745,11 @@ Both lanes apply that limit to writes with a blocker already present and
 writes queued after a blocker arrives between the guard and the rename.
 The test records the measured latencies in `foreground-write-qualification.log`
 and fails the lane if a write exceeds the budget. The late-lock test may
-observe a delay near MySQL's one-second metadata-lock timeout.
+observe a delay near MySQL's one-second metadata-lock timeout. On the disposable
+MySQL instance, it reads the blocked session's `lock_wait_timeout` from
+`performance_schema.variables_by_thread` and logs the server's rename duration
+from statement history when available. This duration covers the entire statement.
+The foreground budget applies to the client measurements even without history.
 
 ## KFP 2.18.0 migration fixtures
 

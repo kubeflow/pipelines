@@ -109,6 +109,12 @@ dependency removes the vulnerable `braces` parser from this test project.
 The dependency checks reject reintroduced `braces` and vulnerable nested
 `brace-expansion` versions.
 
+WebdriverIO uses Cheerio for shadow DOM handling in `getHTML`. The
+`cheerio-select@2.1.0` override keeps both selector consumers on `css-what`
+8.1.0 because their declared 6.x ranges exclude the security fixes. Remove
+the override when both consumers resolve a patched version on their own.
+The dependency checks cover shadow host selection and element filtering.
+
 `@puppeteer/browsers` remains pinned to 3.2.2 for reproducible checks. WebdriverIO
 10 supports this major directly, so the previous browser-installer override
 is no longer needed. Explicit Selenium configuration still skips automatic

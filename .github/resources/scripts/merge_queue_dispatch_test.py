@@ -109,6 +109,7 @@ const writes = [], dispatches = [], requests = [], inventoryRequests = [], opera
 const counts = new Map();
 const summaries = [];
 let candidateReplaced = false;
+let activeWrites = 0, peakWrites = 0;
 let activeDispatches = 0, peakDispatches = 0, completedDispatches = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function graphqlPR(pr) {{
@@ -124,7 +125,10 @@ function next(key, values) {{
   counts.set(key, count + 1);
   return values[Math.min(count, values.length - 1)];
 }}
-const github = {{rest: {{
+const github = {{request:async (route,options) => {{
+  if (route !== 'POST /repos/{{owner}}/{{repo}}/actions/jobs/{{job_id}}/rerun') throw Error(route);
+  operations.push({{route:'retry', options}});
+}}, rest: {{
   rateLimit: {{get: async () => {{
     requests.push({{route:'budget'}});
     if (f.budgetError) throw new Error('Budget unavailable');
@@ -144,7 +148,7 @@ const github = {{rest: {{
     if (reserved() && f.prAfterReservation) return {{data:f.prAfterReservation}};
     return {{data:f.prs ? f.prs[options.pull_number] : next('pr',f.queuePRs)}};
   }}}},
-  actions: {{listWorkflowRunsForRepo:'runs',
+  actions: {{listWorkflowRunsForRepo:'runs', listJobsForWorkflowRunAttempt:'jobs',
     getWorkflowRun: async options => ({{data:f.runs.find(r => r.id === options.run_id)}}),
     cancelWorkflowRun: async options => {{ operations.push({{route:'cancel',options}}); }},
     createWorkflowDispatch:async options => {{
@@ -156,7 +160,10 @@ const github = {{rest: {{
       return {{status:204}};
     }} finally {{ activeDispatches--; completedDispatches++; }}
   }}}},
-  repos: {{get: async options => {{
+  repos: {{compareCommitsWithBasehead: async options => {{
+    requests.push({{route:'compare',options}});
+    return {{data:f.comparison}};
+  }}, get: async options => {{
     requests.push({{route:'repository',options}});
     if (f.repositoryError) throw new Error('Repository unavailable');
     return {{data:{{full_name:'owner/repo',default_branch:next('defaultBranch', f.defaultBranches || [f.defaultBranch || f.branch])}}}};
@@ -169,7 +176,10 @@ const github = {{rest: {{
       await new Promise(resolve => setImmediate(resolve));
       candidateReplaced = true;
     }}
+    activeWrites++;
+    peakWrites = Math.max(peakWrites, activeWrites);
     if (f.statusWriteDelayMs) await delay(f.statusWriteDelayMs);
+    activeWrites--;
     return {{data:{{...options,created_at:{json.dumps(NOW)}}}}};
   }}}},
 }}, paginate:async (route,options) => {{
@@ -179,11 +189,15 @@ const github = {{rest: {{
     if (rules === null) throw new Error('Rule lookup unavailable');
     return rules;
   }}
+  if (route === 'jobs') return f.jobs;
   if (route === 'pulls') return f.listed || [];
   if (route === 'matchingRefs') return f.matchingRefs;
   if (route === 'runs') {{
     if (f.runsError) throw new Error('Runs unavailable');
-    return f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
+    if (reserved() && f.historyReadError) throw new Error('History unavailable');
+    if (reserved() && f.runsAfterReservation) return f.runsAfterReservation.filter(run => run.event === options.event);
+    const runs = f.runSnapshots ? next('runs',f.runSnapshots) : f.runs;
+    return options.event ? runs.filter(run => run.event === options.event) : runs;
   }}
   if (route === 'statuses') {{
     if (f.statusesError) throw new Error('Statuses unavailable');
@@ -208,7 +222,7 @@ const github = {{rest: {{
   if (query.includes('query DispatchSnapshot')) {{
     requests.push({{route:'dispatchSnapshot'}});
     if (f.repositoryError) throw new Error('Repository unavailable');
-    if (f.queueError) throw new Error('Queue unavailable');
+    if (f.queueError || (reserved() && f.snapshotReadError)) throw new Error('Queue unavailable');
     const value = structuredClone(next('queue', f.queues));
     const repository = value.repository;
     const refs = reserved() && f.refsAfterReservation || f.refs;
@@ -248,21 +262,30 @@ const github = {{rest: {{
   if (f.queueError) throw new Error('Queue unavailable');
   return next('queue',f.queues);
 }}}};
+if (f.jobs && f.annotations) {{
+  github.rest.checks = {{listAnnotations: async () => ({{data:f.annotations}})}};
+  github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({{
+    data:{{jobs:f.jobs,total_count:f.jobCount ?? f.jobs.length}}
+  }});
+  if (f.latestRun) github.rest.actions.getWorkflowRun = async () => ({{data:f.latestRun}});
+}}
 const loadInventory = async options => {{
   inventoryRequests.push(options);
   if (f.inventoryError) throw new Error('Inventory unavailable');
   return {{inventory:f.inventory,workflowFiles:f.workflowFiles}};
 }};
-const core = {{info:message=>{{
+const core = {{setFailed:message=>operations.push({{route:"setFailed",message}}),info:message=>{{
   if (message.startsWith('{{')) summaries.push(JSON.parse(message));
 }},warning:()=>{{}},error:()=>{{}}}};
 const workspaceRoot = {json.dumps(str(root))};
 process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/unused';
+process.env.GITHUB_RUN_ATTEMPT = '2';
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
-  queueOnly:f.queueOnly, now:()=>Date.parse({json.dumps(NOW)})}})
-.then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})))
-.catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,activeDispatches,peakDispatches,completedDispatches}})));
+  queueOnly:f.queueOnly, now:()=>Date.parse(
+    writes.length && f.nowAfterWrite || {json.dumps(NOW)})}})
+.then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})))
+.catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})));
 """
         completed = subprocess.run(
             ['node'], input=script, text=True, capture_output=True, check=True
@@ -271,6 +294,136 @@ gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f
 
 
 class QueueRecoveryTest(unittest.TestCase):
+    def test_current_runner_loss_retries_only_the_interrupted_job(self) -> None:
+        workflow = '.github/workflows/e2e-test.yml'
+        bot = {'id': 41898282, 'login': 'github-actions[bot]', 'type': 'Bot'}
+        run = good_run(
+            event='workflow_dispatch',
+            path=workflow,
+            actor=bot,
+            conclusion='failure',
+        )
+        job = dict(
+            id=741,
+            run_id=100,
+            run_attempt=1,
+            head_sha=HEAD,
+            status='completed',
+            conclusion='failure',
+            completed_at='2026-11-13T11:45:01Z',
+            runner_name='GitHub Actions 123',
+            steps=[
+                dict(status='in_progress', conclusion=None, name='Deploy KFP')
+            ],
+        )
+        notice = dict(
+            annotation_level='failure',
+            path='.github',
+            message='The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.',
+        )
+        receipt = reservation(
+            context='ci-queue-dispatch/e2e-test.yml',
+            creator=bot,
+            created_at='2026-11-01T11:59:30Z',
+        )
+        healthy = {'limit': 15000, 'remaining': 12000}
+        fixture = dict(
+            lanes=[lane(workflow)],
+            runs=[run],
+            statuses=[receipt],
+            jobs=[job],
+            annotations=[notice],
+            budget={'core': healthy, 'graphql': healthy},
+        )
+        result = dispatch(**fixture)
+        self.assertNotIn('error', result)
+        self.assertEqual(
+            [op['route'] for op in result['operations']], ['status', 'retry']
+        )
+        self.assertEqual(result['operations'][1]['options']['job_id'], 741)
+        self.assertEqual(result['writes'][0]['sha'], HEAD)
+        self.assertEqual(result['writes'][0]['state'], 'pending')
+        self.assertEqual(
+            result['writes'][0]['description'],
+            'Reserved recovery for job 741 by run 123 attempt 2.',
+        )
+        # A long-running sibling delays retry eligibility for the whole matrix.
+        slow = dict(job, id=742, conclusion='success')
+        early = dict(job, completed_at='2026-11-13T11:20:00Z')
+        delayed = dispatch(**{**fixture, 'jobs': [slow, early]})
+        self.assertEqual(
+            [op['route'] for op in delayed['operations']], ['status', 'retry']
+        )
+        # The list API still reports the failed first attempt after the POST.
+        sweep = dispatch(method='dispatchCandidates', **fixture)
+        self.assertNotIn('error', sweep)
+        self.assertEqual(
+            [op['route'] for op in sweep['operations']], ['status', 'retry']
+        )
+        self.assertEqual(sweep['writes'], result['writes'])
+        for change in [
+            dict(eventName='workflow_run'),
+            dict(statuses=[dict(receipt, created_at='2026-11-01T12:00:01Z')]),
+            dict(nowAfterWrite='2026-11-13T12:00:01Z'),
+            dict(jobs=[job, dict(slow, completed_at=None)]),
+            dict(jobs=[dict(job, completed_at='2026-11-13T11:45:00Z')]),
+            dict(jobs=[dict(job, completed_at=None)]),
+            dict(jobs=[dict(job, completed_at='invalid')]),
+            dict(jobs=[dict(job, runner_name='self-hosted')]),
+            dict(
+                jobs=[
+                    dict(
+                        job,
+                        steps=[
+                            dict(status='completed', conclusion='failure'),
+                            *job['steps'],
+                        ],
+                    )
+                ]
+            ),
+            dict(statuses=[]),
+            dict(statuses=[receipt, result['writes'][0]]),
+            dict(statuses=[dict(receipt, creator={'login': 'other'})]),
+            dict(runs=[dict(run, run_attempt=2)]),
+            dict(runs=[dict(run, actor={'login': 'other'})]),
+            dict(runs=[dict(run, conclusion='cancelled')]),
+            dict(runs=[run, dict(run, id=102, conclusion='success')]),
+            dict(latestRun=dict(run, run_attempt=2)),
+            dict(
+                lanes=[lane()],
+                runs=[dict(run, path=PATH)],
+                statuses=[
+                    dict(receipt, context='ci-queue-dispatch/frontend.yml')
+                ],
+            ),
+            dict(jobCount=2),
+            dict(jobs=[job, dict(job, id=742)]),
+            dict(jobs=[dict(job, head_sha=OTHER)]),
+            dict(
+                jobs=[
+                    dict(
+                        job,
+                        steps=[dict(status='completed', conclusion='failure')],
+                    )
+                ]
+            ),
+            dict(
+                annotations=[
+                    dict(notice, message='Process completed with exit code 1.')
+                ]
+            ),
+            dict(annotations=[notice, notice]),
+            dict(budgetError=True),
+            dict(statusWriteError=True),
+            dict(refs={'heads/' + run['head_branch']: [HEAD, HEAD, OTHER]}),
+            dict(runSnapshots=[[run], [run], [dict(run, run_attempt=2)]]),
+        ]:
+            with self.subTest(change=change):
+                check = dispatch(**{**fixture, **change})
+                self.assertNotIn(
+                    'retry', [op['route'] for op in check['operations']]
+                )
+
     def test_dispatch_materialized_enqueue_only_for_exact_pr_ref_and_sha(self):
         prefix = 'heads/gh-readonly-queue/master/pr-7-'
 
@@ -362,18 +515,33 @@ class QueueRecoveryTest(unittest.TestCase):
             ['main', 'release-2.18'],
         )
 
-    def test_schedule_still_discovers_candidates_and_publishes_status(self):
+    def test_scheduled_writer_discovers_without_publishing_status(self) -> None:
         result = dispatch(method='reconcileQueue', runs=[good_run()])
         self.assertNotIn('error', result, result)
         routes = [r['route'] for r in result['requests']]
         self.assertIn('matchingRefs', routes)
         self.assertIn('pulls', routes)
-        self.assertTrue(
-            any(
-                w['context'] == 'ci-passed' and w['state'] == 'success'
-                for w in result['writes']
-            )
+        self.assertNotIn('ci-passed', [w['context'] for w in result['writes']])
+
+    def test_status_discovery_is_read_only_and_binds_the_exact_ref(
+        self,
+    ) -> None:
+        result = dispatch(method='statusCandidates')
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(
+            result['result'],
+            [
+                {
+                    'head': HEAD,
+                    'baseRef': 'master',
+                    'branch': 'gh-readonly-queue/master/pr-7-abcdef',
+                }
+            ],
         )
+        empty = dispatch(method='statusCandidates', matchingRefs=[])
+        self.assertEqual(empty['result'], [])
 
     def test_scheduled_recovery_retries_only_expired_missing_lane(self):
         for branch in ['main', 'release-2.18']:
@@ -852,11 +1020,194 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['writes'], [])
         self.assertEqual(result['dispatches'], [])
 
+    def test_position_shift_retries_then_verifies_success(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, shifted, active, shifted, active],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual([w['state'] for w in result['writes']], ['success'])
+        self.assertEqual(result['dispatches'], [])
+
+    def test_unsettled_positions_defer_only_uncertain_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        shifted = queue([entry(position=3, headCommit={'oid': HEAD})])
+        for conclusion, expected in [
+            ('success', 'pending'),
+            ('failure', 'failure'),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                runs=[good_run(conclusion=conclusion)],
+                queues=[active, active, shifted],
+            )
+            self.assertEqual(
+                [w['state'] for w in result['writes']], [expected], result
+            )
+            self.assertEqual(
+                sum(r['route'] == 'queue' for r in result['requests']), 4
+            )
+            self.assertEqual(result['dispatches'], [])
+
+    def test_malformed_member_during_reorder_still_fails(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        malformed = queue([entry(position=3, headCommit={'oid': 'bad'})])
+        result = dispatch(
+            method='dispatchCandidates',
+            runs=[good_run()],
+            queues=[active, active, malformed],
+        )
+        self.assertIn('error', result)
+        self.assertEqual([w['state'] for w in result['writes']], ['failure'])
+
+    def test_disappeared_candidate_skips_dispatch_and_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for changed in (None, OTHER):
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, queue([])],
+                refs={ref: [changed]},
+            )
+            self.assertNotIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+            self.assertEqual(result['writes'], [])
+
+    def test_ref_deleted_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, None]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_ref_replaced_before_verdict(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[active, active, queue([])],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [HEAD, OTHER]},
+            statuses=[reservation()],
+        )
+        self.assertNotIn('error', result, result)
+        self.assertEqual(result['writes'], [])
+
+    def test_candidate_loss_preserves_write_errors(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        for reads, options, error in [
+            (
+                3,
+                dict(statusWriteErrorContext='ci-queue-dispatch/lane-0.yml'),
+                'Status write failed',
+            ),
+            (4, dict(dispatchError=True), 'Dispatch response lost'),
+        ]:
+            with self.subTest(error=error):
+                result = dispatch(
+                    method='dispatchCandidates',
+                    lanes=[
+                        lane(path=f'.github/workflows/lane-{i}.yml')
+                        for i in range(9)
+                    ],
+                    queues=[active] * reads + [queue([])],
+                    refsAfterReservation={
+                        'heads/gh-readonly-queue/master/pr-7-abcdef': [None]
+                        if reads == 3
+                        else [HEAD, HEAD, HEAD, None]
+                    },
+                    **options,
+                )
+                self.assertIn(error, result.get('error', ''))
+                self.assertEqual(
+                    len(result['dispatches']), 0 if reads == 3 else 4
+                )
+
+    def test_uncertain_candidate_remains_an_error(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        ref = 'heads/gh-readonly-queue/master/pr-7-abcdef'
+        for snapshot, current in [
+            (active, None),
+            (queue([]), HEAD),
+            (queue([], pageInfo={'hasNextPage': True}), None),
+        ]:
+            result = dispatch(
+                method='dispatchCandidates',
+                queues=[active, snapshot],
+                refs={ref: [current]},
+            )
+            self.assertIn('error', result, result)
+            self.assertEqual(result['dispatches'], [])
+
+    def test_incomplete_confirmation_keeps_failure(self) -> None:
+        active = queue([entry(headCommit={'oid': HEAD})])
+        result = dispatch(
+            method='dispatchCandidates',
+            queues=[
+                active,
+                queue([]),
+                queue([], pageInfo={'hasNextPage': True}),
+            ],
+            refs={'heads/gh-readonly-queue/master/pr-7-abcdef': [None]},
+        )
+        self.assertIn('error', result)
+        self.assertEqual(result['dispatches'], [])
+        self.assertEqual(result['writes'][-1]['state'], 'failure')
+
     def test_missing_candidate_ref_waits_for_queue_rebuild(self):
         result = dispatch(method='dispatchCandidates', matchingRefs=[])
         self.assertNotIn('error', result)
         self.assertEqual(result['dispatches'], [])
         self.assertEqual(result['writes'], [])
+
+    def test_ambiguous_head_does_not_strand_its_sibling(self) -> None:
+        fixture = {
+            'queues': [
+                queue(
+                    [
+                        entry(headCommit={'oid': HEAD}),
+                        entry(number=8, position=2, headCommit={'oid': OTHER}),
+                    ]
+                )
+            ],
+            'prs': {'7': pr(), '8': pr(number=8)},
+            'matchingRefs': [
+                {
+                    'ref': f'refs/heads/gh-readonly-queue/master/pr-{suffix}',
+                    'object': {'type': 'commit', 'sha': sha},
+                }
+                for suffix, sha in [
+                    ('7-abcdef', HEAD),
+                    ('8-one', OTHER),
+                    ('8-two', OTHER),
+                ]
+            ],
+        }
+        discovery = dispatch(method='statusCandidates', **fixture)
+        self.assertEqual(
+            [group['head'] for group in discovery['result']], [HEAD]
+        )
+        failures = [
+            op['message']
+            for op in discovery['operations']
+            if op['route'] == 'setFailed'
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertIn(OTHER, failures[0])
+        self.assertIn('Ambiguous queue candidate ref', failures[0])
+        result = dispatch(method='dispatchCandidates', **fixture)
+        self.assertIn(OTHER, result['error'])
+        self.assertIn('Ambiguous queue candidate ref', result['error'])
+        self.assertEqual(
+            [d['inputs']['queue_head_sha'] for d in result['dispatches']],
+            [HEAD],
+        )
+        self.assertEqual({w['sha'] for w in result['writes']}, {HEAD})
 
     def test_ambiguous_candidate_refs_fail_closed(self):
         result = dispatch(
@@ -891,15 +1242,15 @@ class QueueDispatchTest(unittest.TestCase):
         self.assertNotIn('error', result)
         self.assertEqual(len(result['dispatches']), 32)
         routes = [request['route'] for request in result['requests']]
-        # Initial validation plus two fresh snapshots for each four-lane batch.
+        # Initial snapshot plus three validations per eight-lane batch.
         # Each fresh boundary is one GraphQL snapshot plus active-rules REST;
         # native/dispatched workflow and status discovery add three reads.
-        self.assertEqual(len(result['requests']), 37)
-        self.assertEqual(routes.count('dispatchSnapshot'), 17)
+        self.assertEqual(len(result['requests']), 29)
+        self.assertEqual(routes.count('dispatchSnapshot'), 13)
         self.assertEqual(routes.count('queue'), 0)
         self.assertEqual(routes.count('policies'), 0)
         self.assertEqual(routes.count('pr'), 0)
-        self.assert_candidate_counts(result, 17, 32, 32)
+        self.assert_candidate_counts(result, 13, 32, 32)
 
     def assert_candidate_counts(
         self, result, validations, reservations, dispatches
@@ -926,11 +1277,42 @@ class QueueDispatchTest(unittest.TestCase):
             replaceOnReservation='ci-queue-dispatch/lane-3.yml',
         )
         self.assertNotIn('error', result)
-        self.assertEqual(len(result['writes']), 4)
+        self.assertEqual(len(result['writes']), 8)
         self.assertEqual(
             [call['workflow_id'] for call in result['dispatches']], []
         )
-        self.assert_candidate_counts(result, 3, 4, 0)
+        self.assert_candidate_counts(result, 3, 8, 0)
+
+    def test_rebuild_between_dispatch_waves_stops_second_wave(self) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(9)
+            ],
+            refs={
+                'heads/gh-readonly-queue/master/pr-7-abcdef': [
+                    HEAD,
+                    HEAD,
+                    HEAD,
+                    OTHER,
+                ]
+            },
+        )
+        self.assertNotIn('error', result, result)
+        self.assert_candidate_counts(result, 4, 8, 4)
+        self.assertEqual(result['completedDispatches'], 4)
+
+    def test_full_35_lane_validation_count(self) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(35)
+            ],
+            statusWriteDelayMs=1,
+            dispatchDelayMs=1,
+        )
+        self.assertNotIn('error', result, result)
+        self.assert_candidate_counts(result, 15, 35, 35)
+        self.assertEqual(result['peakWrites'], 4)
+        self.assertEqual(result['peakDispatches'], 4)
 
     def test_missing_workflows_use_bounded_parallel_dispatch(self):
         result = dispatch(
@@ -978,6 +1360,26 @@ class QueueDispatchTest(unittest.TestCase):
         )
         self.assert_candidate_counts(result, 3, 1, 1)
 
+    def test_invalid_receipt_does_not_skip_second_reservation_wave(
+        self,
+    ) -> None:
+        result = dispatch(
+            lanes=[
+                lane(path=f'.github/workflows/lane-{i}.yml') for i in range(8)
+            ],
+            statuses=[
+                reservation(
+                    context='ci-queue-dispatch/lane-7.yml', state='error'
+                )
+            ],
+        )
+        self.assertIn('Invalid queue dispatch reservation', result['error'])
+        self.assertCountEqual(
+            [call['workflow_id'] for call in result['dispatches']],
+            [f'lane-{i}.yml' for i in range(7)],
+        )
+        self.assert_candidate_counts(result, 4, 7, 7)
+
     def test_hold_after_parallel_reservations_stops_later_batches(self):
         result = dispatch(
             lanes=[
@@ -986,7 +1388,7 @@ class QueueDispatchTest(unittest.TestCase):
             prAfterReservation=pr(labels=[{'name': 'do-not-merge/hold'}]),
         )
         self.assertIn('error', result)
-        self.assertEqual(len(result['writes']), 4)
+        self.assertEqual(len(result['writes']), 8)
         self.assertEqual(result['dispatches'], [])
 
     def assert_never_publishes_success(self, result):
@@ -1100,6 +1502,244 @@ class QueueDispatchTest(unittest.TestCase):
         )
         self.assert_never_publishes_success(result)
 
+    @staticmethod
+    def stale_guard_fixture() -> dict:
+        bot = {'login': 'github-actions[bot]', 'type': 'Bot'}
+        run = good_run(
+            event='workflow_dispatch',
+            conclusion='failure',
+            created_at='2026-11-13T11:59:31Z',
+            run_started_at='2026-11-13T11:59:32Z',
+            actor=bot,
+            triggering_actor=bot,
+        )
+        receipt = reservation(
+            description=f'Queue dispatch attempt 1; base {OTHER}.', creator=bot
+        )
+        guard = dict(
+            run_id=100,
+            run_attempt=1,
+            head_sha=HEAD,
+            name='queue-dispatch-guard / validate',
+            status='completed',
+            conclusion='failure',
+            steps=[
+                dict(
+                    name='Validate exact queue dispatch identity',
+                    conclusion='failure',
+                ),
+                dict(name=f'Stale queue base {OTHER}', conclusion='success'),
+            ],
+        )
+        return dict(
+            runs=[run],
+            statuses=[receipt],
+            jobs=[guard],
+            comparison=dict(status='ahead', behind_by=0, ahead_by=3),
+        )
+
+    def test_base_moves_between_recovery_waves(self) -> None:
+        # Only a recovery in the unsent wave can reclaim its reservation.
+        for position in (0, 4):
+            with self.subTest(position=position):
+                lanes = [
+                    lane(path=f'.github/workflows/lane-{i}.yml')
+                    for i in range(4)
+                ]
+                lanes.insert(position, lane())
+                result = dispatch(
+                    **self.stale_guard_fixture(),
+                    lanes=lanes,
+                    refs={'heads/master': [BASE, BASE, BASE, 'd' * 40]},
+                )
+                self.assertNotIn('error', result, result)
+                dispatched = [
+                    item['workflow_id'] for item in result['dispatches']
+                ]
+                self.assertEqual(len(dispatched), 4)
+                self.assertEqual('frontend.yml' in dispatched, position == 0)
+                deferred = [
+                    item['context']
+                    for item in result['writes']
+                    if item['state'] == 'error'
+                ]
+                self.assertEqual(
+                    deferred,
+                    ['ci-queue-dispatch/frontend.yml'] if position == 4 else [],
+                )
+
+    def test_base_moves_after_recovery_reservation(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        moved = dispatch(
+            **fixture, refsAfterReservation={'heads/master': ['d' * 40]}
+        )
+        self.assertEqual(moved['dispatches'], [])
+        self.assertEqual(len(moved['writes']), 2)
+        history = [
+            dict(w, creator=receipt['creator'])
+            for w in reversed(moved['writes'])
+        ]
+        fixture['statuses'] = history + [receipt]
+        resumed = dispatch(**fixture, refs={'heads/master': ['d' * 40]})
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['dispatches'][0]['inputs']['queue_base_sha'], 'd' * 40
+        )
+
+    def test_snapshot_failure_after_reservation_can_resume(self) -> None:
+        fixture = self.stale_guard_fixture()
+        interrupted = dispatch(**fixture, snapshotReadError=True)
+        self.assertIn('Queue unavailable', interrupted['error'])
+        self.assertEqual(interrupted['dispatches'], [])
+        receipt = fixture['statuses'][0]
+        fixture['statuses'] = [
+            dict(write, creator=receipt['creator'])
+            for write in reversed(interrupted['writes'])
+        ] + [receipt]
+        resumed = dispatch(**fixture)
+        self.assertNotIn('error', resumed, resumed)
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['writes'][0]['description'],
+            f'Queue dispatch attempt 3; base {BASE}.',
+        )
+
+    def test_history_failure_can_resume_only_before_dispatch(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        bot = receipt['creator']
+        interrupted = dispatch(**fixture, historyReadError=True)
+        self.assertIn('History unavailable', interrupted['error'])
+        self.assertEqual(interrupted['dispatches'], [])
+        self.assertEqual(len(interrupted['writes']), 2)
+        history = [
+            dict(w, creator=bot) for w in reversed(interrupted['writes'])
+        ] + [receipt]
+        recovery = {**fixture, 'statuses': history}
+        resumed = dispatch(**recovery)
+        self.assertNotIn('error', resumed, resumed)
+        self.assertEqual(len(resumed['dispatches']), 1)
+        self.assertEqual(
+            resumed['writes'][0]['description'],
+            f'Queue dispatch attempt 3; base {BASE}.',
+        )
+        exhausted = dispatch(**recovery, historyReadError=True)
+        self.assertEqual(len(exhausted['writes']), 1)
+        self.assertEqual(exhausted['dispatches'], [])
+        ambiguous = dispatch(**fixture, dispatchError=True)
+        self.assertEqual(len(ambiguous['writes']), 1)
+        self.assertEqual(
+            dispatch(
+                **{
+                    **fixture,
+                    'statuses': [
+                        dict(ambiguous['writes'][0], creator=bot),
+                        receipt,
+                    ],
+                }
+            )['dispatches'],
+            [],
+        )
+        for invalid in [
+            [dict(history[0], creator=None), *history[1:]],
+            [
+                dict(
+                    history[0],
+                    description='Queue recovery stopped before dispatch for run 101.',
+                ),
+                *history[1:],
+            ],
+            [history[0], receipt],
+            [history[0], dict(history[1], creator=None), receipt],
+        ]:
+            self.assertEqual(
+                dispatch(**{**fixture, 'statuses': invalid})['dispatches'], []
+            )
+
+    def test_only_stale_guard_gets_a_fresh_dispatch(self) -> None:
+        fixture = self.stale_guard_fixture()
+        receipt = fixture['statuses'][0]
+        bot = receipt['creator']
+        run = fixture['runs'][0]
+        guard = fixture['jobs'][0]
+        result = dispatch(**fixture)
+        self.assertNotIn('error', result, result)
+        self.assertEqual(len(result['dispatches']), 1)
+        self.assertEqual(
+            result['dispatches'][0]['inputs']['queue_base_sha'], BASE
+        )
+        self.assertEqual(
+            result['writes'][0]['description'],
+            f'Queue dispatch attempt 2; base {BASE}.',
+        )
+        self.assertEqual(
+            next(r for r in result['requests'] if r['route'] == 'compare')[
+                'options'
+            ]['basehead'],
+            f'{BASE}...{HEAD}',
+        )
+        for replacement in [dict(run, id=101), dict(run, run_attempt=2)]:
+            with self.subTest(replacement=replacement):
+                result = dispatch(**fixture, runsAfterReservation=[replacement])
+                self.assertNotIn('error', result, result)
+                self.assertEqual(len(result['writes']), 1)
+                self.assertEqual(result['dispatches'], [])
+        for timestamp in [None, 'invalid', '2026-11-13T11:59:32Z']:
+            with self.subTest(timestamp=timestamp):
+                result = dispatch(
+                    **{
+                        **fixture,
+                        'statuses': [dict(receipt, created_at=timestamp)],
+                    }
+                )
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['writes'], [])
+                self.assertEqual(result['dispatches'], [])
+        for changed in [
+            dict(statuses=[]),
+            dict(statuses=[reservation(creator=bot)]),
+            dict(statuses=[dict(receipt, creator=None)]),
+            dict(statuses=result['writes']),
+            dict(
+                statuses=[
+                    dict(
+                        receipt,
+                        description=f'Queue dispatch attempt 2; base {OTHER}.',
+                    )
+                ]
+            ),
+            dict(runs=[dict(run, actor=None)]),
+            dict(runs=[dict(run, event='merge_group')]),
+            dict(runs=[dict(run, run_attempt=2)]),
+            dict(runs=[dict(run, conclusion='cancelled')]),
+            dict(runs=[run, good_run(id=101)]),
+            dict(runSnapshots=[[], [run], [good_run(id=101)], [run]]),
+            dict(
+                jobs=[
+                    dict(
+                        guard,
+                        steps=guard['steps'][:1]
+                        + [
+                            dict(
+                                name=f'Stale queue base {BASE}',
+                                conclusion='success',
+                            )
+                        ],
+                    )
+                ]
+            ),
+            dict(jobs=[guard, dict(guard, name='real test')]),
+            dict(jobs=[dict(guard, steps=guard['steps'][:1])]),
+            dict(jobs=[dict(guard, head_sha=OTHER)]),
+            dict(comparison=dict(status='diverged', behind_by=1, ahead_by=2)),
+            dict(refsAfterReservation={'heads/master': [OTHER]}),
+        ]:
+            with self.subTest(changed=changed):
+                result = dispatch(**{**fixture, **changed})
+                self.assertNotIn('error', result, result)
+                self.assertEqual(result['dispatches'], [])
+
     def test_recent_reservation_covers_delayed_run_registration(self):
         result = dispatch(statuses=[reservation()])
         self.assertNotIn('error', result)
@@ -1185,7 +1825,7 @@ class QueueDispatchTest(unittest.TestCase):
         self.assert_never_publishes_success(result)
 
     def test_missing_candidate_or_incomplete_membership_fails_closed(self):
-        for changed in [queue([]), queue([], hasNextPage=True)]:
+        for changed in [queue([]), queue([], pageInfo={'hasNextPage': True})]:
             with self.subTest(changed=changed):
                 result = dispatch(queues=[changed])
                 self.assertIn('error', result)

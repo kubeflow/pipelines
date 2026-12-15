@@ -114,13 +114,18 @@ export function parseArtifactFileLocation(uri: string): ArtifactFileLocation {
   return { path, artifactUriQuery: query };
 }
 
-export async function readArtifactFile(artifact: V2Artifact, namespace?: string): Promise<string> {
+export async function readArtifactFile(
+  artifact: V2Artifact,
+  namespace?: string,
+  signal?: AbortSignal,
+): Promise<string> {
   if (!artifact.uri) {
     throw new Error('Artifact has no URI. Verify the artifact output location.');
   }
   const location = parseArtifactFileLocation(artifact.uri);
   return await Apis.readFile({
     path: location.path,
+    signal,
     namespace: namespace || artifact.namespace,
     artifactUriQuery: location.artifactUriQuery,
   });

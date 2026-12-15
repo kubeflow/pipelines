@@ -114,7 +114,9 @@ export function createAuthorizedPodLogsReader(
       await response.body?.cancel();
       throw new PodLogAccessError(
         response.status >= 400 ? response.status : 502,
-        'Run log authorization failed',
+        response.status >= 500
+          ? 'Run log context is unavailable. Retry later.'
+          : 'Run log authorization failed',
       );
     }
     // A previous API may ignore archive_context and stream user-controlled log text.
@@ -215,7 +217,8 @@ export function createAuthorizedPodLogsReader(
     const format = argo.logArchiveKeyFormat ?? DEFAULT_LOG_ARCHIVE_KEY_FORMAT;
     let key = context.archiveKey;
     if (key === undefined) {
-      const dateHint = context.workflowCreationTimestamp ?? req.query.createdat;
+      // Match the API reader. Task creation time cannot supply a missing Workflow date.
+      const dateHint = context.workflowCreationTimestamp;
       const date =
         typeof dateHint === 'string' ? /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/.exec(dateHint) : null;
       const values: Record<string, string> = {

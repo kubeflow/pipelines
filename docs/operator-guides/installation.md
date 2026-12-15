@@ -24,7 +24,11 @@ Existing installations must upgrade through **2.18** before moving to 3.0 or the
 Complete the [2.18 upgrade and verification steps](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/upgrade-2.18.md),
 including recurring-run adoption where applicable and the UI shared signing-key
 rollout. Do not apply manifests from `main` directly to an older installation.
-This prerequisite does not replace other migration requirements for 3.0.
+
+Before upgrading a multi-user installation, verify the
+[3.0 recurring-run prerequisite](upgrade-3.0-schedules.md) on 2.18. This check
+does not establish readiness for the separate MLMD migration or restore
+support for V1 pipelines.
 
 The 2.18 UI uses `Recreate` for first signing-key adoption. After that rollout
 completes, the 3.0 manifests use rolling UI updates with the same Secret. Preserve the

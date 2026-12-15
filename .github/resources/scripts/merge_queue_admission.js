@@ -11,12 +11,14 @@
 
 'use strict';
 
+const {createHash} = require('node:crypto');
 const {workflowAttempts, publishedAttempts} = require('./ci_workflow_attempts');
 const {recoverPRGate} = require('./merge_queue_pr_gate_recovery');
 const {invalidRunMetadata} = require('./ci_expected_workflows');
 const {QUEUE_BRANCHES, loadPolicy, discoveryPolicy, queueEnabled, requireQueueRule} = require('./merge_queue_policy');
 const {checkDependencyConflict} = require('./queue_dependency_conflicts');
 const {publishAdmissionStatus, unresolvedConversations, enqueueBlocker, WORKFLOW_PERMISSION_BLOCKER} = require('./merge_queue_admission_status');
+const {retryPolicy, BACKOFF, MINUTE} = require('./merge_queue_retry');
 const SHA = /^[0-9a-f]{40}$/;
 const INCOMPLETE_PR = 'Incomplete or mismatched PR identity';
 const WAITING_FOR_CI = 'Waiting for current-head CI or eligible queue retry.';
@@ -79,7 +81,27 @@ async function readQueue(github, context, branch) {
   return (await readQueueSnapshot(github, context, branch)).entries;
 }
 
-async function readQueueSnapshot(github, context, branch, number) {
+class UnsettledQueuePositions extends Error {}
+
+// A merge can leave a complete set of members with their old positions.
+// Retry only side-effect-free reads, never an admission or a dispatch.
+async function stableSnapshot(read) {
+  for (const delay of [250, 750]) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof UnsettledQueuePositions)) throw error;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+  return read();
+}
+
+function readQueueSnapshot(github, context, branch, number) {
+  return stableSnapshot(() => fetchQueueSnapshot(github, context, branch, number));
+}
+
+async function fetchQueueSnapshot(github, context, branch, number) {
   const variables = {...context.repo, branch, ref: `refs/heads/${branch}`};
   let response;
   try {
@@ -113,11 +135,10 @@ function queueEntries(response, context, branch) {
       entries.totalCount !== entries.nodes.length || entries.totalCount > 100 ||
       entries.pageInfo?.hasNextPage !== false) throw new Error('Incomplete merge queue membership');
   const firstPosition = entries.nodes[0]?.position ?? 1;
-  if (![0, 1].includes(firstPosition)) throw new Error('Incomplete merge queue positions');
   const ids = new Set(), numbers = new Set();
-  for (const [index, entry] of entries.nodes.entries()) {
+  for (const entry of entries.nodes) {
     if (typeof entry?.id !== 'string' || !entry.id || ids.has(entry.id) ||
-        entry.position !== index + firstPosition || !Number.isSafeInteger(entry.pullRequest?.number) ||
+        !Number.isSafeInteger(entry.position) || entry.position < 0 || !Number.isSafeInteger(entry.pullRequest?.number) ||
         entry.pullRequest.number <= 0 || numbers.has(entry.pullRequest.number) ||
         entry.pullRequest.baseRefName !== branch || !SHA.test(entry.pullRequest.headRefOid || '') ||
         (entry.headCommit !== null && !SHA.test(entry.headCommit?.oid || '')) ||
@@ -126,6 +147,10 @@ function queueEntries(response, context, branch) {
     }
     ids.add(entry.id);
     numbers.add(entry.pullRequest.number);
+  }
+  if (![0, 1].includes(firstPosition) ||
+      entries.nodes.some((entry, index) => entry.position !== index + firstPosition)) {
+    throw new UnsettledQueuePositions('Incomplete merge queue positions');
   }
   return entries.nodes;
 }
@@ -197,11 +222,14 @@ async function inspectQueue({github, context, group, root}) {
   return queueFingerprint(entries, policies, context, group);
 }
 
+// Only candidate identity races can be reconsidered by scheduled recovery.
+class MissingQueueCandidate extends Error {}
+
 // A candidate contains its queue prefix. Later entries cannot affect its policy.
 // Include every entry sharing the candidate SHA when GitHub batches members.
 function candidatePrefix(entries, head) {
   const candidateIndex = entries.findLastIndex(entry => entry.headCommit?.oid === head);
-  if (candidateIndex === -1) throw new Error('Candidate is not in the current merge queue');
+  if (candidateIndex === -1) throw new MissingQueueCandidate('Candidate is not in the current merge queue');
   return entries.slice(0, candidateIndex + 1);
 }
 
@@ -221,7 +249,11 @@ function queueFingerprint(entries, policies, context, group) {
 
 // Read all mutable dispatch identities together at each validation boundary.
 // Each dispatch batch reads a fresh snapshot before and after its reservations.
-async function inspectDispatchSnapshot({github, context, group, root}) {
+function inspectDispatchSnapshot(options) {
+  return stableSnapshot(() => fetchDispatchSnapshot(options));
+}
+
+async function fetchDispatchSnapshot({github, context, group, root}) {
   const configured = loadPolicy(root).enabled_branches;
   if (!QUEUE_BRANCHES.includes(group.baseRef) ||
       (!configured.includes(group.baseRef) &&
@@ -256,12 +288,15 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     if (!configured.includes(group.baseRef) && repo.defaultBranchRef.name !== group.baseRef) return null;
   }
   await requireQueueRule({github, context, branch: group.baseRef});
-  for (const ref of [repo.candidateRef, repo.baseRef]) {
-    if (ref?.target?.__typename !== 'Commit' || !SHA.test(ref.target.oid || '')) {
-      throw new Error('Incomplete queue dispatch ref identity');
-    }
+  const members = queueEntries(response, context, group.baseRef);
+  const validRef = ref => ref?.target?.__typename === 'Commit' && SHA.test(ref.target.oid || '');
+  if (validRef(repo.baseRef) && repo.candidateRef === null) {
+    throw new MissingQueueCandidate('Incomplete queue dispatch ref identity');
   }
-  const rawEntries = candidatePrefix(queueEntries(response, context, group.baseRef), group.head);
+  if (!validRef(repo.baseRef) || !validRef(repo.candidateRef)) {
+    throw new Error('Incomplete queue dispatch ref identity');
+  }
+  const rawEntries = candidatePrefix(members, group.head);
   const policies = rawEntries.map(entry => queuePR(entry.pullRequest, entry));
   // Keep the fingerprint identical to inspectQueue: policy fields are validated
   // but unrelated label edits and later eligible entries do not change it.
@@ -276,7 +311,6 @@ async function inspectDispatchSnapshot({github, context, group, root}) {
     speculative: entries[0].headCommit.oid !== group.head};
 }
 
-const RETRY_COOLDOWN_MS = 15 * 60 * 1000;
 const WORKFLOW_PERMISSION_COOLDOWN_MS = 60 * 60 * 1000;
 
 // Keep the receipt separate from the high-volume diagnostic context and from
@@ -325,10 +359,11 @@ async function latestQueueEvent(github, context, pr) {
   return events[0];
 }
 
-async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
+function admissionReceipt(context, consumed, now, fingerprint) {
   const publishedAt = Date.parse(consumed.created_at);
   if (!Number.isFinite(publishedAt) || publishedAt > now()) return null;
   let admittedAt = publishedAt;
+  let entryId;
   if (consumed.target_url) {
     // Status publication can follow GitHub's removal. Use the server's actual
     // enqueue time from this trusted, fingerprint-bound admission receipt.
@@ -336,8 +371,11 @@ async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
     const marker = `#queue-admission-time=${fingerprint}:`;
     if (typeof consumed.target_url !== 'string' || consumed.creator?.type !== 'Bot' || consumed.creator.login !== 'github-actions[bot]' ||
         !consumed.target_url.startsWith(prefix)) return null;
-    const [run, encodedTime, ...extra] = consumed.target_url.slice(prefix.length).split(marker);
-    if (!/^[1-9][0-9]*$/.test(run) || !encodedTime || extra.length) return null;
+    const [run, payload, ...extra] = consumed.target_url.slice(prefix.length).split(marker);
+    if (!/^[1-9][0-9]*$/.test(run) || !payload || extra.length) return null;
+    const [encodedTime, identity, ...unexpected] = payload.split(':');
+    if (unexpected.length || (identity !== undefined && !/^[a-f0-9]{64}$/.test(identity))) return null;
+    entryId = identity;
     try {
       const timestamp = decodeURIComponent(encodedTime);
       if (encodeURIComponent(timestamp) !== encodedTime) return null;
@@ -346,13 +384,18 @@ async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
     if (admittedAt > publishedAt) return null;
   }
   if (!Number.isFinite(admittedAt) || admittedAt > now()) return null;
+  return {admittedAt, entryId};
+}
+
+async function retryRemoval(github, context, pr, consumed, now, fingerprint) {
+  const receipt = admissionReceipt(context, consumed, now, fingerprint);
+  if (!receipt) return null;
   const event = await latestQueueEvent(github, context, pr);
   if (!event || event.__typename !== 'RemovedFromMergeQueueEvent' || event.reason !== 'failed_checks') return null;
   const removedAt = Date.parse(event.createdAt);
   if (typeof event.id !== 'string' || !event.id || !SHA.test(event.beforeCommit?.oid || '') ||
-      !Number.isFinite(removedAt) || removedAt < admittedAt || removedAt > now()) return null;
-  if (now() - removedAt < RETRY_COOLDOWN_MS) return null;
-  return event.id;
+      !Number.isFinite(removedAt) || removedAt < receipt.admittedAt || removedAt > now()) return null;
+  return event;
 }
 
 function readStatuses(github, context, pr) {
@@ -361,7 +404,7 @@ function readStatuses(github, context, pr) {
   });
 }
 
-async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses} = {}) {
+async function admissionPassed(github, context, pr, {now = () => Date.now(), reservation, afterEnqueue = false, onFailure, statuses, notify = false} = {}) {
   statuses ??= await readStatuses(github, context, pr);
   const status = statuses.find(status => status.context === 'ci-passed');
   if (status?.state === 'failure' && onFailure) await onFailure({github, context, pr});
@@ -413,7 +456,12 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
     const latest = await latestQueueEvent(github, context, pr);
     return latest?.__typename === 'RemovedFromMergeQueueEvent' && latest.id === expected;
   };
-  if (retry) {
+  // A pending reservation alone never authorizes another attempt. Require
+  // a later acknowledged enqueue from our writer, including for legacy receipts.
+  const trusted = item => item.creator?.type === 'Bot' && item.creator.login === 'github-actions[bot]';
+  const acknowledged = retry?.state === 'pending' && trusted(retry) && trusted(consumed) &&
+    Number.isSafeInteger(retry.id) && Number.isSafeInteger(consumed.id) && consumed.id > retry.id;
+  if (retry && (reservation || !acknowledged)) {
     // Only the unchanged, confirmed compensating removal releases a retry.
     // A later manual queue event invalidates this receipt even on the same head.
     if (await stillCompensated(retry)) {
@@ -428,12 +476,26 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
         const receipt = statuses.find(item => item.id === reservation.admission.compensation &&
           item.description === description);
         if (!await stillCompensated(receipt)) return null;
-      } else if (await retryRemoval(github, context, pr, consumed, now, fingerprint) !== reservation.admission.removal) return null;
+      } else if ((await retryRemoval(github, context, pr, consumed, now, fingerprint))?.id !== reservation.admission.removal) return null;
     }
     return reservation.admission;
   }
-  const removal = await retryRemoval(github, context, pr, consumed, now, fingerprint);
-  return removal ? {fingerprint, removal} : null;
+  const stopped = `Queue retries stopped for ${pr.base.ref}; CI attempts ${fingerprint}.`;
+  if (statuses.some(item => item.context === 'merge-queue-admission' && item.description === stopped)) return null;
+  const event = await retryRemoval(github, context, pr, consumed, now, fingerprint);
+  if (!event) return null;
+  // A lost status response can cause two writes for one acknowledged enqueue.
+  // Count legacy or unverifiable receipts individually to avoid granting extra retries.
+  const admissions = new Set();
+  for (const item of statuses) {
+    if (item.context !== consumed.context || item.description !== consumed.description) continue;
+    admissions.add(admissionReceipt(context, item, now, fingerprint)?.entryId ?? item);
+  }
+  const attempts = retry ? admissions.size - 1 : 0;
+  if (retry && attempts < 1) return null;
+  if (now() - Date.parse(event.createdAt) < (BACKOFF[attempts] || 0) * MINUTE) return null;
+  if (!await retryPolicy({github, context, pr, event, now, attempts, notify:notify && stopped})) return null;
+  return {fingerprint, removal:event.id};
 }
 
 async function invalidateQueue(github, context, entries, number) {
@@ -519,7 +581,7 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
         }});
     });
     const statuses = await readStatuses(github, context, pr);
-    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure});
+    const admission = await admissionPassed(github, context, pr, {now, statuses, onFailure: recoverFailure, notify:true});
     if (!admission) {
       await report(WAITING_FOR_CI);
       return;
@@ -575,8 +637,9 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
     }
     enqueueConfirmed = true;
     const enqueuedAt = enqueued?.enqueuePullRequest?.mergeQueueEntry?.enqueuedAt;
+    const entryId = createHash('sha256').update(enqueued.enqueuePullRequest.mergeQueueEntry.id).digest('hex');
     const admissionTime = typeof enqueuedAt === 'string' && Number.isFinite(Date.parse(enqueuedAt)) ?
-      `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}#queue-admission-time=${admission.fingerprint}:${encodeURIComponent(enqueuedAt)}` : undefined;
+      `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}#queue-admission-time=${admission.fingerprint}:${encodeURIComponent(enqueuedAt)}:${entryId}` : undefined;
     let admissionRecorded = false;
     recordAcknowledgedAdmission = async () => {
       if (admissionRecorded) return;
@@ -635,7 +698,6 @@ async function reconcilePR({github, context, number, branch, root, core, now = (
       await dequeue(github, after);
       await report('PR eligibility changed; awaiting fresh admission.');
     } else {
-      // Each CI fingerprint gets one initial admission and one delayed retry.
       await recordAcknowledgedAdmission();
       await report('Queued; awaiting merge-group checks.', 'success');
       const head = enqueued?.enqueuePullRequest?.mergeQueueEntry?.headCommit?.oid;
@@ -861,4 +923,4 @@ async function sweep({github, context, root, core, discovery, queueOnly = false,
   core.info('Merge queue admission sweep complete.');
 }
 
-module.exports = {policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
+module.exports = {UnsettledQueuePositions, MissingQueueCandidate, policyReason, snapshot, readQueue, inspectQueue, inspectDispatchSnapshot, reconcilePR, sweep};
