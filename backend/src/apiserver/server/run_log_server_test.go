@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 
 	"k8s.io/client-go/kubernetes"
@@ -523,4 +525,53 @@ func TestRunLogScopeLookup(t *testing.T) {
 	exec("ALTER TABLE unavailable_tasks RENAME TO tasks")
 	exec("ALTER TABLE experiments RENAME TO unavailable_experiments")
 	check(http.StatusInternalServerError)
+}
+
+type logReviewTimeout struct{}
+
+func (logReviewTimeout) Create(context.Context, *authzv1.SubjectAccessReview, metav1.CreateOptions) (*authzv1.SubjectAccessReview, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestRunLogAuthorizationOutage(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	for _, tc := range []struct {
+		name   string
+		review client.SubjectAccessReviewInterface
+		status int
+	}{
+		{"timeout", logReviewTimeout{}, http.StatusServiceUnavailable},
+		{"transport", client.NewFakeSubjectAccessReviewClientError(), http.StatusInternalServerError},
+		{"evaluation", &taskAccessReview{evaluationError: true}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients.SubjectAccessReviewClientFake = tc.review
+			server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false}))
+			for id, want := range map[string]int{run.UUID: tc.status, "missing-run": http.StatusForbidden} {
+				req := httptest.NewRequest(http.MethodGet, "/log", nil)
+				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+				req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
+				response := httptest.NewRecorder()
+				server.ReadRunLog(response, req)
+				require.Equal(t, want, response.Code)
+				assert.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
+				assert.Empty(t, response.Header().Get("X-KFP-Log-Source"))
+				assert.NotContains(t, response.Body.String(), id)
+				assert.NotContains(t, response.Body.String(), "user@google.com")
+				assert.NotContains(t, response.Body.String(), "SubjectAccessReview")
+			}
+		})
+	}
+}
+
+// Capture glog in a child process without redirecting the whole test suite's stderr.
+func TestRunLogDatabaseDiagnostics(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunLogArchiveContextDatabaseFailure$", "-logtostderr")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "database is closed")
 }

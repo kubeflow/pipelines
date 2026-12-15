@@ -155,24 +155,29 @@ func (s *RunLogServer) authorize(r *http.Request, runID string) error {
 	})
 }
 
-// Both authorization and the archive-context lookup read persisted run data.
-// Keep missing or inaccessible runs indistinguishable without hiding outages.
+// Missing scope and authorization denials return 403. A missing run never
+// reaches SubjectAccessReview, so an authorizer outage can produce a 5xx
+// only for a run that reached that check. Keep diagnostic details server-side.
 func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, denied string) {
 	switch {
 	case util.IsUserErrorCodeMatch(err, codes.Internal):
-		s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to resolve run log access. Retry later"))
+		writeRunLogError(w, http.StatusInternalServerError, err, "failed to resolve run log access. Retry later")
 	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
-		s.writeErrorToResponse(w, http.StatusServiceUnavailable, errors.New("run log access checks are unavailable. Retry later"))
+		writeRunLogError(w, http.StatusServiceUnavailable, err, "run log access checks are unavailable. Retry later")
 	default:
 		s.writeErrorToResponse(w, http.StatusForbidden, errors.New(denied))
 	}
 }
 
 func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {
-	glog.Errorf("Failed to read run log. Error: %+v", err)
+	writeRunLogError(w, code, err, err.Error())
+}
+
+func writeRunLogError(w http.ResponseWriter, code int, cause error, publicMessage string) {
+	glog.Errorf("Failed to read run log. Error: %v", cause)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	errorResponse := &apiError{ErrorMessage: err.Error()}
+	errorResponse := &apiError{ErrorMessage: publicMessage}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {
 		w.Write([]byte("Error reading run log"))
