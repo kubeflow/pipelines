@@ -26,6 +26,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -217,6 +218,9 @@ func main() {
 	if _, err := common.GetPipelineSizeLimits(); err != nil {
 		glog.Fatalf("Failed to initialize pipeline size limits: %v", err)
 	}
+	if err := common.ValidateRunsGCIndexConfig(); err != nil {
+		glog.Fatalf("Failed to initialize run GC index configuration: %v", err)
+	}
 	// check ExecutionType Settings if presents
 	if viper.IsSet(executionTypeEnv) {
 		util.SetExecutionType(util.ExecutionType(common.GetStringConfig(executionTypeEnv)))
@@ -314,20 +318,18 @@ func main() {
 		glog.Fatalf("Failed to get Workspace PVC Spec: %v", err)
 	}
 
-	resourceManager := resource.NewResourceManager(
-		clientManager,
-		&resource.ResourceManagerOptions{
-			CollectMetrics:         *collectMetricsFlag,
-			CacheDisabled:          !common.GetBoolConfigWithDefault("CacheEnabled", true),
-			DefaultWorkspace:       pvcSpec,
-			MLPipelineTLSEnabled:   tlsCfg != nil,
-			DefaultRunAsUser:       parseOptionalInt64(common.GetDefaultSecurityContextRunAsUser()),
-			DefaultRunAsGroup:      parseOptionalInt64(common.GetDefaultSecurityContextRunAsGroup()),
-			DefaultRunAsNonRoot:    parseOptionalBool(common.GetDefaultSecurityContextRunAsNonRoot()),
-			DefaultHostUsers:       parseOptionalBool(common.GetDefaultSecurityContextHostUsers()),
-			DefaultPVCStorageClass: parseOptionalString(common.GetDefaultPVCStorageClass()),
-		},
-	)
+	resourceOptions := &resource.ResourceManagerOptions{
+		CollectMetrics:         *collectMetricsFlag,
+		CacheDisabled:          !common.GetBoolConfigWithDefault("CacheEnabled", true),
+		DefaultWorkspace:       pvcSpec,
+		MLPipelineTLSEnabled:   tlsCfg != nil,
+		DefaultRunAsUser:       parseOptionalInt64(common.GetDefaultSecurityContextRunAsUser()),
+		DefaultRunAsGroup:      parseOptionalInt64(common.GetDefaultSecurityContextRunAsGroup()),
+		DefaultRunAsNonRoot:    parseOptionalBool(common.GetDefaultSecurityContextRunAsNonRoot()),
+		DefaultHostUsers:       parseOptionalBool(common.GetDefaultSecurityContextHostUsers()),
+		DefaultPVCStorageClass: parseOptionalString(common.GetDefaultPVCStorageClass()),
+	}
+	resourceManager := resource.NewResourceManager(clientManager, resourceOptions)
 	err = config.LoadSamples(resourceManager, *sampleConfigPath)
 	if err != nil {
 		glog.Fatalf("Failed to load samples. Err: %v", err)
@@ -340,18 +342,38 @@ func main() {
 		}
 	}
 
-	wg.Add(1)
-	go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	if common.IsMultiUserMode() {
+		podName := os.Getenv("POD_NAME")
+		namespace := common.GetPodNamespace()
+		if podName == "" || namespace == "" {
+			glog.Fatal("Managed schedule writer identity is missing; set POD_NAME and POD_NAMESPACE from the Downward API")
+		}
+		kubeClient := clientManager.KubernetesCoreClient().GetClientSet()
+		writersReady := util.NewManagedScheduleWriterHandoff(kubeClient, namespace, podName)
+		resourceOptions.ScheduleWritersReady = writersReady
+		synchronization := resource.NewAutomaticRecurringRunSynchronization(resourceManager, writersReady)
+		resourceOptions.EnsureRecurringRunSynchronized = synchronization.Ensure
+		resourceOptions.EnsureRecurringRunModeChanged = synchronization.EnsureAfterModeChange
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			synchronization.Run(backgroundCtx)
+		}()
+	} else {
+		wg.Add(1)
+		go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	}
 
-	// Start run GC when a retention window is configured. The collector
-	// re-validates the required database index on every tick and skips
-	// collection until the operator has applied the index migration.
-	if common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
+	// Prepare indexes in the elected background worker, independently of API
+	// readiness. Prepare-only allows staging indexes before enabling retention.
+	prepareOnly, _ := common.GetRunsGCIndexPrepareOnly() // validated above
+	if prepareOnly || common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
 		runGC := gc.NewRunGarbageCollector(
 			clientManager.RunStore(),
 			clientManager.KubernetesCoreClient().GetClientSet(),
 			common.GetPodNamespace(),
 			clientManager.GarbageCollectorIndexChecker(),
+			clientManager.GarbageCollectorIndexPreparer(),
 		)
 		wg.Add(1)
 		go func() {

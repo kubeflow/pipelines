@@ -13,7 +13,7 @@
 
 const {publishedAttempts} = require('./ci_workflow_attempts');
 
-const {verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_workflows');
+const {REGISTRATION_GRACE_MS, verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_workflows');
 const {hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns} = require('./ci_check_runs');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {recoveryPreflight, idleFailedHead} = require('./ci_recovery_preflight');
@@ -335,6 +335,31 @@ function mergedWorkflowEvidence(github, context, boundPR, root) {
   });
 }
 
+async function registrationStart(github, context, pr, cutoff) {
+  // The earliest publication on this SHA starts the registration grace.
+  // Labels, retries, and changing explanations cannot restart that clock.
+  const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+    ...context.repo, ref: pr.head.sha, per_page: 100,
+  });
+  const times = statuses.filter(status => status.context === 'ci-passed').map(status => {
+    const time = Date.parse(status.created_at);
+    if (!Number.isFinite(time)) throw new Error('CI status has no registration timestamp');
+    return time;
+  });
+  return times.length ? Math.max(Math.min(...times), cutoff ? Date.parse(cutoff) : 0) : null;
+}
+
+function openPRChecks(github, context, pr) {
+  return verifyCheckRuns({github, ...context.repo, sha: pr.head.sha,
+    // Read durable history only when a check appears before its workflow.
+    registrationOpen: async () => {
+      const cutoff = await freshAfter(github, context, pr);
+      const start = await registrationStart(github, context, pr, cutoff);
+      return start === null || Date.now() - start < REGISTRATION_GRACE_MS;
+    },
+  });
+}
+
 async function workflowEvidence(github, context, pr, root, {baseSha, liveBase, bindAttempts}) {
   const [inventory, cutoff] = await settleAll([
     loadBaseInventory({github, ...context.repo, pullRequest: pr, baseSha, root, cacheRunId: context.runId}),
@@ -343,18 +368,8 @@ async function workflowEvidence(github, context, pr, root, {baseSha, liveBase, b
   const args = {github, ...context.repo, pullRequest: pr, baseSha, liveBase, ...inventory, freshAfter: cutoff, bindAttempts};
   let result = await verifyExpectedWorkflows(args);
   if (result.missing.length) {
-    // The earliest publication on this SHA starts the registration grace.
-    // Labels, retries, and changing explanations cannot restart that clock.
-    const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-      ...context.repo, ref: pr.head.sha, per_page: 100,
-    });
-    const times = statuses.filter(status => status.context === 'ci-passed').map(status => {
-      const time = Date.parse(status.created_at);
-      if (!Number.isFinite(time)) throw new Error('CI status has no registration timestamp');
-      return time;
-    });
-    if (times.length) {
-      const start = Math.max(Math.min(...times), cutoff ? Date.parse(cutoff) : 0);
+    const start = await registrationStart(github, context, pr, cutoff);
+    if (start !== null) {
       result = await verifyExpectedWorkflows({...args, registrationStartedAt: new Date(start).toISOString()});
     }
   }
@@ -565,7 +580,7 @@ async function finalize({github, context, core, number, head, before, preparatio
       // still require a fresh check scan so an external failure takes precedence.
       const [workflows, checks] = await settleAll([
         prepared || evidence(github, context, pr, root),
-        prepared?.state === 'failure' ? null : verifyCheckRuns({github, ...context.repo, sha: head}),
+        prepared?.state === 'failure' ? null : openPRChecks(github, context, pr),
       ]);
       validatedBaseSha = workflows.baseSha;
       validatedQueueAdmission = workflows.queueAdmission === true;
@@ -606,7 +621,7 @@ async function finalize({github, context, core, number, head, before, preparatio
       } else {
         const results = await settleAll([
           evidence(github, context, after, root),
-          verifyCheckRuns({github, ...context.repo, sha: head}),
+          openPRChecks(github, context, after),
         ]);
         const changed = results.find(result => result.state === 'failure') ||
           results.find(result => result.state === 'pending');

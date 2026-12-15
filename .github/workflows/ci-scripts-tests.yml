@@ -53,13 +53,17 @@ on:
       - '.github/resources/runtime-base-images.txt'
       - '.github/resources/scripts/*.py'
       - '.github/resources/scripts/*.js'
+      # Catch accidental reintroduction of the generated snapshot.
       - '.github/resources/ci-workflow-inventory.json'
       - '.github/resources/legacy-v2-migration-specs.json'
       - '.github/resources/legacy-v2-service-account-specs.json'
+      - 'frontend/scripts/check-rolling-ui-assets.py'
       - 'test/artifact-proxy/test-artifact-proxy.sh'
       - 'test/presubmit-backend-test.sh'
+      - 'test/retention-index-mysql-recovery.py'
+      - 'test/retention_index_mysql_recovery_test.py'
       - 'hack/update-all-requirements.sh'
-      # Any trigger change must update the expected-workflow inventory.
+      # Exercise inventory generation for any workflow trigger change.
       - '.github/workflows/**'
       - '.github/scripts/*.py'
       # The observability shell scripts are covered by Python-driven tests.
@@ -74,6 +78,7 @@ on:
       - '.github/actions/test-and-report/**'
       - '.github/workflows/api-server-tests.yml'
       - '.github/workflows/create-manifest.yml'
+      - '.github/workflows/e2e-nested.yml'
       - '.github/workflows/e2e-test.yml'
       - '.github/workflows/e2e-test-frontend.yml'
       - '.github/workflows/image-builds.yml'
@@ -195,6 +200,9 @@ jobs:
       - name: Run Python resource script unit tests
         working-directory: .github/resources/scripts
         run: python3 -m unittest discover -v -p '*_test.py'
+      - name: Verify retention crash harness cleanup
+        working-directory: test
+        run: python3 -m unittest -v retention_index_mysql_recovery_test
       - name: Run release image scanning and qualification tests
         env:
           PYTHONPATH: release

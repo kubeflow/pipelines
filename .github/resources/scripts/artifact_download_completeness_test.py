@@ -16,6 +16,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -305,6 +306,126 @@ class ArtifactDownloadCompletenessTest(unittest.TestCase):
         self.assertIn('frontend/image.tar', runner.log)
         self.assertIn('runtime-base-images/images.tar', runner.log)
         self.assertIn('after 2 attempt', runner.log)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+    def test_download_progress_resets_idle_timeout(self) -> None:
+        # Exercise the pinned client's native HTTP response.pipe() path.
+        script = """
+const http = require('node:http');
+const {Writable} = require('node:stream');
+const server = http.createServer((req, res) => {
+  res.write('start');
+  let chunks = 0;
+  const timer = setInterval(() => {
+    res.write('x');
+    if (++chunks === 8) {
+      clearInterval(timer);
+      if (!process.env.STALL) res.end();
+    }
+  }, 200);
+});
+server.listen(0, '127.0.0.1', () => {
+  const url = 'http://127.0.0.1:' + server.address().port + '/private-path';
+  http.get(url, res => {
+    let body = '';
+    // Wait before piping so the observer cannot consume buffered bytes.
+    setTimeout(() => res.pipe(new Writable({
+      write(chunk, encoding, done) { body += chunk; done(); },
+      final(done) {
+        require('node:assert/strict').equal(body, 'startxxxxxxxx');
+        server.close();
+        done();
+      }
+    })), 50);
+  });
+});
+"""
+        for stall in ('', 'yes'):
+            with self.subTest(stall=stall):
+                result = subprocess.run(
+                    [
+                        'node',
+                        '--require',
+                        str(ACTION_DIRECTORY / 'download-timeout.cjs'),
+                        '-e',
+                        script,
+                    ],
+                    env={
+                        **os.environ,
+                        'KFP_DOWNLOAD_IDLE_SECONDS': '1',
+                        'STALL': stall,
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=7,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    1 if stall else 0,
+                    result.stdout + result.stderr,
+                )
+                self.assertIn('bytes=13', result.stdout)
+                self.assertIn('bytes_per_second=', result.stdout)
+                self.assertNotIn('private-path', result.stdout)
+                if stall:
+                    self.assertIn('idle_seconds=1', result.stdout)
+                    self.assertIn('::warning::', result.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+    def test_shared_image_timeout_retries_with_clean_files(self) -> None:
+        shared = yaml.safe_load(
+            (
+                ACTION_DIRECTORY.parent / 'shared-ci-images/action.yml'
+            ).read_text()
+        )
+        step = next(
+            s for s in shared['runs']['steps'] if s.get('id') == 'download'
+        )
+        timeout = 'idle-timeout-seconds'
+        self.assertEqual(step['with'][timeout], '300')
+
+        def attempt(path: Path, inputs: dict[str, str]) -> str:
+            step_id = runner.downloads[-1]
+            step = next(
+                s
+                for s in runner.action['runs']['steps']
+                if s.get('id') == step_id
+            )
+            env = {k: runner.render(v) for k, v in step['env'].items()}
+            self.assertFalse((path / 'frontend/image.tar').exists())
+            download(files=self.complete)(path)
+            stalled = step_id == 'primary' or stall_retry
+            result = subprocess.run(
+                [
+                    'node',
+                    '-e',
+                    'setInterval(() => {}, 1000)' if stalled else '',
+                ],
+                env={**os.environ, **env},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if stalled:
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(
+                    f'Artifact download {step_id} stalled for 1s',
+                    result.stdout,
+                )
+                return 'failure'
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return 'success'
+
+        for stall_retry in (False, True):
+            runner = CompositeAction(
+                self.path, [attempt, attempt], self.required
+            )
+            self.assertEqual(runner.inputs[timeout], '')
+            runner.inputs[timeout] = '1'
+            self.assertEqual(
+                runner.run(), 'failure' if stall_retry else 'success'
+            )
+            self.assertEqual(runner.downloads, ['primary', 'retry'])
 
     def test_transport_failure_retries(self):
         runner, result = self.run_action(

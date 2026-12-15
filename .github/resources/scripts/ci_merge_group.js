@@ -15,8 +15,9 @@ const {createHash} = require('node:crypto');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
 const {publishedAttempts} = require('./ci_workflow_attempts');
 const {applicable, validateInventory, invalidRunMetadata, loadBaseInventory} = require('./ci_expected_workflows');
-const {inspectQueue} = require('./merge_queue_admission');
+const {inspectQueue, MissingQueueCandidate, UnsettledQueuePositions, readQueue} = require('./merge_queue_admission');
 const {queueEnabled, missingReleasePreCommit} = require('./merge_queue_policy');
+const {interruptedJob, recoveryPending} = require('./merge_queue_runner_interruption');
 const SHA = /^[0-9a-f]{40}$/;
 
 function candidate(context) {
@@ -34,6 +35,21 @@ async function readRef(github, context, branch) {
   if (data.ref !== `refs/heads/${branch}` || data.object?.type !== 'commit' ||
       !SHA.test(data.object.sha || '')) throw new Error('Invalid queue or base ref response');
   return data.object.sha;
+}
+
+// A queue snapshot and ref discovery can straddle a rebuild. Require both
+// a complete fresh membership read and an absent or replaced exact ref.
+async function obsoleteCandidate(github, context, group, error) {
+  if (!(error instanceof MissingQueueCandidate)) return false;
+  // Failure to confirm obsolescence leaves the original error authoritative.
+  const entries = await readQueue(github, context, group.baseRef).catch(() => null);
+  if (!entries) return false;
+  if (entries.some(entry => entry.headCommit?.oid === group.head)) return false;
+  try {
+    return await readRef(github, context, group.branch) !== group.head;
+  } catch (refError) {
+    return refError.status === 404;
+  }
 }
 
 function expectedWorkflows(inventory, workflowFiles, baseRef) {
@@ -149,7 +165,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
   const trigger = await triggeringRun(github, context, group);
   const reasons = [];
   const attempts = [];
-  let failed = false;
+  const failures = [];
   let active;
   for (const path of expected) {
     const run = matchingRuns(runs, context, group, path)[0];
@@ -161,7 +177,7 @@ async function evidence(github, context, group, expected, allowDispatch = false)
       if (run.id !== trigger.id || run.run_attempt < trigger.run_attempt ||
           run.status !== trigger.status || run.conclusion !== trigger.conclusion) {
         reasons.push(`${path}: awaiting current triggering workflow attempt`);
-        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failed = true;
+        if (trigger.status === 'completed' && trigger.conclusion !== 'success') failures.push(trigger);
         continue;
       }
     }
@@ -169,22 +185,66 @@ async function evidence(github, context, group, expected, allowDispatch = false)
     if (!run) reasons.push(`${path}: expected workflow has not registered`);
     else if (run.status !== 'completed' || run.conclusion !== 'success') {
       reasons.push(`${path}: latest run is ${run.status}/${run.conclusion}`);
-      if (run.status === 'completed') failed = true;
+      if (run.status === 'completed') failures.push(run);
       else if (isActive(run) && (!active || run.id === trigger?.id)) active = run;
     }
   }
-  return {passed: reasons.length === 0, failed, reasons, attempts, active, trigger};
+  return {passed: reasons.length === 0, failed: failures.length > 0, failures, reasons, attempts, active, trigger};
 }
 
 async function reconcile({github, context, core, root = process.env.GITHUB_WORKSPACE,
-  loadInventory = loadBaseInventory, group: requestedGroup}) {
+  loadInventory = loadBaseInventory, group: requestedGroup, now = Date.now}) {
   const group = requestedGroup || candidate(context);
   if (!group) return;
+  const candidateRef = async () => {
+    try {
+      const head = await readRef(github, context, group.branch);
+      if (requestedGroup && head !== group.head) {
+        throw new MissingQueueCandidate('Queue candidate ref was replaced');
+      }
+      return head;
+    } catch (error) {
+      if (requestedGroup && error.status === 404) throw new MissingQueueCandidate(error.message, {cause:error});
+      throw error;
+    }
+  };
   const publish = async (state, description, suffix = '') => github.rest.repos.createCommitStatus({
     ...context.repo, sha: group.head, context: 'ci-passed', state,
     description: description.slice(0, 140),
     target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}${suffix}`,
   });
+  const publishVerificationError = () =>
+    publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
+  let result;
+  const publishFailure = async () => {
+    // A sibling completion can read the interrupted attempt before the scheduled
+    // writer retries it during queue inspection. Recheck that run directly at
+    // publication. Multiple failures cannot qualify for runner recovery.
+    const [run] = result.failures;
+    if (result.failures.length === 1 && run.event === 'workflow_dispatch' &&
+        run.run_attempt === 1 && run.conclusion === 'failure') {
+      // Keep the direct read last, even if the historical lookup fails. Only
+      // the original failure still needs that history to decide eligibility.
+      let historyError;
+      const job = await interruptedJob(github, context.repo, group, run).catch(error => {
+        historyError = error;
+      });
+      const pending = job && await recoveryPending(github, context.repo, group, job, now(), core);
+      const latest = await currentRun(github, context, group, run);
+      if (latest.status !== 'completed' || latest.conclusion === 'success') {
+        await publish('pending', 'Waiting for current merge-group CI evidence after a retry.');
+        return;
+      }
+      if (latest.run_attempt === 1) {
+        if (historyError) throw historyError;
+        if (pending) {
+          await publish('pending', 'Waiting for hosted runner recovery.');
+          return;
+        }
+      }
+    }
+    await publish('failure', result.reasons.join('; '));
+  };
   // The workflow_run publisher runs trusted default-branch code. The candidate
   // ref is only read through APIs; no candidate code or artifact is executed.
   try {
@@ -203,7 +263,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       if (trigger && trigger.status !== 'completed') receipt = null;
     }
     if (prior?.state === 'success' && !receipt) await markPending();
-    if (await readRef(github, context, group.branch) !== group.head) {
+    if (await candidateRef() !== group.head) {
       await markPending();
       return;
     }
@@ -212,7 +272,7 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       pullRequest: {base: {sha: base, ref: group.baseRef, repo: {full_name:
         `${context.repo.owner}/${context.repo.repo}`}}}});
     const expected = expectedWorkflows(inventory.inventory, inventory.workflowFiles, group.baseRef);
-    let result = await evidence(github, context, group, expected, allowDispatch);
+    result = await evidence(github, context, group, expected, allowDispatch);
     const startingOrSuccessful = run => isActive(run) || (run?.status === 'completed' && run.conclusion === 'success');
     if (!requestedGroup && trustedPending && startingOrSuccessful(event) && startingOrSuccessful(result.trigger) &&
         result.active && !result.failed) {
@@ -232,13 +292,13 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
     if (allowDispatch && policy === null) {
       throw new Error('Queue policy disabled before candidate validation.');
     }
-    const current = async () => (await readRef(github, context, group.branch)) === group.head &&
+    const current = async () => (await candidateRef()) === group.head &&
       (await readRef(github, context, group.baseRef)) === base &&
       (await inspectQueue({github, context, group, root})) === policy;
     core.info(JSON.stringify({head: group.head, base, expected, passed: result.passed,
       failed: result.failed, reasons: result.reasons}));
     if (!result.passed) {
-      if (result.failed) await publish('failure', result.reasons.join('; '));
+      if (result.failed) await publishFailure();
       else await markPending();
       return;
     }
@@ -280,9 +340,28 @@ async function reconcile({github, context, core, root = process.env.GITHUB_WORKS
       await publish('pending', 'Queue candidate or CI changed; waiting for current evidence.');
     }
   } catch (error) {
-    await publish('failure', 'Cannot verify merge-group CI; inspect CI Check and retry.');
+    if (error instanceof UnsettledQueuePositions) {
+      if (!result?.failed) {
+        await publish('pending', 'Waiting for stable merge queue positions before verifying CI.');
+        return;
+      }
+      // Errors here bypass the normal verification handler below. Revoke any
+      // previous success even when the direct retry lookup fails.
+      try {
+        await publishFailure();
+      } catch (lookupError) {
+        await publishVerificationError();
+        throw lookupError;
+      }
+      return;
+    }
+    if (requestedGroup && await obsoleteCandidate(github, context, group, error)) {
+      core.info(`Skipping obsolete queue verdict for ${group.head}.`);
+      return;
+    }
+    await publishVerificationError();
     throw error;
   }
 }
 
-module.exports = {candidate, readRef, expectedWorkflows, queueRuns, matchingRuns, evidence, reconcile};
+module.exports = {obsoleteCandidate, candidate, readRef, expectedWorkflows, queueRuns, matchingRuns, evidence, reconcile};

@@ -1,7 +1,10 @@
 """Contracts for one image producer and overlapping shared-image consumers."""
 
 import json
+import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -41,7 +44,52 @@ def workflow(name):
 
 
 class SharedImageProducerTest(unittest.TestCase):
-    def test_checked_in_inventory_selects_arm64_for_presubmit(self) -> None:
+    def test_pr_planner_installs_workflow_parser(self) -> None:
+        steps = workflow('ci-images.yml')['jobs']['source']['steps']
+        plan = next(
+            i for i, step in enumerate(steps) if step.get('id') == 'plan'
+        )
+        prepare = steps[:plan]
+        setup = next(
+            i
+            for i, step in enumerate(prepare)
+            if step.get('uses', '').startswith('actions/setup-python@')
+        )
+        install = next(
+            i
+            for i, step in enumerate(prepare)
+            if step.get('run')
+            == 'python3 -m pip install -r .github/scripts/requirements.txt'
+        )
+        self.assertLess(setup, install)
+        for step in (prepare[setup], prepare[install]):
+            self.assertEqual(step['if'], "github.event_name == 'pull_request'")
+
+    def test_queue_planner_needs_no_workflow_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            output = Path(directory) / 'output'
+            event.write_text('{"merge_group":{"base_ref":"refs/heads/main"}}')
+            subprocess.run(
+                [
+                    shutil.which('node'),
+                    '.github/resources/scripts/shared_ci_image_plan.js',
+                ],
+                env=dict(
+                    os.environ,
+                    PATH=directory,
+                    GITHUB_EVENT_NAME='merge_group',
+                    GITHUB_EVENT_PATH=str(event),
+                    GITHUB_OUTPUT=str(output),
+                ),
+                cwd=ROOT,
+                check=True,
+            )
+            self.assertCountEqual(
+                output.read_text().splitlines(), ['amd64=true', 'arm64=true']
+            )
+
+    def test_local_inventory_selects_arm64_for_presubmit(self) -> None:
         script = """
 const assert = require('node:assert/strict');
 const {loadLocalInventory} = require('./.github/resources/scripts/ci_expected_workflows');

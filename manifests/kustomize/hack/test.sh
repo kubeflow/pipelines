@@ -28,8 +28,8 @@ kustomize version
 kpt version
 
 # These kustomization.yaml folders expect using kubectl kustomize (kustomize v2).
+kubectl kustomize "${MANIFESTS_DIR}/cluster-scoped-resources" >/dev/null
 kustomization_yamls=(
-  "cluster-scoped-resources"
   "base/installs/generic"
   "env/aws"
   "env/dev"
@@ -40,7 +40,8 @@ kustomization_yamls=(
 )
 for path in "${kustomization_yamls[@]}"
 do
-  kubectl kustomize "${MANIFESTS_DIR}/${path}" >/dev/null
+  kubectl kustomize "${MANIFESTS_DIR}/${path}" | yq eval -o=json '.' - | \
+    python3 "${DIR}/schedule_writer_rbac_test.py" standalone
 done
 
 # These kustomization.yaml folders expect using kustomize v3+.
@@ -60,16 +61,20 @@ do
         yq eval -o=json '.' - || exit 1
     fi
   } | python3 "${DIR}/profile_controller_networkpolicy_test.py"
+  kustomize build "${MANIFESTS_DIR}/${path}" | yq eval -o=json '.' - | \
+    python3 "${DIR}/schedule_writer_rbac_test.py" multi-user
 done
 
 kustomize build "${DIR}/testdata/profile-controller-custom-namespace" | \
   yq eval -o=json '.' - | python3 "${DIR}/profile_controller_namespace_test.py"
 
+python3 "${DIR}/metacontroller_crd_test.py"
 python3 "${DIR}/tensorboard_signing_key_test.py"
 python3 "${DIR}/apiserver_probe_test.py"
 python3 "${DIR}/driver_plugin_test.py"
 python3 "${DIR}/ci_mysql_image_test.py"
 python3 "${DIR}/yq_release_test.py"
 python3 "${DIR}/scheduledworkflow_leader_election_test.py"
+python3 "${DIR}/postgresql_tls_test.py"
 
 kpt pkg tree "${MANIFESTS_DIR}" >/dev/null

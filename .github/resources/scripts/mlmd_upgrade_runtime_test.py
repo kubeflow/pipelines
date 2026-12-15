@@ -21,6 +21,55 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class UpgradeRuntimeTest(unittest.TestCase):
+    def test_upgrade_children_use_only_the_selected_kind_cluster(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            kubectl = path / 'kubectl'
+            kubectl.write_text(
+                """#!/usr/bin/env bash
+set -eu
+if [[ "$*" == 'config view --minify --flatten --raw --context kind-credential-test' ]]; then
+  echo 'selected Kind config'
+elif [[ "$*" == '-n kubeflow get deployment ml-pipeline -o json' ]]; then
+  cat "$KUBECONFIG" > "$PROBE"
+  echo "${KUBERNETES_SERVICE_HOST-unset} ${KUBERNETES_SERVICE_PORT-unset}" >> "$PROBE"
+  exit 1  # Stop before fixture deployment.
+else
+  exit 2
+fi
+"""
+            )
+            kubectl.chmod(0o755)
+            probe = path / 'credentials'
+            result = subprocess.run(
+                [
+                    'bash',
+                    '.github/resources/scripts/run-mlmd-upgrade.sh',
+                    'cli-first',
+                    'fixture-image',
+                    '/usr/bin/true',
+                    str(path / 'evidence'),
+                ],
+                cwd=ROOT,
+                env={
+                    **os.environ,
+                    'PATH': f'{directory}:{os.environ["PATH"]}',
+                    'TMPDIR': directory,
+                    'CLUSTER_NAME': 'credential-test',
+                    'KUBERNETES_SERVICE_HOST': 'runner-cluster',
+                    'KUBERNETES_SERVICE_PORT': '443',
+                    'PROBE': str(probe),
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertTrue(probe.exists(), result.stderr)
+            self.assertEqual(
+                ['selected Kind config', 'unset unset'],
+                probe.read_text().splitlines(),
+            )
+
     def test_candidate_runtime_restarts_controllers_and_excludes_data_services(
         self,
     ):
@@ -387,7 +436,9 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(['Running', 'Succeeded'], result.stdout.splitlines())
 
-    def test_startup_schema_accepts_new_artifact_write_identities(self):
+    def test_startup_schema_requires_native_tables_and_preserves_ids(
+        self,
+    ) -> None:
         before = {
             'jobs': 1104,
             'run_details': 1113,
@@ -402,11 +453,41 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             'artifact_tasks': 1137,
             'mlmd_migration_complete': 1138,
             'artifact_write_identities': 1139,
+            'recurring_run_report_states': 1140,
+            'task_log_history': 1142,
         }
+        missing_history = ready.copy()
+        del missing_history['task_log_history']
         missing_identity = ready.copy()
         del missing_identity['artifact_write_identities']
+        missing_fence = ready.copy()
+        del missing_fence['recurring_run_report_states']
         for case, ready_ids, restarted_ids, expected_failure in (
             ('expected cutover', ready, ready, None),
+            (
+                'missing generation fence table',
+                missing_fence,
+                missing_fence,
+                'Missing expected native table recurring_run_report_states',
+            ),
+            (
+                'rebuilt generation fence table on restart',
+                ready,
+                {**ready, 'recurring_run_report_states': 1141},
+                '+mlpipeline/recurring_run_report_states\t1141',
+            ),
+            (
+                'missing retry log history table',
+                missing_history,
+                missing_history,
+                'Missing expected native table task_log_history',
+            ),
+            (
+                'rebuilt retry log history table on restart',
+                ready,
+                {**ready, 'task_log_history': 1143},
+                '+mlpipeline/task_log_history\t1143',
+            ),
             (
                 'missing native table',
                 missing_identity,
@@ -415,21 +496,21 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             ),
             (
                 'unexpected native table',
-                {**ready, 'unexpected': 1140},
-                {**ready, 'unexpected': 1140},
+                {**ready, 'unexpected': 1141},
+                {**ready, 'unexpected': 1141},
                 '+mlpipeline/unexpected',
             ),
             (
                 'rebuilt released table',
-                {**ready, 'jobs': 1140},
-                {**ready, 'jobs': 1140},
-                '+mlpipeline/jobs\t1140',
+                {**ready, 'jobs': 1141},
+                {**ready, 'jobs': 1141},
+                '+mlpipeline/jobs\t1141',
             ),
             (
                 'rebuilt native table on restart',
                 ready,
-                {**ready, 'artifact_write_identities': 1140},
-                '+mlpipeline/artifact_write_identities\t1140',
+                {**ready, 'artifact_write_identities': 1141},
+                '+mlpipeline/artifact_write_identities\t1141',
             ),
         ):
             with (
@@ -495,7 +576,7 @@ case "$1" in
     printf '%s\n' '{"items":[{"metadata":{"name":"old","deletionTimestamp":"soon"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}},{"metadata":{"name":"chosen"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}}]}'
     ;;
   exec)
-    [[ "$2 $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
+    [[ "${2#pod/} $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
     if [[ "$*" == *mysqldump* ]]; then
       [[ "$*" != *connect-timeout* ]]
       printf 'backup\n'

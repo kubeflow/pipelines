@@ -16,6 +16,7 @@ package clientmanager
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
@@ -50,6 +51,8 @@ func TestReportRecurringRunMigration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"", "job-099"}, store.afterIDs)
 	require.Len(t, warnings, 102)
+	require.Contains(t, warnings[0], "upgrade-3.0-schedules.md")
+	require.NotContains(t, strings.Join(warnings, " "), "recreat")
 	require.Contains(t, warnings[0], `id="job-000"`)
 	require.Contains(t, warnings[100], `id="job-100"`)
 	require.Contains(t, warnings[100], "enabled=false")

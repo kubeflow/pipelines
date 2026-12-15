@@ -78,14 +78,13 @@ function main() {
   const fs = require('node:fs');
   const {execFileSync} = require('node:child_process');
   const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-  const {inventory} = loadLocalInventory(process.cwd());
   const request = (endpoint, paginate = false) => JSON.parse(execFileSync('gh', [
     'api', ...(paginate ? ['--paginate', '--slurp'] : []),
     `repos/${process.env.GITHUB_REPOSITORY}/${endpoint}`,
   ], {encoding: 'utf8', maxBuffer: 10 * 1024 * 1024, timeout: 120000}));
   const selected = process.env.GITHUB_EVENT_NAME === 'pull_request'
-    ? pullRequestArchitectures(inventory, event, request)
-    : architectures(inventory, process.env.GITHUB_EVENT_NAME, event, []);
+    ? pullRequestArchitectures(loadLocalInventory(process.cwd()).inventory, event, request)
+    : architectures(null, process.env.GITHUB_EVENT_NAME, event, []);
   for (const [architecture, enabled] of Object.entries(selected)) {
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `${architecture}=${enabled}\n`);
   }

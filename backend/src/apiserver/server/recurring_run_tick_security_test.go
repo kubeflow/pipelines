@@ -351,7 +351,7 @@ func TestRecurringRunReplayStillChecksEnabledStateAndAuthorization(t *testing.T)
 					var expectedMessage string
 					switch denial {
 					case "disabled-db":
-						require.NoError(t, clients.JobStore().ChangeJobMode(job.UUID, false))
+						require.NoError(t, clients.JobStore().ChangeJobModeAtGeneration(job.UUID, false, 0))
 						expectedMessage = "recurring run is disabled"
 					case "disabled-cr":
 						swfs := clients.SwfClient().ScheduledWorkflow(job.Namespace)

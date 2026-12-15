@@ -17,11 +17,13 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
+	sq "github.com/Masterminds/squirrel"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/filter"
@@ -810,7 +812,7 @@ func TestResetTasksForRetry_ClearsAttemptLocalStateAndPreservesHistory(t *testin
 	})
 	require.NoError(t, err)
 
-	err = taskStore.ResetTasksForRetry([]string{created.UUID})
+	err = taskStore.ResetTasksForRetry("run-1", 0, []string{created.UUID})
 	require.NoError(t, err)
 
 	retried, err := taskStore.GetTask(created.UUID)
@@ -2403,7 +2405,7 @@ func TestUpdateTaskIfAttempt_SkipsWhenRetryResetClearedThePods(t *testing.T) {
 	created := createRunningTaskForStateTest(t, taskStore)
 
 	// A retry reset clears the pods of the failed attempt and puts the task back to RUNNING.
-	require.NoError(t, taskStore.ResetTasksForRetry([]string{created.UUID}))
+	require.NoError(t, taskStore.ResetTasksForRetry("run-1", 0, []string{created.UUID}))
 
 	updated, applied, err := taskStore.UpdateTaskIfAttempt(runningOnPod1, &model.Task{
 		UUID:          created.UUID,
@@ -2483,4 +2485,261 @@ func TestUpdateTaskIfAttempt_RequiresAnExecutorPod(t *testing.T) {
 	)
 	assert.Error(t, err)
 	assert.False(t, applied)
+}
+
+func storedRetrySnapshots(t *testing.T, store *TaskStore, taskID string) []taskLogSnapshot {
+	t.Helper()
+	q := store.dbDialect.QuoteIdentifier
+	query, args, err := store.dbDialect.QueryBuilder().Select(q("Snapshot")).From(q("task_log_history")).Where(sq.Eq{q("TaskID"): taskID}).OrderBy(q("BeforeRetryGeneration")).ToSql()
+	require.NoError(t, err)
+	rows, err := store.db.Query(query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var snapshots []taskLogSnapshot
+	for rows.Next() {
+		var encoded []byte
+		require.NoError(t, rows.Scan(&encoded))
+		var snapshot taskLogSnapshot
+		require.NoError(t, json.Unmarshal(encoded, &snapshot))
+		snapshots = append(snapshots, snapshot)
+	}
+	require.NoError(t, rows.Err())
+	return snapshots
+}
+
+func TestRetryLogHistoryLifecycle(t *testing.T) {
+	db, store, _ := initializeTaskStore()
+	defer db.Close()
+	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), StatusMetadata: model.JSONData{"futureField": true, "customProperties": map[string]any{"driver_logs_uri": "s3://logs/driver"}}, Pods: createTaskPodsAsJSONSlice(createTaskPod("pod-1", "uid-1", apiv2.PipelineTask_EXECUTOR))})
+	require.NoError(t, err)
+	// Include both log artifacts and ordinary output artifacts: only logs survive
+	// in history, and neither remains a current-attempt output.
+	artifacts := NewArtifactStore(db, util.NewFakeTimeForEpoch(), util.NewFakeUUIDGeneratorOrFatal(testUUID2, nil), store.dbDialect)
+	uri := "s3://logs/attempt-1/executor-logs-0"
+	artifact, err := artifacts.CreateArtifact(&model.Artifact{Namespace: "ns1", Name: "logs", URI: &uri})
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO artifact_tasks (UUID, ArtifactID, TaskID, Type, RunUUID, ArtifactKey) VALUES (?, ?, ?, ?, ?, ?)", "log-link", artifact.UUID, task.UUID, int32(apiv2.IOType_OUTPUT), "run-1", "executor-logs")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO artifact_tasks (UUID, ArtifactID, TaskID, Type, RunUUID, ArtifactKey) VALUES (?, ?, ?, ?, ?, ?)", "data-link", artifact.UUID, task.UUID, int32(apiv2.IOType_OUTPUT), "run-1", "model")
+	require.NoError(t, err)
+	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	got, err := store.GetTask(task.UUID)
+	require.NoError(t, err)
+	snapshots := storedRetrySnapshots(t, store, task.UUID)
+	require.Len(t, snapshots, 1)
+	history := snapshots[0]
+	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), history.State)
+	require.Equal(t, "uid-1", history.Pods[0].(map[string]any)["uid"])
+	require.Equal(t, "s3://logs/driver", history.DriverLogsURI)
+	require.Len(t, history.LogArtifacts, 1)
+	require.Equal(t, &uri, history.LogArtifacts[0].URI)
+	require.Equal(t, artifact.UUID, history.LogArtifacts[0].ArtifactID)
+	require.Empty(t, got.OutputArtifactsHydrated)
+	// Repeated delivery cannot snapshot or erase data already written by the new attempt.
+	_, err = db.Exec("UPDATE tasks SET pods = ? WHERE UUID = ?", `[{"name":"pod-2","uid":"uid-2"}]`, task.UUID)
+	require.NoError(t, err)
+	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 1)
+	got, err = store.GetTask(task.UUID)
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Pods)
+	// A later generation appends history. An older claimant may not reset it.
+	_, err = db.Exec("UPDATE run_details SET RetryGeneration = 1 WHERE UUID = ?", "run-1")
+	require.NoError(t, err)
+	require.Error(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	require.NoError(t, store.ResetTasksForRetry("run-1", 1, []string{task.UUID}))
+	snapshots = storedRetrySnapshots(t, store, task.UUID)
+	require.Len(t, snapshots, 2)
+	require.Equal(t, "uid-2", snapshots[1].Pods[0].(map[string]any)["uid"])
+	// A new claim after reset but before workflow resume has no new references.
+	_, err = db.Exec("UPDATE run_details SET RetryGeneration = 2 WHERE UUID = ?", "run-1")
+	require.NoError(t, err)
+	require.NoError(t, store.ResetTasksForRetry("run-1", 2, []string{task.UUID}))
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 3)
+	require.NoError(t, store.ResetTasksForRetry("run-1", 2, []string{task.UUID}))
+	// Completing the retried task retains old logs separately from fresh output.
+	output, err := model.ProtoSliceToJSONSlice([]*apiv2.PipelineTask_InputOutputs_IOParameter{{ParameterKey: "result", Type: apiv2.IOType_OUTPUT, Value: structpb.NewStringValue("fresh")}})
+	require.NoError(t, err)
+	_, err = store.UpdateTask(&model.Task{UUID: task.UUID, State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), OutputParameters: output})
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO artifact_tasks (UUID, ArtifactID, TaskID, Type, RunUUID, ArtifactKey) VALUES (?, ?, ?, ?, ?, ?)", "new-output-link", artifact.UUID, task.UUID, int32(apiv2.IOType_OUTPUT), "run-1", "new-model")
+	require.NoError(t, err)
+	got, err = store.GetTask(task.UUID)
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), got.State)
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 3)
+	require.Len(t, got.OutputArtifactsHydrated, 1)
+	require.Equal(t, "new-model", got.OutputArtifactsHydrated[0].Key)
+	require.NotEmpty(t, got.OutputParameters)
+	// Cross-run resets are refused without exposing or mutating another run.
+	require.Error(t, store.ResetTasksForRetry("run-2", 0, []string{task.UUID}))
+	require.NoError(t, store.DeleteTasksForRun(nil, "run-1"))
+	var count int
+	require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM task_log_history").Scan(&count))
+	require.Zero(t, count)
+	// Retention records are references; deleting them never deletes object-store data.
+	_, err = artifacts.GetArtifact(artifact.UUID)
+	require.NoError(t, err)
+}
+
+func TestRetryLogHistoryResetRollsBackAtomically(t *testing.T) {
+	db, store, _ := initializeTaskStore()
+	defer db.Close()
+	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), Pods: createTaskPodsAsJSONSlice(createTaskPod("old-pod", "old-uid", apiv2.PipelineTask_EXECUTOR))})
+	require.NoError(t, err)
+	// Fail after snapshot insertion and artifact unlinking, at the state reset.
+	_, err = db.Exec("CREATE TRIGGER fail_reset BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'injected reset failure'); END")
+	require.NoError(t, err)
+	require.Error(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	got, err := store.GetTask(task.UUID)
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), got.State)
+	require.Empty(t, storedRetrySnapshots(t, store, task.UUID))
+	_, err = db.Exec("DROP TRIGGER fail_reset")
+	require.NoError(t, err)
+	require.NoError(t, store.ResetTasksForRetry("run-1", 0, []string{task.UUID}))
+	require.Len(t, storedRetrySnapshots(t, store, task.UUID), 1)
+}
+
+// Uses the same disposable database configuration as the recurring-run tests so
+// retry history exercises real MySQL and PostgreSQL transactions in backend CI.
+// pgx cannot issue the hydration query on the snapshot connection while a
+// previous count result is still open. An empty page bypasses hydration.
+func TestTaskListHydrationPostgreSQL(t *testing.T) {
+	dbs, d := recurringIntegrationDatabases(t, "pgx")
+	clock := util.NewFakeTimeForEpoch()
+	runs := NewRunStore(dbs[0], clock, d)
+	run, err := runs.CreateRun(&model.Run{UUID: "listing-run", Namespace: "test", DisplayName: "listing", RunDetails: model.RunDetails{State: model.RuntimeStateFailed}})
+	require.NoError(t, err)
+	store := NewTaskStore(dbs[0], clock, util.NewUUIDGenerator(), d)
+	parent, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: run.UUID, Name: "parent", TypeAttrs: model.JSONData{}})
+	require.NoError(t, err)
+	child, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: run.UUID, Name: "child", ParentTaskUUID: &parent.UUID, TypeAttrs: model.JSONData{}})
+	require.NoError(t, err)
+	opts, err := list.NewOptions(&model.Task{}, 10, "", nil)
+	require.NoError(t, err)
+	t.Run("run tasks", func(t *testing.T) {
+		tasks, total, _, err := store.ListTasks(&model.FilterContext{ReferenceKey: &model.ReferenceKey{Type: model.RunResourceType, ID: run.UUID}}, opts)
+		require.NoError(t, err)
+		require.Equal(t, 2, total)
+		require.Len(t, tasks, 2)
+	})
+	t.Run("child tasks", func(t *testing.T) {
+		tasks, total, _, err := store.ListChildTasksByParentAndRun(parent.UUID, run.UUID, opts)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, tasks, 1)
+		require.Equal(t, child.UUID, tasks[0].UUID)
+	})
+}
+
+func TestRetryLogHistoryProductionDatabases(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			db := dbs[0]
+			q := d.QuoteIdentifier
+			qb := d.QueryBuilder()
+			clock := util.NewFakeTimeForEpoch()
+			runs := NewRunStore(db, clock, d)
+			store := NewTaskStore(db, clock, util.NewFakeUUIDGeneratorOrFatal(testUUID1, nil), d)
+			_, err := runs.CreateRun(&model.Run{UUID: "retry-run", Namespace: "test", DisplayName: "retry", RunDetails: model.RunDetails{State: model.RuntimeStateFailed}})
+			require.NoError(t, err)
+			task, err := store.CreateTask(&model.Task{Namespace: "test", RunUUID: "retry-run", Name: "retry", ScopePath: "root.retry", State: model.TaskStatus(apiv2.PipelineTask_FAILED), Pods: createTaskPodsAsJSONSlice(createTaskPod("old", "uid-old", apiv2.PipelineTask_EXECUTOR))})
+			require.NoError(t, err)
+			artifacts := NewArtifactStore(db, clock, util.NewFakeUUIDGeneratorOrFatal(testUUID2, nil), d)
+			uri := "s3://test/immutable/executor-logs-0"
+			artifact, err := artifacts.CreateArtifact(&model.Artifact{Namespace: "test", Name: "logs", URI: &uri})
+			require.NoError(t, err)
+			links := NewArtifactTaskStore(db, util.NewFakeUUIDGeneratorOrFatal(testUUID3, nil), d)
+			_, err = links.CreateArtifactTask(&model.ArtifactTask{ArtifactID: artifact.UUID, TaskID: task.UUID, RunUUID: "retry-run", Type: model.IOType(apiv2.IOType_OUTPUT), ArtifactKey: "executor-logs"})
+			require.NoError(t, err)
+			// Inject a failure after snapshot/link changes to prove the entire boundary rolls back.
+			if driver == "mysql" {
+				_, err = db.Exec("CREATE TRIGGER reject_retry BEFORE UPDATE ON tasks FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected retry failure'")
+			} else {
+				_, err = db.Exec("CREATE FUNCTION reject_retry() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected retry failure'; END $$")
+				require.NoError(t, err)
+				_, err = db.Exec("CREATE TRIGGER reject_retry BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION reject_retry()")
+			}
+			require.NoError(t, err)
+			require.Error(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
+			got, err := store.GetTask(task.UUID)
+			require.NoError(t, err)
+			require.Empty(t, storedRetrySnapshots(t, store, task.UUID))
+			require.Len(t, got.OutputArtifactsHydrated, 1)
+			require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), got.State)
+			if driver == "mysql" {
+				_, err = db.Exec("DROP TRIGGER reject_retry")
+			} else {
+				_, err = db.Exec("DROP TRIGGER reject_retry ON tasks")
+			}
+			require.NoError(t, err)
+			// Read the task while failed, commit a retry on the writer, then
+			// hydrate the references using the same read snapshot as GetTask.
+			read, err := beginTaskReadSnapshot(dbs[1])
+			require.NoError(t, err)
+			defer read.Rollback()
+			statement, args, err := qb.Select(store.taskProjection("")...).From(q("tasks")).Where(sq.Eq{q("UUID"): task.UUID}).ToSql()
+			require.NoError(t, err)
+			prior, err := scanTaskRowWithProvenance(read.QueryRow(statement, args...))
+			require.NoError(t, err)
+			require.Equal(t, model.TaskStatus(apiv2.PipelineTask_FAILED), prior.State)
+			require.NoError(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
+			require.NoError(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
+			require.NoError(t, hydrateArtifactsForTasks(read, []*model.Task{prior}, d))
+			require.Len(t, prior.OutputArtifactsHydrated, 1)
+			require.NoError(t, read.Commit())
+			got, err = store.GetTask(task.UUID)
+			require.NoError(t, err)
+			snapshots := storedRetrySnapshots(t, store, task.UUID)
+			require.Len(t, snapshots, 1)
+			require.Len(t, snapshots[0].LogArtifacts, 1)
+			require.Empty(t, got.OutputArtifactsHydrated)
+			// Two concurrently delivered resets commit exactly one history row.
+			statement, args, err = qb.Update(q("run_details")).Set(q("RetryGeneration"), 1).Where(sq.Eq{q("UUID"): "retry-run"}).ToSql()
+			require.NoError(t, err)
+			_, err = db.Exec(statement, args...)
+			require.NoError(t, err)
+			statement, args, err = qb.Update(q("tasks")).Set(q("pods"), `[{"name":"new","uid":"uid-new"}]`).Where(sq.Eq{q("UUID"): task.UUID}).ToSql()
+			require.NoError(t, err)
+			_, err = db.Exec(statement, args...)
+			require.NoError(t, err)
+			errs := recurringConcurrent(2, func(i int) error {
+				other := NewTaskStore(dbs[i], clock, nil, d)
+				return other.ResetTasksForRetry("retry-run", 1, []string{task.UUID})
+			})
+			for _, err := range errs {
+				require.NoError(t, err)
+			}
+			require.Error(t, store.ResetTasksForRetry("retry-run", 0, []string{task.UUID}))
+			require.Len(t, storedRetrySnapshots(t, store, task.UUID), 2)
+			require.NoError(t, store.DeleteTasksForRun(nil, "retry-run"))
+			var count int
+			require.NoError(t, db.QueryRow("SELECT COUNT(*) FROM task_log_history").Scan(&count))
+			require.Zero(t, count)
+		})
+	}
+}
+
+func TestRetryLogHistoryIsolatedFromCurrentReads(t *testing.T) {
+	db, store, runs := initializeTaskStore()
+	defer db.Close()
+	task, err := store.CreateTask(&model.Task{Namespace: "ns1", RunUUID: "run-1", Name: "retry", ScopePath: "root.retry", Fingerprint: "retry-key", State: model.TaskStatus(apiv2.PipelineTask_SUCCEEDED)})
+	require.NoError(t, err)
+	for _, snapshot := range []string{`{"beforeRetryGeneration":"1","futureField":true}`, `{invalid`} {
+		_, err = db.Exec("INSERT OR REPLACE INTO task_log_history (TaskID, BeforeRetryGeneration, RunUUID, Snapshot) VALUES (?, ?, ?, ?)", task.UUID, 1, task.RunUUID, snapshot)
+		require.NoError(t, err)
+		_, err = store.GetTask(task.UUID)
+		assert.NoError(t, err)
+		_, err = runs.GetRun(task.RunUUID, true)
+		assert.NoError(t, err)
+	}
+	// Even a cache hit needs only current artifacts, including on old schemas.
+	_, err = db.Exec("DROP TABLE task_log_history")
+	require.NoError(t, err)
+	hit, err := store.FindLatestCachedTask(task.Namespace, "retry-key")
+	require.NoError(t, err)
+	require.NotNil(t, hit)
+	require.Equal(t, task.UUID, hit.UUID)
 }

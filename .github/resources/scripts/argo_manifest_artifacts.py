@@ -216,7 +216,8 @@ def verify(
     consumer: dict | None = None,
 ) -> dict:
     consumer = consumer or shared.environment_identity()
-    shared.validate_state(state, consumer, state['architecture'])
+    api = api or shared.GitHub(consumer['repository'])
+    shared.validate_state(state, consumer, state['architecture'], api=api)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError('Unsafe Argo artifact directory')
     metadata_path = directory / METADATA
@@ -238,7 +239,6 @@ def verify(
         )
     with tarfile.open(directory / ARCHIVE) as archive:
         archive_members(archive, metadata['versions'])
-    api = api or shared.GitHub(consumer['repository'])
     shared.validate_run(api.run(state['identity']['run_id']), state['identity'])
     return metadata
 

@@ -74,6 +74,8 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
@@ -87,6 +89,8 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=some-namespace-name',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
     );
   });
@@ -100,7 +104,19 @@ describe('Apis', () => {
       'k8s/pod/logs?podname=some-pod-name&runid=a-run-id&podnamespace=ns&createdat=2024-08-13',
       {
         credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
       },
+    );
+  });
+
+  it('propagates a rejected fetch without trying another log source', async () => {
+    const failure = new TypeError('Failed to fetch');
+    const fetch = vi.spyOn(window, 'fetch').mockRejectedValue(failure);
+    await expect(Apis.getPodLogs('a-run-id', 'some-pod-name', 'ns', '')).rejects.toBe(failure);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ redirect: 'error' }),
     );
   });
 
