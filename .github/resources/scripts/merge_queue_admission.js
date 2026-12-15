@@ -497,13 +497,16 @@ async function admissionPassed(github, context, pr, {now = () => Date.now(), res
   // Cache only a negative decision. A new removal or CI fingerprint must
   // reclassify, and a retry always needs fresh candidate and peer evidence.
   const key = createHash('sha256').update(JSON.stringify([fingerprint, event.id])).digest('hex');
-  const pausePrefix = 'Shared CI outage paused retries until ';
+  const pausePrefix = 'Possible shared CI outage, retries paused until ';
+  // Honor pauses written before the diagnostic changed.
+  const prefixes = [pausePrefix, 'Shared CI outage paused retries until '];
   const pauseSuffix = ` (${key})`;
   const pause = statuses.find(item => item.context === 'merge-queue-admission' &&
     item.state === 'pending' && trusted(item) &&
-    item.description?.startsWith(pausePrefix) && item.description.endsWith(pauseSuffix));
+    prefixes.some(prefix => item.description?.startsWith(prefix)) && item.description.endsWith(pauseSuffix));
   const cooldown = 15 * MINUTE;
-  const expiry = pause?.description.slice(pausePrefix.length, -pauseSuffix.length);
+  const matchedPrefix = prefixes.find(value => pause?.description.startsWith(value));
+  const expiry = pause?.description.slice(matchedPrefix.length, -pauseSuffix.length);
   const remaining = Date.parse(expiry) - now();
   if (remaining > 0 && remaining <= cooldown) {
     onPause?.(pause.description);

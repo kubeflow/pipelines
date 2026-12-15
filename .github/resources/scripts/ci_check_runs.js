@@ -14,6 +14,7 @@
 
 'use strict';
 
+const {REGISTRATION_GRACE_MS} = require('./ci_expected_workflows');
 const EXCLUDED = /^(?:check_ci_status(?: \(.*\))?|queue_admission|Cleanup artifacts|Upload results|Agent|Prepare)$/;
 const OWN_WORKFLOW_PATH = '.github/workflows/ci-checks.yml';
 const ACTIVE = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -202,10 +203,11 @@ async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
       if (check.app.slug === 'github-actions') {
         const run = bySuite.get(check.check_suite.id);
         if (!run) {
-          // Checks and Actions are independent snapshots. Never count an
-          // unmatched check as success, or defer an explicit failed check.
-          if (FAILED.has(check.conclusion)) addState(check, `Check ${check.name}`);
-          else unmatched.push(check.name);
+          // The publisher can cancel its own redundant jobs. Only a matched
+          // workflow can identify them as excluded. Other failures win now.
+          if (FAILED.has(check.conclusion) && check.conclusion !== 'cancelled') {
+            addState(check, `Check ${check.name}`);
+          } else unmatched.push(check);
           continue;
         }
         if (run.path === OWN_WORKFLOW_PATH) continue;
@@ -270,11 +272,10 @@ async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
   }
   for (const check of latestChecks.values()) addState(check, `Check ${check.name} (app ${check.app.id})`);
   if (unmatched.length && !failures.length) {
-    const waiting = registrationOpen && await registrationOpen();
-    for (const name of unmatched) {
-      if (waiting) pending.push(`Check ${name}: waiting for workflow run metadata`);
+    for (const {name, started_at: startedAt} of unmatched) {
+      if (registrationOpen && await registrationOpen(startedAt)) pending.push(`Check ${name}: waiting for workflow run metadata`);
       else failures.push(`Check ${name}: workflow run metadata is missing` +
-        (registrationOpen ? ' after 15 minutes' : ''));
+        (registrationOpen ? ` after ${REGISTRATION_GRACE_MS / 60000} minutes` : ''));
     }
   }
   if (latestChecks.size === 0) pending.push('No eligible check runs have registered');

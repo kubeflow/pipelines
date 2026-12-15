@@ -320,7 +320,7 @@ async function verifyExpectedWorkflows({github, owner, repo, pullRequest, baseSh
     if (!run) {
       missing.push(workflow.path);
       if (registrationExpired) {
-        failures.push(`${workflow.path}: expected workflow has not registered after 15 minutes; inspect its trigger and approval state`);
+        failures.push(`${workflow.path}: expected workflow has not registered after ${REGISTRATION_GRACE_MS / 60000} minutes; inspect its trigger and approval state`);
       } else {
         pending.push(`${workflow.path}: expected workflow has not registered`);
       }
