@@ -176,6 +176,28 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             ),
         )
 
+    def test_to_protobuf_value_with_safe_int_bounds(self):
+        max_safe_int = (1 << 53) - 1
+        self.assertEqual(
+            pipeline_spec_builder.to_protobuf_value(max_safe_int),
+            struct_pb2.Value(number_value=max_safe_int),
+        )
+        self.assertEqual(
+            pipeline_spec_builder.to_protobuf_value(-max_safe_int),
+            struct_pb2.Value(number_value=-max_safe_int),
+        )
+
+    def test_to_protobuf_value_with_unsafe_int_raises(self):
+        for bad_value in [
+            1 << 53,
+            -(1 << 53),
+            1765630000123456789,
+            {'ts': 1765630000123456789},
+            [1765630000123456789],
+        ]:
+            with self.assertRaisesRegex(ValueError, r'2\^53 - 1'):
+                pipeline_spec_builder.to_protobuf_value(bad_value)
+
     def test_merge_deployment_spec_and_component_spec(self):
         main_deployment_config = pipeline_spec_pb2.PipelineDeploymentConfig()
         main_deployment_config.executors['exec-1'].CopyFrom(

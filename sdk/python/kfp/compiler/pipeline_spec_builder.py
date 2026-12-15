@@ -53,6 +53,9 @@ group_type_to_dsl_class = {
 }
 
 
+_MAX_SAFE_PROTOBUF_INT = (1 << 53) - 1
+
+
 def to_protobuf_value(
     value: Optional[type_utils.PARAMETER_TYPES],
 ) -> struct_pb2.Value:
@@ -66,7 +69,8 @@ def to_protobuf_value(
          A google.protobuf.struct_pb2.Value message.
 
     Raises:
-        ValueError if the given value is not one of the parameter types.
+        ValueError if the given value is not one of the parameter types or if
+            an integer is outside [-(2^53 - 1), 2^53 - 1].
     """
     if value is None:
         return struct_pb2.Value(null_value=struct_pb2.NULL_VALUE)
@@ -76,6 +80,12 @@ def to_protobuf_value(
     elif isinstance(value, str):
         return struct_pb2.Value(string_value=value)
     elif isinstance(value, (int, float)):
+        if isinstance(value, int) and abs(value) > _MAX_SAFE_PROTOBUF_INT:
+            raise ValueError(
+                f'Integer value {value} is outside the exact range '
+                '[-(2^53 - 1), 2^53 - 1] supported by protobuf Value '
+                '(IEEE 754 double). Pass large integers as strings instead.'
+            )
         return struct_pb2.Value(number_value=value)
     elif isinstance(value, dict):
         return struct_pb2.Value(
