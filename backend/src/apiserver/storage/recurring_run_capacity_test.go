@@ -159,7 +159,7 @@ func TestRecurringRunActiveCountQueryDialects(t *testing.T) {
 	}
 }
 
-func TestRecurringRunActiveCountUsesScheduleIndexes(t *testing.T) {
+func TestRecurringRunQueriesUseScheduleIndexes(t *testing.T) {
 	db, d := NewFakeDBOrFatal()
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	// Production startup prepares this index separately using online DDL.
@@ -185,19 +185,27 @@ func TestRecurringRunActiveCountUsesScheduleIndexes(t *testing.T) {
 	// Keep the previous query as a diagnostic comparison, without constraining
 	// future optimizers to retain its scan of unrelated history.
 	t.Logf("OR/EXISTS plan:\n%s", explain(recurringRunActiveCountWithAssociation(d.QuoteIdentifier, "target")))
-	plan := explain(recurringRunActiveCount(d.QuoteIdentifier, "target"))
-	t.Logf("schedule-scoped plan:\n%s", plan)
-	require.Contains(t, plan, "SEARCH run_details USING INDEX idx_run_details_job_uuid (JobUUID=?)")
-	require.Contains(t, plan, "SEARCH resource_references USING INDEX referencefilter (ResourceType=? AND ReferenceUUID=? AND ReferenceType=?)")
-	require.Regexp(t, `SEARCH run_details USING INDEX \S+ \(UUID=\?\)`, plan)
-	require.NotContains(t, plan, "SCAN run_details")
-	require.NotContains(t, plan, "SCAN resource_references")
+	for name, query := range map[string]sq.SelectBuilder{
+		"inventory": recurringRunInventoryQuery(d.QuoteIdentifier, "target"),
+		"capacity":  recurringRunActiveCount(d.QuoteIdentifier, "target"),
+		"adoption":  recurringRunAdoptionQuery(d.QuoteIdentifier, "target"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := explain(query)
+			t.Logf("schedule-scoped plan:\n%s", plan)
+			require.Contains(t, plan, "SEARCH run_details USING INDEX idx_run_details_job_uuid (JobUUID=?)")
+			require.Contains(t, plan, "SEARCH resource_references USING INDEX referencefilter (ResourceType=? AND ReferenceUUID=? AND ReferenceType=?)")
+			require.Regexp(t, `SEARCH run_details USING INDEX \S+ \(UUID=\?\)`, plan)
+			require.NotContains(t, plan, "SCAN run_details")
+			require.NotContains(t, plan, "SCAN resource_references")
+		})
+	}
 }
 
 func recurringRunActiveCountWithAssociation(q dialect.QuoteFunction, jobID string) sq.SelectBuilder {
 	effectiveState := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s, '')", q("State"), q("Conditions"))
 	return sq.Select("COUNT(*)").From(q("run_details")).
-		Where(recurringRunAssociation(q, jobID)).Where(sq.NotEq{effectiveState: terminalRunStateStrings})
+		Where(legacyAssociationPredicate(q, jobID)).Where(sq.NotEq{effectiveState: terminalRunStateStrings})
 }
 
 // BenchmarkRecurringRunActiveCountHistory measures only query execution with a

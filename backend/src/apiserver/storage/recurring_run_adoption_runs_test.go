@@ -7,14 +7,17 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )
@@ -149,4 +152,113 @@ func TestRecurringRunInventoryCancelsStalledVisitor(t *testing.T) {
 	runs, err := store.ListRunsForRecurringRunAdoption(context.Background(), "job")
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
+}
+
+func TestRecurringRunAdoptionWideHistory(t *testing.T) {
+	db, d := NewFakeDBOrFatal()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	testAdoptionWideHistory(t, db, d)
+}
+
+func testAdoptionWideHistory(t *testing.T, db *sql.DB, d dialect.DBDialect) {
+	t.Helper()
+	jobColumn := d.QuoteIdentifier("JobUUID")
+	if d.Name() == "mysql" {
+		jobColumn += "(191)" // Match the online index created at startup.
+	}
+	_, err := db.Exec("CREATE INDEX idx_run_details_job_uuid ON run_details (" + jobColumn + ")")
+	require.NoError(t, err)
+	orm, err := OpenTransferDB(db, d.Name())
+	require.NoError(t, err)
+	manifest := model.LargeText(strings.Repeat("x", 16<<10))
+	history := make([]model.Run, 2048)
+	for i := range history {
+		history[i].UUID = fmt.Sprintf("wide-%04d", i)
+		history[i].WorkflowSpecManifest = manifest
+		history[i].WorkflowRuntimeManifest = manifest
+	}
+	require.NoError(t, orm.CreateInBatches(history, 16).Error)
+	want := []string{"wide-0001", "wide-1000", "wide-2047"}
+	for _, id := range want {
+		require.NoError(t, orm.Create(&model.ResourceReference{ResourceUUID: id, ResourceType: model.RunResourceType, ReferenceType: model.JobResourceType, ReferenceUUID: "target"}).Error)
+	}
+	// Include both empty-string and NULL legacy associations.
+	require.NoError(t, orm.Model(&model.Run{}).Where(d.QuoteIdentifier("UUID")+" <> ?", "wide-2047").UpdateColumn("JobUUID", "").Error)
+	require.NoError(t, orm.Model(&model.Run{}).Where(&model.Run{UUID: "wide-1000"}).UpdateColumn("JobUUID", "target").Error)
+	store := NewRunStore(db, util.NewFakeTimeForEpoch(), d)
+	ids, err := store.ListRunIDsForRecurringRun("target")
+	require.NoError(t, err)
+	require.Equal(t, want, ids)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var seen []string
+	err = store.VisitRunsForRecurringRunAdoption(ctx, "target", func(run *model.Run) error {
+		seen = append(seen, run.UUID)
+		require.EqualValues(t, manifest, run.WorkflowSpecManifest)
+		require.EqualValues(t, manifest, run.WorkflowRuntimeManifest)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, seen)
+}
+
+func TestRecurringRunAdoptionProductionQueries(t *testing.T) {
+	for _, driver := range []string{"mysql", "pgx"} {
+		t.Run(driver, func(t *testing.T) {
+			dbs, d := recurringIntegrationDatabases(t, driver)
+			t.Run("wide-history", func(t *testing.T) { testAdoptionWideHistory(t, dbs[0], d) })
+			t.Run("cancel", func(t *testing.T) {
+				testAdoptionCancellation(t, dbs, d)
+			})
+		})
+	}
+}
+
+func testAdoptionCancellation(t *testing.T, dbs []*sql.DB, d dialect.DBDialect) {
+	t.Helper()
+	// Keep the table locked until the server stops the blocked SELECT.
+	// The inventory and its cancellation must share one pool slot.
+	dbs[0].SetMaxOpenConns(1)
+	var session int64
+	idQuery := "SELECT CONNECTION_ID()"
+	active := "SELECT COUNT(*) FROM information_schema.processlist WHERE ID = ? AND INFO LIKE '%run_details%'"
+	if d.Name() == "pgx" {
+		idQuery = "SELECT pg_backend_pid()"
+		active = "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND state = 'active' AND query LIKE '%run_details%'"
+		tx, err := dbs[1].Begin()
+		require.NoError(t, err)
+		defer tx.Rollback()
+		_, err = tx.Exec("LOCK TABLE run_details IN ACCESS EXCLUSIVE MODE")
+		require.NoError(t, err)
+	} else {
+		_, err := dbs[1].Exec("LOCK TABLES run_details WRITE")
+		require.NoError(t, err)
+		defer dbs[1].Exec("UNLOCK TABLES")
+	}
+	require.NoError(t, dbs[0].QueryRow(idQuery).Scan(&session))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	store := NewRunStore(dbs[0], util.NewFakeTimeForEpoch(), d)
+	go func() {
+		_, err := store.ListRunsForRecurringRunAdoption(ctx, "target")
+		done <- err
+	}()
+	waitFor := func(want int) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			var count int
+			require.NoError(c, dbs[2].QueryRow(active, session).Scan(&count))
+			require.Equal(c, want, count)
+		}, 5*time.Second, 20*time.Millisecond)
+	}
+	waitFor(1)
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(7 * time.Second):
+		t.Fatal("adoption did not stop after cancellation")
+	}
+	waitFor(0)
 }

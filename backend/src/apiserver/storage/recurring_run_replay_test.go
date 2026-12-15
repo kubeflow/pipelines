@@ -165,7 +165,7 @@ func TestRecurringRunReplayUsesScheduleIndexes(t *testing.T) {
 
 func recurringRunReplayWithAssociation(q dialect.QuoteFunction, jobID, name string) sq.SelectBuilder {
 	return sq.Select(q("UUID")).From(q("run_details")).
-		Where(recurringRunAssociation(q, jobID)).Where(sq.Eq{q("DisplayName"): name}).
+		Where(legacyAssociationPredicate(q, jobID)).Where(sq.Eq{q("DisplayName"): name}).
 		OrderBy(q("CreatedAtInSec")+" DESC", q("UUID")+" DESC").Limit(1)
 }
 

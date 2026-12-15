@@ -64,18 +64,34 @@ func TestRecurringRunAssociationQueryDialects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := dialect.NewDBDialect(name)
 			q := d.QuoteIdentifier
-			query, args, err := d.FinalizeSelect(sq.Select("COUNT(*)").From(q("run_details")).
-				Where(recurringRunAssociation(q, "job")))
+			query, args, err := d.FinalizeSelect(recurringRunInventoryQuery(q, "job"))
 			require.NoError(t, err)
 			require.Contains(t, query, q("run_details")+"."+q("JobUUID"))
 			require.Contains(t, query, q("resource_references")+"."+q("ResourceUUID"))
-			require.Equal(t, []any{"job", "", model.JobResourceType, "job", model.RunResourceType}, args)
+			require.Equal(t, []any{"job", model.JobResourceType, "job", model.RunResourceType}, args)
 			if name == "pgx" {
 				require.NotContains(t, query, "?")
-				require.Contains(t, query, "$5")
+				require.Contains(t, query, "$4")
 			} else {
 				require.NotContains(t, query, "$1")
 			}
 		})
+	}
+}
+
+// Previous predicate retained for the capacity and replay benchmark baselines.
+func legacyAssociationPredicate(q dialect.QuoteFunction, jobID string) sq.Sqlizer {
+	run := dialect.QualifiedColumn(q, "run_details")
+	ref := dialect.QualifiedColumn(q, "resource_references")
+	references := sq.Select("1").From(q("resource_references")).
+		Where(sq.Expr(ref("ResourceUUID") + " = " + run("UUID"))).
+		Where(sq.Eq{ref("ResourceType"): model.RunResourceType,
+			ref("ReferenceType"): model.JobResourceType, ref("ReferenceUUID"): jobID})
+	return sq.Or{
+		sq.Eq{run("JobUUID"): jobID},
+		sq.And{
+			sq.Or{sq.Eq{run("JobUUID"): ""}, sq.Eq{run("JobUUID"): nil}},
+			sq.Expr("EXISTS (?)", references),
+		},
 	}
 }
