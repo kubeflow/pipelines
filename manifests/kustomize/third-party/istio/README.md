@@ -31,9 +31,14 @@ only the image tag change.
   kustomize build "$upstream" |
     yq -o=json 'select(.kind == "ConfigMap" and .metadata.name == "istio-sidecar-injector") | .data.values | from_json' - |
     jq -s --slurpfile localValues "$overlay/injector-values.json" '
-      if length != 1 then error("Expected one upstream injector")
-      else (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
-      end
+      def injector:
+        if length != 1 or (.[0] | type) != "object" then
+          error("Expected exactly one injector values object")
+        elif (.[0].global.tag | strings | length > 0) // false then .[0]
+        else error("Expected a nonempty injector tag")
+        end;
+      ($localValues | injector) as $local
+      | (injector | .global.tag = $local.global.tag) == $local
     '
 ) || echo "Could not compare injector values. Check the errors above." >&2
 ```
