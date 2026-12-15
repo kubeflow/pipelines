@@ -33,15 +33,15 @@ export const getTensorboardHandlers = (
     const { logdir } = req.query;
     const namespace = req.query.namespace || defaultNamespace;
     if (!logdir) {
-      res.status(400).send('logdir argument is required');
+      res.status(400).type('text/plain').send('logdir argument is required');
       return;
     }
     if (!namespace) {
-      res.status(400).send('namespace argument is required');
+      res.status(400).type('text/plain').send('namespace argument is required');
       return;
     }
     if (typeof namespace !== 'string' || !isAllowedResourceName(namespace as string)) {
-      res.status(400).send('invalid namespace');
+      res.status(400).type('text/plain').send('invalid namespace');
       return;
     }
 
@@ -55,7 +55,7 @@ export const getTensorboardHandlers = (
         req,
       );
       if (authError) {
-        res.status(401).send(authError.message);
+        res.status(401).type('text/plain').send(authError.message);
         return;
       }
       const tensorboardInstance = await k8sHelper.getTensorboardInstance(
@@ -76,7 +76,7 @@ export const getTensorboardHandlers = (
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to list Tensorboard pods: ${details.message}`, details.additionalInfo);
-      res.status(500).send(`Failed to list Tensorboard pods: ${details.message}`);
+      res.status(500).type('text/plain').send(`Failed to list Tensorboard pods: ${details.message}`);
     }
   };
 
@@ -96,23 +96,29 @@ export const getTensorboardHandlers = (
     const { logdir, tfversion, image, podtemplatespec: podTemplateSpecRaw } = req.query;
     const namespace = req.query.namespace || defaultNamespace;
     if (!logdir) {
-      res.status(400).send('logdir argument is required');
+      res.status(400).type('text/plain').send('logdir argument is required');
       return;
     }
     if (!namespace) {
-      res.status(400).send('namespace argument is required');
+      res.status(400).type('text/plain').send('namespace argument is required');
       return;
     }
     if (typeof namespace !== 'string' || !isAllowedResourceName(namespace as string)) {
-      res.status(400).send('invalid namespace');
+      res.status(400).type('text/plain').send('invalid namespace');
       return;
     }
     if (!tfversion && !image) {
-      res.status(400).send('missing required argument: tfversion (tensorflow version) or image');
+      res
+        .status(400)
+        .type('text/plain')
+        .send('missing required argument: tfversion (tensorflow version) or image');
       return;
     }
     if (tfversion && image) {
-      res.status(400).send('tfversion and image cannot be specified at the same time');
+      res
+        .status(400)
+        .type('text/plain')
+        .send('tfversion and image cannot be specified at the same time');
       return;
     }
     let podTemplateSpec: any | undefined;
@@ -135,7 +141,7 @@ export const getTensorboardHandlers = (
         req,
       );
       if (authError) {
-        res.status(401).send(authError.message);
+        res.status(401).type('text/plain').send(authError.message);
         return;
       }
       await k8sHelper.newTensorboardInstance(
@@ -150,17 +156,19 @@ export const getTensorboardHandlers = (
         namespace as string,
         60 * 1000,
       );
-      res.send(
-        createTensorboardProxyPath(
-          namespace as string,
-          viewerName,
-          tensorboardConfig.proxySigningSecret,
-        ),
-      );
+      res
+        .type('text/plain')
+        .send(
+          createTensorboardProxyPath(
+            namespace as string,
+            viewerName,
+            tensorboardConfig.proxySigningSecret,
+          ),
+        );
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to start Tensorboard app: ${details.message}`, details.additionalInfo);
-      res.status(500).send(`Failed to start Tensorboard app: ${details.message}`);
+      res.status(500).type('text/plain').send(`Failed to start Tensorboard app: ${details.message}`);
     }
   };
 
@@ -172,15 +180,15 @@ export const getTensorboardHandlers = (
     const { logdir } = req.query;
     const namespace = req.query.namespace || defaultNamespace;
     if (!logdir) {
-      res.status(400).send('logdir argument is required');
+      res.status(400).type('text/plain').send('logdir argument is required');
       return;
     }
     if (!namespace) {
-      res.status(400).send('namespace argument is required');
+      res.status(400).type('text/plain').send('namespace argument is required');
       return;
     }
     if (typeof namespace !== 'string' || !isAllowedResourceName(namespace as string)) {
-      res.status(400).send('invalid namespace');
+      res.status(400).type('text/plain').send('invalid namespace');
       return;
     }
 
@@ -194,15 +202,15 @@ export const getTensorboardHandlers = (
         req,
       );
       if (authError) {
-        res.status(401).send(authError.message);
+        res.status(401).type('text/plain').send(authError.message);
         return;
       }
       await k8sHelper.deleteTensorboardInstance(logdir as string, namespace as string);
-      res.send('Tensorboard deleted.');
+      res.type('text/plain').send('Tensorboard deleted.');
     } catch (err) {
       const details = await parseError(err);
       console.error(`Failed to delete Tensorboard app: ${details.message}`, details.additionalInfo);
-      res.status(500).send(`Failed to delete Tensorboard app: ${details.message}`);
+      res.status(500).type('text/plain').send(`Failed to delete Tensorboard app: ${details.message}`);
     }
   };
 

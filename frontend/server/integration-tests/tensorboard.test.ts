@@ -868,6 +868,7 @@ describe('/apps/tensorboard', () => {
             'volume://notexistvolume/logs/log-dir-1',
           )}&namespace=test-ns&tfversion=2.0.0`,
         )
+        .expect('Content-Type', /^text\/plain\b/)
         .expect(
           500,
           `Failed to start Tensorboard app: Cannot find file "volume://notexistvolume/logs/log-dir-1" in pod "unknown": volume "notexistvolume" not configured`,
