@@ -87,6 +87,7 @@ Do not delete history, reset counters, or edit ownership fields to force progres
 
 | If you use… | Review before rollout |
 | --- | --- |
+| Separately managed Metacontroller or CRDs | When upgrading from v4.18.1 to v4.22.7, apply the [matching CRDs](../../manifests/kustomize/third-party/metacontroller/base/crd.yaml) before rolling out the controller. |
 | Custom execution accounts or workflow identities | Service-account and workflow-identity policies default to `enforce`. Check scoped grants for execution, pipeline references, logs, and TensorBoard. Stock roles are updated; custom roles may need changes. Temporary audit modes reduce protection and must be consistent across API replicas. See [RBAC migration](rbac-migration-2.18.md) and [scheduled service accounts](scheduled-service-accounts.md). |
 | Legacy V1/raw-Argo caching | Entries with unknown ownership are no longer reused under enforcement, so affected tasks may execute again. A normal rolling update is supported; wait for all old cache-server processes to exit before treating enforcement as complete. Native V2 caching is unaffected. See [cache upgrades](https://github.com/kubeflow/pipelines/blob/release-2.18/backend/src/cache/README.md#namespace-isolation-and-upgrades). |
 | Run retention | Previously configured retention can resume after missing indexes are prepared. Review [prepare-only mode](#automatic-retention-index-preparation) if you want to inspect the backlog first. |
@@ -223,8 +224,15 @@ PostgreSQL deployments retain the
 [MLMD concurrency limitation](https://github.com/kubeflow/pipelines/issues/14353).
 Updated database images do not resolve it or establish production support.
 
-For existing PostgreSQL users, the supplied images move from 18.3 to 18.7 for the
-KFP database and from 14.7 to 14.25 for the legacy metadata database. Review the
+Check your installed server major version before applying the overlays. KFP
+2.17's `platform-agnostic-postgresql` environment shipped PostgreSQL 14.7.
+Moving that KFP database to PostgreSQL 18.7 requires a
+[major-version upgrade](https://www.postgresql.org/docs/18/upgrading.html).
+Back up the database and plan a dump and restore or a supported `pg_upgrade`
+migration. Do not start PostgreSQL 18 on a PostgreSQL 14 data directory.
+
+The legacy metadata database stays on PostgreSQL 14. For installations
+upgrading to 14.25, review the
 [cumulative PostgreSQL 14 migration notes](https://www.postgresql.org/docs/14/release.html)
 from your installed version. Conditional actions include index repairs described
 in [14.10](https://www.postgresql.org/docs/release/14.10/) and extension,
@@ -232,21 +240,23 @@ logical-decoding, or encrypted-data follow-up in
 [14.24](https://www.postgresql.org/docs/release/14.24/).
 
 The [18.7](https://www.postgresql.org/docs/release/18.7/) and
-[14.25](https://www.postgresql.org/docs/release/14.25/) updates retain the existing
-major versions and do not require a dump/restore for same-major upgrades. Review
-their conditional `REINDEX` guidance; PostgreSQL 18 incremental-backup users
+[14.25](https://www.postgresql.org/docs/release/14.25/) updates do not require a dump and restore when staying on the same
+major version. Review their conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
 should take a new full backup after updating. PostgreSQL 14.25 is expected to be
 the final release of the 14 series; this update does not change its support status.
 
-Both PostgreSQL images change ICU versions from 76.1 in KFP 2.18.3.
+KFP 2.17's PostgreSQL 14.7 image used ICU 72.1. Both PostgreSQL images in
+KFP 2.18.3 used ICU 76.1.
 PostgreSQL 18.7 uses Alpine 3.25 with ICU 78.3, and the legacy PostgreSQL
 14.25 image uses Alpine 3.24 with ICU 78.1. KFP's default schema uses libc
 collation and is unaffected by the ICU change. If either database contains
 objects that use ICU collations, check for collation version mismatches
 after upgrading. Rebuild affected objects, including indexes, before
 refreshing the recorded collation version. Refreshing alone does not
-repair indexes.
-See [PostgreSQL collation guidance](https://www.postgresql.org/docs/14/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES).
+repair indexes. Use
+[`ALTER COLLATION … REFRESH VERSION`](https://www.postgresql.org/docs/14/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES)
+for named collations. For a PostgreSQL 18 database with an ICU default,
+use [`ALTER DATABASE … REFRESH COLLATION VERSION`](https://www.postgresql.org/docs/18/sql-alterdatabase.html).
 
 ### MySQL image compatibility
 

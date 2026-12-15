@@ -45,7 +45,8 @@ images without editing files in `.github/workflows`.
 For patch and minor updates, the command keeps the older minor release pinned
 in [COMPATIBILITY_VERSION](./COMPATIBILITY_VERSION) and prepares the README
 matrix in the same change. For example, upgrading the default from 4.1 to 4.2
-keeps 3.7 and drops 4.1 from the test matrix on `release-2.18`.
+keeps 3.7 and drops 4.1 from both the CI test matrix and the README
+support matrix on `release-2.18`.
 
 CI checks that the standalone API, Kubernetes-native
 API and end-to-end scenario jobs deploy both pins. Require passing runs on the

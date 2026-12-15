@@ -15,8 +15,8 @@
 
 import unittest
 
-from tensorboard_signing_key_test import render
-from tensorboard_signing_key_test import REPO_ROOT
+from manifest_test_utils import render
+from manifest_test_utils import REPO_ROOT
 
 
 class CiAlpineImageTest(unittest.TestCase):

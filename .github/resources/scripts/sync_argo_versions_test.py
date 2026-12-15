@@ -75,12 +75,12 @@ class SyncArgoVersionsTest(unittest.TestCase):
         self.assertEqual(
             sync_argo_versions.sync(self.repo_root, check=True), [])
 
-    def github_output(self) -> subprocess.CompletedProcess:
+    def run_script(self, *args: str) -> subprocess.CompletedProcess:
         script = self.repo_root / '.github/resources/scripts/sync_argo_versions.py'
         script.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPT_PATH, script)
         return subprocess.run(
-            [sys.executable, str(script), '--github-output'],
+            [sys.executable, str(script), *args],
             capture_output=True,
             text=True)
 
@@ -90,9 +90,18 @@ class SyncArgoVersionsTest(unittest.TestCase):
                     'v4.2.0'):
             with self.subTest(tag=tag):
                 retained.write_text(tag + '\n')
-                result = self.github_output()
+                result = self.run_script('--github-output')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
+
+    def test_stale_docs_show_refresh_command(self) -> None:
+        self.add_runtime_files()
+        readme = self.repo_root / 'README.md'
+        readme.write_text(readme.read_text().replace('v4.1 |', 'v4.2 |'))
+        result = self.run_script('--scope', 'docs', '--check')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('README.md', result.stdout)
+        self.assertIn('make -C third_party/argo update_docs', result.stdout)
 
     def test_readme_preserves_table_padding(self) -> None:
         self.add_runtime_files()
@@ -252,7 +261,7 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 planned[root / sync_argo_versions.VERSION_PATH])
             (self.repo_root /
              sync_argo_versions.COMPATIBILITY_PATH).write_text(retained)
-            result = self.github_output()
+            result = self.run_script('--github-output')
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs = dict(
                 line.split('=', 1) for line in result.stdout.splitlines())
