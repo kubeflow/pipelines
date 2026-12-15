@@ -78,7 +78,7 @@ async function outage(github, context, pr, failure, now, probes, workflows) {
   return false;
 }
 
-async function retryPolicy({github, context, pr, event, now, attempts, notify}) {
+async function retryPolicy({github, context, pr, event, now, attempts, notify, onPause}) {
   const sha = event.beforeCommit.oid;
   const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo,
     {...context.repo, event:'workflow_dispatch', head_sha:sha, per_page:100});
@@ -102,6 +102,18 @@ async function retryPolicy({github, context, pr, event, now, attempts, notify}) 
   const stop = failures.some(failure => failure.steps.length && !provisioningOnly(failure) &&
     [failure.job.name, ...failure.steps].some(name => deterministic.test(name)));
   const transient = !unknown && failures.length > 0 && failures.every(provisioningOnly);
+  // Hold the exhaustion notice during a shared outage. The next healthy
+  // decision still counts every acknowledged retry, including the last one.
+  if (!stop) {
+    const workflows = new Map();
+    const probes = new Map();
+    for (const failure of failures) {
+      if (failure.signatures.length && await outage(github, context, pr, failure, now, probes, workflows)) {
+        onPause?.();
+        return false;
+      }
+    }
+  }
   if (stop || attempts >= (transient ? BACKOFF.length : 1)) {
     if (notify) {
       const reason = stop ? 'A build or lint check failed' : 'Automatic queue retries are exhausted';
@@ -116,13 +128,6 @@ async function retryPolicy({github, context, pr, event, now, attempts, notify}) 
         body:`${reason} for [queue candidate ${sha.slice(0, 8)}](${repo}/commit/${sha}/checks). ${links.join(' ')}\n\nInvestigate the failure, then push a fix or rerun PR CI to refresh eligibility.`});
     }
     return false;
-  }
-  // Scope the cache to this decision. Revalidation before reservation gets
-  // fresh workflow evidence, even during the same sweep.
-  const workflows = new Map();
-  const probes = new Map();
-  for (const failure of failures) {
-    if (failure.signatures.length && await outage(github, context, pr, failure, now, probes, workflows)) return false;
   }
   return true;
 }
