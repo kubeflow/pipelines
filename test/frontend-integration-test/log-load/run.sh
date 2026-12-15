@@ -197,6 +197,7 @@ spec:
   containers:
   - name: server
     resources:
+      requests: {cpu: 500m, memory: 256Mi}
       limits: {cpu: "2", memory: 1Gi}
     image: "$LOG_API_IMAGE"
     imagePullPolicy: Never
@@ -247,10 +248,23 @@ mkdir "$tmp/static"
 cp frontend/index.html "$tmp/static/"
 
 if [[ ${GATES:-0} == 1 ]]; then
-  kubectl -n logs-a run growing --image=busybox:1.37 --restart=Never \
-    --labels=pipeline/runid=run-a --overrides='{"spec":{"automountServiceAccountToken":false}}' \
-    --command -- sh -c 'while :; do yes live-a-growing | head -n 64; sleep 1; done'
+  kubectl -n logs-a create -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: growing
+  labels:
+    pipeline/runid: run-a
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: busybox:1.37
+    command: ["sh", "-c", "while :; do yes live-a-growing | head -n 64; sleep 1; done"]
+YAML
   kubectl -n logs-a wait --for=condition=Ready pod/growing --timeout=120s
+  kubectl -n logs-a logs growing -c main --tail=1 | grep -qx live-a-growing
   node test/frontend-integration-test/log-load/gates.mjs "$standalone_port" "$multi_port" "$tmp" "$archive_port" >&3
 else
   node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3

@@ -38,7 +38,8 @@ this workload. Run the reporter checks without a cluster with
 
 ## Workload
 
-- One API pod per mode (2 CPU, 1 GiB limit each), one MariaDB, one SeaweedFS and two
+- One API pod per mode (500m CPU and 256 MiB requested, 2 CPU and 1 GiB limits),
+  one MariaDB, one SeaweedFS and two
   namespaces with identically named pods. One UI process runs at a time. The standalone
   case uses the same partitioned archive layout. Multi-user checks use distinct synthetic
   user headers and namespace roles. Only the fixture cluster is suitable for this setup.
