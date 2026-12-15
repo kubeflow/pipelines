@@ -16,6 +16,8 @@ upgrade. Use the feature-specific sections for the integrations you have enabled
    for the automatic index builds and the separate, one-time reference backfill.
    If you use PostgreSQL, read the [preview migration guidance](#postgresql-preview)
    before applying the manifests. KFP does not upgrade PostgreSQL data files.
+   Custom manifests that import the [removed metadata overlay](#removed-postgresql-14-metadata-overlay)
+   must replace that reference before upgrading.
 2. **Review your customizations.** Compare custom overlays with the complete release
    manifests, including RBAC, environment variables, Secret references, and Jobs.
    Use the [compatibility checklist](#check-applicable-compatibility-changes) below
@@ -251,35 +253,37 @@ one cluster but does not combine two clusters.
 **Already on PostgreSQL 18?** Moving from 18.6 to 18.7 does not require a
 dump and restore. See the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/18/upgrading.html).
 
-**Legacy metadata overlay.** Only deployments that separately select
-`base/metadata/overlays/postgres` use its PostgreSQL 14.25 image.
-The 2.18 preview environment does not select it. PostgreSQL 14
-[reached end of life on November 12, 2026](https://www.postgresql.org/support/versioning/).
-Plan a move to a supported major version. For installations updating to
-14.25 in the interim, review the
-[cumulative PostgreSQL 14 migration notes](https://www.postgresql.org/docs/14/release.html)
-from your installed version. Conditional actions include index repairs described
-in [14.10](https://www.postgresql.org/docs/release/14.10/) and extension,
-logical-decoding, or encrypted-data follow-up in
-[14.24](https://www.postgresql.org/docs/release/14.24/).
-
-The [18.7](https://www.postgresql.org/docs/release/18.7/) and
-[14.25](https://www.postgresql.org/docs/release/14.25/) release notes include
-conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
+The [18.7 release notes](https://www.postgresql.org/docs/release/18.7/)
+include conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
 should take a new full backup after updating.
 
 KFP 2.17's PostgreSQL 14.7 image used ICU 72.1. Both PostgreSQL images in
 KFP 2.18.3 used ICU 76.1.
-PostgreSQL 18.7 uses Alpine 3.25 with ICU 78.3, and the legacy PostgreSQL
-14.25 image uses Alpine 3.24 with ICU 78.1. KFP's default schema uses libc
-collation and is unaffected by the ICU change. If either database contains
+The updated PostgreSQL 18.7 image uses Alpine 3.25 with ICU 78.3.
+KFP's default schema uses libc collation and is unaffected by the ICU change.
+If your database contains
 objects that use ICU collations, check for collation version mismatches
 after upgrading. Rebuild affected objects, including indexes, before
 refreshing the recorded collation version. Refreshing alone does not
 repair indexes. Use
-[`ALTER COLLATION … REFRESH VERSION`](https://www.postgresql.org/docs/14/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES)
+[`ALTER COLLATION … REFRESH VERSION`](https://www.postgresql.org/docs/18/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES)
 for named collations. For a PostgreSQL 18 database with an ICU default,
 use [`ALTER DATABASE … REFRESH COLLATION VERSION`](https://www.postgresql.org/docs/18/sql-alterdatabase.html).
+
+#### Removed PostgreSQL 14 metadata overlay
+
+PostgreSQL 14 [reached end of life on November 12, 2026](https://www.postgresql.org/support/versioning/).
+This release removes `manifests/kustomize/base/metadata/overlays/postgres`.
+None of the six bundled KFP 2.18 PostgreSQL environments includes that
+overlay. They need no migration for this removal.
+
+Custom Kustomizations that import this directory will fail to render.
+Before upgrading, back up the separate MLMD database and preserve the
+`metadata-postgres` volume. Replace the import with your own database and
+MLMD configuration or migrate `mlmdpostgres` to the shared PostgreSQL 18
+server as described [above](#postgresql-preview). Verify metadata and
+lineage before pruning the old resources. Removing the import alone does
+not transfer data.
 
 ### MySQL image compatibility
 
