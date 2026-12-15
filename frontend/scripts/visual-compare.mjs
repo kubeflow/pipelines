@@ -1,3 +1,19 @@
+/*
+ * Copyright 2026 The Kubeflow Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -477,10 +493,9 @@ export async function captureScreenshots({
           } catch (error) {
             result.error += '; screenshot cleanup failed: ' + String(error);
           }
-          // eslint-disable-next-line no-console
+
           console.error(`Failed to capture ${url}: ${result.error}`);
         } else {
-          // eslint-disable-next-line no-console
           console.log(`Captured ${url} -> ${filePath}`);
         }
         results.push(result);
@@ -676,7 +691,6 @@ async function run() {
   const { positionals, values } = parseCliOptions(process.argv.slice(2));
   const command = positionals[0];
   if (!command || (command !== 'capture' && command !== 'diff')) {
-    // eslint-disable-next-line no-console
     console.log(`Usage:
   node scripts/visual-compare.mjs capture [--base-url http://localhost:3000]
   node scripts/visual-compare.mjs diff
@@ -794,7 +808,7 @@ export function runDiff({
         mismatchedPixels,
         error: null,
       });
-      // eslint-disable-next-line no-console
+
       console.log(`${fileName}: ${mismatchedPixels} pixels differ`);
     } catch (error) {
       results.push({
@@ -806,7 +820,6 @@ export function runDiff({
         error: String(error),
       });
 
-      // eslint-disable-next-line no-console
       console.error(`Failed to diff ${fileName}: ${error}`);
     }
   }
@@ -823,7 +836,7 @@ export function runDiff({
   }
 
   writeReport({ reportPath, baselineDir, currentDir, diffDir, results });
-  // eslint-disable-next-line no-console
+
   console.log(`Report written to ${reportPath}`);
 
   if (results.some((result) => result.error) || (failOnDiff && mismatchFound)) {
@@ -838,7 +851,6 @@ if (import.meta.main) {
       if (code) process.exit(code);
     })
     .catch((error) => {
-      // eslint-disable-next-line no-console
       console.error(error);
       process.exit(1);
     });

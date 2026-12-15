@@ -74,6 +74,18 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it('requires an explicit comparison revision before starting setup', () => {
+  const result = spawnSync('/bin/bash', [wrapper], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: bin + ':/usr/bin:/bin', SKIP_INSTALL: '1', USE_MOCK: '0' },
+    timeout: 5000,
+  });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain('Usage:');
+  expect(fs.existsSync(path.join(root, 'frontend/.visual'))).toBe(false);
+});
+
 it.each([
   ['all successful', 0, 0, 0, 0],
   ['baseline failed', 7, 0, 0, 1],
@@ -312,5 +324,5 @@ esac
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(failure === 'signal' ? 143 : 1);
   expect(fs.existsSync(path.join(output, '.lock'))).toBe(false);
-  if (failure === 'report') expect(fs.existsSync(report)).toBe(false);
+  expect(fs.existsSync(report)).toBe(false);
 });

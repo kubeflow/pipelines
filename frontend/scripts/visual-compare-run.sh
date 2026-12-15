@@ -1,4 +1,18 @@
 #!/usr/bin/env bash
+# Copyright 2026 The Kubeflow Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -7,8 +21,7 @@ normalize_node_version() {
   printf '%s\n' "${1#v}"
 }
 
-DEFAULT_BASE_COMMIT="dbc2319f4"
-BASE_COMMIT="${1:-$DEFAULT_BASE_COMMIT}"
+BASE_COMMIT="${1:-}"
 if [[ -z "$BASE_COMMIT" ]]; then
   echo "Usage: $0 <base-commit>"
   echo "Environment knobs:"
@@ -19,7 +32,7 @@ if [[ -z "$BASE_COMMIT" ]]; then
   echo "  USE_MOCK        (default: 1)"
   echo "  SKIP_INSTALL    (default: 0)"
   echo "  ROUTES          (default: frontend/scripts/visual-compare.routes.json)"
-  echo "  BASE_ROUTES    (default: ROUTES; use a compatible manifest for older baselines)"
+  echo "  BASE_ROUTES     (default: ROUTES; use a compatible manifest for older baselines)"
   echo "  FIXED_TIME      (default: 2026-09-26T12:00:00.000Z; empty uses the real clock)"
   exit 1
 fi
@@ -164,12 +177,12 @@ if ! (trap '' INT TERM; exec mkdir "$OUT_DIR/.lock"); then
   exit 1
 fi
 trap cleanup EXIT
+# An interrupted server start or diff must not leave an earlier successful report.
+rm -f "$OUT_DIR/report.html" "$OUT_DIR/baseline/capture-results.json" "$OUT_DIR/current/capture-results.json"
+
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [[ "$cancel_status" -ne 0 ]]; then exit "$cancel_status"; fi
-
-# An interrupted server start or diff must not leave an earlier successful report.
-rm -f "$OUT_DIR/report.html" "$OUT_DIR/baseline/capture-results.json" "$OUT_DIR/current/capture-results.json"
 
 if [[ ! -e "$BASE_WORKTREE/.git" ]]; then
   git -C "$ROOT" worktree add "$BASE_WORKTREE" "$BASE_COMMIT"

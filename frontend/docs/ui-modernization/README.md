@@ -6,9 +6,9 @@ Keep these workflows complementary: this harness checks layout and styling again
 
 ## Retained historical evidence
 
-The complete pre-trim baseline—50 screenshots, manifests, compact traces, inventories, measurements and corresponding tooling—is preserved in the [baseline evidence release](https://github.com/jeffspahr/jeffspahr-pipelines/releases/tag/ui-baseline-evidence-20261007), linked from [issue #14572](https://github.com/kubeflow/pipelines/issues/14572#issuecomment-6042440286).
+The [historical baseline in kubeflow/pipelines](https://github.com/kubeflow/pipelines/tree/63b638917a77d9fbe2804e04bfe21037e92480ba/frontend/docs/ui-modernization) contains 50 screenshots, capture manifests, traces, inventories and measurements. See [issue #14572](https://github.com/kubeflow/pipelines/issues/14572) for the scope of the original qualification.
 
-[evidence-archive.json](evidence-archive.json) records the download URL, archive hash and source revision. It is an archival index, **not** input to the capture tool. The bundle contains its own per-file SHA-256 index and all referenced screenshots. Historical measurements retain their original application revision and limitations; they are not release qualification for the modernized UI.
+[evidence-archive.json](evidence-archive.json) identifies the source commit and Git tree. The checksum applies only to the original downloadable archive. Use the pinned source tree to inspect the files. These measurements apply to the historical revision only.
 
 ## Contracts
 
@@ -21,7 +21,7 @@ The complete pre-trim baseline—50 screenshots, manifests, compact traces, inve
 
 ## Use
 
-From `frontend`, with the application and mock API already running:
+Run captures manually from `frontend` using the Node version in `.nvmrc`. After `npm ci`, install Chromium with `npx playwright install chromium`. Start `npm run mock:api` in one terminal and `npm start -- --host 127.0.0.1 --port 4173` in another. In a third terminal, capture a single revision:
 
 ```sh
 node scripts/visual-compare.mjs capture \
@@ -29,15 +29,19 @@ node scripts/visual-compare.mjs capture \
   --out-dir .visual/current \
   --fixed-time 2026-09-26T12:00:00.000Z \
   --viewports 1280x720,900x900
+```
 
+To compare against an existing baseline with the same viewports, run:
+
+```sh
 node scripts/visual-compare.mjs diff \
   --baseline-dir .visual/baseline \
   --current-dir .visual/current
 ```
 
-Capture `.visual/baseline` against the chosen baseline application first, or use a previously captured complete directory. The default [routes](../../scripts/visual-compare.routes.json) define readiness and normalization for mock fixtures. Unknown route keys fail validation. Browser captures belong in the configured CI environment; the regression tests below do not launch browsers.
+Capture `.visual/baseline` against the chosen baseline application first, or use a previously captured complete directory. The default [routes](../../scripts/visual-compare.routes.json) define readiness and normalization for mock fixtures. Unknown route keys fail validation. CI runs browser-free regression tests. Run a live Chromium capture of every default route when changing the fixtures or readiness checks. Confirm that all entries in `capture-results.json` have status `ok`.
 
-`npm --prefix frontend run visual:current` from repository root writes to `frontend/.visual/current`. For direct `node frontend/scripts/visual-compare.mjs` invocation from repository root, pass `--out-dir frontend/.visual/current` explicitly. The cross-revision wrapper remains available as `frontend/scripts/visual-compare-run.sh <base-commit>`.
+`npm --prefix frontend run visual:current` from repository root writes to `frontend/.visual/current`. For direct `node frontend/scripts/visual-compare.mjs` invocation from repository root, pass `--out-dir frontend/.visual/current` explicitly. For a cross-revision comparison, stop the manual servers first. From the repository root, run `frontend/scripts/visual-compare-run.sh <base-commit>` with an explicit baseline revision. The wrapper starts its own servers.
 
 The default routes target an application containing the run Timeline and export/import pages. The route set includes run Timeline (retry and cache-hit fixtures) and the export/import form. Captures verify the loaded forms; they do not execute metadata exports or imports. For revisions before those pages existed, use a compatible routes file for the baseline only:
 
@@ -53,7 +57,8 @@ BASE_ROUTES=/absolute/path/to/historical-routes.json \
 From `frontend`:
 
 ```sh
-CI=true npx vitest run --coverage \
+CI=true npx vitest run \
+  scripts/visual-compare-cli.test.mjs \
   scripts/visual-compare.test.mjs \
   scripts/visual-capture-flow.test.mjs \
   scripts/visual-compare-run.test.mjs

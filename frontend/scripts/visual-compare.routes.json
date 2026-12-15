@@ -78,16 +78,15 @@
     "name": "run-timeline",
     "path": "/runs/details/e0115ac1-0479-4194-a22d-01e65e09a32b?tab=timeline",
     "waitForSelector": "[aria-label=\"Component timeline timings\"] [aria-label=\"Retried task\"]",
-    "waitForSelectors": [
-      "[aria-label=\"Component timeline timings\"] .rt-cached"
-    ],
+    "waitForSelectors": ["[aria-label=\"Component timeline timings\"] .rt-cached"],
     "failOnRequestErrors": ["/apis/v2/runs/", "/apis/v2beta1/runs/"],
     "failOnPageErrors": true
   },
   {
     "name": "run-task",
     "path": "/runs/details/e0115ac1-0479-4194-a22d-01e65e09a32b?task=mock-task-consumer",
-    "waitForSelector": "span:text-is('Task name') + span:text-is('Convert CSV to Apache Parquet')",
+    "waitForSelector": "text=Input Artifacts",
+    "waitForSelectors": ["text=mock-dataset"],
     "failOnRequestErrors": ["/apis/v2/runs/", "/apis/v2beta1/runs/"],
     "failOnPageErrors": true
   },
@@ -169,9 +168,7 @@
         "value": "Recurring run of default version (baseline)"
       }
     ],
-    "waitForSelectors": [
-      "text=Specify parameters required by the pipeline"
-    ],
+    "waitForSelectors": ["text=Specify parameters required by the pipeline"],
     "failOnRequestErrors": [
       "/apis/v2/pipelines/",
       "/apis/v2/experiments/",
@@ -183,9 +180,7 @@
     "name": "export-import",
     "path": "/export-import",
     "waitForSelector": "button:has-text(\"Download archive\")",
-    "waitForSelectors": [
-      "#metadata-archive"
-    ],
+    "waitForSelectors": ["#metadata-archive"],
     "failOnPageErrors": true
   }
 ]
