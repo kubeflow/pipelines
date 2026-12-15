@@ -14,6 +14,9 @@ const format = (value) => (Number.isFinite(value) ? value.toFixed(1) : 'n/a');
 const table = (cells) => console.log('| ' + cells.join(' | ') + ' |');
 const mib = 1024 * 1024;
 const burst = Boolean(trials[0].burst);
+const submit = Boolean(trials[0].submit);
+const controls = submit ? ['list', 'tasks', 'submit'] : ['list', 'tasks'];
+const readInterval = submit ? 250 : 200;
 console.log(burst ? '# Synchronized reads\n' : '# Staggered polling\n');
 let failures = 0;
 assert.equal(trials.length, 24, 'Incomplete benchmark');
@@ -26,6 +29,7 @@ for (const mode of ['standalone', 'multi']) {
     );
     const baseline = {};
     const errors = new Map();
+    const regressions = [];
     console.log('## ' + mode + ' / ' + reader + '\n');
     table([
       'Viewers',
@@ -39,36 +43,45 @@ for (const mode of ['standalone', 'multi']) {
       'MiB/s',
       'List ms (change)',
       'Tasks ms (change)',
+      ...(submit ? ['Submit ms (change)'] : []),
       'Control errors',
       'UI MiB',
       'API MiB',
       'UI cores',
       'API cores',
     ]);
-    table(Array(16).fill('---'));
+    table(Array(submit ? 17 : 16).fill('---'));
     for (const [index, t] of series.entries()) {
       const byOp = (op) => t.rows.filter((r) => r.op === op);
       const logs = byOp('log');
       assert.equal(Boolean(t.burst), burst);
       assert.equal(logs.length, t.viewers * (burst ? 1 : 2));
       assert.equal(t.duration, burst ? 5000 : 20000);
-      assert.equal(t.rows.length, logs.length + t.duration / 100);
+      assert.equal(Boolean(t.submit), submit);
+      const submissions = submit ? t.duration / 1000 : 0;
+      assert.equal(t.rows.length, logs.length + (2 * t.duration) / readInterval + submissions);
       const uiSamples = [t.before, ...t.samples, t.after];
       for (const sample of uiSamples) assert.equal(sample.deniedReads, 0);
       const good = logs.filter((r) => !r.error);
       const delivered = (predicate) =>
         good.filter(predicate).length + '/' + logs.filter(predicate).length;
       for (const r of good) assert.equal(r.bytes, r.pod === 'live-pod' ? 4096 : 262144);
-      const controls = ['list', 'tasks'].map((op) => {
+      const overBudget = [];
+      const latencies = controls.map((op) => {
         const requests = byOp(op);
-        assert.equal(requests.length, t.duration / 200);
+        assert.equal(requests.length, op === 'submit' ? submissions : t.duration / readInterval);
         const value = p95(requests.filter((r) => !r.error).map((r) => r.ms));
         if (!index) baseline[op] = value;
         if (!value || !baseline[op]) return format(value);
+        if (index && value * 10 >= baseline[op] * 11) overBudget.push(op);
         return (
           format(value) + (index ? ' (' + format(100 * (value / baseline[op] - 1)) + '%)' : '')
         );
       });
+      if (overBudget.length) {
+        const level = index === 5 ? 'Recovery' : t.viewers + ' viewers';
+        regressions.push(level + ' at least 10% slower at p95 for ' + overBudget.join(', '));
+      }
       const rejected = t.rows.filter((r) => r.error);
       const bad = rejected.length;
       for (const row of rejected) {
@@ -91,7 +104,7 @@ for (const mode of ['standalone', 'multi']) {
         format(p95(good.map((r) => r.first))),
         format(p95(good.map((r) => r.ms))),
         format((good.reduce((sum, r) => sum + r.bytes, 0) * 1000) / t.elapsed / mib),
-        ...controls,
+        ...latencies,
         bad - logs.length + good.length,
         format(Math.max(...uiSamples.map((s) => s.rss)) / mib),
         format(Math.max(...pods.map((p) => p.rss)) / mib),
@@ -101,7 +114,8 @@ for (const mode of ['standalone', 'multi']) {
     }
     console.log('');
     for (const [reason, count] of errors) console.log('- ' + reason + ' (' + count + ')');
-    if (errors.size) console.log('');
+    for (const message of regressions) console.log('- ' + message);
+    if (errors.size || regressions.length) console.log('');
   }
 }
 console.log('Failed requests including controls and recovery = ' + failures);

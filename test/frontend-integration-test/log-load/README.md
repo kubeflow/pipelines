@@ -76,3 +76,51 @@ still requires real deployment policy tests. Repeat with randomized order and lo
 on representative infrastructure before interpreting small differences. The default-change
 gate also needs submissions, sustained follows, slow clients, cancellation, overload and
 recovery checks, repeat trials and explicit capacity budgets.
+
+## Follow capacity and reader rollback
+
+Run this separate smoke check on an ephemeral Linux runner with passwordless
+`sudo`, `unshare`, `setpriv` and `ip`. Use the same server build and image
+setup as above. Set `LOG_FOLLOW_LIMIT` to the expected maximum simultaneous
+follows for one multi-user caller (16 before per-caller limits).
+
+```sh
+GATES=1 LOG_FOLLOW_LIMIT=4 ./test/frontend-integration-test/log-load/run.sh
+node --test test/frontend-integration-test/log-load/gates.test.mjs
+```
+
+For each mode, restart the built Node server with the direct reader, switch
+to the API reader, then restart with the direct reader again. Check live
+and imported bytes and multi-user denial on both sides of the switch.
+During API reads, run Node without elevated privileges in a network namespace
+with loopback only. Unix sockets connect the client to the UI and the UI to
+the fixture API. The UI receives a test kubeconfig pointing at a local 403
+responder. Any contact with that responder fails the check.
+
+The driver opens long-lived follows through the HTTP API because the UI
+adapter issues finite reads. Hold an active reader, a slow reader and idle
+streams, verify 429 and retry guidance at saturation, and read the other
+tenant's logs and metadata through repeated probes. Abort streams and check
+that a new batch can acquire all slots after one second. A nonzero exit
+fails the smoke check. This exercises a reader restart, not a rolling
+deployment. It does not establish p95 or supported capacity.
+
+## Run submission latency
+
+Use `SUBMIT=1 "$suite/run.sh" >submit.jsonl 2>submit.log` on the disposable
+fixture. Then run `node "$suite/report.mjs" <submit.jsonl >submit.md`.
+This profile installs Argo CRDs and grants each fixture tenant permission
+to create runs and experiments in its namespace. It measures real inline
+pipeline submission through API acceptance, Workflow creation and SQL
+persistence. No Workflow controller runs, so no submitted task executes.
+
+The profile offers four run lists, four task lists and one submission per
+second. A multi-user submission without an experiment ID checks create
+permission twice, once before resolving the default experiment and again
+on the resolved namespace. The untimed preflight submits for both tenants.
+Each write must return a new run ID and the submitted display name.
+The list probe requests the four oldest runs to keep the seeded runs in
+view. The reporter checks request counts, includes failures and compares
+each operation's p95 to its own no-log baseline. The report flags increases of
+10% or more separately from request failures. A zero exit status does not
+qualify a deployment. The short burst profile has only five submissions per interval.

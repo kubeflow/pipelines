@@ -43,6 +43,12 @@ SQL
 trap cleanup EXIT
 kind create cluster --name "$cluster" --wait 120s
 kind load docker-image "$LOG_API_IMAGE" --name "$cluster"
+if [[ ${SUBMIT:-0} == 1 ]]; then
+  # Register the API for real submissions. No workflow controller is installed,
+  # so these measurements end at persistence and Workflow creation.
+  kubectl apply -k manifests/kustomize/third-party/argo/installs/namespace/cluster-scoped
+  kubectl wait --for=condition=Established crd/workflows.argoproj.io --timeout=90s
+fi
 kubectl create serviceaccount logs-api
 kubectl create clusterrole logs-review --verb=create --resource=subjectaccessreviews.authorization.k8s.io
 kubectl create clusterrolebinding logs-review --clusterrole=logs-review --serviceaccount=default:logs-api
@@ -50,6 +56,22 @@ kubectl create clusterrolebinding logs-review --clusterrole=logs-review --servic
 for tenant in a b; do
   ns="logs-$tenant"
   kubectl create namespace "$ns"
+  if [[ ${SUBMIT:-0} == 1 ]]; then
+    kubectl -n "$ns" create serviceaccount pipeline-runner
+    kubectl -n "$ns" create role submit-workflows --verb=create --resource=workflows.argoproj.io
+    kubectl -n "$ns" create rolebinding submit-workflows --role=submit-workflows --serviceaccount=default:logs-api
+    kubectl -n "$ns" create -f - <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: submit-runs
+rules:
+- apiGroups: [pipelines.kubeflow.org]
+  resources: [runs, experiments]
+  verbs: [create]
+YAML
+    kubectl -n "$ns" create rolebinding submit-runs --role=submit-runs --user="$tenant@example.test"
+  fi
   kubectl -n "$ns" create role log-pods --verb=get --resource=pods,pods/log
   kubectl -n "$ns" create rolebinding log-pods --role=log-pods --serviceaccount=default:logs-api
   # Runs are API resources checked by SubjectAccessReview, without a matching CRD.
@@ -216,4 +238,12 @@ export LOAD_NODE="$cluster-control-plane"
 mkdir "$tmp/static"
 cp frontend/index.html "$tmp/static/"
 
-node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3
+if [[ ${GATES:-0} == 1 ]]; then
+  kubectl -n logs-a run growing --image=busybox:1.37 --restart=Never \
+    --labels=pipeline/runid=run-a --overrides='{"spec":{"automountServiceAccountToken":false}}' \
+    --command -- sh -c 'while :; do yes live-a-growing | head -n 64; sleep 1; done'
+  kubectl -n logs-a wait --for=condition=Ready pod/growing --timeout=120s
+  node test/frontend-integration-test/log-load/gates.mjs "$standalone_port" "$multi_port" "$tmp" "$archive_port" >&3
+else
+  node test/frontend-integration-test/log-load/measure.mjs "$standalone_port" "$multi_port" "$archive_port" "$tmp" >&3
+fi

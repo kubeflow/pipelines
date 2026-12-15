@@ -124,3 +124,46 @@ test('reports failed recovery controls before exiting nonzero', () => {
   assert.match(stdout, /- list \/ timeout \(1\)/);
   assert.match(stdout, /Failed requests including controls and recovery = 1/);
 });
+
+function submissionSeries() {
+  return benchmark(true).map((trial) => ({
+    ...trial,
+    submit: true,
+    rows: [
+      ...trial.rows.slice(10),
+      ...Array.from({ length: 5 }, () => ({ op: 'submit', ms: trial.viewers ? 45 : 30 })),
+    ],
+  }));
+}
+
+test('reports submission latency against its own baseline and counts failed writes', () => {
+  const trials = submissionSeries();
+  trials.at(-1).rows.at(-1).error = 'HTTP 503';
+  const { status, stdout, stderr } = report(trials);
+  assert.equal(status, 1);
+  assert.equal(stderr, '');
+  assert.match(stdout, /Submit ms \(change\)/);
+  assert.match(stdout, /45\.0 \(50\.0%\)/);
+  assert.match(stdout, /submit \/ HTTP 503 \(1\)/);
+  assert.match(stdout, /Failed requests including controls and recovery = 1/);
+});
+
+test('rejects substitution of a read for a scheduled submission', () => {
+  const trials = submissionSeries();
+  trials[3].rows.at(-1).op = 'tasks';
+  assert.equal(report(trials).status, 1);
+});
+
+test('flags exactly ten percent regression against the API baseline on each control', () => {
+  const trials = submissionSeries();
+  for (const trial of trials) {
+    for (const row of trial.rows) {
+      if (row.op === 'log') continue;
+      row.ms = trial.reader === 'api' && trial.viewers === 50 ? 11 : 10;
+    }
+  }
+  const { status, stdout } = report(trials);
+  assert.equal(status, 0);
+  assert.match(stdout, /50 viewers.*list, tasks, submit/);
+  assert.doesNotMatch(stdout, /10 viewers.*list, tasks, submit/);
+});
