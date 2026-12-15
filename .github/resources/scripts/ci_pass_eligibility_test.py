@@ -264,7 +264,11 @@ jobs:
     if (options.queueRulesFailure) throw Error('Queue rules unavailable');
     return published && options.queueRemovedAfterSuccess ? [] : (options.queueRules || []);
   }
-  if (method === methods.statuses) {requestCounts.history++; return statusHistory;}
+  if (method === methods.statuses) {
+    requestCounts.history++;
+    if (options.afterHistory) options.now = options.afterHistory;
+    return statusHistory;
+  }
   if (method === methods.files) {requestCounts.files++; return [{filename: 'frontend/src/mlmd/Api.ts'}];}
   if (method === methods.pulls) {
     requestCounts.pulls++;
@@ -1601,6 +1605,19 @@ async function run(liveTip) {
                     self.assert_last_status(
                         result, 'pending' if recent else 'failure'
                     )
+
+    def test_registration_expires_during_status_lookup(self) -> None:
+        result = exercise(
+            {
+                'actionsCheck': {},
+                'initialStatus': True,
+                'registrationStartedAt': '2026-09-07T12:00:00Z',
+                'now': '2026-09-07T12:14:59Z',
+                'afterHistory': '2026-09-07T12:15:01Z',
+            }
+        )
+        self.assert_last_status(result, 'failure')
+        self.assertIn('15 minutes', result['descriptions'][-1])
 
     def test_retarget_restarts_registration_for_an_older_check(self) -> None:
         result = exercise(

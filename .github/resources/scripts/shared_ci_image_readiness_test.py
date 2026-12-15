@@ -397,7 +397,7 @@ class ReadinessStateTest(unittest.TestCase):
                 'title=KFP shared image artifact unavailable', errors.getvalue()
             )
 
-    def queue_producer(self):
+    def queue_producer(self) -> tuple[FakeAPI, dict[str, object]]:
         branch = 'gh-readonly-queue/main/pr-7-candidate'
         ref = f'refs/heads/{branch}'
         source = identity()
@@ -418,11 +418,13 @@ class ReadinessStateTest(unittest.TestCase):
         )
         return api, source
 
-    def test_queue_expiry_and_publication_timeout_warn_against_reruns(self):
+    def test_queue_expiry_and_publication_timeout_warn_against_reruns(
+        self,
+    ) -> None:
         api, source = self.queue_producer()
-        elapsed = 0
+        elapsed = 0.0
 
-        def sleep(delay):
+        def sleep(delay: float) -> None:
             nonlocal elapsed
             elapsed += delay
 
@@ -451,12 +453,14 @@ class ReadinessStateTest(unittest.TestCase):
         with self.assertRaisesRegex(shared.InvalidEvidence, 'do not rerun'):
             shared.named_artifact(api.items.values(), source, artifact['name'])
 
-    def test_missing_queue_payload_keeps_recovery_advice_after_preflight(self):
+    def test_missing_queue_payload_keeps_recovery_advice_after_preflight(
+        self,
+    ) -> None:
         api, source = self.queue_producer()
         retry = dict(source, run_id=20, run_attempt=2)
-        elapsed = 0
+        elapsed = 0.0
 
-        def sleep(delay):
+        def sleep(delay: float) -> None:
             nonlocal elapsed
             elapsed += delay
 

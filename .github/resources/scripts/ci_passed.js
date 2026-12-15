@@ -356,18 +356,20 @@ function registrationWindow(github, context, pr) {
   let history;
   const cutoff = () => timeline ??= freshAfter(github, context, pr);
   const start = () => history ??= cutoff().then(value => registrationStart(github, context, pr, value));
-  return {cutoff, start, async open(startedAt) {
-    const now = Date.now();
-    if (startedAt != null) {
-      const time = Date.parse(startedAt);
-      if (typeof startedAt !== 'string' || !Number.isFinite(time) || time > now) return false;
-      // A label or approval can start a new check long after the SHA arrived.
-      const retarget = await cutoff();
-      return now - Math.max(time, retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
+  async function open(startedAt) {
+    if (startedAt == null) {
+      const first = await start();
+      return first === null || Date.now() - first < REGISTRATION_GRACE_MS;
     }
-    const first = await start();
-    return first === null || now - first < REGISTRATION_GRACE_MS;
-  }};
+    if (typeof startedAt !== 'string') return false;
+    const time = Date.parse(startedAt);
+    if (!Number.isFinite(time)) return false;
+    // A label or approval can start a new check long after the SHA arrived.
+    const retarget = await cutoff();
+    const now = Date.now();
+    return time <= now && now - Math.max(time, retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
+  }
+  return {cutoff, start, open};
 }
 
 async function workflowEvidence(github, context, pr, root, {baseSha, liveBase, bindAttempts,
