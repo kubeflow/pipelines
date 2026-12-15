@@ -5,8 +5,8 @@
 - **Tracking issue:** [#14668]
 - **Target:** Incremental delivery on `main` for 3.0
 - **Baseline:** [December 11 source](https://github.com/kubeflow/pipelines/commit/b1a5ba6c0207c4a186175dc42a89257f7ab79786).
-  Pinned links identify reviewed behavior. The log section also records the subsequent
-  merge of [#15553]. Relative links open the proposal tree.
+  Pinned links identify reviewed behavior. The log section records subsequent merges
+  through December 14. Relative links open the proposal tree.
 
 ## Contents
 
@@ -44,10 +44,15 @@ when the production UI has no Kubernetes permissions, storage credentials or dir
 network path to those services. The browser and Node/Express server use authenticated
 KFP APIs. Backend services authorize each operation and resolve the resources it needs.
 
-**[#15553] has [merged into `main`][log-merge].** The first implementation PR
-aligned run authorization and fallback across both log readers. KFP already had a
-log API. The remaining milestone is to deliver live and archived logs through
-that API with direct UI access to Pods, Workflows and archive storage denied.
+**Merged on `main`.** [#15553] aligned authorization and fallback across the
+existing log API and the direct reader. [#16476] aligned archive dates and
+distinguished lookup outages from access denials. [#16475] cancels pending
+reads when users leave Run Details. [#16478] lets users retry failed reads of
+saved task logs.
+
+**Milestone still open.** Demonstrate live and archived logs through the API
+with direct UI access to Pods, Workflows and archive storage denied. The
+[initial load comparison][log-load] found capacity problems in both modes.
 **Keep API log delivery opt-in until both deployment modes pass the
 [load tests](#load-testing-before-changing-the-log-default).**
 
@@ -354,6 +359,18 @@ The [Go reader][reader] already supported live and archived logs. The
 [merged change][log-merge] also made the [browser][browser-logs] distinguish
 an authorized missing Pod source from other failures. Preserve those semantics
 as the backend takes over the remaining direct reads.
+
+For multi-user and imported reads without a recorded key, [#16476] uses the
+persisted Workflow creation time in UTC to reconstruct dated paths. A browser
+timestamp cannot replace it. Native standalone readers still differ. The direct
+reader consults the live Workflow, while the API uses the saved manifest.
+Verify both fallbacks after Workflow deletion before switching custom layouts.
+
+In multi-user mode, a missing run or missing workflow name fails closed before
+the access review. With a healthy authorizer, missing and denied runs both
+return 403. A review outage can return 500 or 503 for a run that reached the
+authorizer. Keep the response generic and never treat an outage as permission
+to try another source.
 
 1. Verify the original caller's `runs.readLog`, persisted workflow and namespace, and
    trusted live Pod identity. Bind archive keys to the operator-approved run scope.
@@ -753,6 +770,8 @@ current default in place. Rerun after material changes to the serving path or li
 - 2026-12-13: [#15553] [merged on `main`][log-merge]. Backend-only delivery remains open.
 - 2026-12-13: Required load testing before switching the log reader default.
 - 2026-12-13: Recorded the [first load comparison][log-load] and remaining checks.
+- 2026-12-14: [#16479] merged the load harness. [#16475], [#16476] and [#16478]
+  merged the cancellation, archive and saved-log changes. The default is unchanged.
 
 ## Drawbacks
 
@@ -807,4 +826,8 @@ implementation decisions.
 [log-poll]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L238-L263
 [log-text]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/lib/Apis.ts#L85-L108
 [log-default]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/server/configs.ts#L244
+[#16475]: https://github.com/kubeflow/pipelines/pull/16475
+[#16476]: https://github.com/kubeflow/pipelines/pull/16476
+[#16478]: https://github.com/kubeflow/pipelines/pull/16478
+[#16479]: https://github.com/kubeflow/pipelines/pull/16479
 [#15553]: https://github.com/kubeflow/pipelines/pull/15553
