@@ -35,7 +35,7 @@ COPY . .
 
 RUN GO111MODULE=on CGO_ENABLED=0 GOOS=linux go build -buildvcs=true -mod=readonly -tags netgo -ldflags '-extldflags "-static"' -o /bin/launcher-v2 ./backend/src/v2/cmd/launcher-v2
 
-FROM alpine:3.21
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Refresh the runtime library even when the base tag still contains an older package.
 RUN apk add --no-cache 'zlib>=1.4-r0'

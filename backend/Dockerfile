@@ -34,7 +34,7 @@ RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/mlmd-migrate ./
 RUN GO111MODULE=on go build -buildvcs=true -mod=readonly -o /bin/credential-rotation ./backend/src/agent/credentialrotation/cmd
 
 # 2. Compile preloaded pipeline samples
-FROM python:3.15-slim AS compiler
+FROM python:3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS compiler
 RUN apt-get update -y && apt-get install --no-install-recommends -y -q default-jdk python3-setuptools python3-dev jq wget curl protobuf-compiler make git
 RUN pip install uv
 

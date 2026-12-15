@@ -11,6 +11,10 @@ kind: Kustomization
 #    with the pattern used in other CI overlays like `minio`.
 # 3. It overrides the image names to use the locally built images from the
 #    Kind registry, which is standard practice for all CI tests.
+components:
+  - ../../components/preloaded-alpine
+  - ../../components/preloaded-storage-bootstrap
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/platform-agnostic-postgresql
@@ -22,9 +26,6 @@ configMapGenerator:
     behavior: merge
     literals:
       - postgresExtraParams={"sslmode":"disable"}
-
-components:
-  - ../../components/preloaded-storage-bootstrap
 
 images:
   - name: ghcr.io/kubeflow/kfp-api-server
