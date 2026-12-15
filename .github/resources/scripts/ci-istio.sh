@@ -9,5 +9,5 @@ apply_ci_istio() {
   local base=https://github.com/kubeflow/community-distribution/common/istio
   kubectl apply -k "$base/istio-crds/base?ref=$KUBEFLOW_MANIFESTS_SHA"
   kubectl apply -k "$base/istio-namespace/base?ref=$KUBEFLOW_MANIFESTS_SHA"
-  kubectl apply -k "$base/istio-install/base?ref=$KUBEFLOW_MANIFESTS_SHA"
+  kubectl apply -k "manifests/kustomize/third-party/istio/install"
 }

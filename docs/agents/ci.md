@@ -285,6 +285,7 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - CI Docker-sensitive paths use retry wrappers for image builds, BuildKit bootstrap, and runtime-image pulls. GitHub-hosted Docker jobs configure `mirror.gcr.io` as a Docker Hub pull-through cache, docker-container builders use the same mirror through `buildkitd.toml`, and uncached images still fall back to Docker Hub. Build jobs explicitly try and locally tag the mirrored BuildKit bootstrap image before falling back to Docker Hub within the shared retry budget.
 - `runtime-base-images.yml` refreshes the shared runtime-image artifact. `image-builds.yml` prefers a matching current-source or trusted-default-branch artifact, but rebuilds locally after a bounded lookup miss or failed download. Both workflows use `build-runtime-base-images.sh` to archive test-task, MySQL, and supported Argo images plus the Modelcar fixture. This keeps release branches and older PR snapshots working after shared artifacts expire without permanent release-specific producer lanes. Generation failures stop the job before upload; opted-in E2E lanes still require the Modelcar archive during deployment. Runtime base-image pulls and the archive select the Docker server's platform: Kind imports archives with `--all-platforms`, and an unscoped export from the containerd image store keeps index entries for platforms that were never pulled. The archive fingerprint includes `helper-functions.sh`, so changes to this export logic invalidate old artifacts and caches.
 - Runtime E2E fixture images must be covered by `.github/resources/runtime-base-images.txt`; `runtime_fixture_images_test.py` checks selected fixture directories, Python sources, pull policies, and the proxy fixture copy. New image references need preload coverage or an explicit driver/local-build exception. Use versioned fixture tags; jq's upstream only provides `latest`, so its task explicitly uses `IfNotPresent`. Inventory entries may pin acquisition with `tag@sha256:digest`: the producer pulls the digest, then archives the fixture tag because Docker save/load does not guarantee preservation of RepoDigests. Do not use digest-qualified fixture refs with this tag-based archive path.
+- CI overlays use the `preloaded-alpine` component for wait init containers. Keep production and archive acquisition pinned to the same Alpine digest. Kind loads only the version tag from the archive.
 - MySQL CI overlays use the `preloaded-mysql` component to derive the retained version tag from the digest-pinned base image and set `IfNotPresent`. Acquisition and production deployments retain their digest pins. The manifest suite renders every MySQL CI variant, checks its image against the shared preload inventory, and verifies PostgreSQL and production variants remain unchanged; CI overlay and inventory changes trigger that suite.
 - The source inventory scanner resolves direct and aliased DSL imports and CodeFlare `ClusterConfiguration` workload images. The sole external-workload exception is the exact compatibility-pinned Ray digest in `integration/ray_integration.py`: Ray creates its own pods and pulls that digest directly, outside the tag-based KFP executor archive. The exception is scoped by fixture and image, is checked against the compiled component, and does not exempt other Ray images or digest changes.
 - Runtime image acquisition makes at most five attempts with exponential backoff plus jitter, capped at 120 seconds between attempts. Docker CLI does not expose `Retry-After`; ECR `Data limit exceeded` fails immediately with the original error because short waits cannot repair a data quota. Consumers require the shared archive and verify each expected tag exists on every Kind node, instead of amplifying failures into per-lane registry pulls. After import, verification checks local CRI metadata up to ten times two seconds apart to allow containerd's asynchronous image index to catch up. It never pulls; exhaustion fails setup and prints both CRI and containerd inventories.
@@ -575,10 +576,10 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   replicas at zero. Update both pins together after checking runtime provenance,
   operator-supported version, and all four file/S3 and cache-enabled/disabled
   combinations. The separate `red-hat-data-services` image selection is unchanged.
-- Multi-user CI uses the Kubeflow Community Distribution revision pinned in
-  `.github/resources/scripts/deploy-kfp.sh` for Dashboard v2.0.1 and Istio
-  1.31.3. Its manifests use `docker.io/istio` for control-plane,
-  gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
+- Multi-user CI pins the Kubeflow Community Distribution revision in
+  `.github/resources/scripts/ci-istio.sh` for Dashboard v2.0.1 and the Istio
+  1.31.3 base manifests. The local overlay updates the control plane, gateway,
+  CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
   `deploy-kfp.sh` sources the pin from `.github/resources/scripts/ci-istio.sh`.
@@ -1025,7 +1026,7 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 ### Istio prerequisite patch coverage
 
-The release deployment script can select the local
+The CI and release deployment scripts use the local
 `manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
 1.31 image patches only when the candidate explicitly installs that overlay.
 Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio`. When its

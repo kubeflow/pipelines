@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Check that CI MySQL references resolve from the shared image archive."""
+"""Check MySQL and Alpine references against the CI image archive."""
 
 import shutil
 import tempfile
@@ -83,6 +83,41 @@ class CiMysqlImageTest(unittest.TestCase):
             for line in inventory.splitlines()
             if mysql_image_reference(line.strip()).startswith('mysql:')
         ]
+
+    def test_alpine_init_containers_match_preload(self) -> None:
+        inventory = REPO_ROOT / '.github/resources/runtime-base-images.txt'
+        pins = [
+            line
+            for line in inventory.read_text().splitlines()
+            if line.startswith('docker.io/alpine:') and '@' in line
+        ]
+        self.assertEqual(len(pins), 1)
+        pin = pins[0]
+        self.assertRegex(pin, r'^docker.io/alpine:[^@]+@sha256:[0-9a-f]{64}$')
+        for overlay, resources in self.ci_resources.items():
+            with self.subTest(overlay=overlay):
+                self.check_helpers(resources, pin.split('@')[0])
+        for overlay, resources in self.production_resources.items():
+            with self.subTest(overlay=overlay):
+                self.check_helpers(resources, pin)
+
+    def check_helpers(self, resources: list[dict], expected: str) -> None:
+        helpers = [
+            container
+            for obj in resources
+            if obj['kind'] == 'Deployment'
+            for container in obj['spec']['template']['spec'].get(
+                'initContainers', []
+            )
+            if container['image'].startswith('docker.io/alpine:')
+        ]
+        self.assertEqual(len(helpers), 3)
+        for container in helpers:
+            self.assertEqual(container['image'], expected)
+            self.assertEqual(
+                container.get('imagePullPolicy', 'IfNotPresent'),
+                'IfNotPresent',
+            )
 
     def test_acquisition_pin_matches_production_base(self):
         image = mysql_image_reference(self.base_image)
