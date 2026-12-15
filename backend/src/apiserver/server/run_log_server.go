@@ -63,14 +63,14 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") == "true" // defaults to false
 
 	if err := s.authorize(r, runId); err != nil {
-		s.writeErrorToResponse(w, http.StatusForbidden, errors.New("failed to authorize the request. Check if you have access to namespace logs"))
+		s.writeLogAccessError(w, err, "failed to authorize the request. Check if you have access to namespace logs")
 		return
 	}
 
 	if r.URL.Query().Get("archive_context") == "true" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(runId, nodeId)
 		if err != nil {
-			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("run log context unavailable"))
+			s.writeLogAccessError(w, err, "run log context unavailable")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -135,12 +135,37 @@ func (w *runLogResponseWriter) Write(data []byte) (int, error) {
 // The dedicated readLog verb keeps log access behind a SubjectAccessReview even
 // in shared read mode, which auto-approves the shared get/list verbs.
 func (s *RunLogServer) authorize(r *http.Request, runID string) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	namespace, workflow, err := s.resourceManager.GetRunLogScope(r.Context(), runID)
+	if err != nil {
+		return err
+	}
+	if workflow == "" {
+		return util.NewInvalidInputError("A run must have a workflow name in multi-user mode")
+	}
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
 	ctx := metadata.NewIncomingContext(r.Context(), md)
-	return s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadLog})
+	return s.authorizeRunScope(ctx, runID, &authorizationv1.ResourceAttributes{
+		Verb: common.RbacResourceVerbReadLog, Namespace: namespace, Name: workflow,
+	})
+}
+
+// Both authorization and the archive-context lookup read persisted run data.
+// Keep missing or inaccessible runs indistinguishable without hiding outages.
+func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, denied string) {
+	switch {
+	case util.IsUserErrorCodeMatch(err, codes.Internal):
+		s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to resolve run log access. Retry later"))
+	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
+		s.writeErrorToResponse(w, http.StatusServiceUnavailable, errors.New("run log access checks are unavailable. Retry later"))
+	default:
+		s.writeErrorToResponse(w, http.StatusForbidden, errors.New(denied))
+	}
 }
 
 func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {

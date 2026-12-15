@@ -54,6 +54,7 @@ WRITE_PERMISSIONS = {
         'recover_merged_release': {'statuses'},
         'check_merge_group_status': {'statuses'},
         'queue_admission': {'contents', 'pull-requests', 'actions', 'statuses'},
+        'queue_status_recovery': {'statuses'},
     },
     'ci-image-recovery.yml': {'recover': {'actions', 'statuses'}},
     'ci-publish-status.yml': {
@@ -65,7 +66,9 @@ WRITE_PERMISSIONS = {
     },
     'merge-queue-recovery.yml': {
         'queue_recovery': {'contents', 'pull-requests', 'actions', 'statuses'},
+        'queue_status_recovery': {'statuses'},
     },
+    'queue-status-recovery.yml': {'publish': {'statuses'}},
     'ci-health-report.yml': {
         'report': {'issues'},
     },

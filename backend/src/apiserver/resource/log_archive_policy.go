@@ -220,9 +220,6 @@ func authorizeArchiveKey(key, pod string, identity *RunLogArchiveContext) error 
 // Archived history is advisory input only, including after its Workflow is GC'd.
 func addArchiveHints(identity *RunLogArchiveContext, manifest, nodeID string) {
 	var history struct {
-		Metadata struct {
-			CreationTimestamp string `json:"creationTimestamp"`
-		} `json:"metadata"`
 		Status struct {
 			ArtifactRepositoryRef struct {
 				ArtifactRepository struct {
@@ -238,10 +235,13 @@ func addArchiveHints(identity *RunLogArchiveContext, manifest, nodeID string) {
 	if json.Unmarshal([]byte(manifest), &history) != nil {
 		return
 	}
-	identity.WorkflowCreationTimestamp = history.Metadata.CreationTimestamp
 	repository := history.Status.ArtifactRepositoryRef.ArtifactRepository.S3
 	identity.ArchiveBucket, identity.ArchiveEndpoint, identity.ArchiveInsecure = repository.Bucket, repository.Endpoint, repository.Insecure
 	if execution, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(manifest)); err == nil {
+		// The UI uses the date prefix to synthesize the same UTC path as scopedArchiveKey.
+		if created := execution.ExecutionObjectMeta().CreationTimestamp; !created.IsZero() {
+			identity.WorkflowCreationTimestamp = created.UTC().Format(time.RFC3339Nano)
+		}
 		identity.ArchiveKey = execution.ExecutionStatus().FindObjectStoreArtifactKeyOrEmpty(nodeID, "main-logs")
 	}
 }

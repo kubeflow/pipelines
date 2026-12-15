@@ -347,6 +347,39 @@ func TestReadRunLog_ImportedArchiveStatus(t *testing.T) {
 	}
 }
 
+func TestRunLogArchiveContextDatabaseFailure(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiUser=%t", multi), func(t *testing.T) {
+			viper.Set(common.MultiUserMode, multi)
+			clients, manager, run := initWithOneTimeRun(t)
+			server := NewRunLogServer(manager)
+			read := func(id string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+				req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
+				response := httptest.NewRecorder()
+				server.ReadRunLog(response, req)
+				return response
+			}
+			missing := read("missing-run")
+			require.NoError(t, clients.Close())
+			assert.Equal(t, http.StatusForbidden, missing.Code)
+			assert.Empty(t, missing.Header().Get("X-KFP-Log-Source"))
+
+			// Multi-user requests read the run during authorization. Standalone
+			// requests reach the archive-context lookup before reading it.
+			outage := read(run.UUID)
+			assert.Equal(t, http.StatusInternalServerError, outage.Code)
+			assert.Empty(t, outage.Header().Get("X-KFP-Log-Source"))
+			assert.Equal(t, "private, no-store", outage.Header().Get("Cache-Control"))
+			assert.NotContains(t, outage.Body.String(), "database is closed")
+			assert.NotContains(t, outage.Body.String(), run.UUID)
+		})
+	}
+}
+
 func TestRunLogArchiveContextAuthorized(t *testing.T) {
 	previous := viper.Get(common.MultiUserMode)
 	viper.Set(common.MultiUserMode, true)
@@ -437,4 +470,57 @@ func TestImportedLogContextUsesExactNamedPermission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunLogScopeLookup(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	sar := &importedLogNamedSAR{}
+	clients.SubjectAccessReviewClientFake = sar
+	server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{CollectMetrics: false}))
+	req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+	req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+	req = mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"})
+	check := func(status int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		server.ReadRunLog(response, req)
+		assert.Equal(t, status, response.Code)
+		assert.Empty(t, response.Header().Get("X-KFP-Log-Source"))
+		assert.NotContains(t, response.Body.String(), run.UUID)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := clients.DB().Exec(query, args...)
+		require.NoError(t, err)
+	}
+
+	// A failure reading tasks must not affect a denied request.
+	exec("ALTER TABLE tasks RENAME TO unavailable_tasks")
+	check(http.StatusForbidden)
+	assert.Len(t, sar.requests, 1)
+
+	// A legacy run inherits its experiment namespace without loading tasks.
+	exec("UPDATE experiments SET Namespace = 'tenant-a' WHERE UUID = ?", run.ExperimentId)
+	exec("UPDATE run_details SET Namespace = '', Name = 'allowed-workflow' WHERE UUID = ?", run.UUID)
+	assert.NoError(t, server.authorize(req, run.UUID))
+	exec("UPDATE experiments SET Namespace = '' WHERE UUID = ?", run.ExperimentId)
+	check(http.StatusForbidden)
+	// Older records may store the scope as a resource reference.
+	exec(`INSERT INTO resource_references
+		(ResourceUUID, ResourceType, ReferenceUUID, ReferenceName, ReferenceType, Relationship, Payload)
+		VALUES (?, 'Run', 'tenant-a', '', 'Namespace', 'Owner', '{"ReferenceType":"Namespace","ReferenceUUID":"tenant-a"}')`, run.UUID)
+	assert.NoError(t, server.authorize(req, run.UUID))
+	exec("UPDATE run_details SET Name = '' WHERE UUID = ?", run.UUID)
+	check(http.StatusForbidden)
+	assert.Len(t, sar.requests, 3)
+
+	exec("UPDATE run_details SET Name = 'allowed-workflow' WHERE UUID = ?", run.UUID)
+	exec("DELETE FROM resource_references WHERE ResourceUUID = ? AND ResourceType = 'Run'", run.UUID)
+	exec("ALTER TABLE unavailable_tasks RENAME TO tasks")
+	exec("ALTER TABLE experiments RENAME TO unavailable_experiments")
+	check(http.StatusInternalServerError)
 }

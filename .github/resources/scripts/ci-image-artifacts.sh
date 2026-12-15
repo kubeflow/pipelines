@@ -47,7 +47,7 @@ tool_output_files() {
 }
 
 ci_artifact_files() {
-  local kind="${1:?Expected artifact inventory command}" architecture image file attempt
+  local kind="${1:?Expected artifact inventory command}" architecture image file scope
   case "$kind" in
     branch-image-files)
       for image in "${BRANCH_CI_IMAGE_ARTIFACTS[@]}"; do
@@ -81,14 +81,14 @@ ci_artifact_files() {
       tool_output_files
       ;;
     tool-output-artifacts)
-      attempt="${2:?Expected workflow run attempt}"
-      if [[ ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
-        echo "Expected a positive workflow run attempt" >&2
+      scope="${2:?Expected workflow run ID or attempt}"
+      if [[ ! "$scope" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Expected a positive workflow run ID or attempt" >&2
         return 1
       fi
       for architecture in "${TOOL_ARCHITECTURES[@]}"; do
         while IFS= read -r file; do
-          printf 'tool-output-%s-%s/%s\n' "$architecture" "$attempt" "$file"
+          printf 'tool-output-%s-%s/%s\n' "$architecture" "$scope" "$file"
         done < <(tool_output_files)
       done
       ;;

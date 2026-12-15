@@ -656,8 +656,9 @@ Each retry and each success after a retry is logged at the default (info) level,
 
 Multi-user archived-log reads require run `readLog` authorization and an
 operator-owned namespace/workflow-partitioned storage layout.
-`KFP_LOG_ARCHIVE_KEY_FORMAT` configures that read policy on the UI and API server.
-The default is:
+For multi-user runs and imported histories in either deployment mode, set
+`KFP_LOG_ARCHIVE_KEY_FORMAT` on the UI and API server to match the stored layout.
+The default matches the shipped Argo layout.
 
 ```text
 private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}
@@ -668,15 +669,52 @@ and Pod placeholders as separate path segments. This setting does not change
 Argo's write format or migrate stored objects. General artifact endpoint
 allowlisting and tenant ConfigMaps cannot expand log ownership.
 
-The UI retains its configured archive store/bucket and requires
-`ARGO_ARCHIVE_LOGS=true` (enabled in the shipped deployment). Explicit API
-streaming uses the API server's archive storage configuration. Upgrade the API
-before the UI. Preserve `Cache-Control: private, no-store` and the
-`X-KFP-Log-Source: unavailable` marker on authorized 404 responses. A denial
-must never become a missing-source response. Verify a native run after Pod deletion and an
-imported run when using shared-storage transfer. Imported histories use the same
-configured archive policy and never access live destination Pods. Current
-`readLog` permission must cover the original workflow name in the destination
-namespace. Missing namespace/workflow scope and foreign paths remain denied.
+### Upgrade checks for custom log archives
+
+For multi-user runs and imported histories, compare a stored log's bucket and
+key with the settings below before upgrading.
+A mismatch can cause HTTP 403 for archived logs even when live logs still work.
+Set these environment variables in your deployment overlay.
+
+| Deployment | Container | Archive bucket | Custom Argo `keyFormat` |
+| --- | --- | --- | --- |
+| `ml-pipeline` | `ml-pipeline-api-server` | `OBJECTSTORECONFIG_BUCKETNAME` from `pipeline-install-config` key `bucketName` | `KFP_LOG_ARCHIVE_KEY_FORMAT` |
+| `ml-pipeline-ui` | `ml-pipeline-ui` | `ARGO_ARCHIVE_BUCKETNAME` defaults to `mlpipeline` | `KFP_LOG_ARCHIVE_KEY_FORMAT` |
+
+Changing `bucketName` alone does not update the UI or the profile controller's
+Argo repository. If Argo writes to a custom bucket, configure both readers for
+that bucket. Keep `ARGO_ARCHIVE_LOGS=true` on the UI for direct archive reads.
+For example, if Argo stores `logs/tenant-a/workflow-a/pod-a/main.log`, set
+`KFP_LOG_ARCHIVE_KEY_FORMAT` to
+`logs/{{workflow.namespace}}/{{workflow.name}}/{{pod.name}}` on both deployments.
+
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. Choose the reader
+based on where the archive key is available.
+
+- The direct UI reader looks up the live Argo Workflow. After Workflow deletion,
+  a 404 lets the UI try its configured archive fallback when
+  `ARGO_ARCHIVE_LOGS=true` and an archive bucket is set. With
+  `ARGO_ARTIFACT_REPOSITORIES_LOOKUP=true`, the UI looks for a provider's
+  `keyFormat` only in `data.artifact-repositories` of the namespace's
+  `artifact-repositories` ConfigMap. If that lookup yields no format, the UI
+  uses `ARGO_KEYFORMAT`. A format stored only in `data.default-namespaced`
+  has no effect.
+- The API reader uses the Workflow manifest saved with the run. Set
+  `STREAM_LOGS_FROM_SERVER_API=true` on the UI if you need a key retained in
+  that manifest after Workflow deletion. If the manifest has no recorded key,
+  the API constructs `<prefix>/<workflow name>/<node ID>/<log filename>` from
+  its archive configuration.
+
+Upgrade the API first, then the UI. Verify a native run after Pod deletion and
+an imported run if you use shared-storage transfer. For run-bound reads, a
+non-404 Pod error now stops the request without trying an archive or executor
+log artifact. Preserve `Cache-Control: private, no-store` and the
+`X-KFP-Log-Source: unavailable` marker on authorized 404 responses. Only a
+marked 404 allows Run Details to try another source after a failed Pod read.
+
+Imported histories use the same configured archive policy and never access
+live destination Pods. Current `readLog` permission must cover the original
+workflow name in the destination namespace. Missing namespace/workflow scope
+and foreign paths remain denied.
 No re-import or log copying is required for qualifying histories. See the
 [full log compatibility guidance](https://github.com/kubeflow/pipelines/blob/main/frontend/README.md#pod-log-access).

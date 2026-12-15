@@ -278,6 +278,19 @@ describe('authorized pod logs', () => {
     expect(getObjectStream).not.toHaveBeenCalled();
   });
 
+  it.each([500, 503])(
+    'reports an unavailable context separately from denial (%s)',
+    async (status) => {
+      api.mockResolvedValue({ ok: false, status });
+      await expect(reader()(request())).rejects.toMatchObject({
+        statusCode: status,
+        message: 'Run log context is unavailable. Retry later.',
+      });
+      expect(getPodForLogAuthorization).not.toHaveBeenCalled();
+      expect(createS3ArtifactStore).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([401, 403, 404, 500])('does not fall back after API status %s', async (status) => {
     api.mockResolvedValue({ ok: false, status });
     await expect(reader()(request())).rejects.toMatchObject({ statusCode: status });
@@ -382,15 +395,20 @@ describe('authorized pod logs', () => {
     },
   );
 
-  it('uses createdat only as a locator inside the authorized workflow root', async () => {
-    api.mockResolvedValue({ ok: true, json: async () => ({ ...context, archiveKey: undefined }) });
-    const req = request();
-    req.query.createdat = '2026-11-13';
-    await reader()(req);
-    expect(getObjectStream).toHaveBeenCalledWith(
-      expect.objectContaining({ key: context.archiveKey.replace('/12/', '/13/') }),
-    );
-  });
+  it.each([false, true])(
+    'rejects a caller date when the Workflow date is missing (archiveOnly=%s)',
+    async (archiveOnly) => {
+      api.mockResolvedValue({
+        ok: true,
+        json: async () => ({ ...context, archiveOnly, archiveKey: undefined }),
+      });
+      const req = request();
+      req.query.createdat = '2026-11-13';
+      await expect(reader()(req)).rejects.toMatchObject({ statusCode: 403 });
+      expect(createS3ArtifactStore).not.toHaveBeenCalled();
+      expect(getObjectStream).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires a run id before any upstream request', async () => {
     const req = request();
