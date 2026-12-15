@@ -14,6 +14,8 @@ upgrade. Use the feature-specific sections for the integrations you have enabled
 1. **Back up your databases and deployment configuration.** Include the UI signing
    Secret if it already exists. See [database preparation](#database-migration-paths)
    for the automatic index builds and the separate, one-time reference backfill.
+   If you use PostgreSQL, read the [preview migration guidance](#postgresql-preview)
+   before applying the manifests. KFP does not upgrade PostgreSQL data files.
 2. **Review your customizations.** Compare custom overlays with the complete release
    manifests, including RBAC, environment variables, Secret references, and Jobs.
    Use the [compatibility checklist](#check-applicable-compatibility-changes) below
@@ -218,21 +220,43 @@ coordinate manual DDL with all preparers. See
 [retention configuration](server-config.md#run-retention-and-index-preparation)
 for timeouts, staged activation, and PostgreSQL recovery.
 
-### Retained PostgreSQL image overlays
+### PostgreSQL preview
 
-PostgreSQL deployments retain the
-[MLMD concurrency limitation](https://github.com/kubeflow/pipelines/issues/14353).
-Updated database images do not resolve it or establish production support.
+PostgreSQL is a technology preview in KFP 2.18. Use MySQL for production.
+Concurrent PostgreSQL runs can create duplicate metadata types in ML Metadata
+(MLMD). See [#14353](https://github.com/kubeflow/pipelines/issues/14353).
 
-Check your installed server major version before applying the overlays. KFP
-2.17's `platform-agnostic-postgresql` environment shipped PostgreSQL 14.7.
-Moving that KFP database to PostgreSQL 18.7 requires a
-[major-version upgrade](https://www.postgresql.org/docs/18/upgrading.html).
-Back up the database and plan a dump and restore or a supported `pg_upgrade`
-migration. Do not start PostgreSQL 18 on a PostgreSQL 14 data directory.
+**KFP does not support an in-place upgrade from the experimental 2.17
+`platform-agnostic-postgresql` environment.** Fresh installations can start
+with empty storage. To keep existing data, plan an operator-managed migration
+before applying the 2.18 manifests. Two changes affect this environment.
 
-The legacy metadata database stays on PostgreSQL 14. For installations
-upgrading to 14.25, review the
+- **PostgreSQL 14 to 18.** KFP 2.17 used PostgreSQL 14.7. The 2.18 manifests
+  reuse the `postgres-pvc` claim name, but PostgreSQL 18 cannot read a
+  PostgreSQL 14 data directory. Changing the image does not convert the files.
+- **Two servers to one.** In 2.17, MLMD used a separate server and the
+  `metadata-postgres` claim. In 2.18, MLMD connects to the same PostgreSQL
+  server as KFP. Its database remains separate. Retaining only `postgres-pvc`
+  leaves the old MLMD data behind.
+
+For a migration with downtime, pause writes and back up both servers.
+One option is to use PostgreSQL 18 tools to dump the pipeline, cache and
+MLMD databases (by default `mlpipeline`, `cachedb` and `mlmdpostgres`) and
+restore them into a fresh PostgreSQL 18 instance. Reconcile roles, ownership
+and grants from both sources. Verify run history and artifact lineage before
+resuming writes. Retain the original volumes for rollback.
+[`pg_upgrade`](https://www.postgresql.org/docs/18/pgupgrade.html) can upgrade
+one cluster but does not combine two clusters.
+
+**Already on PostgreSQL 18?** Moving from 18.6 to 18.7 does not require a
+dump and restore. See the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/18/upgrading.html).
+
+**Legacy metadata overlay.** Only deployments that separately select
+`base/metadata/overlays/postgres` use its PostgreSQL 14.25 image.
+The 2.18 preview environment does not select it. PostgreSQL 14
+[reached end of life on November 12, 2026](https://www.postgresql.org/support/versioning/).
+Plan a move to a supported major version. For installations updating to
+14.25 in the interim, review the
 [cumulative PostgreSQL 14 migration notes](https://www.postgresql.org/docs/14/release.html)
 from your installed version. Conditional actions include index repairs described
 in [14.10](https://www.postgresql.org/docs/release/14.10/) and extension,
@@ -240,10 +264,9 @@ logical-decoding, or encrypted-data follow-up in
 [14.24](https://www.postgresql.org/docs/release/14.24/).
 
 The [18.7](https://www.postgresql.org/docs/release/18.7/) and
-[14.25](https://www.postgresql.org/docs/release/14.25/) updates do not require a dump and restore when staying on the same
-major version. Review their conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
-should take a new full backup after updating. PostgreSQL 14.25 is expected to be
-the final release of the 14 series; this update does not change its support status.
+[14.25](https://www.postgresql.org/docs/release/14.25/) release notes include
+conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
+should take a new full backup after updating.
 
 KFP 2.17's PostgreSQL 14.7 image used ICU 72.1. Both PostgreSQL images in
 KFP 2.18.3 used ICU 76.1.
