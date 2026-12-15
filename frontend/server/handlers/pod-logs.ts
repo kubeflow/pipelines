@@ -150,6 +150,9 @@ export function getPodLogsHandler(
         res.setHeader('X-KFP-Log-Source', 'unavailable');
       }
       if (error instanceof PodLogAccessError) {
+        if (error.statusCode === 429 && error.retryAfter) {
+          res.setHeader('Retry-After', error.retryAfter);
+        }
         res.status(error.statusCode).send(error.message);
         return;
       }

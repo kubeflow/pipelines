@@ -950,6 +950,25 @@ describe('UIServer apis', () => {
     }
   });
 
+  it('preserves Retry-After on a busy log context without marking it missing', async () => {
+    app = new UIServer(
+      loadConfigs(argv, {
+        ENABLE_AUTHZ: 'true',
+        STREAM_LOGS_FROM_SERVER_API: 'false',
+        ML_PIPELINE_SERVICE_HOST: 'api.example',
+        ML_PIPELINE_SERVICE_PORT: '8888',
+      }),
+    );
+    mockedFetch.mockResolvedValue(
+      new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+    );
+    const response = await requests(app.app)
+      .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+      .expect(429);
+    expect(response.headers['retry-after']).toBe('25');
+    expect(response.headers['x-kfp-log-source']).toBeUndefined();
+  });
+
   it('authorizes the default multi-user log reader through the canonical log-context route', async () => {
     app = new UIServer(
       loadConfigs(argv, {

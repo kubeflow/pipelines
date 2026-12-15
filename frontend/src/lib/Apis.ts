@@ -78,6 +78,18 @@ const crossBrowserFetch: FetchAPI = (url, init) =>
 /** The run was authorized, but the requested log source was absent. */
 export class LogSourceUnavailableError extends Error {}
 
+export class RateLimitError extends Error {
+  readonly retryAt: number;
+
+  constructor(message: string, retryAfter: string | null) {
+    super(message || 'Too many requests. Retry later.');
+    const now = Date.now();
+    const value = retryAfter?.trim() || '';
+    const until = /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value);
+    this.retryAt = Number.isFinite(until) ? Math.max(until, now) : now + 10_000;
+  }
+}
+
 export class Apis {
   /**
    * Get pod logs
@@ -108,6 +120,8 @@ export class Apis {
     if (response.ok) {
       return text;
     }
+    if (response.status === 429)
+      throw new RateLimitError(text, response.headers.get('Retry-After'));
     // A missing route or a concealed authorization failure can also return 404.
     if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
       throw new LogSourceUnavailableError(text);
@@ -509,6 +523,8 @@ export class Apis {
       Utils.logger.error(
         `Response for path: ${path} was not 'ok'\n\nResponse was: ${responseText}`,
       );
+      if (response.status === 429)
+        throw new RateLimitError(responseText, response.headers.get('Retry-After'));
       throw new Error(responseText);
     }
   }

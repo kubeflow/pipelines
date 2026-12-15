@@ -39,6 +39,7 @@ export class PodLogAccessError extends Error {
   constructor(
     public readonly statusCode: number,
     message: string,
+    public readonly retryAfter?: string,
   ) {
     super(message);
   }
@@ -112,6 +113,13 @@ export function createAuthorizedPodLogsReader(
     );
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 429) {
+        throw new PodLogAccessError(
+          429,
+          'Log service busy. Retry later.',
+          response.headers.get('Retry-After') ?? undefined,
+        );
+      }
       throw new PodLogAccessError(
         response.status >= 400 ? response.status : 502,
         response.status >= 500

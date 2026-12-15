@@ -15,6 +15,7 @@
  */
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { dump, loadAll } from 'js-yaml';
 import {
   ArtifactArtifactType,
@@ -267,7 +268,7 @@ describe('RuntimeNodeDetailsV2', () => {
       await act(async () => vi.advanceTimersByTimeAsync(1));
       expect(screen.getByText('Failed to retrieve system logs.')).toBeVisible();
 
-      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
       // Flush AutoSizer's animation frame after the recovered log viewer mounts.
       await act(async () => vi.advanceTimersByTimeAsync(20));
       expect(screen.getByText('live system logs')).toBeVisible();
@@ -609,6 +610,85 @@ describe('RuntimeNodeDetailsV2', () => {
 
     await act(async () => resolveSecondTaskLogs?.('second task logs'));
     expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+  });
+
+  it('shares an in-flight source within a run and separates different runs', async () => {
+    const pending = Promise.withResolvers<string>();
+    const read = vi.spyOn(Apis, 'getPodLogs').mockReturnValue(pending.promise);
+    const task = createTask();
+    render(
+      <CommonTestWrapper>
+        {[TEST_RUN_ID, TEST_RUN_ID, 'other-run'].map((runId, index) => (
+          <RuntimeNodeDetailsV2
+            key={index}
+            layers={['root']}
+            runId={runId}
+            element={executionElement}
+            elementRuntimeInfo={{ task: { ...task, run_id: runId } }}
+            namespace={TEST_NAMESPACE}
+          />
+        ))}
+      </CommonTestWrapper>,
+    );
+    for (const tab of screen.getAllByText('Logs')) fireEvent.click(tab);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(read.mock.calls.map(([runId]) => runId)).toEqual([TEST_RUN_ID, 'other-run']);
+    await act(async () => pending.resolve('done'));
+  });
+
+  it('waits for the next staggered tick after reconnecting and coalesces in-flight reads', async () => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<string>();
+    const read = vi.spyOn(Apis, 'getPodLogs').mockReturnValue(pending.promise);
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    try {
+      onlineManager.setOnline(false);
+      fireEvent.click(screen.getByText('Logs'));
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(read).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      expect(read).toHaveBeenCalledTimes(1);
+      pending.resolve('recovered');
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it('honors Retry-After across manual and automatic refresh and resumes on the same source', async () => {
+    vi.useFakeTimers();
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+      )
+      .mockResolvedValueOnce(new Response('recovered'));
+    fireEvent.click(screen.getByText('Logs'));
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(screen.getByText('Failed to retrieve pod logs.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await act(async () => vi.advanceTimersByTimeAsync(25_000));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
+  });
+
+  it('cancels a pending read when leaving the Logs tab', async () => {
+    renderTask(createTask());
+    const read = vi.spyOn(Apis, 'getPodLogs').mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(screen.getByText('Logs'));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('Task Details'));
+    expect(read.mock.calls[0][4]?.aborted).toBe(true);
   });
 
   it('stops log polling when the parent run is terminal', async () => {
