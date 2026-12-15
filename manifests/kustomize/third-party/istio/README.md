@@ -17,18 +17,21 @@ renders the same installation target. Do not replace the images only: newly
 injected sidecars would otherwise continue using the old version.
 
 When changing the distribution pin, run this check from the repository root
-with Kustomize, yq v4 and jq. It renders the pinned upstream injector and
+with Kustomize, Mike Farah’s yq and jq. The check was tested with Kustomize
+v5.2.1, yq v4.54.3 and jq 1.8.2. It renders the pinned upstream injector and
 compares the full values object after substituting the local tag. If it
 prints `false`, regenerate the local file from that ConfigMap and reapply
 only the image tag change.
 
 ```bash
-set -eo pipefail
-overlay=manifests/kustomize/third-party/istio/install
-upstream=$(yq -r '.resources[0]' "$overlay/kustomization.yaml")
-kustomize build "$upstream" |
-  yq -o=json 'select(.kind == "ConfigMap" and .metadata.name == "istio-sidecar-injector") | .data.values | from_json' - |
-  jq -es --slurpfile localValues "$overlay/injector-values.json" '
-    length == 1 and (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
-  '
+(
+  set -eo pipefail
+  overlay=manifests/kustomize/third-party/istio/install
+  upstream=$(yq -r '.resources[0]' "$overlay/kustomization.yaml")
+  kustomize build "$upstream" |
+    yq -o=json 'select(.kind == "ConfigMap" and .metadata.name == "istio-sidecar-injector") | .data.values | from_json' - |
+    jq -es --slurpfile localValues "$overlay/injector-values.json" '
+      length == 1 and (.[0] | .global.tag = $localValues[0].global.tag) == $localValues[0]
+    '
+)
 ```
