@@ -928,6 +928,39 @@ their base SHAs differ, require both bases to be ancestors of that candidate.
 Cache positive comparisons only within the API client. Identical bases require
 no extra calls. Retain this check on readiness imports and final verification.
 
+### Recover from a stale queue base
+
+**Do not rerun a stale image producer.** A rerun keeps the stale base and loses automatic recovery, which requires
+the bot's first attempt. If someone already reran it, use a fresh dispatch.
+Any workflow with another failed job needs manual investigation, even if
+both its guard and image readiness failed.
+
+1. Confirm the exact SHA and branch are still queued. If removed, follow
+   the [post-removal admission policy](merge-queue-activation.md). Stop if
+   the queue branch changed or either base is not an ancestor of the candidate.
+2. Read the original `queue_base_sha` from the description of the matching
+   `ci-queue-dispatch/<workflow>` status on the candidate. Compare it with
+   the current target SHA. Check for a replacement run before dispatching.
+3. Recover `ci-images.yml` first. Wait for success on the exact candidate
+   before recovering consumers. If the consumer base is still current,
+   rerun the entire consumer workflow. For stale inputs, dispatch afresh.
+
+Set `queue_branch` to the live `gh-readonly-queue/...` branch, `candidate` to
+its verified SHA, `base` to the target branch name and `workflow` to the file
+name. Recheck membership and ancestry immediately before each dispatch.
+
+```bash
+repo=kubeflow/pipelines
+current=$(gh api "repos/$repo/commits/$base" --jq .sha) &&
+  test "$(gh api "repos/$repo/git/ref/heads/$queue_branch" --jq .object.sha)" = "$candidate" &&
+  test "$(gh api "repos/$repo/compare/$current...$candidate" --jq .merge_base_commit.sha)" = "$current" &&
+  gh workflow run "$workflow" -R "$repo" --ref "$queue_branch" \
+    -f queue_head_sha="$candidate" -f queue_base_ref="$base" -f queue_base_sha="$current"
+```
+
+Monitor manual dispatches yourself. Bot cancellation of obsolete candidates
+and automatic runner recovery exclude human dispatches.
+
 ### Queue failure observations
 
 The read-only Queue failure observations workflow follows completed E2E and SDK

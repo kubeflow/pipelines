@@ -368,6 +368,15 @@ def same_source(
     )
 
 
+def producer_recovery(identity):
+    if queue_identity(identity):
+        return (
+            'check the queue base before retrying. If stale, do not rerun. '
+            'Follow the fresh dispatch procedure in docs/agents/ci.md'
+        )
+    return 'rerun the complete producer, then consumers'
+
+
 def validate_run(run, identity, *, check_conclusion=True):
     validate_identity(identity)
     require(isinstance(run, dict), 'Malformed run')
@@ -422,7 +431,7 @@ def validate_run(run, identity, *, check_conclusion=True):
     if check_conclusion and run['status'] == 'completed':
         require(
             run.get('conclusion') == 'success',
-            f'Producer failed ({run.get("conclusion")}); rerun the complete producer, then consumers',
+            f'Producer failed ({run.get("conclusion")}); {producer_recovery(identity)}',
         )
 
 
@@ -1138,7 +1147,10 @@ def preflight_retry_artifacts(api, producer, consumer, architecture, records):
                 'title=KFP shared image artifact unavailable::' + evidence,
                 file=sys.stderr,
             )
-        raise InvalidEvidence(f'Pinned retry artifact {name} is {reason}')
+        message = f'Pinned retry artifact {name} is {reason}'
+        if queue_identity(consumer):
+            message += f'; {producer_recovery(consumer)}'
+        raise InvalidEvidence(message)
     return artifacts
 
 
@@ -1446,7 +1458,7 @@ def resolve(
                     ):
                         message = (
                             'Completed producer is missing current-attempt artifacts after '
-                            '60 seconds; rerun the complete producer, then consumers'
+                            f'60 seconds; {producer_recovery(consumer)}'
                         )
                         if missing_artifact:
                             raise UnavailableArtifact(

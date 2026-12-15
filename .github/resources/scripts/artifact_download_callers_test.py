@@ -533,7 +533,7 @@ git() {
   if [[ "$1" == rev-parse ]]; then
     printf '%s\n' "$PWD"
   else
-    tar -cf - -T /dev/null
+    tar -cf - release/kfpr/notes.py
   fi
 }
 docker() {
