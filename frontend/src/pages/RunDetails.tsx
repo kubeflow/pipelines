@@ -35,7 +35,6 @@ import {
 } from 'src/third_party/mlmd/argo_template';
 import { ApiExperiment } from 'src/apis/experiment';
 import { ApiRun, ApiRunStorageState } from 'src/apis/run';
-import { ApiVisualization, ApiVisualizationType } from 'src/apis/visualization';
 import Hr from 'src/atoms/Hr';
 import MD2Tabs from 'src/atoms/MD2Tabs';
 import Separator from 'src/atoms/Separator';
@@ -51,12 +50,8 @@ import ReduceGraphSwitch from 'src/components/ReduceGraphSwitch';
 import { RoutePage, RoutePageFactory, RouteParams } from 'src/components/Router';
 import SidePanel from 'src/components/SidePanel';
 import { ToolbarProps } from 'src/components/Toolbar';
-import { HTMLViewerConfig } from 'src/components/viewers/HTMLViewer';
-import { PlotType, ViewerConfig } from 'src/components/viewers/Viewer';
+import { ViewerConfig } from 'src/components/viewers/Viewer';
 import { componentMap } from 'src/components/viewers/ViewerContainer';
-import VisualizationCreator, {
-  VisualizationCreatorConfig,
-} from 'src/components/viewers/VisualizationCreator';
 import { color, commonCss, fonts, fontsize, padding } from 'src/Css';
 import { Apis } from 'src/lib/Apis';
 import Buttons, { ButtonKeys } from 'src/lib/Buttons';
@@ -114,17 +109,9 @@ interface AnnotatedConfig {
   stepName: string;
 }
 
-interface GeneratedVisualization {
-  config: HTMLViewerConfig;
-  nodeId: string;
-}
-
 interface RunDetailsState {
   allArtifactConfigs: AnnotatedConfig[];
-  allowCustomVisualizations: boolean;
   experiment?: ApiExperiment;
-  generatedVisualizations: GeneratedVisualization[];
-  isGeneratingVisualization: boolean;
   logsBannerAdditionalInfo: string;
   logsBannerMessage: string;
   logsBannerMode: Mode;
@@ -181,9 +168,6 @@ export const css = stylesheet({
 class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
   public state: RunDetailsState = {
     allArtifactConfigs: [],
-    allowCustomVisualizations: false,
-    generatedVisualizations: [],
-    isGeneratingVisualization: false,
     logsBannerAdditionalInfo: '',
     logsBannerMessage: '',
     logsBannerMode: 'error',
@@ -254,8 +238,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
 
     const {
       allArtifactConfigs,
-      allowCustomVisualizations,
-      isGeneratingVisualization,
       runFinished,
       runMetadata,
       selectedTab,
@@ -288,16 +270,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
       (execution) => ExecutionHelpers.getKfpPod(execution) === selectedNodeId,
     );
     const hasMetrics = runMetadata && runMetadata.metrics && runMetadata.metrics.length > 0;
-    const visualizationCreatorConfig: VisualizationCreatorConfig = {
-      allowCustomVisualizations,
-      isBusy: isGeneratingVisualization,
-      onGenerate: (visualizationArguments: string, source: string, type: ApiVisualizationType) => {
-        this._onGenerate(visualizationArguments, source, type, namespace || '');
-      },
-      type: PlotType.VISUALIZATION_CREATOR,
-      collapsedInitially: true,
-    };
-
     const graphToShow =
       this.state.showReducedGraph && this.state.reducedGraph
         ? this.state.reducedGraph
@@ -364,7 +336,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
                                   this.state.workflow &&
                                   !isV2Pipeline(workflow) && (
                                     <VisualizationsTabContent
-                                      execution={selectedExecution}
                                       nodeId={selectedNodeId}
                                       nodeStatus={
                                         this.state.workflow && this.state.workflow.status
@@ -374,11 +345,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
                                           : undefined
                                       }
                                       namespace={this.state.workflow?.metadata?.namespace}
-                                      visualizationCreatorConfig={visualizationCreatorConfig}
-                                      generatedVisualizations={this.state.generatedVisualizations.filter(
-                                        (visualization) =>
-                                          visualization.nodeId === selectedNodeDetails.id,
-                                      )}
                                       onError={this.handleError}
                                     />
                                   )}
@@ -757,13 +723,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
     this.clearBanner();
     const runId = this.props.match.params[RouteParams.runId] ?? '';
 
-    try {
-      const allowCustomVisualizations = await Apis.areCustomVisualizationsAllowed();
-      this.setStateSafe({ allowCustomVisualizations });
-    } catch (err) {
-      this.showPageError('Error: Unable to enable custom visualizations.', err);
-    }
-
     let workflow: Workflow | undefined;
     try {
       const runDetail = await Apis.runServiceApi.getRun(runId);
@@ -1116,52 +1075,6 @@ class RunDetails extends Page<RunDetailsInternalProps, RunDetailsState> {
       selectedNodeDetails,
     });
   }
-
-  private async _onGenerate(
-    visualizationArguments: string,
-    source: string,
-    type: ApiVisualizationType,
-    namespace: string,
-  ): Promise<void> {
-    const nodeId = this.state.selectedNodeDetails ? this.state.selectedNodeDetails.id : '';
-    if (nodeId.length === 0) {
-      this.showPageError('Unable to generate visualization, no component selected.');
-      return;
-    }
-
-    if (visualizationArguments.length) {
-      try {
-        // Attempts to validate JSON, if attempt fails an error is displayed.
-        JSON.parse(visualizationArguments);
-      } catch (err) {
-        this.showPageError('Unable to generate visualization, invalid JSON provided.', err);
-        return;
-      }
-    }
-    this.setStateSafe({ isGeneratingVisualization: true });
-    const visualizationData: ApiVisualization = {
-      arguments: visualizationArguments,
-      source,
-      type,
-    };
-    try {
-      const config = await Apis.buildPythonVisualizationConfig(visualizationData, namespace);
-      const { generatedVisualizations } = this.state;
-      const generatedVisualization: GeneratedVisualization = {
-        config,
-        nodeId,
-      };
-      generatedVisualizations.push(generatedVisualization);
-      this.setStateSafe({ generatedVisualizations });
-    } catch (err) {
-      this.showPageError(
-        'Unable to generate visualization, an unexpected error was encountered.',
-        err,
-      );
-    } finally {
-      this.setStateSafe({ isGeneratingVisualization: false });
-    }
-  }
 }
 
 /**
@@ -1227,22 +1140,11 @@ const COMPLETED_NODE_PHASES: ArgoNodePhase[] = ['Succeeded', 'Failed', 'Error'];
  * visualize progress as a circular progress icon.
  */
 const VisualizationsTabContent: React.FC<{
-  visualizationCreatorConfig: VisualizationCreatorConfig;
-  execution?: Execution;
   nodeId: string;
   nodeStatus?: NodeStatus;
-  generatedVisualizations: GeneratedVisualization[];
   namespace: string | undefined;
   onError: (error: Error) => void;
-}> = ({
-  visualizationCreatorConfig,
-  generatedVisualizations,
-  execution,
-  nodeId,
-  nodeStatus,
-  namespace,
-  onError,
-}) => {
+}> = ({ nodeId, nodeStatus, namespace, onError }) => {
   const [loaded, setLoaded] = React.useState(false);
   // Progress component expects onLoad function identity to stay the same
   const onLoad = React.useCallback(() => setLoaded(true), [setLoaded]);
@@ -1267,11 +1169,6 @@ const VisualizationsTabContent: React.FC<{
       }
       // Load runtime outputs from the selected Node
       const outputPaths = WorkflowParser.loadNodeOutputPaths(nodeStatus);
-      const reportProgress = (reportedProgress: number) => {
-        if (!aborted) {
-          setProgress(reportedProgress);
-        }
-      };
       const reportErrorAndReturnEmpty = (error: Error): [] => {
         onError(error);
         return [];
@@ -1279,21 +1176,12 @@ const VisualizationsTabContent: React.FC<{
 
       // Load the viewer configurations from the output paths
       const builtConfigs = (
-        await Promise.all([
-          ...(!execution
-            ? []
-            : [
-                OutputArtifactLoader.buildTFXArtifactViewerConfig({
-                  reportProgress,
-                  execution,
-                  namespace: namespace || '',
-                }).catch(reportErrorAndReturnEmpty),
-              ]),
-          ...outputPaths.map((path) =>
+        await Promise.all(
+          outputPaths.map((path) =>
             OutputArtifactLoader.load(path, namespace).catch(reportErrorAndReturnEmpty),
           ),
-        ])
-      ).flatMap((configs) => configs);
+        )
+      ).flat();
       if (aborted) {
         return;
       }
@@ -1314,8 +1202,7 @@ const VisualizationsTabContent: React.FC<{
     // nodeStatus object instance will keep changing after new requests to get
     // workflow status.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeId, execution ? execution.getId() : undefined, nodeCompleted, onError, namespace]);
-  // Temporarily use verbose undefined detection instead of execution?.getId() for eslint issue.
+  }, [nodeId, nodeCompleted, onError, namespace]);
 
   return (
     <div className={commonCss.page}>
@@ -1323,13 +1210,10 @@ const VisualizationsTabContent: React.FC<{
         <Progress value={progress} onComplete={onLoad} />
       ) : (
         <>
-          {viewerConfigs.length + generatedVisualizations.length === 0 && (
+          {viewerConfigs.length === 0 && (
             <Banner message='There are no visualizations in this step.' mode='info' />
           )}
-          {[
-            ...viewerConfigs,
-            ...generatedVisualizations.map((visualization) => visualization.config),
-          ].map((config, i) => {
+          {viewerConfigs.map((config, i) => {
             const title = componentMap[config.type].prototype.getDisplayName();
             return (
               <div key={i} className={padding(20, 'lrt')}>
@@ -1338,14 +1222,6 @@ const VisualizationsTabContent: React.FC<{
               </div>
             );
           })}
-          <div className={padding(20, 'lrt')}>
-            <PlotCard
-              configs={[visualizationCreatorConfig]}
-              title={VisualizationCreator.prototype.getDisplayName()}
-              maxDimension={500}
-            />
-            <Hr />
-          </div>
           <div className={padding(20)}>
             <p>
               Add visualizations to your own components following instructions in{' '}

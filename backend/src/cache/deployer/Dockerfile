@@ -37,7 +37,7 @@ RUN kubernetes_version="${KUBERNETES_VERSION#v}" \
       $1 ~ /^go.opentelemetry.io\/otel(\/|$)/ { stable++; if ($2 != "v1.47.0") bad = 1 } \
       END { exit (bad || stable != 9 || experimental != 1) }' /out-modules.txt
 
-FROM alpine:3.21
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # No runtime scripts use Cloud CLI. Keep only their required tools.
 RUN apk upgrade --no-cache && apk add --no-cache \
