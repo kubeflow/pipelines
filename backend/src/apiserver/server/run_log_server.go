@@ -84,7 +84,18 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	defer s.admission.release(kind)
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
-	defer interruptLogWrites(ctx, w)()
+	// Arm interruption only when a stream starts writing. Expiring a socket
+	// during an upstream lookup would also prevent a pre-stream 504.
+	expired := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+			s.writeErrorToResponse(w, http.StatusGatewayTimeout, errors.New("log read timed out"))
+		}
+		return true
+	}
 	r = r.WithContext(ctx)
 	defer func() {
 		logDuration.WithLabelValues(kind).Observe(time.Since(started).Seconds())
@@ -92,13 +103,22 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			logCanceled.WithLabelValues(kind).Inc()
 		}
 	}()
-	if err := s.authorize(r, runId); err != nil {
-		s.writeLogAccessError(w, err, "failed to authorize the request. Check if you have access to namespace logs")
+	authErr := s.authorize(r, runId)
+	if expired() {
+		return
+	}
+	if authErr != nil {
+		defer interruptLogWrites(ctx, w)()
+		s.writeLogAccessError(w, authErr, "failed to authorize the request. Check if you have access to namespace logs")
 		return
 	}
 
 	if kind == "context" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(ctx, runId, nodeId)
+		if expired() {
+			return
+		}
+		defer interruptLogWrites(ctx, w)()
 		if err != nil {
 			s.writeLogAccessError(w, err, "run log context unavailable")
 			return
@@ -115,16 +135,22 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	// inside ReadLog can still produce a non-2xx JSON response.
 	w.Header().Set("Content-Type", "text/plain")
 
-	dst := &runLogResponseWriter{ResponseWriter: w, follow: follow, started: started, kind: kind}
+	dst := &runLogResponseWriter{ResponseWriter: w, follow: follow, started: started, kind: kind, ctx: ctx}
+	defer func() {
+		if dst.stop != nil {
+			dst.stop()
+		}
+	}()
 	err := s.resourceManager.ReadLog(r.Context(), runId, nodeId, follow, dst)
-	if ctx.Err() != nil {
-		if dst.written {
+	if dst.stop != nil {
+		if ctx.Err() != nil {
 			panic(http.ErrAbortHandler)
 		}
-		if ctx.Err() == context.DeadlineExceeded {
-			s.writeErrorToResponse(w, http.StatusGatewayTimeout, errors.New("log read timed out"))
+	} else {
+		if expired() {
+			return
 		}
-		return
+		defer interruptLogWrites(ctx, w)()
 	}
 	if err != nil {
 		if dst.written {
@@ -163,6 +189,8 @@ func interruptLogWrites(ctx context.Context, w http.ResponseWriter) func() {
 // Once streaming starts, flush short writes and never append an error response.
 type runLogResponseWriter struct {
 	http.ResponseWriter
+	ctx     context.Context
+	stop    func()
 	follow  bool
 	written bool
 	started time.Time
@@ -170,6 +198,12 @@ type runLogResponseWriter struct {
 }
 
 func (w *runLogResponseWriter) Write(data []byte) (int, error) {
+	if w.stop == nil {
+		if err := w.ctx.Err(); err != nil {
+			return 0, err
+		}
+		w.stop = interruptLogWrites(w.ctx, w.ResponseWriter)
+	}
 	n, err := w.ResponseWriter.Write(data)
 	if n > 0 {
 		if !w.written {

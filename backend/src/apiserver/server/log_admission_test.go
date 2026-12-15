@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,7 +24,9 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -157,4 +160,84 @@ func TestInterruptLogWrites(t *testing.T) {
 			require.False(t, cancelFirst)
 		}
 	}
+}
+
+type logLookupFixture struct {
+	storage.RunStoreInterface
+	lookup func(context.Context) (*model.Run, error)
+}
+
+func (s logLookupFixture) GetRunWithoutTasks(ctx context.Context, _ string) (*model.Run, error) {
+	return s.lookup(ctx)
+}
+
+func TestLegacyLogLookupCancellation(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	for _, endpoint := range []string{"log", "context"} {
+		t.Run(endpoint, func(t *testing.T) {
+			clients, _, run := initWithOneTimeRun(t)
+			defer clients.Close()
+			run.Namespace = ""
+			run.ImportedFrom = "source"
+			clients.SetRunStore(logLookupFixture{clients.RunStore(), func(context.Context) (*model.Run, error) { return run, nil }})
+			manager := resource.NewLogResourceManager(clients, nil, nil, nil)
+			db := clients.DB()
+			db.SetMaxOpenConns(1)
+			conn, err := db.Conn(t.Context())
+			require.NoError(t, err)
+			defer conn.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			before := db.Stats().WaitCount
+			done := make(chan error, 1)
+			go func() {
+				if endpoint == "context" {
+					_, err := manager.GetRunLogArchiveContext(ctx, run.UUID, "pod-a")
+					done <- err
+				} else {
+					done <- manager.ReadLog(ctx, run.UUID, "pod-a", false, io.Discard)
+				}
+			}()
+			require.Eventually(t, func() bool { return db.Stats().WaitCount > before }, time.Second, time.Millisecond)
+			cancel()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(time.Second):
+				t.Fatal("legacy experiment query ignored cancellation")
+			}
+		})
+	}
+}
+
+func TestLogExpiryBeforeFirstByte(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	clients.SetRunStore(logLookupFixture{clients.RunStore(), func(ctx context.Context) (*model.Run, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	server := NewRunLogServer(resource.NewLogResourceManager(clients, nil, nil, nil))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+		defer cancel()
+		req := mux.SetURLVars(r.WithContext(ctx), map[string]string{RunKey: run.UUID, NodeKey: "pod-a"})
+		server.ReadRunLog(w, req)
+	}))
+	defer ts.Close()
+	c := ts.Client()
+	c.Timeout = 3 * time.Second
+	res, err := c.Get(ts.URL)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusGatewayTimeout, res.StatusCode)
+	require.Contains(t, string(body), "log read timed out")
+	require.Empty(t, res.Header.Get("X-KFP-Log-Source"))
 }

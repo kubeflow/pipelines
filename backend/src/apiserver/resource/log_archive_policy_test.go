@@ -91,7 +91,7 @@ func TestArchiveNativeContextValidation(t *testing.T) {
 			if tc.imported {
 				run.ImportedFrom = "source"
 			}
-			identity, err := manager.runLogArchiveContext(run)
+			identity, err := manager.runLogArchiveContext(t.Context(), run)
 			if tc.allowed {
 				require.NoError(t, err)
 				require.Equal(t, &RunLogArchiveContext{RunID: "run-a", Namespace: "tenant-a", WorkflowName: "workflow-a", ArchiveOnly: tc.imported}, identity)
