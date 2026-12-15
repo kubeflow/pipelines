@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,18 +57,18 @@ func TestLogOverloadBeforeScopeLookup(t *testing.T) {
 	server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	read := func(ctx context.Context, id string) *httptest.ResponseRecorder {
+	read := func(ctx context.Context, id string, caller string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/log?archive_context=true", nil)
-		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+caller+"@google.com")
 		req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
 		rec := httptest.NewRecorder()
 		server.ReadRunLog(rec, req)
 		return rec
 	}
 	done := make(chan struct{}, 32)
-	for range 32 {
+	for i := range 32 {
 		go func() {
-			read(ctx, run.UUID)
+			read(ctx, run.UUID, fmt.Sprintf("caller-%d", i/8))
 			done <- struct{}{}
 		}()
 		select {
@@ -76,7 +77,7 @@ func TestLogOverloadBeforeScopeLookup(t *testing.T) {
 			t.Fatal("request did not reach authorization")
 		}
 	}
-	response := read(ctx, "missing")
+	response := read(ctx, "missing", "z")
 	cancel()
 	for range 32 {
 		select {
@@ -91,7 +92,7 @@ func TestLogOverloadBeforeScopeLookup(t *testing.T) {
 	require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
 	// Once canceled, all slots should be available for normal scope lookups.
 	require.Zero(t, server.admission.active)
-	require.Equal(t, http.StatusForbidden, read(t.Context(), "missing").Code)
+	require.Equal(t, http.StatusForbidden, read(t.Context(), "missing", "z").Code)
 }
 
 func TestLogAdmissionReservesFiniteReads(t *testing.T) {
@@ -240,4 +241,109 @@ func TestLogExpiryBeforeFirstByte(t *testing.T) {
 	require.Equal(t, http.StatusGatewayTimeout, res.StatusCode)
 	require.Contains(t, string(body), "log read timed out")
 	require.Empty(t, res.Header.Get("X-KFP-Log-Source"))
+}
+
+func TestLogTenantAndLookupHeadroom(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	second := *run
+	second.Namespace, second.UUID, second.K8SName = "other", "other", "second"
+	_, err := clients.RunStore().CreateRun(&second)
+	require.NoError(t, err)
+	wait := make(chan struct{}, 32)
+	clients.SetRunStore(logLookupFixture{clients.RunStore(), func(ctx context.Context) (*model.Run, error) {
+		wait <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	read := func(ctx context.Context, user, id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/log?archive_context=true", nil)
+		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+user+"@google.com")
+		req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
+		rec := httptest.NewRecorder()
+		server.ReadRunLog(rec, req)
+		return rec
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{}, 8)
+	for i := range 8 {
+		go func() {
+			read(ctx, fmt.Sprintf("caller-%d", i), run.UUID)
+			done <- struct{}{}
+		}()
+		select {
+		case <-wait:
+		case <-time.After(time.Second):
+			t.Fatal("lookup did not start")
+		}
+	}
+	rejectedCtx, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	res := read(rejectedCtx, "other", second.UUID)
+	cancel()
+	for range 8 {
+		<-done
+	}
+	require.Equal(t, http.StatusTooManyRequests, res.Code)
+	require.Equal(t, "2", res.Header().Get("Retry-After"))
+	require.Empty(t, res.Header().Get("X-KFP-Log-Source"))
+	require.Zero(t, server.admission.active)
+}
+
+func TestRunLogCallerAndNamespaceShares(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, manager, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	second := *run
+	second.Namespace, second.UUID, second.K8SName = "other", "other", "second"
+	_, err := clients.RunStore().CreateRun(&second)
+	require.NoError(t, err)
+	server := NewRunLogServer(manager)
+	read := func(user, id string) int {
+		req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+user)
+		req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
+		rec := httptest.NewRecorder()
+		server.ReadRunLog(rec, req)
+		return rec.Code
+	}
+	const caller = "user@google.com"
+	for _, tc := range []struct {
+		share *logShare
+		key   string
+		limit int
+	}{
+		{&server.admission.callers, caller, 8},
+		{&server.admission.namespaces, run.Namespace, 16},
+	} {
+		var release []func()
+		for i := range tc.limit {
+			kind := "follow"
+			if i >= tc.limit/2 {
+				kind = "finite"
+			}
+			done, ok := tc.share.acquire(tc.key, kind, tc.limit)
+			require.True(t, ok)
+			release = append(release, done)
+			if i == tc.limit/2-1 {
+				_, ok := tc.share.acquire(tc.key, "follow", tc.limit)
+				require.False(t, ok)
+				require.Equal(t, http.StatusOK, read(caller, run.UUID))
+			}
+		}
+		require.Equal(t, http.StatusTooManyRequests, read(caller, run.UUID))
+		require.Equal(t, http.StatusOK, read("other@google.com", second.UUID))
+		for _, done := range release {
+			done()
+		}
+		require.Equal(t, http.StatusOK, read(caller, run.UUID))
+		require.Empty(t, tc.share.used)
+	}
 }

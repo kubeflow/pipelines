@@ -58,8 +58,9 @@ var (
 // database or Kubernetes clients. Leave half of the slots available to
 // finite reads and archive context requests even during long follows.
 type logAdmission struct {
-	mu              sync.Mutex
-	active, follows int
+	callers, namespaces logShare
+	mu                  sync.Mutex
+	active, follows     int
 }
 
 func (a *logAdmission) acquire(kind string) bool {
@@ -84,4 +85,46 @@ func (a *logAdmission) release(kind string) {
 		a.follows--
 	}
 	logActive.WithLabelValues(kind).Dec()
+}
+
+// Keyed limits only apply in multi-user mode. No identity survives the last
+// request and metrics never contain caller or namespace labels.
+type logShare struct {
+	mu   sync.Mutex
+	used map[string]*logUsage
+}
+
+type logUsage struct{ active, follows int }
+
+// Keep half of each share available for requests that do not follow.
+func (s *logShare) acquire(key, kind string, limit int) (func(), bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.used == nil {
+		s.used = make(map[string]*logUsage)
+	}
+	u := s.used[key]
+	if u == nil {
+		u = &logUsage{}
+		s.used[key] = u
+	}
+	follow := kind == "follow"
+	if u.active >= limit || follow && u.follows >= limit/2 {
+		return nil, false
+	}
+	u.active++
+	if follow {
+		u.follows++
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		u.active--
+		if follow {
+			u.follows--
+		}
+		if u.active == 0 {
+			delete(s.used, key)
+		}
+	}, true
 }

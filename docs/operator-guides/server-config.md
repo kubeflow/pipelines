@@ -660,7 +660,20 @@ follow live logs. A slow follow occupies its slot until the handler returns.
 The request context expires after 30 minutes. Clients should treat interrupted
 streams as incomplete.
 
-Excess requests receive HTTP 429 before the server looks up the run. Wait at
+In multi-user mode, each authenticated caller can hold eight requests, up
+to four of which can follow. Each authorized namespace can hold 16 requests
+including up to eight follows. A full caller share rejects before a run lookup.
+The namespace check uses the persisted namespace after authorization. These
+limits reserve concurrency for other users. They do not reserve throughput
+in Kubernetes or isolate clusters.
+
+At most eight log lookups can use the shared SQL pool at once. If the pool
+has a configured connection limit, log lookups use at most half of it,
+rounded down with a minimum of one. A single-connection pool cannot reserve
+a second connection for other operations. Streaming does not hold a lookup
+slot. Measure database pressure across all replicas.
+
+Excess requests receive HTTP 429. Wait at
 least the number of seconds in `Retry-After` (currently two) and stagger retries.
 Do not switch log sources on overload. These limits apply to API requests even
 when the UI uses the direct reader for log bytes.

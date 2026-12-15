@@ -48,7 +48,7 @@ type RunLogArchiveContext struct {
 // GetRunLogArchiveContext resolves persisted run scope and optional archive hints.
 // The caller must authorize readLog for runID before using the result.
 func (r *ResourceManager) GetRunLogArchiveContext(ctx context.Context, runID, nodeID string) (*RunLogArchiveContext, error) {
-	run, err := r.runStore.GetRunWithoutTasks(ctx, runID)
+	run, err := r.getLogRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (r *ResourceManager) runLogArchiveContext(ctx context.Context, run *model.R
 	namespace := run.Namespace
 	if r.IsEmptyNamespace(namespace) {
 		var err error
-		namespace, err = r.namespaceFromExperiment(ctx, run.ExperimentId)
+		namespace, err = r.logNamespace(ctx, run)
 		if err != nil {
 			return nil, err
 		}

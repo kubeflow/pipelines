@@ -24,12 +24,10 @@ import (
 
 	"github.com/golang/glog"
 	"github.com/gorilla/mux"
-	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
 const (
@@ -74,10 +72,13 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	if !s.admission.acquire(kind) {
+	reject := func() {
 		logRejected.WithLabelValues(kind).Inc()
 		w.Header().Set("Retry-After", "2")
-		s.writeErrorToResponse(w, http.StatusTooManyRequests, errors.New("log request capacity reached"))
+		s.writeErrorToResponse(w, http.StatusTooManyRequests, resource.ErrLogCapacity)
+	}
+	if !s.admission.acquire(kind) {
+		reject()
 		return
 	}
 	started := time.Now()
@@ -103,8 +104,20 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			logCanceled.WithLabelValues(kind).Inc()
 		}
 	}()
-	authErr := s.authorize(r, runId)
+	var releaseCaller func()
+	namespace, authErr := s.authorize(r, runId, func(user string) bool {
+		var ok bool
+		releaseCaller, ok = s.admission.callers.acquire(user, kind, maxActiveLogs/4)
+		return ok
+	})
+	if releaseCaller != nil {
+		defer releaseCaller()
+	}
 	if expired() {
+		return
+	}
+	if errors.Is(authErr, resource.ErrLogCapacity) {
+		reject()
 		return
 	}
 	if authErr != nil {
@@ -113,12 +126,25 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if namespace != "" {
+		release, ok := s.admission.namespaces.acquire(namespace, kind, maxActiveLogs/2)
+		if !ok {
+			reject()
+			return
+		}
+		defer release()
+	}
+
 	if kind == "context" {
 		identity, err := s.resourceManager.GetRunLogArchiveContext(ctx, runId, nodeId)
 		if expired() {
 			return
 		}
 		defer interruptLogWrites(ctx, w)()
+		if errors.Is(err, resource.ErrLogCapacity) {
+			reject()
+			return
+		}
 		if err != nil {
 			s.writeLogAccessError(w, err, "run log context unavailable")
 			return
@@ -158,6 +184,8 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 		switch {
+		case errors.Is(err, resource.ErrLogCapacity):
+			reject()
 		case errors.Is(err, resource.ErrLogSourceUnavailable):
 			w.Header().Set("X-KFP-Log-Source", "unavailable")
 			s.writeErrorToResponse(w, http.StatusNotFound, err)
@@ -226,25 +254,13 @@ func (w *runLogResponseWriter) Write(data []byte) (int, error) {
 // canUploadVersionedPipeline does.
 // The dedicated readLog verb keeps log access behind a SubjectAccessReview even
 // in shared read mode, which auto-approves the shared get/list verbs.
-func (s *RunLogServer) authorize(r *http.Request, runID string) error {
-	if !common.IsMultiUserMode() {
-		return nil
-	}
-	namespace, workflow, err := s.resourceManager.GetRunLogScope(r.Context(), runID)
-	if err != nil {
-		return err
-	}
-	if workflow == "" {
-		return util.NewInvalidInputError("A run must have a workflow name in multi-user mode")
-	}
+func (s *RunLogServer) authorize(r *http.Request, runID string, admit func(string) bool) (string, error) {
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
 	ctx := metadata.NewIncomingContext(r.Context(), md)
-	return s.authorizeRunScope(ctx, runID, &authorizationv1.ResourceAttributes{
-		Verb: common.RbacResourceVerbReadLog, Namespace: namespace, Name: workflow,
-	})
+	return s.resourceManager.AuthorizeRunLog(ctx, runID, admit)
 }
 
 // Both authorization and the archive-context lookup read persisted run data.

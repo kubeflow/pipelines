@@ -433,3 +433,19 @@ func TestStandaloneNativeLogContextRetainsLegacyReader(t *testing.T) {
 	require.Equal(t, run.UUID, scope.RunID)
 	require.Empty(t, scope.WorkflowName)
 }
+
+func TestLogPoolBudget(t *testing.T) {
+	for _, tc := range []struct{ pool, limit int }{{1, 1}, {2, 1}, {7, 3}, {16, 8}, {100, 8}} {
+		r := &ResourceManager{}
+		r.SetLogPoolBudget(tc.pool)
+		for range tc.limit {
+			require.True(t, r.acquireLogLookup())
+		}
+		require.False(t, r.acquireLogLookup())
+		for range tc.limit {
+			r.releaseLogLookup()
+		}
+		require.True(t, r.acquireLogLookup())
+		r.releaseLogLookup()
+	}
+}

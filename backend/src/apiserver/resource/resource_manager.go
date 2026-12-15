@@ -160,6 +160,7 @@ type ResourceManagerOptions struct {
 }
 
 type ResourceManager struct {
+	logLookups                chan struct{}
 	experimentStore           storage.ExperimentStoreInterface
 	pipelineStore             storage.PipelineStoreInterface
 	jobStore                  storage.JobStoreInterface
@@ -312,6 +313,7 @@ func (c *storedWorkflowIdentityCache) delete(runID string) {
 // client-go rate limiters for log traffic, including authentication.
 func NewLogResourceManager(c ClientManagerInterface, core client.KubernetesCoreInterface, sar client.SubjectAccessReviewInterface, authenticators []kfpauth.Authenticator) *ResourceManager {
 	return &ResourceManager{
+		logLookups:                make(chan struct{}, maxLogLookups),
 		experimentStore:           c.ExperimentStore(),
 		resourceReferenceStore:    c.ResourceReferenceStore(),
 		runStore:                  c.RunStore(),
@@ -325,6 +327,7 @@ func NewLogResourceManager(c ClientManagerInterface, core client.KubernetesCoreI
 
 func NewResourceManager(clientManager ClientManagerInterface, options *ResourceManagerOptions) *ResourceManager {
 	rm := &ResourceManager{
+		logLookups:                make(chan struct{}, maxLogLookups),
 		experimentStore:           clientManager.ExperimentStore(),
 		pipelineStore:             clientManager.PipelineStore(),
 		jobStore:                  clientManager.JobStore(),
@@ -1108,9 +1111,42 @@ func (r *ResourceManager) GetRun(runId string) (*model.Run, error) {
 	return r.GetRunWithHydration(runId, true)
 }
 
-// GetRunLogScope resolves the namespace and workflow for log authorization.
-func (r *ResourceManager) GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error) {
-	return r.runStore.GetRunLogScope(ctx, runID)
+// AuthorizeRunLog charges the authenticated caller before any SQL lookup or
+// access review. Return the persisted namespace only after authorization.
+func (r *ResourceManager) AuthorizeRunLog(ctx context.Context, runID string, admit func(string) bool) (string, error) {
+	if !common.IsMultiUserMode() {
+		return "", nil
+	}
+	ctx = kfpauth.WithRequestedRunID(ctx, runID)
+	user, err := r.authenticate(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := kfpauth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
+		return "", err
+	}
+	if !admit(user) {
+		return "", ErrLogCapacity
+	}
+	namespace, workflow, err := r.GetRunLogScope(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	if r.IsEmptyNamespace(namespace) || workflow == "" {
+		return "", util.NewInvalidInputError("A run must have a namespace and workflow name in multi-user mode")
+	}
+	err = r.reviewAccess(ctx, user, &authorizationv1.ResourceAttributes{
+		Group:     common.RbacPipelinesGroup,
+		Version:   common.RbacPipelinesVersion,
+		Resource:  common.RbacResourceTypeRuns,
+		Verb:      common.RbacResourceVerbReadLog,
+		Namespace: namespace,
+		Name:      workflow,
+	})
+	if err != nil {
+		return "", err
+	}
+	return namespace, nil
 }
 
 // GetRunWithHydration fetches a run with optional task hydration.
@@ -1724,7 +1760,10 @@ var ErrLogSourceUnavailable = errors.New("log source is unavailable")
 // ReadLog reads an imported archive or tries a live pod before an archive.
 // Only a missing pod or log stream can select the archive before the first byte.
 func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId string, follow bool, dst io.Writer) error {
-	run, err := r.runStore.GetRunWithoutTasks(ctx, runId)
+	run, err := r.getLogRun(ctx, runId)
+	if errors.Is(err, ErrLogCapacity) {
+		return err
+	}
 	if err != nil {
 		return util.NewBadRequestError(err, "Failed to read logs for run %v due to run fetching error", runId)
 	}
@@ -1741,7 +1780,10 @@ func (r *ResourceManager) ReadLog(ctx context.Context, runId string, nodeId stri
 		}
 		return r.readRunLogFromArchive(ctx, string(run.WorkflowRuntimeManifest), nodeId, dst, identity)
 	}
-	namespace, err := r.runNamespace(ctx, run)
+	namespace, err := r.logNamespace(ctx, run)
+	if errors.Is(err, ErrLogCapacity) {
+		return err
+	}
 	if err != nil {
 		return util.NewBadRequestError(err, "Failed to read logs for run %v due to namespace fetching error", runId)
 	}
@@ -4153,9 +4195,17 @@ func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *
 		return nil
 	}
 
+	userIdentity, err := r.authenticate(ctx)
+	if err != nil {
+		return err
+	}
+	return r.reviewAccess(ctx, userIdentity, resourceAttributes)
+}
+
+func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 	glog.Info("Getting user identity")
 	if ctx == nil {
-		return util.NewUnauthenticatedError(errors.New("Context is nil"), "Authentication request failed")
+		return "", util.NewUnauthenticatedError(errors.New("Context is nil"), "Authentication request failed")
 	}
 	// If the request header contains the user identity, requests are authorized
 	// based on the namespace field in the request.
@@ -4171,9 +4221,13 @@ func (r *ResourceManager) isAuthorized(ctx context.Context, resourceAttributes *
 		errlist = append(errlist, err)
 	}
 	if userIdentity == "" {
-		return util.NewUnauthenticatedError(utilerrors.NewAggregate(errlist), "Failed to check authorization. User identity is empty in the request header")
+		return "", util.NewUnauthenticatedError(utilerrors.NewAggregate(errlist), "Failed to check authorization. User identity is empty in the request header")
 	}
 
+	return userIdentity, nil
+}
+
+func (r *ResourceManager) reviewAccess(ctx context.Context, userIdentity string, resourceAttributes *authorizationv1.ResourceAttributes) error {
 	glog.Infof("User: %s, ResourceAttributes: %+v", userIdentity, resourceAttributes)
 	glog.Info("Authorizing request")
 	result, err := r.subjectAccessReviewClient.Create(

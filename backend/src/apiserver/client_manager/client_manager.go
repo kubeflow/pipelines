@@ -401,7 +401,9 @@ func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
 		sar = client.CreateSubjectAccessReviewClientOrFatal(timeout, params)
 		authenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, params))
 	}
-	return resource.NewLogResourceManager(c, core, sar, authenticators)
+	manager := resource.NewLogResourceManager(c, core, sar, authenticators)
+	manager.SetLogPoolBudget(c.db.Stats().MaxOpenConnections)
+	return manager
 }
 
 func (c *ClientManager) Close() {
