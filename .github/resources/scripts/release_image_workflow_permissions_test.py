@@ -33,10 +33,22 @@ class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
             (WORKFLOWS / 'ci-scripts-tests.yml').read_text(encoding='utf-8'),
             Loader=yaml.BaseLoader)
         paths = workflow['on']['pull_request']['paths']
-        for name in ('image-builds-release.yml', 'build-and-push.yml',
-                     'create-manifest.yml'):
+        for name in ('image-builds-release.yml', 'image-builds-master.yml',
+                     'build-and-push.yml', 'create-manifest.yml'):
             with self.subTest(workflow=name):
                 self.assertIn(f'.github/workflows/{name}', paths)
+
+    def test_master_callers_match_reusable_job_permissions(self):
+        master = jobs('image-builds-master.yml')
+        for caller, workflow, job in (
+            ('build-images-for-master', 'build-and-push.yml',
+             'build-and-push-images'),
+            ('create-manifests', 'create-manifest.yml', 'create-manifest'),
+        ):
+            with self.subTest(caller=caller):
+                self.assertNotIn('secrets', master[caller])
+                self.assertEqual(master[caller].get('permissions'),
+                                 jobs(workflow)[job]['permissions'])
 
     def test_selected_release_source_cannot_access_repository_caches(self):
         workflow = yaml.safe_load(
@@ -45,6 +57,21 @@ class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
         for name, job in workflow['jobs'].items():
             with self.subTest(job=name):
                 self.assertNotIn('cache-mode', job)
+
+    def test_profile_qualification_disables_checkout_and_node_defaults(self):
+        job = jobs('image-builds-release.yml')['qualify-profile-upgrade']
+        checkout, = (
+            step for step in job['steps']
+            if step.get('uses', '').startswith('actions/checkout@'))
+        action = WORKFLOWS.parent / 'actions/profile-upgrade/action.yml'
+        steps = yaml.safe_load(action.read_text())['runs']['steps']
+        node, = (
+            step for step in steps
+            if step.get('uses', '').startswith('actions/setup-node@'))
+        with self.subTest('checkout'):
+            self.assertIs(checkout['with'].get('persist-credentials'), False)
+        with self.subTest('setup-node'):
+            self.assertIs(node['with'].get('package-manager-cache'), False)
 
     def test_reusable_callers_grant_only_required_permissions(self):
         release_jobs = jobs('image-builds-release.yml')

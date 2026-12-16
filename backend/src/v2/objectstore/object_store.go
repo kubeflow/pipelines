@@ -281,7 +281,7 @@ func getGCSTokenClient(ctx context.Context, namespace string, sessionInfo *Sessi
 	}
 	tokenJson, ok := secret.Data[params.TokenKey]
 	if !ok || len(tokenJson) == 0 {
-		return nil, fmt.Errorf("key '%s' not found or is empty", params.TokenKey)
+		return nil, fmt.Errorf("GCS credential secret name=%q namespace=%q has a missing or empty token", params.SecretName, namespace)
 	}
 	creds, err := google.CredentialsFromJSON(ctx, tokenJson, "https://www.googleapis.com/auth/devstorage.read_write")
 	if err != nil {
@@ -351,7 +351,10 @@ func newS3Client(ctx context.Context, params *S3Params, creds *credentials.Stati
 		if params == nil {
 			return
 		}
-		awsEndpoint, _ := regexp.MatchString(`^(https://)?s3.amazonaws.com`, strings.ToLower(params.Endpoint))
+		awsEndpoint, _ := regexp.MatchString(
+			`^(https://)?s3[.]amazonaws[.]com(?::[0-9]+)?(?:/|$)`,
+			strings.ToLower(params.Endpoint),
+		)
 		o.UsePathStyle = *aws.Bool(params.ForcePathStyle)
 		o.EndpointOptions.DisableHTTPS = *aws.Bool(params.DisableSSL)
 		if !awsEndpoint && params.Endpoint != "" {

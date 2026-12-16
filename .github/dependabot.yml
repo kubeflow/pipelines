@@ -129,7 +129,6 @@ updates:
     directories:
       - "/backend"
       - "/backend/metadata_writer"
-      - "/backend/src/apiserver/visualization"
       - "/backend/src/tensorboard"
       - "/proxy"
     schedule:
@@ -175,7 +174,6 @@ updates:
   - package-ecosystem: pip
     # Tools job; effective scheduling is on master for release-2.18.
     directories:
-      - "/.github/resources/postgresql-upgrade"
       - "/.github/resources/scripts/kfp-readiness"
       - "/manifests/kustomize/base/installs/multi-user/pipelines-profile-controller"
       - "/samples/core/artifact_previews"

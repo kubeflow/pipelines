@@ -55,15 +55,13 @@ class DependabotConfigTest(unittest.TestCase):
         projects = {
             '/backend': '3.11',
             '/backend/metadata_writer': '3.11',
-            '/backend/src/apiserver/visualization': '3.11',
-            '/.github/resources/postgresql-upgrade': '3.10',
             '/sdk/python': '3.11',
             '/kubernetes_platform/python': '3.11',
         }
         # Hosted updater 8786cc385190 uses pyenv v2.6.16. Newer patch
         # names are silently ignored, even when newer runtimes are bundled.
         # Keep this catalog bound tied to the hosted image (see CI guide).
-        supported_patch_limits = {'3.10': 19, '3.11': 14}
+        supported_patch_limits = {'3.11': 14}
         for directory, minor in projects.items():
             with self.subTest(directory=directory):
                 self.assertIn(directory, self.configured_directories('pip'))
@@ -105,7 +103,7 @@ class DependabotConfigTest(unittest.TestCase):
         jobs = self.ecosystem_updates('pip')
         self.assertGreater(
             len(jobs), 1,
-            'Split the 20-project job before it reaches the hosted timeout')
+            'Split the pip job before it reaches the hosted timeout')
         directories = []
         group_names = []
         for job in jobs:
@@ -120,7 +118,7 @@ class DependabotConfigTest(unittest.TestCase):
                 }])
             directories.extend(job['directories'])
         self.assertEqual(len(group_names), len(set(group_names)))
-        self.assertEqual(len(directories), 20)
+        self.assertEqual(len(directories), 18)
         self.assertEqual(len(directories), len(set(directories)))
         self.assertEqual(
             sum(job['open-pull-requests-limit'] for job in jobs), 10)

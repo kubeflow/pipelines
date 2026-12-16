@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   asText,
   buildQuery,
@@ -28,6 +28,78 @@ describe('mock backend routes', () => {
   beforeEach(async () => {
     request = await createMockBackendRequest();
   });
+
+  describe('delayed responses', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      vi.setTimerTickMode('nextTimerAsync');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each(['experiments', 'jobs', 'runs'])(
+      'returns each created %s record as JSON',
+      async (resource) => {
+        const names = ['first-record', 'second-record'];
+        const responses = await Promise.all(
+          names.map((name) =>
+            request
+              .post('/apis/v1beta1/' + resource)
+              .send({ name })
+              .expect(200)
+              .expect('Content-Type', /application\/json/),
+          ),
+        );
+        const records = responses.map(({ body }) => {
+          if (resource !== 'runs') return body;
+          expect(body.pipeline_runtime.workflow_manifest).toEqual(expect.any(String));
+          return body.run;
+        });
+        expect(records.map((record) => record.name)).toEqual(names);
+        expect(records[0].id).not.toEqual(records[1].id);
+      },
+    );
+
+    it.each([
+      ['runs/unknown-id', 404],
+      ['runs/unknown-id:archive', 500],
+      ['jobs/unknown-id/enable', 500],
+      ['jobs/unknown-id/disable', 500],
+    ] as const)('returns a plain error for %s without reflecting the ID', async (path, status) => {
+      const url = '/apis/v1beta1/' + path;
+      const response = await (status === 404 ? request.get(url) : request.post(url))
+        .expect(status)
+        .expect('Content-Type', /text\/plain/);
+      expect(response.text).not.toContain('unknown-id');
+    });
+  });
+
+  it.each([
+    'v1beta1/jobs',
+    'v1beta1/experiments',
+    'v1beta1/pipelines',
+    'v1beta1/pipeline_versions',
+    'v2beta1/experiments',
+    'v2beta1/pipelines',
+    'v2beta1/pipelines/missing/versions',
+    'v2beta1/runs',
+    'v2beta1/recurringruns',
+  ])('omits the requested ID from a missing %s response', async (path) => {
+    const response = await request.get('/apis/' + path + '/unknown-id').expect(404);
+    expect(response.text).not.toContain('unknown-id');
+  });
+
+  it.each(['jobs', 'pipelines'])(
+    'omits the requested ID when deleting missing %s',
+    async (resource) => {
+      const response = await request
+        .delete('/apis/v1beta1/' + resource + '/unknown-id')
+        .expect(404);
+      expect(response.text).not.toContain('unknown-id');
+    },
+  );
 
   describe('basic endpoints', () => {
     it('serves healthz status', async () => {
@@ -49,8 +121,8 @@ describe('mock backend routes', () => {
       await request.get('/system/project-id').expect(200, 'mock-project-id');
     });
 
-    it('reports visualizations as allowed', async () => {
-      await request.get('/visualizations/allowed').expect(200, 'true');
+    it('does not expose the removed visualization configuration route', async () => {
+      await request.get('/visualizations/allowed').expect(404);
     });
 
     it('returns 404 for unknown v1beta1 endpoints', async () => {
@@ -455,10 +527,8 @@ describe('mock backend routes', () => {
       });
 
       await request.delete('/apis/v1beta1/pipelines/new-pipeline-42').expect(200, {});
-      const response = await asText(request.get('/apis/v1beta1/pipelines/new-pipeline-42')).expect(
-        404,
-      );
-      expect(response.body).toBe('No pipeline was found with ID: new-pipeline-42');
+      const response = await request.get('/apis/v1beta1/pipelines/new-pipeline-42').expect(404);
+      expect(response.body).toBe('Pipeline not found.');
     });
 
     it('rejects deleting protected pipelines', async () => {
@@ -551,7 +621,27 @@ describe('mock backend routes', () => {
       expect(payload.template).toContain('defaultPipelineRoot: minio://dummy_root');
     });
 
-    it.todo('serves v1 pipeline version templates from a stable checked-in path');
+    it('serves the v1 version template from the checked-in fixture', async () => {
+      const response = await request
+        .get('/apis/v1beta1/pipeline_versions/8fbe3bd6-a01f-11e8-98d0-529269fb14591/templates')
+        .expect(200);
+      expect(JSON.parse(response.text).template).toContain('kind: Workflow');
+    });
+
+    it('serves both template routes independently of the request-time working directory', async () => {
+      const cwd = process.cwd();
+      try {
+        process.chdir('server');
+        for (const route of ['pipelines', 'pipeline_versions']) {
+          await request
+            .get('/apis/v1beta1/' + route + '/8fbe3bd6-a01f-11e8-98d0-529269fb1460/templates')
+            .expect(200)
+            .expect('Content-Type', /text\/x-yaml/);
+        }
+      } finally {
+        process.chdir(cwd);
+      }
+    });
   });
 
   describe('file and pod endpoints', () => {

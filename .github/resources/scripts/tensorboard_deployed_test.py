@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class TensorBoardDeployedTest(unittest.TestCase):
 
+    def test_node_pin_changes_trigger_acceptance(self) -> None:
+        workflow = yaml.safe_load(
+            (ROOT / '.github/workflows/tensorboard-acceptance.yml').read_text())
+        self.assertIn('frontend/.nvmrc',
+                      workflow['on']['pull_request']['paths'])
+
     def test_browser_lanes_use_playwright_supported_runner(self):
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/tensorboard-acceptance.yml').read_text())

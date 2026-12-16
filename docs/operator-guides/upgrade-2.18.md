@@ -14,6 +14,10 @@ upgrade. Use the feature-specific sections for the integrations you have enabled
 1. **Back up your databases and deployment configuration.** Include the UI signing
    Secret if it already exists. See [database preparation](#database-migration-paths)
    for the automatic index builds and the separate, one-time reference backfill.
+   If you use PostgreSQL, read the [preview migration guidance](#postgresql-preview)
+   before applying the manifests. KFP does not upgrade PostgreSQL data files.
+   Custom manifests that import the [removed metadata overlay](#removed-postgresql-14-metadata-overlay)
+   must replace that reference before upgrading.
 2. **Review your customizations.** Compare custom overlays with the complete release
    manifests, including RBAC, environment variables, Secret references, and Jobs.
    Use the [compatibility checklist](#check-applicable-compatibility-changes) below
@@ -30,11 +34,8 @@ upgrade. Use the feature-specific sections for the integrations you have enabled
    components. Before recompiling with the new SDK, review the
    [SDK changes](#sdk-and-custom-client-migration), particularly preview privacy
    and private package mirrors.
-5. **Assess legacy Python visualization usage before upgrading the API server.**
-   Generation is disabled by default after this upgrade.
-   Multi-user deployments with only a central visualization service lose that generation
-   path; adding a namespace alone does not restore it. Review
-   [Python visualization compatibility](#legacy-python-visualization-compatibility).
+5. **Migrate legacy Python visualization consumers before upgrading to 2.18.4.**
+   Follow the [migration and cleanup steps](#legacy-python-visualization-compatibility).
 
 ## What happens during a normal upgrade
 
@@ -90,54 +91,43 @@ Do not delete history, reset counters, or edit ownership fields to force progres
 
 | If you use… | Review before rollout |
 | --- | --- |
+| Separately managed Metacontroller or CRDs | When upgrading from v4.18.1 to v4.22.7, apply the [matching CRDs](../../manifests/kustomize/third-party/metacontroller/base/crd.yaml) before rolling out the controller. |
 | Custom execution accounts or workflow identities | Service-account and workflow-identity policies default to `enforce`. Check scoped grants for execution, pipeline references, logs, and TensorBoard. Stock roles are updated; custom roles may need changes. Temporary audit modes reduce protection and must be consistent across API replicas. See [RBAC migration](rbac-migration-2.18.md) and [scheduled service accounts](scheduled-service-accounts.md). |
 | Legacy V1/raw-Argo caching | Entries with unknown ownership are no longer reused under enforcement, so affected tasks may execute again. A normal rolling update is supported; wait for all old cache-server processes to exit before treating enforcement as complete. Native V2 caching is unaffected. See [cache upgrades](https://github.com/kubeflow/pipelines/blob/release-2.18/backend/src/cache/README.md#namespace-isolation-and-upgrades). |
 | Run retention | Previously configured retention can resume after missing indexes are prepared. Review [prepare-only mode](#automatic-retention-index-preparation) if you want to inspect the backlog first. |
 | Custom artifact storage | Preserve credential placement and verify both artifact reads and archived logs. See [storage configuration](#custom-storage-configuration-and-rollout). |
 | Large pipeline specifications | Uploads, extracted specifications, and update bodies have separate 32 MiB default limits. Overrides are bounded at 128 MiB. Existing object-store specifications used by later executions are also checked. See [size limits](server-config.md#pipeline-size-limits). |
 | Legacy V1 metrics | Each metrics file has a configurable 1 MiB default limit. An oversized file can leave metrics missing from an otherwise completed task. See [metrics limits](server-config.md#legacy-metrics-file-limit). |
-| Legacy Python visualization generation | Generation requires explicit opt-in on both the API server and Python service. Multi-user requests also require namespace authorization and a service in that namespace. See [visualization compatibility](#legacy-python-visualization-compatibility). |
+| Legacy Python visualization generation | Disabled by default in 2.18.1–2.18.3 and removed in 2.18.4. See [migration guidance](#legacy-python-visualization-compatibility). |
 | Saved pagination tokens | Affected listings must restart. The updated UI retries once; SDK/custom clients must handle `PAGINATION_RESTART_REQUIRED` without appending restarted results to an old traversal. See [pagination recovery](pagination-recovery.md). |
 | Direct pipeline-by-name API calls | Supply the owning namespace for private pipelines. See [lookup compatibility](#custom-api-integrations-pipeline-name-lookup-compatibility). |
 
 ## Legacy Python visualization compatibility
 
-Python visualization generation is disabled by default in both the API server
-and the Python service, including standalone installations. All visualization
-types are disabled, including TABLE and CUSTOM. The Python health endpoint stays
-available, so a healthy Pod does not indicate that generation is enabled. The
-current V2 Run Details artifact viewers do not use this Python generation API.
+KFP 2.18.4 removes the Python visualization server, including TABLE and CUSTOM
+generation. The opt-in flags from 2.18.1–2.18.3 no longer enable the service.
+Before upgrading, migrate direct API clients and V1 workflows that depend on
+server-generated TFX reports to component-generated HTML artifacts. V2 Run
+Details artifact viewers and TensorBoard use separate paths.
 
-Upgrade both images and roll out all replicas. Updating only one component leaves
-older direct or proxied entry points with their previous behavior. Existing
-installations using this feature must explicitly opt in after the upgrade.
+### Remove the old visualization server
 
-To enable legacy generation, set `ENABLE_PYTHON_VISUALIZATIONS=true` on both the
-`ml-pipeline` API-server container and each intended Python visualization service
-container. Only the exact value `true` enables generation; omitted, malformed,
-or other values keep it disabled. Persist the settings in your deployment
-overlay. If custom generation is needed through the UI, also set
-`ALLOW_CUSTOM_VISUALIZATIONS=true` on `ml-pipeline-ui`; that UI setting alone
-does not enable the backend.
+After migrating callers and confirming the API and UI rollouts, remove the old
+server. A plain `kubectl apply` leaves its Pods running. If your deployment tool
+already pruned these resources, the commands skip them. Replace `kubeflow`
+with your installation namespace.
 
-Opt-in retains the service's execution model: CUSTOM runs supplied Python and
-built-in renderers can read sources available to the service identity. Enable it
-only for trusted callers or an isolated service whose filesystem, credentials,
-network access, and permissions are appropriate for those callers. Disabling the
-feature mitigates exposure; it does not make the enabled service a sandbox.
+```bash
+kubectl -n kubeflow delete deployment,service,serviceaccount ml-pipeline-visualizationserver --ignore-not-found
+# Istio installations only
+kubectl -n kubeflow delete authorizationpolicy,destinationrule ml-pipeline-visualizationserver --ignore-not-found
+# Verify that no legacy Pods remain after termination
+kubectl -n kubeflow get pods -l app=ml-pipeline-visualizationserver
+```
 
-In multi-user mode, the API server requires a nonempty namespace and permission to create both
-`pipelines.kubeflow.org/visualizations` and `pipelines.kubeflow.org/runs`
-in that namespace before the API server contacts the Python service. The stock
-Pipelines view role no longer grants visualization creation; the edit role does.
-Custom roles must grant both permissions to retain generation. This applies to
-all Python visualization types because built-in renderers can read sources
-available to the service identity, while CUSTOM executes supplied Python.
-Authorized requests route to
-`http://<VisualizationService.Name>.<namespace>:<VisualizationService.Port>`.
-There is no central-service fallback. The shipped profile controller does not
-provision tenant-local Python visualization services; operators opting in must
-provide them. Standalone installations use the configured central service.
+Check custom overlays and older per-profile deployments for additional copies.
+Keep the TensorBoard viewer controller and artifact proxy. See the
+[HTML example and per-profile cleanup instructions](../concepts/output-artifact.md#migrating-from-the-python-visualization-server).
 
 ## Database migration paths
 
@@ -232,31 +222,68 @@ coordinate manual DDL with all preparers. See
 [retention configuration](server-config.md#run-retention-and-index-preparation)
 for timeouts, staged activation, and PostgreSQL recovery.
 
-### Retained PostgreSQL image overlays
+### PostgreSQL preview
 
-PostgreSQL deployments retain the
-[MLMD concurrency limitation](https://github.com/kubeflow/pipelines/issues/14353).
-Updated database images do not resolve it or establish production support.
+PostgreSQL is a technology preview in KFP 2.18. Use MySQL for production.
+Concurrent PostgreSQL runs can create duplicate metadata types in ML Metadata
+(MLMD). See [#14353](https://github.com/kubeflow/pipelines/issues/14353).
 
-For existing PostgreSQL users, the supplied images move from 18.3 to 18.7 for the
-KFP database and from 14.7 to 14.25 for the legacy metadata database. Review the
-[cumulative PostgreSQL 14 migration notes](https://www.postgresql.org/docs/14/release.html)
-from your installed version. Conditional actions include index repairs described
-in [14.10](https://www.postgresql.org/docs/release/14.10/) and extension,
-logical-decoding, or encrypted-data follow-up in
-[14.24](https://www.postgresql.org/docs/release/14.24/).
+**KFP does not support an in-place upgrade from the experimental 2.17
+`platform-agnostic-postgresql` environment.** Fresh installations can start
+with empty storage. To keep existing data, plan an operator-managed migration
+before applying the 2.18 manifests. Two changes affect this environment.
 
-The [18.7](https://www.postgresql.org/docs/release/18.7/) and
-[14.25](https://www.postgresql.org/docs/release/14.25/) updates retain the existing
-major versions and do not require a dump/restore for same-major upgrades. Review
-their conditional `REINDEX` guidance; PostgreSQL 18 incremental-backup users
-should take a new full backup after updating. PostgreSQL 14.25 is expected to be
-the final release of the 14 series; this update does not change its support status.
+- **PostgreSQL 14 to 18.** KFP 2.17 used PostgreSQL 14.7. The 2.18 manifests
+  reuse the `postgres-pvc` claim name, but PostgreSQL 18 cannot read a
+  PostgreSQL 14 data directory. Changing the image does not convert the files.
+- **Two servers to one.** In 2.17, MLMD used a separate server and the
+  `metadata-postgres` claim. In 2.18, MLMD connects to the same PostgreSQL
+  server as KFP. Its database remains separate. Retaining only `postgres-pvc`
+  leaves the old MLMD data behind.
 
-The legacy image also moves from Alpine 3.17 to 3.23. If you use ICU collations,
-check for version mismatches and rebuild affected objects before refreshing their
-recorded collation version. Refreshing the version alone does not repair indexes.
-See [PostgreSQL collation guidance](https://www.postgresql.org/docs/14/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES).
+For a migration with downtime, pause writes and back up both servers.
+One option is to use PostgreSQL 18 tools to dump the pipeline, cache and
+MLMD databases (by default `mlpipeline`, `cachedb` and `mlmdpostgres`) and
+restore them into a fresh PostgreSQL 18 instance. Reconcile roles, ownership
+and grants from both sources. Verify run history and artifact lineage before
+resuming writes. Retain the original volumes for rollback.
+[`pg_upgrade`](https://www.postgresql.org/docs/18/pgupgrade.html) can upgrade
+one cluster but does not combine two clusters.
+
+**Already on PostgreSQL 18?** Moving from 18.6 to 18.7 does not require a
+dump and restore. See the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/18/upgrading.html).
+
+The [18.7 release notes](https://www.postgresql.org/docs/release/18.7/)
+include conditional `REINDEX` guidance. PostgreSQL 18 incremental-backup users
+should take a new full backup after updating.
+
+KFP 2.17's PostgreSQL 14.7 image used ICU 72.1. Both PostgreSQL images in
+KFP 2.18.3 used ICU 76.1.
+The updated PostgreSQL 18.7 image uses Alpine 3.25 with ICU 78.3.
+KFP's default schema uses libc collation and is unaffected by the ICU change.
+If your database contains
+objects that use ICU collations, check for collation version mismatches
+after upgrading. Rebuild affected objects, including indexes, before
+refreshing the recorded collation version. Refreshing alone does not
+repair indexes. Use
+[`ALTER COLLATION … REFRESH VERSION`](https://www.postgresql.org/docs/18/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES)
+for named collations. For a PostgreSQL 18 database with an ICU default,
+use [`ALTER DATABASE … REFRESH COLLATION VERSION`](https://www.postgresql.org/docs/18/sql-alterdatabase.html).
+
+#### Removed PostgreSQL 14 metadata overlay
+
+PostgreSQL 14 [reached end of life on November 12, 2026](https://www.postgresql.org/support/versioning/).
+This release removes `manifests/kustomize/base/metadata/overlays/postgres`.
+None of the six bundled KFP 2.18 PostgreSQL environments includes that
+overlay. They need no migration for this removal.
+
+Custom Kustomizations that import this directory will fail to render.
+Before upgrading, back up the separate MLMD database and preserve the
+`metadata-postgres` volume. Replace the import with your own database and
+MLMD configuration or migrate `mlmdpostgres` to the shared PostgreSQL 18
+server as described [above](#postgresql-preview). Verify metadata and
+lineage before pruning the old resources. Removing the import alone does
+not transfer data.
 
 ### MySQL image compatibility
 

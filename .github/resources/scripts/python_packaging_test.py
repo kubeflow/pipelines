@@ -33,8 +33,6 @@ class PythonPackagingTest(unittest.TestCase):
         for dockerfile, requirements in (
             ('Dockerfile', 'requirements.txt'),
             ('Dockerfile.tensorboard', 'src/tensorboard/requirements.txt'),
-            ('Dockerfile.visualization',
-             'src/apiserver/visualization/requirements.txt'),
             ('metadata_writer/Dockerfile', 'metadata_writer/requirements.txt'),
         ):
             with self.subTest(dockerfile=dockerfile):
@@ -45,8 +43,7 @@ class PythonPackagingTest(unittest.TestCase):
                               (backend / dockerfile).read_text())
 
     def test_runtime_asn1_and_tornado_security_floors(self):
-        for relative in ('backend', 'backend/src/apiserver/visualization',
-                         'backend/src/tensorboard'):
+        for relative in ('backend', 'backend/src/tensorboard'):
             lines = (ROOT / relative /
                      'requirements.txt').read_text().splitlines()
             pins = {
@@ -60,32 +57,6 @@ class PythonPackagingTest(unittest.TestCase):
                 if 'tornado' in pins:
                     self.assertGreaterEqual(
                         Version(pins['tornado']), Version('6.6'))
-
-    def test_visualization_mistune_dos_security_floor(self):
-        directory = ROOT / 'backend/src/apiserver/visualization'
-        specifiers = {}
-        for filename in ('requirements.in', 'requirements.txt'):
-            requirements = [
-                Requirement(line)
-                for line in (directory / filename).read_text().splitlines()
-                if line.startswith('mistune')
-            ]
-            self.assertEqual(len(requirements), 1, filename)
-            specifiers[filename] = requirements[0].specifier
-
-        declared = specifiers['requirements.in']
-        floor = Version('3.3.4')
-        self.assertTrue(
-            any(
-                bound.operator in ('>=', '>', '==',
-                                   '~=') and Version(bound.version) >= floor
-                for bound in declared),
-            f'Mistune must require {floor} or newer: {declared}')
-        pin, = specifiers['requirements.txt']
-        self.assertEqual(pin.operator, '==')
-        locked = Version(pin.version)
-        self.assertGreaterEqual(locked, floor)
-        self.assertIn(locked, declared)
 
     def test_artifact_preview_torch_platform_wheels(self) -> None:
         lines = (ROOT / 'samples/core/artifact_previews/requirements.txt'
@@ -215,7 +186,8 @@ class PythonPackagingTest(unittest.TestCase):
                 for line in (ROOT / path).read_text().splitlines()
                 if line.startswith('google-api-core')
             ]
-            for version, expected in (('3.9', '2.30.3'), ('3.13', '2.45.0')):
+            for version, expected in (('3.9', '2.30.3'), ('3.10', '2.46.1'),
+                                      ('3.13', '2.46.1')):
                 with self.subTest(path=path, python=version):
                     selected = [
                         r for r in requirements
@@ -226,7 +198,7 @@ class PythonPackagingTest(unittest.TestCase):
                     ]
                     self.assertEqual(len(selected), 1)
                     self.assertIn(expected, selected[0].specifier)
-                    if version == '3.13':
+                    if version != '3.9':
                         self.assertNotIn('2.28.1', selected[0].specifier)
 
     def test_release_locks_cover_supported_python_and_windows(self) -> None:

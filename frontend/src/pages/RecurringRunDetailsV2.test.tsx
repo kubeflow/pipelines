@@ -118,7 +118,7 @@ describe('RecurringRunDetailsV2', () => {
       expect(getPipelineVersionSpy).toHaveBeenCalled();
     });
 
-    screen.getByText('Enabled');
+    await screen.findByText('Enabled');
     screen.getByText('Yes');
     screen.getByText('Trigger');
     screen.getByText('Every 1 hours');

@@ -18,9 +18,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
+
+import yaml
 
 SCRIPT_PATH = Path(__file__).with_name('sync_argo_versions.py')
 SPEC = importlib.util.spec_from_file_location('sync_argo_versions', SCRIPT_PATH)
@@ -34,22 +37,17 @@ class SyncArgoVersionsTest(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.repo_root = Path(self.temporary_directory.name)
         files = {
-            'third_party/argo/VERSION': 'v4.1.2\n',
+            'third_party/argo/VERSION':
+                'v4.1.2\n',
             # Promote the previous current release into the compatibility slot
             # to verify replacements do not cascade into the new current one.
-            'third_party/argo/COMPATIBILITY_VERSION': 'v4.0.5\n',
-            '.github/workflows/e2e-test.yml':
-                ('        argo_version: ["v3.7.14", "v4.0.5"]\n'),
-            '.github/workflows/api-server-tests.yml': (
-                '        argo_version: ["v3.7.14", "v4.0.5"]\n'
-                "          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.0.5' }}\n"
-            ),
+            'third_party/argo/COMPATIBILITY_VERSION':
+                'v4.0.5\n',
             '.github/resources/runtime-base-images.txt':
                 ('quay.io/argoproj/workflow-controller:v3.7.14\n'
                  'quay.io/argoproj/argoexec:v3.7.14\n'
                  'quay.io/argoproj/workflow-controller:v4.0.5\n'
                  'quay.io/argoproj/argoexec:v4.0.5\n'),
-            'AGENTS.md': 'Argo v3.7.14 and v4.0.5\n',
         }
         for relative_path, contents in files.items():
             path = self.repo_root / relative_path
@@ -59,93 +57,72 @@ class SyncArgoVersionsTest(unittest.TestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
-    def test_sync_updates_compatibility_and_current_references(self):
-        changed_paths = sync_argo_versions.sync(self.repo_root)
-
-        self.assertEqual(len(changed_paths), 4)
-        for relative_path in sync_argo_versions.CI_REFERENCE_PATHS:
-            contents = (self.repo_root /
-                        relative_path).read_text(encoding='utf-8')
-            self.assertNotIn('v3.7.14', contents)
-        workflow = (self.repo_root /
-                    '.github/workflows/e2e-test.yml').read_text(
-                        encoding='utf-8')
-        self.assertIn('v4.0.5', workflow)
-        self.assertIn('v4.1.2', workflow)
-        self.assertIn(
-            'Argo v4.0.5 and v4.1.2',
-            (self.repo_root / 'AGENTS.md').read_text(encoding='utf-8'),
-        )
-
-        self.assertEqual(
-            sync_argo_versions.sync(self.repo_root, check=True), [])
-
-    def test_each_workflow_requires_both_supported_versions(self):
-        self.add_runtime_files()
-        sync_argo_versions.sync(self.repo_root)
-        incomplete = (
-            'argo_version: ["v4.0.5"]\n',
-            'argo_version: ["v4.1.2"]\n',
-            'argo_version: ${{ matrix.argo_version }}\n',
-        )
-        with mock.patch.object(sync_argo_versions, '_tidied_module') as tidy:
-            for relative_path in sync_argo_versions.WORKFLOW_PATHS:
-                path = self.repo_root / relative_path
-                original = path.read_text()
-                for contents in incomplete:
-                    path.write_text(contents)
-                    before = self.snapshot()
-                    for check in (False, True):
-                        with self.subTest(
-                                path=relative_path, contents=contents,
-                                check=check):
-                            with self.assertRaises(ValueError) as error:
-                                sync_argo_versions.sync(
-                                    self.repo_root, scope='all', check=check)
-                            self.assertIn(
-                                str(relative_path), str(error.exception))
-                            self.assertEqual(before, self.snapshot())
-                path.write_text(original)
-            tidy.assert_not_called()
-
-    def test_workflows_require_matching_source_version_pairs(self):
-        path = self.repo_root / sync_argo_versions.WORKFLOW_PATHS[0]
-        path.write_text('argo_version: ["v3.7.14", "v4.1.2"]\n')
+    def test_ci_sync_only_updates_argo_images(self) -> None:
+        path = self.repo_root / sync_argo_versions.PRELOAD_PATH
+        unrelated = 'quay.io/another/image:v4.0.5\n'
+        path.write_text(path.read_text() + unrelated)
         before = self.snapshot()
-        for check in (False, True):
-            with self.subTest(check=check):
-                with self.assertRaisesRegex(ValueError,
-                                            'two Argo versions in CI matrices'):
-                    sync_argo_versions.sync(self.repo_root, check=check)
-                self.assertEqual(before, self.snapshot())
-
-    def test_single_version_jobs_preserve_workflow_coverage(self):
-        for relative_path in sync_argo_versions.WORKFLOW_PATHS:
-            path = self.repo_root / relative_path
-            path.write_text(
-                path.read_text() + 'legacy_job:\n  argo_version: ["v3.7.14"]\n'
-                'input:\n  argo_version: ${{ matrix.argo_version }}\n')
-        sync_argo_versions.sync(self.repo_root)
-        for relative_path in sync_argo_versions.WORKFLOW_PATHS:
-            contents = (self.repo_root / relative_path).read_text()
-            self.assertIn('argo_version: ["v4.0.5", "v4.1.2"]', contents)
-            self.assertIn('legacy_job:\n  argo_version: ["v4.0.5"]', contents)
+        self.assertEqual(
+            sync_argo_versions.sync(self.repo_root, check=True), [path])
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(sync_argo_versions.sync(self.repo_root), [path])
+        expected = [
+            f'quay.io/argoproj/{image}:{tag}' for tag in ('v4.0.5', 'v4.1.2')
+            for image in ('workflow-controller', 'argoexec')
+        ]
+        self.assertEqual(path.read_text().splitlines(),
+                         expected + [unrelated.strip()])
         self.assertEqual(
             sync_argo_versions.sync(self.repo_root, check=True), [])
 
-    def test_check_reports_changes_without_writing(self):
-        changed_paths = sync_argo_versions.sync(self.repo_root, check=True)
+    def run_script(self, *args: str) -> subprocess.CompletedProcess:
+        script = self.repo_root / '.github/resources/scripts/sync_argo_versions.py'
+        script.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SCRIPT_PATH, script)
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            capture_output=True,
+            text=True)
 
-        self.assertEqual(len(changed_paths), 4)
-        self.assertIn(
-            'v4.0.5',
-            (self.repo_root /
-             '.github/workflows/e2e-test.yml').read_text(encoding='utf-8'),
-        )
+    def test_invalid_pins_do_not_emit_any_outputs(self) -> None:
+        retained = self.repo_root / sync_argo_versions.COMPATIBILITY_PATH
+        for tag in ('v4.0.1٢', 'v4.0.5-rc1', 'v4.0.5\nextra=value', 'v4.1.1',
+                    'v4.2.0'):
+            with self.subTest(tag=tag):
+                retained.write_text(tag + '\n')
+                result = self.run_script('--github-output')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
+    def test_stale_docs_show_refresh_command(self) -> None:
+        self.add_runtime_files()
+        readme = self.repo_root / 'README.md'
+        readme.write_text(readme.read_text().replace('v4.1 |', 'v4.2 |'))
+        result = self.run_script('--scope', 'docs', '--check')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('README.md', result.stdout)
+        self.assertIn('make -C third_party/argo update_docs', result.stdout)
+
+    def test_readme_preserves_table_padding(self) -> None:
+        self.add_runtime_files()
+        path = self.repo_root / 'README.md'
+        row = '|  Argo Workflows  |  v4.0,  v4.1   |'
+        padded = path.read_text().replace('| Argo Workflows | v4.0, v4.1 |',
+                                          row)
+        path.write_text(padded)
+        self.assertEqual(
+            sync_argo_versions.planned_contents(self.repo_root, 'docs')[path],
+            padded)
+        path.write_text(padded.replace('v4.1   |', 'v4.2   |'))
+        self.assertEqual(
+            sync_argo_versions.planned_contents(self.repo_root, 'docs')[path],
+            padded)
 
     def add_runtime_files(self):
         module = 'github.com/argoproj/argo-workflows/v4'
         files = {
+            'README.md':
+                '| Argo Workflows | v4.0, v4.1 |\nUnrelated v4.1.2\n',
             'go.mod':
                 'module example.test/pipelines\n\ngo 1.27.0\n\ntoolchain go1.27.1\n\nrequire '
                 + module + ' v4.1.2\n',
@@ -198,7 +175,7 @@ class SyncArgoVersionsTest(unittest.TestCase):
                 side_effect=self.resolved_module):
             changed = sync_argo_versions.sync(
                 self.repo_root, scope='all', version='v4.1.4')
-            self.assertEqual(len(changed), 14)
+            self.assertEqual(len(changed), 11)
             self.assertEqual(
                 (self.repo_root / 'third_party/argo/VERSION').read_text(),
                 'v4.1.4\n')
@@ -227,6 +204,100 @@ class SyncArgoVersionsTest(unittest.TestCase):
             self.assertEqual(
                 sync_argo_versions.sync(
                     self.repo_root, scope='all', check=True), [])
+
+    def test_minor_image_proposal_keeps_retained_lane_and_updates_readme(
+            self) -> None:
+        self.add_runtime_files()
+        deployment = self.repo_root / sync_argo_versions.MANIFEST_ROOT / 'base/workflow-controller-deployment-patch.yaml'
+        deployment.write_text(deployment.read_text().replace(
+            'workflow-controller:v4.1.2', 'workflow-controller:v4.2.0'))
+        planned = sync_argo_versions.planned_contents(self.repo_root, 'all',
+                                                      'v4.2.0')
+        self.assertIn('argoexec:v4.2.0', planned[deployment])
+        self.assertIn('argo-workflows/v4 v4.2.0',
+                      planned[self.repo_root / 'go.mod'])
+        readme = planned[self.repo_root / 'README.md']
+        self.assertIn('| Argo Workflows | v4.0, v4.2 |', readme)
+        self.assertIn('Unrelated v4.1.2', readme)
+        self.assertNotIn(
+            self.repo_root / 'third_party/argo/COMPATIBILITY_VERSION', planned)
+
+    def test_candidates_cannot_collapse_minor_lanes_or_bypass_major_review(
+            self) -> None:
+        self.add_runtime_files()
+        # A partially updated dependency PR may already contain a new Go module.
+        module = self.repo_root / 'go.mod'
+        module.write_text(module.read_text().replace('/v4 v4.1.2',
+                                                     '/v5 v5.0.0'))
+        before = self.snapshot()
+        for target, reason in [('v4.0.6', 'older minor'),
+                               ('v5.0.0', 'major upgrades')]:
+            with self.subTest(target=target), self.assertRaisesRegex(
+                    ValueError, reason):
+                sync_argo_versions.sync(
+                    self.repo_root, scope='all', version=target, check=True)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_primary_jobs_deploy_the_candidate_and_retained_versions(
+            self) -> None:
+        root = SCRIPT_PATH.parents[3]
+        retained = (
+            root /
+            'third_party/argo/COMPATIBILITY_VERSION').read_text().strip()
+        current = (root / 'third_party/argo/VERSION').read_text().strip()
+        major, minor, patch = (int(part) for part in current[1:].split('.'))
+        jobs = {
+            'api-server-tests.yml':
+                ('api-test-standalone', 'api-test-k8s-native'),
+            'e2e-test.yml': ('end-to-end-scenario-tests',),
+        }
+        for target in (current, f'v{major}.{minor}.{patch + 1}',
+                       f'v{major}.{minor + 1}.0'):
+            planned = sync_argo_versions.planned_contents(root, 'all', target)
+            self.assertFalse(
+                any((root / '.github/workflows') in path.parents
+                    for path in planned))
+            (self.repo_root / sync_argo_versions.VERSION_PATH).write_text(
+                planned[root / sync_argo_versions.VERSION_PATH])
+            (self.repo_root /
+             sync_argo_versions.COMPATIBILITY_PATH).write_text(retained)
+            result = self.run_script('--github-output')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = dict(
+                line.split('=', 1) for line in result.stdout.splitlines())
+            self.assertEqual(outputs, {
+                'argo_version': target,
+                'argo_compatibility_version': retained
+            })
+            values = {
+                '${{ needs.build.outputs.' + key + ' }}': value
+                for key, value in outputs.items()
+            }
+            for filename, names in jobs.items():
+                path = root / '.github/workflows' / filename
+                workflow = yaml.safe_load(path.read_text())
+                for job in workflow['jobs'].values():
+                    matrix = job.get('strategy', {}).get('matrix', {})
+                    for lane in [matrix, *matrix.get('include', [])]:
+                        if 'argo_version' in lane:
+                            pins = lane['argo_version']
+                            for pin in pins if isinstance(pins,
+                                                          list) else [pins]:
+                                self.assertIn(pin, values)
+                for name in names:
+                    with self.subTest(job=name, target=target):
+                        job = workflow['jobs'][name]
+                        matrix = job['strategy']['matrix']['argo_version']
+                        self.assertCountEqual([values[pin] for pin in matrix],
+                                              [retained, target])
+                        (deploy,) = [
+                            step for step in job['steps']
+                            if step.get('uses') == './.github/actions/deploy'
+                        ]
+                        self.assertEqual(
+                            deploy['with']['argo_version'],
+                            '${{ matrix.argo_version }}',
+                        )
 
     def test_all_completes_a_partially_updated_dependabot_module(self):
         self.add_runtime_files()
@@ -292,24 +363,6 @@ class SyncArgoVersionsTest(unittest.TestCase):
             self.assertIn(self.repo_root / 'go.sum', changed)
             self.assertEqual(before, self.snapshot())
 
-    def test_ci_replacement_does_not_match_version_prefix(self):
-        for path in sync_argo_versions.WORKFLOW_PATHS:
-            (self.repo_root /
-             path).write_text('argo_version: ["v4.1.2", "v4.1.20"]\n')
-        (self.repo_root / 'third_party/argo/VERSION').write_text('v4.2.0\n')
-        (self.repo_root /
-         'third_party/argo/COMPATIBILITY_VERSION').write_text('v4.1.4\n')
-        (self.repo_root / 'AGENTS.md').write_text('Argo v4.1.2 and v4.1.20\n')
-        preload = self.repo_root / '.github/resources/runtime-base-images.txt'
-        preload.write_text(preload.read_text().replace('v3.7.14',
-                                                       'v4.1.2').replace(
-                                                           'v4.0.5', 'v4.1.20'))
-        sync_argo_versions.sync(self.repo_root)
-        self.assertEqual((self.repo_root / 'AGENTS.md').read_text(),
-                         'Argo v4.1.4 and v4.2.0\n')
-        self.assertEqual(
-            sync_argo_versions.sync(self.repo_root, check=True), [])
-
     def test_preload_validation_rejects_missing_duplicate_stale_or_digest_pins(
             self):
         path = self.repo_root / '.github/resources/runtime-base-images.txt'
@@ -326,14 +379,6 @@ class SyncArgoVersionsTest(unittest.TestCase):
                                             'runtime-base-images.txt'):
                     sync_argo_versions.sync(self.repo_root)
                 self.assertEqual(before, self.snapshot())
-
-    def test_ci_rejects_prerelease_lanes(self):
-        path = self.repo_root / sync_argo_versions.WORKFLOW_PATHS[0]
-        path.write_text('argo_version: ["v3.7.14", "v4.0.5-rc1"]\n')
-        before = self.snapshot()
-        with self.assertRaisesRegex(ValueError, 'exact stable Argo version'):
-            sync_argo_versions.sync(self.repo_root)
-        self.assertEqual(before, self.snapshot())
 
     def test_make_can_select_compatibility_runtime_without_updating_go(self):
         self.add_runtime_files()

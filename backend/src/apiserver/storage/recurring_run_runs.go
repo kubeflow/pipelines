@@ -50,30 +50,22 @@ func recurringRunReplayQuery(q dialect.QuoteFunction, jobID, displayName string)
 		OrderBy(q("CreatedAtInSec")+" DESC", q("UUID")+" DESC").Limit(1)
 }
 
-// recurringRunAssociation matches GetRun's legacy fallback without allowing a
-// stale reference to override an explicit JobUUID. EXISTS cannot multiply runs.
-func recurringRunAssociation(q dialect.QuoteFunction, jobID string) sq.Sqlizer {
+// Keep the union narrow so adoption only loads manifests for matching IDs.
+func recurringRunAssociation(q dialect.QuoteFunction, jobID string) sq.SelectBuilder {
 	run := dialect.QualifiedColumn(q, "run_details")
-	ref := dialect.QualifiedColumn(q, "resource_references")
-	references := sq.Select("1").From(q("resource_references")).
-		Where(sq.Expr(ref("ResourceUUID") + " = " + run("UUID"))).
-		Where(sq.Eq{ref("ResourceType"): model.RunResourceType,
-			ref("ReferenceType"): model.JobResourceType, ref("ReferenceUUID"): jobID})
-	return sq.Or{
-		sq.Eq{run("JobUUID"): jobID},
-		sq.And{
-			sq.Or{sq.Eq{run("JobUUID"): ""}, sq.Eq{run("JobUUID"): nil}},
-			sq.Expr("EXISTS (?)", references),
-		},
-	}
+	direct, legacy := recurringRunBranches(q, jobID, run("UUID"))
+	return direct.SuffixExpr(sq.Expr("UNION ALL ?", legacy))
+}
+
+func recurringRunInventoryQuery(q dialect.QuoteFunction, jobID string) sq.SelectBuilder {
+	return sq.Select(q("UUID")).FromSelect(recurringRunAssociation(q, jobID), q("candidates")).OrderBy(q("UUID"))
 }
 
 // ListRunIDsForRecurringRun inventories only runs associated with one schedule,
 // including legacy references. Call GetRun to resolve each row's other fields.
 func (s *RunStore) ListRunIDsForRecurringRun(jobID string) ([]string, error) {
 	q := s.dbDialect.QuoteIdentifier
-	query, args, err := s.dbDialect.FinalizeSelect(sq.Select(q("UUID")).From(q("run_details")).
-		Where(recurringRunAssociation(q, jobID)).OrderBy(q("UUID")))
+	query, args, err := s.dbDialect.FinalizeSelect(recurringRunInventoryQuery(q, jobID))
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to build run inventory for recurring run %s", jobID)
 	}
