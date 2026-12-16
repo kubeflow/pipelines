@@ -21,7 +21,7 @@ import {
 } from 'src/generated/pipeline_spec';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { getStringEnumKey } from 'src/lib/Utils';
-import { getComponentSpec } from 'src/lib/v2/NodeUtils';
+import { getComponentSpec, getLayerComponentSpec, getTaskSpec } from 'src/lib/v2/NodeUtils';
 import {
   getKeysFromArtifactNodeKey,
   getTaskKeyFromNodeKey,
@@ -87,7 +87,8 @@ interface TaskNodeDetailProps {
 function TaskNodeDetail({ templateString, pipelineSpec, element, layers }: TaskNodeDetailProps) {
   const taskKey = getTaskKeyFromNodeKey(element.id);
   const componentSpec = getComponentSpec(pipelineSpec, layers, taskKey);
-  if (!componentSpec) {
+  const taskSpec = getTaskSpec(pipelineSpec, layers, taskKey);
+  if (!componentSpec || !taskSpec) {
     return NODE_INFO_UNKNOWN;
   }
 
@@ -95,6 +96,7 @@ function TaskNodeDetail({ templateString, pipelineSpec, element, layers }: TaskN
   const inputParameters = getInputParameters(componentSpec);
   const outputArtifacts = getOutputArtifacts(componentSpec);
   const outputParameters = getOutputParameters(componentSpec);
+  const staticCollectionBindings = getStaticCollectionBindings(taskSpec);
 
   const container = WorkflowUtils.getContainer(componentSpec, templateString);
   const args = container?.args;
@@ -121,6 +123,11 @@ function TaskNodeDetail({ templateString, pipelineSpec, element, layers }: TaskN
       {outputParameters && (
         <div>
           <DetailsTable title='Output Parameters' fields={outputParameters} />
+        </div>
+      )}
+      {staticCollectionBindings.length > 0 && (
+        <div>
+          <DetailsTable title='Static List Bindings' fields={staticCollectionBindings} />
         </div>
       )}
       {image && (
@@ -161,6 +168,50 @@ function TaskNodeDetail({ templateString, pipelineSpec, element, layers }: TaskN
   );
 }
 
+export function getStaticCollectionBindings(
+  taskSpec: NonNullable<ReturnType<typeof getTaskSpec>>,
+): Array<KeyValue<string>> {
+  const bindings: Array<KeyValue<string>> = [];
+  for (const [inputName, inputSpec] of Object.entries(taskSpec.inputs?.artifacts || {})) {
+    if (!inputSpec.artifactList) {
+      continue;
+    }
+    bindings.push([
+      inputName,
+      JSON.stringify(
+        inputSpec.artifactList.items.map((item, position) => {
+          const source = item.taskOutputArtifact
+            ? `${item.taskOutputArtifact.producerTask}.${item.taskOutputArtifact.outputArtifactKey}`
+            : `component input ${item.componentInputArtifact}`;
+          return `[${position}] ${source}`;
+        }),
+      ),
+    ]);
+  }
+  for (const [inputName, inputSpec] of Object.entries(taskSpec.inputs?.parameters || {})) {
+    if (!inputSpec.parameterList) {
+      continue;
+    }
+    bindings.push([
+      inputName,
+      JSON.stringify(
+        inputSpec.parameterList.items.map((item, position) => {
+          if (!item.taskOutputParameter && item.componentInputParameter === undefined) {
+            return `[${position}] constant ${JSON.stringify(item.constant ?? null)}`;
+          }
+          const source = item.taskOutputParameter
+            ? `${item.taskOutputParameter.producerTask}.${item.taskOutputParameter.outputParameterKey}`
+            : `component input ${item.componentInputParameter}`;
+          return item.parameterExpressionSelector
+            ? `[${position}] ${source} (${item.parameterExpressionSelector})`
+            : `[${position}] ${source}`;
+        }),
+      ),
+    ]);
+  }
+  return bindings;
+}
+
 interface ArtifactNodeDetailProps {
   pipelineSpec: PipelineSpec;
   element: PipelineFlowElement;
@@ -169,6 +220,15 @@ interface ArtifactNodeDetailProps {
 
 function ArtifactNodeDetail({ pipelineSpec, element, layers }: ArtifactNodeDetailProps) {
   const [taskKey, artifactKey] = getKeysFromArtifactNodeKey(element.id);
+  if (!taskKey) {
+    return (
+      <InputArtifactNodeDetail
+        pipelineSpec={pipelineSpec}
+        artifactKey={artifactKey}
+        layers={layers}
+      />
+    );
+  }
   const componentSpec = getComponentSpec(pipelineSpec, layers, taskKey);
 
   if (!componentSpec) {
@@ -188,6 +248,39 @@ function ArtifactNodeDetail({ pipelineSpec, element, layers }: ArtifactNodeDetai
           <DetailsTable title='Artifact Info' fields={artifactInfo} />
         </div>
       )}
+    </div>
+  );
+}
+
+interface InputArtifactNodeDetailProps {
+  pipelineSpec: PipelineSpec;
+  artifactKey: string;
+  layers: string[];
+}
+
+// An artifact node without a producer task is an input of the DAG shown at
+// these layers, so its type comes from that DAG's input definitions.
+function InputArtifactNodeDetail({
+  pipelineSpec,
+  artifactKey,
+  layers,
+}: InputArtifactNodeDetailProps) {
+  const componentSpec = getLayerComponentSpec(pipelineSpec, layers);
+  const artifactType = componentSpec
+    ? getInputArtifacts(componentSpec).find(([key]) => key === artifactKey)
+    : undefined;
+  if (!componentSpec || !artifactType) {
+    return NODE_INFO_UNKNOWN;
+  }
+  const isPipelineInput = componentSpec === pipelineSpec.root;
+  const artifactInfo: Array<KeyValue<string>> = [
+    ['Source', isPipelineInput ? 'Pipeline input' : 'DAG input'],
+    ['Artifact Name', artifactKey],
+    ['Artifact Type', artifactType[1]],
+  ];
+  return (
+    <div>
+      <DetailsTable title='Artifact Info' fields={artifactInfo} />
     </div>
   );
 }

@@ -131,13 +131,45 @@ func TestNativeStoresPostgreSQL(t *testing.T) {
 	require.Len(t, linkPage, 1)
 	require.Equal(t, 1, total)
 
-	_, err = tasks.UpdateTask(&model.Task{UUID: task.UUID, DisplayName: "Updated"})
+	// Exercise replay-safe artifact creation against the real PostgreSQL dialect.
+	replayURI := "s3://native-postgres/replay-artifact"
+	replayArtifactInput := &model.Artifact{
+		Namespace:   "pg-ns",
+		Name:        "ReplayResult",
+		Description: "PostgreSQL replay-safe artifact",
+		URI:         &replayURI,
+	}
+	replayLinkInput := &model.ArtifactTask{
+		TaskID:      task.UUID,
+		RunUUID:     "pg-run",
+		Type:        model.IOType(apiv2.IOType_OUTPUT),
+		ArtifactKey: "replay-result",
+		Producer:    model.JSONData{"taskName": "producer"},
+	}
+
+	replayArtifact, replayLink, err := artifacts.CreateArtifactWithTask(
+		replayArtifactInput,
+		replayLinkInput,
+		"pg-replay-1",
+	)
 	require.NoError(t, err)
-	require.NoError(t, tasks.ResetTasksForRetry([]string{task.UUID}))
+
+	replayedArtifact, replayedLink, err := artifacts.CreateArtifactWithTask(
+		replayArtifactInput,
+		replayLinkInput,
+		"pg-replay-1",
+	)
+	require.NoError(t, err)
+	require.Equal(t, replayArtifact.UUID, replayedArtifact.UUID)
+	require.Equal(t, replayLink.UUID, replayedLink.UUID)
+
+	_, err = tasks.UpdateTask(&model.Task{UUID: task.UUID, DisplayName: "Updated", State: model.TaskStatus(apiv2.PipelineTask_FAILED)})
+	require.NoError(t, err)
+	require.NoError(t, tasks.ResetTasksForRetry("pg-run", 0, []string{task.UUID}))
 	loaded, err = tasks.GetTask(task.UUID)
 	require.NoError(t, err)
 	require.Equal(t, model.TaskStatus(apiv2.PipelineTask_RUNNING), loaded.State)
-	require.NoError(t, links.DeleteOutputArtifactTasksByTaskIDs([]string{task.UUID}))
+	require.Empty(t, loaded.OutputArtifactsHydrated)
 	require.NoError(t, tasks.DeleteTasksForRun(nil, "pg-run"))
 	count, err := tasks.GetTaskCountForRun("pg-run")
 	require.NoError(t, err)

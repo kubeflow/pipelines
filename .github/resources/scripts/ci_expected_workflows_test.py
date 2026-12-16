@@ -16,9 +16,13 @@
 
 import ast
 import json
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+from generate_ci_workflow_inventory import local_inventory
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = ROOT / '.github/resources/scripts/ci_expected_workflows.js'
@@ -191,9 +195,7 @@ def good_run(**overrides):
 
 class ExpectedWorkflowsTest(unittest.TestCase):
     def test_completion_selector_covers_master_and_release_workflows(self):
-        inventory = json.loads(
-            (ROOT / '.github/resources/ci-workflow-inventory.json').read_text()
-        )
+        inventory = local_inventory()
         expected = [
             workflow['name']
             for workflow in inventory['workflows']
@@ -227,7 +229,43 @@ class ExpectedWorkflowsTest(unittest.TestCase):
                 break
         self.assertCountEqual(names, expected)
 
+    def test_combined_triggers_without_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / '.github/resources/scripts'
+            scripts.mkdir(parents=True)
+            shutil.copy(
+                MODULE.with_name('generate_ci_workflow_inventory.py'), scripts
+            )
+            workflows = root / '.github/workflows'
+            workflows.mkdir()
+            workflow = workflows / 'ci-scripts-tests.yml'
+            workflow.write_text(
+                'name: CI Scripts Tests\non:\n  pull_request:\n    paths:\n'
+                '      - test/retention-index-mysql-recovery.py\n'
+                '      - .github/workflows/e2e-nested.yml\n'
+                'jobs:\n  test:\n    runs-on: ubuntu-latest\n'
+                '    steps: [{run: echo ok}]\n'
+            )
+            result = node(f"""
+const loaded = gate.loadLocalInventory({json.dumps(directory)});
+console.log(JSON.stringify(loaded.inventory.workflows[0].pull_request.paths));
+""")
+            self.assertEqual(
+                result,
+                [
+                    'test/retention-index-mysql-recovery.py',
+                    '.github/workflows/e2e-nested.yml',
+                ],
+            )
+            self.assertFalse(
+                (scripts.parent / 'ci-workflow-inventory.json').exists()
+            )
+
     def test_inventory_matches_every_workflow_trigger_header(self):
+        self.assertFalse(
+            (ROOT / '.github/resources/ci-workflow-inventory.json').exists()
+        )
         result = node("""
 const loaded = gate.loadLocalInventory(process.cwd());
 console.log(JSON.stringify(loaded.inventory.workflows.length));
@@ -900,9 +938,7 @@ console.log(JSON.stringify(['root.py', 'a/b.py', 'sdk/no.py', 'sdk/keep.py']
         # the trailing "Maintainer investigation required." must survive. The
         # longest real inventory path is used so an accidental re-introduction
         # of the prefix would push the reason past the limit.
-        inventory = json.loads(
-            (ROOT / '.github/resources/ci-workflow-inventory.json').read_text()
-        )
+        inventory = local_inventory()
         longest = max(workflow['path'] for workflow in inventory['workflows'])
         for associated_prs, fragment in [
             ([], 'no merged PR for base '),

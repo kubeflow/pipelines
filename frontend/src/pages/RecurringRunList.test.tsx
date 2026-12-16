@@ -213,10 +213,13 @@ describe('RecurringRunList', () => {
   });
 
   it('calls error callback when loading recurring runs fails', async () => {
-    TestUtils.makeErrorResponseOnce(listRecurringRunsSpy as any, 'bad stuff happened');
+    mockNRecurringRuns(1, {});
     const props = generateProps();
     renderRecurringRunList(props);
     await loadRecurringRuns({});
+    TestUtils.makeErrorResponseOnce(listRecurringRunsSpy as any, 'bad stuff happened');
+    await act(async () => getInstance().refresh());
+    expect(lastCustomTableProps.rows[0]?.id).toBe('testrecurringrun1');
 
     expect(props.onError).toHaveBeenLastCalledWith(
       'Error: failed to fetch recurring runs.',

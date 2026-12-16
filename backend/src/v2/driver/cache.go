@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
 
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -46,45 +45,7 @@ func getFingerPrint(opts common.Options, executorInput *pipelinespec.ExecutorInp
 		hash.Write([]byte(opts.Task.GetCachingOptions().GetCacheKey()))
 		return hex.EncodeToString(hash.Sum(nil)), nil
 	}
-	outputParametersTypeMap := make(map[string]string)
-	for outputParamName, outputParamSpec := range opts.Component.GetOutputDefinitions().GetParameters() {
-		outputParametersTypeMap[outputParamName] = outputParamSpec.GetParameterType().String()
-	}
-	userCmdArgs := make([]string, 0, len(opts.Container.Command)+len(opts.Container.Args))
-	userCmdArgs = append(userCmdArgs, opts.Container.Command...)
-	userCmdArgs = append(userCmdArgs, opts.Container.Args...)
-	// Fold pipeline identity into the fingerprint so namespace-wide cache lookups
-	// do not accidentally reuse results across different pipelines.
-	userCmdArgs = append(userCmdArgs, fmt.Sprintf("__kfp_pipeline_name=%s", opts.PipelineName))
-
-	// Deduplicate PVC names and sort them to ensure consistent fingerprint generation.
-	pvcNamesMap := map[string]struct{}{}
-	for _, pvcName := range pvcNames {
-		pvcNamesMap[pvcName] = struct{}{}
-	}
-
-	sortedPVCNames := make([]string, 0, len(pvcNamesMap))
-	for pvcName := range pvcNamesMap {
-		sortedPVCNames = append(sortedPVCNames, pvcName)
-	}
-	sort.Strings(sortedPVCNames)
-
-	// Env is passed in its original order and is not deduplicated, because a
-	// $(VAR) reference expands from the entries defined before it.
-	cacheKey, err := cacheutils.GenerateCacheKey(
-		executorInput.GetInputs(),
-		executorInput.GetOutputs(),
-		outputParametersTypeMap,
-		userCmdArgs,
-		opts.Container.Image,
-		sortedPVCNames,
-		opts.Container.GetEnv(),
-	)
-	if err != nil {
-		return "", fmt.Errorf("failure while generating CacheKey: %w", err)
-	}
-	fingerPrint, err := cacheutils.GenerateFingerPrint(cacheKey)
-	return fingerPrint, err
+	return cacheutils.AutomaticFingerprint(executorInput, opts.Component.GetOutputDefinitions(), opts.Container, pvcNames, &opts.PipelineName)
 }
 
 // getFingerPrintsAndID computes the cache fingerprint for the current task and,

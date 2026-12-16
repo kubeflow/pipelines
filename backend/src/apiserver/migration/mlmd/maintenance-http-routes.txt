@@ -1,0 +1,47 @@
+# Public HTTP operations outside the current combined Swagger document.
+GET /apis/v2/runs/{run_id}/nodes/{node_id}/artifacts/{artifact_name}:read
+GET /apis/v2/runs/{run_id}/nodes/{node_id}/log
+POST /apis/v2/transfer/export
+POST /apis/v2/transfer/import
+
+# Retirement coverage for KFP 2.18: v1 Swagger plus dedicated router endpoints
+# and the v2beta1 visualization endpoint removed from the current API.
+GET /apis/v1alpha1/runs/{run_id}/nodes/{node_id}/log
+GET /apis/v1beta1/runs/{run_id}/nodes/{node_id}/artifacts/{artifact_name}:read
+POST /apis/v2beta1/visualizations/{resource_name}
+GET /apis/v1beta1/experiments
+POST /apis/v1beta1/experiments
+DELETE /apis/v1beta1/experiments/{id}
+GET /apis/v1beta1/experiments/{id}
+POST /apis/v1beta1/experiments/{id}:archive
+POST /apis/v1beta1/experiments/{id}:unarchive
+GET /apis/v1beta1/healthz
+GET /apis/v1beta1/jobs
+POST /apis/v1beta1/jobs
+DELETE /apis/v1beta1/jobs/{id}
+GET /apis/v1beta1/jobs/{id}
+POST /apis/v1beta1/jobs/{id}/disable
+POST /apis/v1beta1/jobs/{id}/enable
+GET /apis/v1beta1/namespaces/{namespace}/pipelines/{name}
+GET /apis/v1beta1/pipeline_versions
+POST /apis/v1beta1/pipeline_versions
+DELETE /apis/v1beta1/pipeline_versions/{version_id}
+GET /apis/v1beta1/pipeline_versions/{version_id}
+GET /apis/v1beta1/pipeline_versions/{version_id}/templates
+GET /apis/v1beta1/pipelines
+POST /apis/v1beta1/pipelines
+POST /apis/v1beta1/pipelines/upload
+POST /apis/v1beta1/pipelines/upload_version
+DELETE /apis/v1beta1/pipelines/{id}
+GET /apis/v1beta1/pipelines/{id}
+GET /apis/v1beta1/pipelines/{id}/templates
+POST /apis/v1beta1/pipelines/{pipeline_id}/default_version/{version_id}
+GET /apis/v1beta1/runs
+POST /apis/v1beta1/runs
+DELETE /apis/v1beta1/runs/{id}
+POST /apis/v1beta1/runs/{id}:archive
+POST /apis/v1beta1/runs/{id}:unarchive
+GET /apis/v1beta1/runs/{run_id}
+POST /apis/v1beta1/runs/{run_id}/retry
+POST /apis/v1beta1/runs/{run_id}/terminate
+POST /apis/v1beta1/runs/{run_id}:reportMetrics

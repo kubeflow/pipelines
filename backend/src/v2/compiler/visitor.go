@@ -191,6 +191,9 @@ func (state *pipelineDFS) dfs(name string, component *pipelinespec.ComponentSpec
 			return componentError(fmt.Errorf("task %s references component %q, which is not defined in the pipeline spec's components. Add the component or fix the task's componentRef",
 				describeTask(key, task), refName))
 		}
+		if err := validateStaticListInputs(state.spec, component, task, subComponent); err != nil {
+			return componentError(fmt.Errorf("task %s: %w", describeTask(key, task), err))
+		}
 		if task.GetRetryPolicy() == nil && componentTask != nil {
 			task.RetryPolicy = componentTask.GetRetryPolicy()
 		}

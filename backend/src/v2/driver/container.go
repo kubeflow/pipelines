@@ -378,6 +378,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 				return execution, driverErr
 			}
 			taskToCreate.State = apiV2.PipelineTask_CACHED
+			taskToCreate.CachedTaskId = util.StringPointer(cachedTask.GetTaskId())
 			taskToCreate.Outputs = cachedOutputs
 			taskToCreate.EndTime = timestamppb.Now()
 			*execution.Cached = true
@@ -390,6 +391,7 @@ func Container(ctx context.Context, opts common.Options, clientManager client_ma
 			}
 			taskToCreate = createdTask
 			taskToCreate.State = apiV2.PipelineTask_CACHED
+			taskToCreate.CachedTaskId = util.StringPointer(cachedTask.GetTaskId())
 			taskToCreate.Outputs = cachedOutputs
 			taskToCreate.EndTime = timestamppb.Now()
 			if taskToCreate.StatusMetadata == nil {
@@ -673,7 +675,7 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 	}
 
 	for _, a := range inputMetadata.Artifacts {
-		artifactsList, err := convertArtifactsToArtifactList(a.ArtifactIO.GetArtifacts(), a.DownloadedToWorkSpace)
+		artifactsList, err := convertArtifactMetadataToArtifactList(a)
 		if err != nil {
 			return nil, err
 		}
@@ -689,25 +691,72 @@ func pipelineTaskInputsToExecutorInputs(inputMetadata *resolver.InputMetadata) (
 	return executorInput, nil
 }
 
+// convertArtifactMetadataToArtifactList converts an artifact input one list
+// member at a time, so each Metrics member becomes its own runtime artifact
+// and workspace residency applies only to the artifacts in the workspace.
+func convertArtifactMetadataToArtifactList(metadata resolver.ArtifactMetadata) (*pipelinespec.ArtifactList, error) {
+	artifacts := metadata.ArtifactIO.GetArtifacts()
+	inWorkspace := metadata.ArtifactDownloadedToWorkSpace
+	if len(inWorkspace) != 0 && len(inWorkspace) != len(artifacts) {
+		return nil, fmt.Errorf("artifact input %q has %d workspace flags for %d artifacts", metadata.Key, len(inWorkspace), len(artifacts))
+	}
+	members, err := metadata.Members()
+	if err != nil {
+		return nil, err
+	}
+	if members == nil {
+		all := make([]int, len(artifacts))
+		for i := range all {
+			all[i] = i
+		}
+		members = [][]int{all}
+	}
+
+	artifactList := &pipelinespec.ArtifactList{}
+	for _, member := range members {
+		memberArtifacts := make([]*apiV2.Artifact, 0, len(member))
+		for _, position := range member {
+			memberArtifacts = append(memberArtifacts, artifacts[position])
+		}
+		if len(memberArtifacts) > 1 && allMetricArtifacts(memberArtifacts) {
+			merged, err := convertArtifactsToArtifactList(memberArtifacts, false)
+			if err != nil {
+				return nil, err
+			}
+			artifactList.Artifacts = append(artifactList.Artifacts, merged.GetArtifacts()...)
+			continue
+		}
+		for _, position := range member {
+			converted, err := convertArtifactsToArtifactList(artifacts[position:position+1], len(inWorkspace) != 0 && inWorkspace[position])
+			if err != nil {
+				return nil, err
+			}
+			artifactList.Artifacts = append(artifactList.Artifacts, converted.GetArtifacts()...)
+		}
+	}
+	return artifactList, nil
+}
+
+// allMetricArtifacts reports whether every artifact is a logged metric.
+func allMetricArtifacts(artifacts []*apiV2.Artifact) bool {
+	for _, artifact := range artifacts {
+		if artifact.GetType() != apiV2.Artifact_Metric {
+			return false
+		}
+	}
+	return true
+}
+
 func convertArtifactsToArtifactList(artifacts []*apiV2.Artifact, downloadedToWorkspace bool) (*pipelinespec.ArtifactList, error) {
 	if len(artifacts) == 0 {
 		return &pipelinespec.ArtifactList{}, nil
-	}
-
-	// Check if all artifacts are metrics
-	allMetrics := true
-	for _, artifact := range artifacts {
-		if artifact.Type != apiV2.Artifact_Metric {
-			allMetrics = false
-			break
-		}
 	}
 
 	// If all are metrics and there is multiple, merge into ONE RuntimeArtifact.
 	// This is because the KFP sdk expects a single RuntimeArtifact for metrics.
 	// for a given key, and it expects the key/value data to be present in the
 	// metadata.
-	if allMetrics && len(artifacts) > 1 {
+	if allMetricArtifacts(artifacts) && len(artifacts) > 1 {
 		// Merge all metric artifacts into one RuntimeArtifact with combined metadata
 		mergedMetadata := make(map[string]*structpb.Value)
 		var firstName string

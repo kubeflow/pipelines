@@ -13,6 +13,7 @@
 # limitations under the License.
 """Exercise image publication boundaries without contacting a registry."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -192,11 +193,88 @@ class ImagePublicationPermissionsTest(unittest.TestCase):
         self.assertNotIn('continue-on-error', verify)
         self.assertIn('image-build-provenance.py" verify', verify['run'])
         self.assertIn('image="$IMAGE_NAME@$DIGEST"', verify['run'])
-        self.assertIn(
-            'docker pull --platform "$PLATFORM" "$image"', verify['run']
-        )
         self.assertIn('--platform "$PLATFORM"', verify['run'])
         self.assertIn('--sha "$SOURCE_SHA"', verify['run'])
+
+    def test_provenance_requires_pull_of_exact_platform_and_digest(
+        self,
+    ) -> None:
+        verify = next(
+            step
+            for step in self.build_job(True)['steps']
+            if step['name'] == 'Verify built binary provenance'
+        )
+        image = 'ghcr.io/kubeflow/kfp-profile-controller'
+        reference = f'{image}@{DIGEST}'
+        unknown = 'Error response from daemon: manifest unknown'
+        not_found = (
+            f'Error response from daemon: failed to resolve reference '
+            f'"{reference}": {reference}: not found'
+        )
+        for error, failures, attempts, succeeds in (
+            (unknown, 0, 1, True),
+            (unknown, 1, 2, True),
+            (not_found, 1, 2, True),
+            (unknown, 10, 4, False),
+            ('Error response from daemon: unauthorized', 1, 1, False),
+            ('no matching manifest for linux/amd64', 1, 1, False),
+            (not_found.replace(DIGEST, 'sha256:' + 'b' * 64), 1, 1, False),
+        ):
+            with self.subTest(error=error, failures=failures):
+                with tempfile.TemporaryDirectory() as directory:
+                    workspace = Path(directory)
+                    (workspace / '.publication-tooling').symlink_to(ROOT)
+                    docker = workspace / 'docker'
+                    docker.write_text("""#!/bin/bash
+printf '%s\\n' "$*" >> "$PULL_LOG"
+if [ "$(wc -l < "$PULL_LOG")" -le "$FAILURES" ]; then
+    printf '%s\\n' "$PULL_ERROR" >&2
+    exit 1
+fi
+""")
+                    docker.chmod(0o755)
+                    pull_log = workspace / 'pull.log'
+                    result = subprocess.run(
+                        ['bash', '-e', '-c', verify['run']],
+                        cwd=workspace,
+                        env=dict(
+                            os.environ,
+                            PATH=f'{workspace}{os.pathsep}{os.environ["PATH"]}',
+                            GITHUB_WORKSPACE=directory,
+                            RUNNER_TEMP=directory,
+                            INPUT_PUSH='true',
+                            IMAGE_NAME=image,
+                            DIGEST=DIGEST,
+                            SOURCE_SHA='b' * 40,
+                            DOCKERFILE='non-go/Dockerfile',
+                            PLATFORM='linux/amd64',
+                            FAILURES=str(failures),
+                            PULL_ERROR=error,
+                            PULL_LOG=str(pull_log),
+                        ),
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(
+                        result.returncode, int(not succeeds), result.stderr
+                    )
+                    self.assertEqual(
+                        pull_log.read_text().splitlines(),
+                        [f'pull --platform linux/amd64 {reference}'] * attempts,
+                    )
+                    evidence = (
+                        workspace / 'publication-provenance/go-provenance.json'
+                    )
+                    if succeeds:
+                        self.assertEqual(
+                            json.loads(evidence.read_text())['status'],
+                            'not-a-kfp-go-image',
+                        )
+                    else:
+                        self.assertFalse(evidence.exists())
+                    if failures:
+                        self.assertIn(error, result.stderr)
 
     def run_build(self, push, digest):
         job = self.build_job(push)

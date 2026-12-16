@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { randomBytes } from 'crypto';
+import { DEFAULT_LOG_ARCHIVE_KEY_FORMAT } from './helpers/log-archive-policy.js';
 import * as path from 'path';
 import { getArtifactStoreOrigin, parseArtifactStoreEndpoint } from './artifact-store.js';
 import { loadJSON } from './utils.js';
@@ -72,7 +73,7 @@ function validateConfiguredEndpointPort(
   }
 }
 
-function parseAllowedArtifactEndpoints(value: string): string[] {
+function parseAllowedHttpOrigins(value: string, settingName: string): string[] {
   if (!value.trim()) {
     return [];
   }
@@ -95,9 +96,7 @@ function parseAllowedArtifactEndpoints(value: string): string[] {
         }
         return endpoint.origin;
       } catch {
-        throw new Error(
-          `ALLOWED_ARTIFACT_ENDPOINTS entry must be an absolute HTTP(S) origin: ${configured}`,
-        );
+        throw new Error(`${settingName} entry must be an absolute HTTP(S) origin: ${configured}`);
       }
     });
 }
@@ -197,6 +196,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     ALLOWED_ARTIFACT_DOMAIN_REGEX = '^.*$',
     /** Additional object-store origins allowed for artifact provider configs. */
     ALLOWED_ARTIFACT_ENDPOINTS = '',
+    /** Exact cross-origin HTTP artifact redirect destinations; domain regex still applies. */
+    ALLOWED_ARTIFACT_REDIRECT_ORIGINS = '',
     /** Exact GCS universe domains the shared UI server may contact. */
     ALLOWED_GCS_UNIVERSE_DOMAINS = 'googleapis.com',
     /**
@@ -224,6 +225,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
     ARGO_ARCHIVE_LOGS = 'false',
     /** Use minio or s3 client to retrieve archives. */
     ARGO_ARCHIVE_ARTIFACTORY = 'minio',
+    KFP_LOG_ARCHIVE_KEY_FORMAT = DEFAULT_LOG_ARCHIVE_KEY_FORMAT,
     /** Bucket to retrive logs from */
     ARGO_ARCHIVE_BUCKETNAME = 'mlpipeline',
     /** This should match the keyFormat specified in the Argo workflow-controller-configmap.
@@ -253,6 +255,8 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
      * defaults to true if not explicitly set to false.
      */
     HIDE_SIDENAV,
+    /** Set to false to hide the dismissible prompt asking users to star the project on GitHub. */
+    SHOW_GITHUB_STAR_PROMPT = 'true',
     /**
      * A header user requests have when authenticated. It carries user identity information.
      * The default value works with Google Cloud IAP.
@@ -301,6 +305,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       archiveBucketName: ARGO_ARCHIVE_BUCKETNAME,
       archiveLogs: asBool(ARGO_ARCHIVE_LOGS),
       keyFormat: ARGO_KEYFORMAT,
+      logArchiveKeyFormat: KFP_LOG_ARCHIVE_KEY_FORMAT,
       artifactRepositoriesLookup: asBool(ARGO_ARTIFACT_REPOSITORIES_LOOKUP),
       artifactRepositoryEndpoints: getArgoArtifactRepositoryEndpoints(
         MINIO_HOST,
@@ -333,7 +338,14 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
       allowOfficialAwsEndpoints: Boolean(configuredAwsEndpoint),
       streamLogsFromServerApi: asBool(STREAM_LOGS_FROM_SERVER_API),
       allowedDomain: ALLOWED_ARTIFACT_DOMAIN_REGEX,
-      allowedEndpoints: parseAllowedArtifactEndpoints(ALLOWED_ARTIFACT_ENDPOINTS),
+      allowedEndpoints: parseAllowedHttpOrigins(
+        ALLOWED_ARTIFACT_ENDPOINTS,
+        'ALLOWED_ARTIFACT_ENDPOINTS',
+      ),
+      allowedRedirectOrigins: parseAllowedHttpOrigins(
+        ALLOWED_ARTIFACT_REDIRECT_ORIGINS,
+        'ALLOWED_ARTIFACT_REDIRECT_ORIGINS',
+      ),
       allowedGcsUniverseDomains: ALLOWED_GCS_UNIVERSE_DOMAINS.split(',')
         .map((domain) => domain.trim().toLowerCase())
         .filter(Boolean),
@@ -357,6 +369,7 @@ export function loadConfigs(argv: string[], env: ProcessEnv): UIConfigs {
         HIDE_SIDENAV === undefined
           ? DEPLOYMENT_STR.toUpperCase() === Deployments.KUBEFLOW
           : asBool(HIDE_SIDENAV),
+      showGitHubStarPrompt: asBool(SHOW_GITHUB_STAR_PROMPT),
       port,
       staticDir,
       serverNamespace: FRONTEND_SERVER_NAMESPACE,
@@ -434,6 +447,8 @@ export interface ViewerConfigs {
   tensorboard: ViewerTensorboardConfig;
 }
 export interface ArgoConfigs {
+  /** Operator-owned namespace/workflow-partitioned archive layout. */
+  logArchiveKeyFormat?: string;
   archiveLogs: boolean;
   archiveArtifactory: string;
   archiveBucketName: string;
@@ -449,6 +464,7 @@ export interface ServerConfigs {
   apiVersion2Prefix: string;
   deployment: Deployments;
   hideSideNav: boolean;
+  showGitHubStarPrompt: boolean;
   // Namespace where the server is deployed
   serverNamespace: string;
 }
@@ -471,6 +487,7 @@ export interface UIConfigs {
     streamLogsFromServerApi: boolean;
     allowedDomain: string;
     allowedEndpoints: string[];
+    allowedRedirectOrigins: string[];
     allowedGcsUniverseDomains: string[];
     rateLimitDisabled: boolean;
   };

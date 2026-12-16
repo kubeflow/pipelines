@@ -37,7 +37,7 @@ PROFILES = {
         'postgres',
         'postgres-pvc',
         'user',
-        'docker.io/postgres:18.4-alpine3.22@sha256:774521500f4c22761b25a6bdb772a0a3c2e8dd32468210bdad9231c5752ea398',
+        'docker.io/postgres:18.7-alpine3.23@sha256:339a86bf416979bb4d3d2e30a1f9e096e7302564faff4151b804cf53463059d5',
     ),
 }
 

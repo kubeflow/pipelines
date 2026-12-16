@@ -29,7 +29,9 @@
      versus actual behavior. -->
 
 **Regression test and command:**
-<!-- Identify the retained automated test and the exact command used to run it. -->
+<!-- Identify the retained automated test and the exact command used to run it.
+     If the fix could affect a previously working case, say which one you checked and what happened.
+     If a mock bypasses the behavior being fixed, explain how you verified that behavior. -->
 
 <!-- For migrations, startup DDL or backfills on live tables, follow
      docs/agents/database-migrations.md. Identify the engine and isolation

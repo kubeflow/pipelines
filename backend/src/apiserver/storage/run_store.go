@@ -15,6 +15,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -180,6 +181,9 @@ type RunStoreInterface interface {
 	// CreateRun creates a run entry. Does not create children tasks.
 	CreateRun(run *model.Run) (*model.Run, error)
 
+	// GetRunLogScope resolves the namespace and workflow without hydrating the run.
+	GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error)
+
 	// GetRun fetches a run.
 	// If hydrateTasks is true, full task details are loaded (expensive operation).
 	// If hydrateTasks is false, only task count is populated (lightweight operation).
@@ -297,7 +301,7 @@ func (s *RunStore) ListRuns(
 	if err := rows.Err(); err != nil {
 		return errorF(err)
 	}
-	runs, err := s.scanRowsToRuns(rows)
+	runs, sortFields, err := s.scanRowsToRunsWithSortFields(rows)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
@@ -350,7 +354,7 @@ func (s *RunStore) ListRuns(
 		return runs, totalSize, "", nil
 	}
 
-	npt, err := opts.NextPageToken(runs[opts.PageSize])
+	npt, err := opts.NextPageToken(&runListRow{Run: runs[opts.PageSize], sortFields: sortFields[opts.PageSize]})
 	if err != nil {
 		return errorF(err)
 	}
@@ -455,6 +459,44 @@ func (s *RunStore) buildSelectRunsQuery(selectCount bool, opts *list.Options,
 	return sql, args, err
 }
 
+// GetRunLogScope resolves only the fields needed for readLog. Preserve the
+// legacy reference fallback from scanRowsToRuns before using the experiment.
+func (s *RunStore) GetRunLogScope(ctx context.Context, runID string) (namespace, workflow string, err error) {
+	q := s.dbDialect.QuoteIdentifier
+	refJoin := func(alias string) string {
+		return fmt.Sprintf("%s AS %s ON %s.%s = r.%s AND %s.%s = ? AND %s.%s = ?",
+			q("resource_references"), alias, alias, q("ResourceUUID"), q("UUID"),
+			alias, q("ResourceType"), alias, q("ReferenceType"))
+	}
+	experimentID := fmt.Sprintf("COALESCE(NULLIF(r.%s, ''), er.%s)", q("ExperimentUUID"), q("ReferenceUUID"))
+	builder := s.dbDialect.QueryBuilder().
+		Select("r."+q("Namespace"), "r."+q("Name"), "nr."+q("ReferenceUUID"), "e."+q("Namespace")).
+		From(q("run_details")+" AS r").
+		LeftJoin(refJoin("nr"), model.RunResourceType, model.NamespaceResourceType).
+		LeftJoin(refJoin("er"), model.RunResourceType, model.ExperimentResourceType).
+		LeftJoin(fmt.Sprintf("%s AS e ON e.%s = %s", q("experiments"), q("UUID"), experimentID)).
+		Where(sq.Eq{"r." + q("UUID"): runID})
+	query, args, err := s.dbDialect.FinalizeSelect(builder)
+	if err != nil {
+		return "", "", util.NewInternalServerError(err, "Failed to build run log scope query")
+	}
+	var namespaceRef, experimentNamespace sql.NullString
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&namespace, &workflow, &namespaceRef, &experimentNamespace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", util.NewResourceNotFoundError("Run", runID)
+	}
+	if err != nil {
+		return "", "", util.NewInternalServerError(err, "Failed to read run log scope")
+	}
+	if namespace == "" {
+		namespace = namespaceRef.String
+	}
+	if namespace == "" || namespace == model.NoNamespace {
+		namespace = experimentNamespace.String
+	}
+	return namespace, workflow, nil
+}
+
 // GetRun Get the run manifest from Workflow CRD.
 func (s *RunStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
 	q := s.dbDialect.QuoteIdentifier
@@ -530,7 +572,12 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 		return err
 	}
 
-	rows, err := s.db.Query(sqlQuery, args...)
+	tx, err := beginTaskReadSnapshot(s.db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(sqlQuery, args...)
 	if err != nil {
 		return err
 	}
@@ -564,7 +611,10 @@ func (s *RunStore) hydrateTasksForRuns(runs []*model.Run) error {
 	for _, t := range taskByID {
 		allTasks = append(allTasks, t)
 	}
-	return hydrateArtifactsForTasks(s.db, allTasks, s.dbDialect)
+	if err := hydrateArtifactsForTasks(tx, allTasks, s.dbDialect); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // populateTaskCountsForRuns fetches task counts for the provided runs and assigns them to the Run model.
@@ -678,8 +728,27 @@ func (s *RunStore) addResourceReferences(filteredSelectBuilder sq.SelectBuilder)
 		FromSelect(joinedSubQ, "final")
 }
 
+// runListRow keeps database cursor values separate from API normalization.
+type runListRow struct {
+	*model.Run
+	sortFields map[string]interface{}
+}
+
+func (r *runListRow) GetFieldValue(name string) interface{} {
+	if value, ok := r.sortFields[name]; ok {
+		return value
+	}
+	return r.Run.GetFieldValue(name)
+}
+
 func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
+	runs, _, err := s.scanRowsToRunsWithSortFields(rows)
+	return runs, err
+}
+
+func (s *RunStore) scanRowsToRunsWithSortFields(rows *sql.Rows) ([]*model.Run, []map[string]interface{}, error) {
 	var runs []*model.Run
+	var sortFields []map[string]interface{}
 	for rows.Next() {
 		var uuid, experimentUUID, displayName, name, storageState, namespace, serviceAccount, conditions, description, pipelineId,
 			pipelineName, pipelineSpecManifest, workflowSpecManifest, parameters, pipelineRuntimeManifest,
@@ -731,12 +800,23 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 		err := rows.Scan(scanDest...)
 		if err != nil {
 			glog.Errorf("Failed to scan row into a run: %v", err)
-			return nil, err
+			return nil, nil, err
 		}
 		resourceReferences, err := parseResourceReferences(resourceReferencesInString)
 		if err != nil {
 			// throw internal exception if failed to parse the resource reference.
-			return nil, util.NewInternalServerError(err, "Failed to parse resource reference")
+			return nil, nil, util.NewInternalServerError(err, "Failed to parse resource reference")
+		}
+		// Keep the values used by SQL before legacy reference fallback and ToV2.
+		rawSortFields := map[string]interface{}{
+			"State":            NullStringToPointer(state),
+			"StateHistory":     NullStringToPointer(stateHistory),
+			"StorageState":     storageState,
+			"ExperimentUUID":   experimentUUID,
+			"Namespace":        namespace,
+			"JobUUID":          NullStringToPointer(jobID),
+			"ScheduledAtInSec": NullInt64ToPointer(scheduledAtInSec),
+			"FinishedAtInSec":  NullInt64ToPointer(finishedAtInSec),
 		}
 		jID := jobID.String
 		pvID := pipelineVersionID.String
@@ -762,7 +842,7 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 		if stateHistory.Valid {
 			err := json.Unmarshal([]byte(stateHistory.String), &stateHistoryNew)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		run := &model.Run{
@@ -812,11 +892,12 @@ func (s *RunStore) scanRowsToRuns(rows *sql.Rows) ([]*model.Run, error) {
 		}
 		run = run.ToV2()
 		runs = append(runs, run)
+		sortFields = append(sortFields, rawSortFields)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return runs, nil
+	return runs, sortFields, nil
 }
 
 func parseRuntimeConfig(runtimeParameters sql.NullString, pipelineRoot sql.NullString, enableCaching sql.NullBool) model.RuntimeConfig {
@@ -1982,15 +2063,7 @@ func (s *RunStore) UpdateRunPluginsOutput(runID string, pluginsOutput *model.Lar
 
 func (s *RunStore) GetRunByRecurringRunIDAndDisplayName(recurringRunID, displayName string) (string, error) {
 	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-
-	query, args, err := qb.
-		Select(q("UUID")).
-		From(q("run_details")).
-		Where(sq.Eq{q("JobUUID"): recurringRunID, q("DisplayName"): displayName}).
-		OrderBy(q("CreatedAtInSec")+" DESC", q("UUID")+" DESC").
-		Limit(1).
-		ToSql()
+	query, args, err := s.dbDialect.FinalizeSelect(recurringRunReplayQuery(q, recurringRunID, displayName))
 	if err != nil {
 		return "", util.NewInternalServerError(err, "Failed to build query for idempotency check")
 	}

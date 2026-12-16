@@ -24,7 +24,7 @@ KFP maps Python type annotations to the types stored in [ML Metadata][ml-metadat
 | `typing.List` / `list` | object   |
 | `typing.Dict` / `dict` | object   |
 
-As with normal Python function, input parameters can have default values, indicated in the standard way: `def func(my_string: str = 'default'):` 
+As with normal Python function, input parameters can have default values, indicated in the standard way: `def func(my_string: str = 'default'):`
 
 Under the hood KFP passes all parameters to and from components by serializing them as JSON.
 
@@ -101,6 +101,43 @@ def my_pipeline(
     )
 ```
 
+### Lists of task output parameters
+
+A list-typed component input can receive an ordered, compile-time-known list of
+scalar outputs from independently instantiated tasks:
+
+```python
+@dsl.pipeline
+def comparison_pipeline():
+    first = produce_score(model='first')
+    second = produce_score(model='second')
+
+    compare_scores(scores=[first.output, second.output, 0.5])
+```
+
+This is a *static list*. Each member must be a scalar task output, a pipeline
+input or an ordinary Python value other than `None`, and at least one member
+must be a task output or pipeline input. For a `List[T]` input, channel members
+must be compatible with `T`; ordinary values are passed as authored and are not
+checked against `T`. Components receive typed values in the authored order,
+including repeated members. A list containing only ordinary Python values keeps
+its existing constant-list behavior.
+
+Static lists compile to pipeline spec fields that older backends do not
+recognize, so running them remotely requires KFP backend 3.0.0 or later.
+Older backends reject the run when it is created.
+
+A list that contains a `dsl.OneOf` channel is rejected. Other lists that contain
+pipeline channels keep their earlier behavior: the list is compiled as a
+constant containing placeholder strings, and the compiler emits a warning.
+Their items reach the component as untyped strings, and they run on older
+backends. This applies to lists with channels inside f-strings or dictionaries,
+list-valued channels, `dsl.Collected` members, channels incompatible with `T`,
+channels whose type the SDK can't check against `T` (such as items of a
+`dsl.ParallelFor` over an untyped list, or fields of a loop item), lists that
+contain `None`, and `List[T]` inputs whose `T` has no parameter type, such as
+`Any` or `Optional[str]`.
+
 ### Output parameters
 
 For Python Components and pipelines, output parameters are indicated via return annotations:
@@ -148,14 +185,14 @@ from kfp import dsl
 from typing import NamedTuple
 
 @dsl.component
-def my_comp() -> NamedTuple('outputs', a=int, b=str):
-    outputs = NamedTuple('outputs', a=int, b=str)
+def my_comp() -> NamedTuple('outputs', [('a', int), ('b', str)]):
+    outputs = NamedTuple('outputs', [('a', int), ('b', str)])
     return outputs(1, 'hello')
 
 @dsl.pipeline
-def my_pipeline() -> NamedTuple('pipeline_outputs', c=int, d=str):
+def my_pipeline() -> NamedTuple('pipeline_outputs', [('c', int), ('d', str)]):
     task = my_comp()
-    pipeline_outputs = NamedTuple('pipeline_outputs', c=int, d=str)
+    pipeline_outputs = NamedTuple('pipeline_outputs', [('c', int), ('d', str)])
     return pipeline_outputs(task.outputs['a'], task.outputs['b'])
 ```
 

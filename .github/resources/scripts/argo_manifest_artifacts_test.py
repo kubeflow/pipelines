@@ -29,6 +29,7 @@ from unittest import mock
 
 import argo_manifest_artifacts as argo
 from shared_ci_images_test import FakeAPI, identity
+from shared_ci_merge_group_test import queue_identity
 
 RESOURCE_PATHS = (
     'manifests/base/workflow-controller',
@@ -314,6 +315,39 @@ class ArgoArtifactTest(unittest.TestCase):
                     self.verify()
                 self.write_metadata(metadata)
 
+    def test_queue_argo_verification_after_base_advance(self) -> None:
+        producer = queue_identity(branch='main', event='workflow_dispatch')
+        consumer = queue_identity(20, branch='main', event='workflow_dispatch')
+        state = dict(self.state, identity=producer, consumer=consumer)
+        self.write_metadata(dict(self.metadata(), identity=producer))
+        api = FakeAPI(producer)
+        api.current_run['head_branch'] = producer['ref'].removeprefix(
+            'refs/heads/'
+        )
+        api.contains = mock.Mock(return_value=True)
+
+        def verify() -> dict:
+            return argo.verify(self.output, state, self.root, api, consumer)
+
+        self.assertEqual(verify()['identity'], producer)
+        api.contains.assert_not_called()
+        consumer['merge_group']['base_sha'] = 'd' * 40
+        self.assertEqual(verify()['identity'], producer)
+        self.assertEqual(
+            api.contains.call_args_list,
+            [
+                mock.call(
+                    source['merge_group']['base_sha'], consumer['source_sha']
+                )
+                for source in (producer, consumer)
+            ],
+        )
+        api.contains.side_effect = [True, False]
+        with self.assertRaisesRegex(
+            argo.shared.InvalidEvidence, 'Producer merge group mismatch'
+        ):
+            verify()
+
     def test_consumer_source_mismatch_is_rejected(self) -> None:
         self.consumer['source_sha'] = 'f' * 40
         with self.assertRaises(argo.shared.InvalidEvidence):
@@ -323,6 +357,137 @@ class ArgoArtifactTest(unittest.TestCase):
         self.api.current_run['run_attempt'] = 2
         with self.assertRaises(argo.shared.InvalidEvidence):
             self.verify()
+
+    def gh(self, status: int, document: dict | None = None) -> mock.Mock:
+        payload = f'HTTP/2.0 {status} Result\r\nETag: W/"{status}"\r\n\r\n'
+        if document is not None:
+            payload += json.dumps(document)
+        return mock.Mock(
+            returncode=0 if status == 200 else 1,
+            stdout=payload.encode(),
+            stderr=b'',
+        )
+
+    def verify_live(self, revalidation: Path, reply: mock.Mock) -> list[str]:
+        with mock.patch.object(
+            argo.shared.subprocess, 'run', return_value=reply
+        ) as request:
+            argo.verify(
+                self.output,
+                self.state,
+                root=self.root,
+                api=argo.shared.GitHub(
+                    self.consumer['repository'], revalidation
+                ),
+                consumer=self.consumer,
+            )
+        return request.call_args.args[0]
+
+    def completed_run(self) -> dict:
+        run = dict(
+            self.api.current_run, status='completed', conclusion='success'
+        )
+        argo.shared.validate_run(run, self.producer)
+        return run
+
+    def test_verify_revalidates_the_run_read_by_the_image_verify(self) -> None:
+        # The image verify of the same job read this run moments earlier.
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        run = self.completed_run()
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        argo.shared.write_json(
+            revalidation,
+            {suffix: argo.shared.revalidation_entry('W/"image"', run)},
+        )
+        command = self.verify_live(revalidation, self.gh(304))
+        self.assertIn('If-None-Match: W/"image"', command)
+        self.assertIn(f'repos/{self.consumer["repository"]}/{suffix}', command)
+
+    def test_revalidated_run_is_still_checked_against_the_state(self) -> None:
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        # A changed producer is a new response, never the stored one.
+        argo.shared.write_json(
+            revalidation,
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', self.completed_run()
+                )
+            },
+        )
+        with self.assertRaises(argo.shared.InvalidEvidence):
+            self.verify_live(
+                revalidation,
+                self.gh(200, dict(self.completed_run(), run_attempt=2)),
+            )
+        # A stored response for another attempt cannot pass as this one.
+        argo.shared.write_json(
+            revalidation,
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', dict(self.completed_run(), run_attempt=2)
+                )
+            },
+        )
+        with self.assertRaises(argo.shared.InvalidEvidence):
+            self.verify_live(revalidation, self.gh(304))
+
+    def test_verify_without_an_earlier_read_is_unconditional(self) -> None:
+        revalidation = argo.shared.revalidation_path(self.output / 'state.json')
+        command = self.verify_live(
+            revalidation, self.gh(200, self.completed_run())
+        )
+        self.assertFalse(any('If-None-Match' in arg for arg in command))
+
+    def test_verify_cli_revalidates_and_accounts_for_its_run_read(self) -> None:
+        state = self.output / 'state.json'
+        argo.shared.write_json(state, self.state)
+        suffix = f'actions/runs/{self.producer["run_id"]}'
+        argo.shared.write_json(
+            argo.shared.revalidation_path(state),
+            {
+                suffix: argo.shared.revalidation_entry(
+                    'W/"image"', self.completed_run()
+                )
+            },
+        )
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                sys,
+                'argv',
+                [
+                    'argo_manifest_artifacts.py',
+                    'verify',
+                    '--directory',
+                    str(self.output),
+                    '--state',
+                    str(state),
+                ],
+            ),
+            mock.patch.object(
+                argo.shared, 'environment_identity', return_value=self.consumer
+            ),
+            mock.patch.object(
+                argo.shared.subprocess, 'run', return_value=self.gh(304)
+            ) as request,
+            mock.patch.object(argo.shared.sys, 'stderr', stderr),
+        ):
+            argo.main()
+        self.assertIn('If-None-Match: W/"image"', request.call_args.args[0])
+        summary = json.loads(stderr.getvalue())
+        self.assertEqual(summary['event'], 'github_request_accounting')
+        self.assertEqual(
+            summary['counts'],
+            [
+                {
+                    'method': 'GET',
+                    'category': 'workflow_runs',
+                    'status': '304',
+                    'count': 1,
+                }
+            ],
+        )
 
     def test_archive_checksum_mismatch_is_rejected(self) -> None:
         with (self.output / argo.ARCHIVE).open('ab') as archive:

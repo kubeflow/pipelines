@@ -32,8 +32,9 @@ keep unrelated work in another checkout. Configure your Git name and email for
 DCO sign-offs before preparing a release.
 
 Install Python 3.11 or newer, Git, GitHub CLI (`gh`), Docker, and `sed`. SDK
-preparation also requires `uv` on branches with `uv.lock`, or `pip-compile` on
-older branches. Generated API and documentation build steps can require the
+preparation also requires `uv` on branches with `uv.lock` or uv-generated
+`requirements.txt` files, or `pip-compile` on older branches. Generated API and
+documentation build steps can require the
 branch's Node.js, Go, Java, `jq`, and `yq` tools; follow the
 [development guide](../developer_guide.md) for the selected branch. Image
 publication and qualification run in GitHub Actions.
@@ -213,8 +214,10 @@ all four wheels (`kfp-pipeline-spec`, `kfp-server-api`, `kfp`, and
 modules to catch successful builds with missing generated sources.
 
 Version preparation is not a dependency upgrade. Legacy resolution reuses the
-existing `requirements.txt` pins with `pip-compile --output-file`; uv releases
-reuse `uv.lock`. The four release packages may advance together, but third-party
+existing `requirements.txt` pins with `pip-compile --output-file`, or with the
+`uv pip compile` command recorded in a uv-generated file's header so universal
+per-interpreter pins survive; uv releases reuse `uv.lock`. The four release
+packages may advance together, but third-party
 package additions, removals, or version changes stop preparation before the
 resolved SDK is built. For uv, changing a package source also stops preparation.
 The CLI restores existing lockfiles on failure or interruption, reports the drift,
@@ -284,7 +287,8 @@ Save it as `/tmp/kfp-2.18.1.json`, then run from that release checkout:
 
 A recorded `version_pr_url` resumes CI/merge verification directly: it does not
 push or recreate a version branch, create another PR, or create a tag. The release gate requires a successful `ci-passed` status. After merge, it
-ignores a pending `merge-queue-admission` status pointing to that exact PR.
+ignores a pending `merge-queue-admission` status pointing to that exact PR and
+the pending `queue-admission-attempt` receipt that admission leaves on the head.
 A canonical pending Tide status also represents merge eligibility. The merge
 checkpoint records the actual tested head and merge commit; do not fill those
 SHAs in by hand. Qualification is read-only. Complete the final live acceptance
@@ -351,6 +355,13 @@ attempt-specific artifact. kfpr checks it against current GitHub evidence
 when it validates the release PR. Rerunning a constituent can invalidate
 the receipt. After publication, close the test-only PR and delete its
 temporary refs.
+
+Commit statuses belong to the head commit, not to a PR. If a second PR was
+opened from the merged version PR's head and then closed, it leaves a failed
+`ci-passed` and a `merge-queue-admission` status pointing to itself on that
+head. With `--landed-ci-run`, kfpr accepts those two statuses once it has
+confirmed that the other PR is closed, unmerged, targets the release branch
+and has the same head. Every test check on the head must still be green.
 
 ## Scan an open release candidate before merge
 

@@ -23,6 +23,32 @@ from pathlib import Path
 SCRIPT = Path(__file__).with_name('maintainer_tools_smoke.sh')
 
 
+class YqVersionTests(unittest.TestCase):
+    def test_release_image_requires_the_exact_tools_module_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory, 'go.mod')
+            module.write_text(
+                'module example.org/release-tools\n'
+                'require github.com/mikefarah/yq/v4 v4.99.12\n'
+            )
+            for version, expected in [('v4.99.12', 0), ('v4.99.120', 1)]:
+                with self.subTest(version=version):
+                    result = subprocess.run(
+                        [
+                            'bash',
+                            '-c',
+                            'source "$1"; check_yq_version "$2" "$3"',
+                            'test',
+                            str(SCRIPT),
+                            str(module),
+                            f'yq version {version}',
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

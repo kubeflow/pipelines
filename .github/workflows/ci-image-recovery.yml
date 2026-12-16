@@ -1,0 +1,102 @@
+name: CI image artifact recovery
+
+on:
+  workflow_run:
+    types: [completed]
+    workflows:
+      - Shared CI Images
+      - API Server Tests
+      - KFP ARM64 Presubmit
+      - KFP e2e frontend tests
+      - KFP E2E Pipeline tests
+      - KFP Kubernetes Native Migration Tests
+      - KFP Python Client Tests
+      - KFP Webhook Integration
+      - TensorBoard runtime acceptance
+      - KFP upgrade tests
+      - KFP API Integration V2 (Legacy)
+      - KFP API Integration v1 tests
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open PR to inspect for verified image artifact failures
+        required: true
+        type: number
+  schedule:
+    - cron: '37 * * * *'
+
+permissions: {}
+
+jobs:
+  discover:
+    if: >-
+      github.repository == 'kubeflow/pipelines' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        ((github.event.workflow_run.name == 'Shared CI Images' && github.event.workflow_run.run_attempt > 1) ||
+         (github.event.workflow_run.name != 'Shared CI Images' && github.event.workflow_run.conclusion == 'failure'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
+    outputs:
+      targets: ${{ steps.find.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        id: find
+        env:
+          NODE_OPTIONS: --require "${{ github.workspace }}/.github/resources/scripts/node_http_accounting.cjs"
+          CI_HTTP_ACCOUNTING_SCOPE: image_recovery
+        with:
+          script: |
+            const {discover, withQuotaDeferral} = require('./.github/resources/scripts/ci_image_recovery');
+            const {withRequestAccounting} = require('./.github/resources/scripts/github_request_accounting');
+            return await withRequestAccounting({github, core, scope: 'image_recovery'},
+              () => withQuotaDeferral({core}, () => discover({github, context})));
+  recover:
+    name: Recover PR ${{ matrix.target.number }}
+    needs: discover
+    if: needs.discover.outputs.targets != '[]' && needs.discover.outputs.targets != ''
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: ${{ fromJSON(needs.discover.outputs.targets) }}
+    concurrency:
+      group: ci-image-recovery-pr-${{ matrix.target.number }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          NODE_OPTIONS: --require "${{ github.workspace }}/.github/resources/scripts/node_http_accounting.cjs"
+          CI_HTTP_ACCOUNTING_SCOPE: image_recovery
+          PR_NUMBER: ${{ matrix.target.number }}
+          HEAD_SHA: ${{ matrix.target.head }}
+        with:
+          script: |
+            const {recover, withQuotaDeferral} = require('./.github/resources/scripts/ci_image_recovery');
+            const {withRequestAccounting} = require('./.github/resources/scripts/github_request_accounting');
+            return await withRequestAccounting({github, core, scope: 'image_recovery'},
+              () => withQuotaDeferral({core}, () => recover({github, context, core,
+                number: Number(process.env.PR_NUMBER), head: process.env.HEAD_SHA})));

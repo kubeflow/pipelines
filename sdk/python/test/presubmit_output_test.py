@@ -68,6 +68,15 @@ def test_distributed_presubmit_reports_failed_subprocess_output(tmp_path):
     # environment instead of syncing the repository or starting the full suite.
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
+    docker = bin_dir / 'docker'
+    docker.write_text(
+        '#!/bin/sh\n'
+        'case "$1 $2" in\n'
+        '  "image inspect"|"pull "*|"info "*) exit 0 ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n'
+    )
+    docker.chmod(0o755)
     uv = bin_dir / 'uv'
     uv.write_text(
         '#!/bin/sh\n'

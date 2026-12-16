@@ -83,6 +83,8 @@ def guard_case(branch='master', overrides=None, moved=None, malformed=None):
         **(malformed or {}),
     }
     wrapper = f"""
+const outputs = {{}};
+const core = {{setOutput:(name,value)=>outputs[name]=value}};
 const context = {json.dumps(actual)};
 const moved = {json.dumps(moved)};
 const github = {{rest: {{git: {{getRef: async ({{ref}}) => ({{data: {{
@@ -91,7 +93,7 @@ const github = {{rest: {{git: {{getRef: async ({{ref}}) => ({{data: {{
 }}}})}}}}}};
 (async () => {{
   try {{ {script}; console.log(JSON.stringify({{ok:true}})); }}
-  catch (error) {{ console.log(JSON.stringify({{error:error.message}})); }}
+  catch (error) {{ console.log(JSON.stringify({{error:error.message,outputs}})); }}
 }})();
 """
     result = subprocess.run(
@@ -112,10 +114,7 @@ class QueueDispatchWorkflowsTest(unittest.TestCase):
             if path.suffix not in ('.yaml', '.yml'):
                 continue
             definition = workflow(path.name)
-            if (
-                'merge_group' not in definition['on']
-                or path.name == 'upgrade-test.yml'
-            ):
+            if 'merge_group' not in definition['on']:
                 continue
             lanes.append(path.name)
             with self.subTest(workflow=path.name):
@@ -139,6 +138,27 @@ class QueueDispatchWorkflowsTest(unittest.TestCase):
                     evaluate(guard['if'], context(ref='refs/heads/master'))
                 )
         self.assertGreaterEqual(len(lanes), 32)
+
+    def test_guard_marks_only_a_changed_base(self):
+        self.assertEqual(
+            guard_case(moved='heads/master')['outputs'], {'stale_base': 'true'}
+        )
+        self.assertEqual(
+            guard_case(moved=QUEUE.removeprefix('refs/'))['outputs'], {}
+        )
+        self.assertEqual(
+            guard_case(overrides={'QUEUE_HEAD_SHA': ''})['outputs'], {}
+        )
+        marker = workflow('queue-dispatch-guard.yml')['jobs']['validate'][
+            'steps'
+        ][1]
+        self.assertEqual(
+            marker['name'], 'Stale queue base ${{ inputs.queue_base_sha }}'
+        )
+        self.assertEqual(
+            marker['if'],
+            "failure() && steps.identity.outputs.stale_base == 'true'",
+        )
 
     def test_guard_requires_exact_head_base_and_live_refs_for_both_branches(
         self,
