@@ -9,6 +9,7 @@ installation
 upgrade-3.0-schedules
 supported-platforms
 gcp-inverse-proxy-removal
+application-controller-retirement
 server-config
 scheduled-service-accounts
 multi-user
