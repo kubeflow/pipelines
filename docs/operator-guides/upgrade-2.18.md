@@ -85,6 +85,10 @@ Do not delete history, reset counters, or edit ownership fields to force progres
 
 ## Check applicable compatibility changes
 
+KFP 2.17 shipped Metacontroller v4.16.2 and 2.18.3 shipped v4.18.1.
+For either upgrade to v4.22.7, apply the [matching CRDs](../../manifests/kustomize/third-party/metacontroller/base/crd.yaml)
+before rolling out the controller if you manage them separately.
+
 | If you use… | Review before rollout |
 | --- | --- |
 | Custom execution accounts or workflow identities | Service-account and workflow-identity policies default to `enforce`. Check scoped grants for execution, pipeline references, logs, and TensorBoard. Stock roles are updated; custom roles may need changes. Temporary audit modes reduce protection and must be consistent across API replicas. See [RBAC migration](rbac-migration-2.18.md) and [scheduled service accounts](scheduled-service-accounts.md). |

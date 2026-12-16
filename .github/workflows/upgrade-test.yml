@@ -119,6 +119,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/profile-upgrade
         with:
           image-artifacts-ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}

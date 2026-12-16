@@ -46,6 +46,8 @@ on:
       - '.pre-commit-config.yaml'
       - '.github/actions/create-cluster/**'
       - '.github/actions/deploy/**'
+      - '.github/actions/profile-upgrade/**'
+      - '.github/workflows/postgresql-image-upgrade.yml'
       - '.github/actions/download-artifact-with-retry/**'
       - '.github/resources/curl-retry/**'
       - '.github/resources/buildkitd.toml'
