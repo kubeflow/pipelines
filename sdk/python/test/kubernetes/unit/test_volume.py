@@ -665,3 +665,66 @@ def comp():
 @dsl.component()
 def comp_with_output() -> str:
     pass
+
+
+class TestEmbeddedPipelineChannels:
+    @pytest.mark.parametrize(
+        'helper',
+        [
+            lambda task, name: kubernetes.mount_pvc(
+                task, pvc_name=name, mount_path='/data'
+            ),
+            lambda task, name: kubernetes.use_secret_as_env(
+                task, secret_name=name, secret_key_to_env={'key': 'KEY'}
+            ),
+            lambda task, name: kubernetes.use_config_map_as_volume(
+                task, config_map_name=name, mount_path='/config'
+            ),
+        ],
+    )
+    def test_f_string_with_pipeline_input_raises(self, helper):
+        with pytest.raises(ValueError, match=r"Found 'env' in"):
+
+            @dsl.pipeline
+            def my_pipeline(env: str = 'dev'):
+                helper(comp(), f'data-{env}')
+
+    def test_f_string_with_task_output_raises(self):
+        with pytest.raises(ValueError, match=r"Found 'producer-Output' in"):
+
+            @dsl.pipeline
+            def my_pipeline():
+                pvc_name = producer().output
+                kubernetes.mount_pvc(
+                    comp(), pvc_name=f'{pvc_name}-scratch', mount_path='/data'
+                )
+
+    def test_dict_with_embedded_channel_raises(self):
+        with pytest.raises(ValueError, match=r"Found 'zone' in"):
+
+            @dsl.pipeline
+            def my_pipeline(zone: str = 'us-east1-b'):
+                kubernetes.add_node_selector_json(
+                    comp(),
+                    node_selector_json={
+                        'topology.kubernetes.io/zone': f'{zone}'
+                    },
+                )
+
+    def test_plain_string_with_braces_still_works(self):
+
+        @dsl.pipeline
+        def my_pipeline():
+            kubernetes.mount_pvc(
+                comp(), pvc_name='pvc-{not-a-channel}', mount_path='/data'
+            )
+
+        executor = json_format.MessageToDict(my_pipeline.platform_spec)[
+            'platforms'
+        ]['kubernetes']['deploymentSpec']['executors']['exec-comp']
+        assert executor['pvcMount'][0]['constant'] == 'pvc-{not-a-channel}'
+
+
+@dsl.component
+def producer() -> str:
+    return 'pvc-name'
