@@ -906,30 +906,24 @@ describe('UIServer apis', () => {
       const runId = 'a-random-run-id';
       await request
         .post(`/apis/v1beta1/runs/${runId}:reportMetrics`)
-        .expect(
-          403,
-          '/apis/v1beta1/runs/a-random-run-id:reportMetrics endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('rejects reportWorkflow because it is not public kfp api', async () => {
       const workflowId = 'a-random-workflow-id';
       await request
         .post(`/apis/v1beta1/workflows/${workflowId}`)
-        .expect(
-          403,
-          '/apis/v1beta1/workflows/a-random-workflow-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('rejects reportScheduledWorkflow because it is not public kfp api', async () => {
       const swf = 'a-random-swf-id';
       await request
         .post(`/apis/v1beta1/scheduledworkflows/${swf}`)
-        .expect(
-          403,
-          '/apis/v1beta1/scheduledworkflows/a-random-swf-id endpoint is not meant for external usage.',
-        );
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(403, 'This endpoint is for internal use only.');
     });
 
     it('does not reject similar apis', async () => {
@@ -959,7 +953,8 @@ describe('UIServer apis', () => {
       ])('rejects internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 
@@ -977,7 +972,8 @@ describe('UIServer apis', () => {
       ])('rejects encoded internal api %s without proxying', async (path) => {
         await request
           .post(`${prefix}${path}`)
-          .expect(403, `${prefix}${path} endpoint is not meant for external usage.`);
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(403, 'This endpoint is for internal use only.');
         expect(upstreamRequests).toEqual([]);
       });
 
