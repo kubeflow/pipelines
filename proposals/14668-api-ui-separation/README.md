@@ -4,69 +4,49 @@
 - **Author:** Jeff Spahr (@jeffspahr)
 - **Tracking issue:** [#14668]
 - **Target:** Incremental delivery on `main` for 3.0
-- **Baseline:** [December 11 source](https://github.com/kubeflow/pipelines/commit/b1a5ba6c0207c4a186175dc42a89257f7ab79786).
-  Pinned links identify reviewed behavior. The log section records subsequent merges
-  through December 14. Relative links open the proposal tree.
-
-## Contents
-
-- [Summary](#summary)
-- [Motivation](#motivation)
-- [Proposal](#proposal)
-  - [From run authorization to backend log delivery](#from-run-authorization-to-backend-log-delivery)
-- [Design Details](#design-details)
-  - [API change inventory](#api-change-inventory)
-  - [Transport and compatibility](#transport-and-compatibility)
-  - [Identity and permissions](#shared-identity-authorization-and-error-contracts)
-  - [Diagnostics](#task-diagnostics-and-events)
-  - [Log delivery](#logs-and-source-identity)
-  - [Artifacts](#artifact-content-api-and-storage-authority)
-  - [Viewers](#viewer-lifecycle-and-proxy-sessions)
-  - [Deployment information](#bootstrap-capabilities-and-rollout)
-- [Ownership and dependencies](#implementation-ownership-and-dependencies)
-- [Migration](#migration-strategy)
-- [Frontend](#frontend-considerations)
-  - [Route replacement matrix](#frontend-route-replacement-matrix)
-- [KFP Local](#kfp-local-considerations)
-- [Tests](#test-plan)
-  - [Load testing before changing the log default](#load-testing-before-changing-the-log-default)
-- [Graduation](#graduation-criteria)
-- [Decisions](#decisions-required-before-implementation)
-- [History](#implementation-history)
-- [Drawbacks](#drawbacks)
-- [Alternatives](#alternatives)
-- [Related work](#related-work)
 
 ## Summary
 
-A user should be able to open a run, read logs, inspect artifacts and launch a viewer
-when the production UI has no Kubernetes permissions, storage credentials or direct
-network path to those services. The browser and Node/Express server use authenticated
-KFP APIs. Backend services authorize each operation and resolve the resources it needs.
+The KFP UI server can read Pod logs, fetch artifacts from object storage and
+manage viewers directly. This requires infrastructure credentials in the UI and
+splits access checks between the UI and the API server.
 
-**Merged on `main`.** [#15553] aligned authorization and fallback across the
-existing log API and the direct reader. [#16476] aligned archive dates and
-distinguished lookup outages from access denials. [#16475] cancels pending
-reads when users leave Run Details. [#16478] lets users retry failed reads of
-saved task logs.
+Move these operations behind authenticated KFP APIs. Users should still be able
+to open a run, read logs, inspect artifacts and launch a viewer when the UI
+has no Kubernetes permissions, storage credentials or direct network access
+to either service.
 
-**Milestone still open.** Demonstrate live and archived logs through the API
-with direct UI access to Pods, Workflows and archive storage denied. The
-[initial load comparison][log-load] found capacity problems in both modes.
-**Keep API log delivery opt-in until both deployment modes pass the
-[load tests](#load-testing-before-changing-the-log-default).**
+## Contents
 
-Other capabilities can migrate in parallel. Test each route with direct access denied
-in standalone and multi-user installations. Remove shared credentials and dependencies
-after their last consumer moves, then repeat the tests on the final images.
+<details>
+<summary>Jump to a section</summary>
+
+- [Motivation](#motivation) · [Proposal](#proposal) · [Design details](#design-details)
+- [API changes](#api-change-inventory) · [Compatibility](#transport-and-compatibility) ·
+  [Permissions](#shared-identity-authorization-and-error-contracts) ·
+  [Diagnostics](#task-diagnostics-and-events) · [Logs](#logs-and-source-identity) ·
+  [Artifacts](#artifact-content-api-and-storage-authority) ·
+  [Viewers](#viewer-lifecycle-and-proxy-sessions) · [Deployment](#bootstrap-capabilities-and-rollout)
+- [Ownership and dependencies](#implementation-ownership-and-dependencies) ·
+  [Migration](#migration-strategy) · [Frontend](#frontend-considerations) ·
+  [Route replacements](#frontend-route-replacement-matrix) · [KFP Local](#kfp-local-considerations)
+- [Tests](#test-plan) · [Log load tests](#load-testing-before-changing-the-log-default) ·
+  [Graduation](#graduation-criteria) · [Decisions](#decisions-required-before-implementation) ·
+  [History](#implementation-history) · [Drawbacks](#drawbacks) ·
+  [Alternatives](#alternatives) · [Related work](#related-work)
+
+</details>
 
 ## Motivation
 
-The [UI server][routes] can use a Pod name, an artifact location or a viewer request
-to reach infrastructure. The API server already has the run and caller context needed
-to evaluate many of those requests. Maintaining both readers makes it possible for an
-authorization failure, an archive fallback or a configuration change to behave differently
-depending on the route a client chose.
+When a user opens **Logs** in Run Details, the [Node server][routes] can read
+the logs itself or forward the request to the API. The two readers can give
+different answers for the same run. For example, in a standalone installation,
+Node can use the live Workflow to locate an archive while the API uses the
+saved manifest. Deleting the Workflow can change what the user sees.
+
+A single backend reader gives the UI, SDK and HTTP clients the same rules for
+access, source selection and fallback.
 
 ### Goals
 
@@ -83,14 +63,9 @@ keeps the existing UI framework and leaves multi-cluster orchestration out of sc
 
 ## Proposal
 
-A frontend request can identify a KFP resource. Only an authenticated backend operation
-may turn that request into infrastructure access.
-The UI can serve assets, render results and forward requests. Each backend operation
-owns its policy, credentials, limits and compatibility behavior.
-
-In the December 11 baseline, the [Node server][routes] can forward a log request
-or read the bytes itself. The target removes the direct paths from Node to
-Kubernetes and object storage for logs, artifacts and viewers.
+The browser renders results. The Node/Express server serves assets and forwards
+requests with the caller's identity. Only an authenticated backend operation
+can authorize the request, resolve the resource and use infrastructure credentials.
 
 ```mermaid
 flowchart LR
@@ -121,49 +96,9 @@ flowchart LR
   before ~~~ target
 ```
 
-A service may run inside the API server or behind an authenticated internal hop. A
-namespace-local receiver must authenticate the calling service and enforce the original
-caller's authorized operation and resource scope. Moving a receiver to a new image
-alone does not establish that boundary.
-
-### From run authorization to backend log delivery
-
-KFP added the [run log API in 2020][log-api-origin] so [CLI and SDK clients][log-request]
-could read logs without the UI server. It supported live Pod logs and archived logs.
-The [original rollout plan][log-rollout] kept
-the new API opt-in while deployments verified it. The goal was to replace the UI
-reader once the API could cover its use cases.
-
-When a user opens **Logs** in Run Details, the browser sends a run ID and a Pod
-name to `/k8s/pod/logs`. The deployment selects the reader for both live and
-archived logs. With [`STREAM_LOGS_FROM_SERVER_API=false`][log-default] (the default),
-Node reads the source directly. With `true`, Node forwards to the API. A failed API
-request never switches the deployment back to the direct reader.
-
-Before [#15553], namespace access alone could allow the direct reader to open logs
-without checking the specific run. Run Details could also try another source after
-a denial. Moving traffic to the API required consistent rules for both readers
-while older deployments still used Node.
-
-| Stage | Who authorizes the read? | Who reads the bytes? |
-| --- | --- | --- |
-| [Before][routes] | The direct UI path checks namespace access in multi-user mode. The API path checks the run. | Node or the Go API, depending on deployment settings. |
-| **Merged** [#15553] | Both paths use the API's run authorization. The direct path requests verified run context with `archive_context=true`. | Node still reads Pod logs and archives in direct mode. The API reads them in proxy mode. |
-| [Milestone 1][#15517] | The backend checks the caller and source on the existing run/node log route. | The backend streams the bytes. Node only forwards the request and response. |
-
-In multi-user mode, [#15553] checks `runs.readLog` against the run's persisted
-namespace and workflow. A live Pod must carry the run's `pipeline/runid` label.
-Imported history goes straight to its authorized archive, even if a Pod with the
-same name exists locally. After a failed Pod read, Run Details can try another
-source only on a 404 marked `X-KFP-Log-Source: unavailable`. A denial or an
-interrupted stream ends the request.
-
-To complete the transition, use `STREAM_LOGS_FROM_SERVER_API` to forward the same
-browser request to `GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. Verify the
-[log delivery tests](#logs-and-source-identity) with direct UI access denied.
-[Qualify capacity](#load-testing-before-changing-the-log-default) before switching
-the default or retiring the Node reader and its context exchange. Artifact, viewer,
-diagnostics and deployment work can proceed independently of the log migration.
+The [API inventory](#api-change-inventory) describes which operations to reuse,
+extend or add. The [route matrix](#frontend-route-replacement-matrix) maps each
+UI route to its replacement.
 
 ### User Stories
 
@@ -183,10 +118,11 @@ namespace, preserve the previous configuration for recovery and fail closed afte
 
 ### API change inventory
 
-Review the operation and authorization boundaries here. API paths below are relative to
-`/apis/v2`. New names and field sketches are provisional. The [route replacement
-matrix](#frontend-route-replacement-matrix) maps each browser entry point to these
-contracts. Each operation can proceed as its own backend and UI changes are ready.
+Reuse the run log API, extend artifact reads and add viewer lifecycle and session
+operations. Add diagnostics or deployment information only when existing APIs
+cannot serve a supported client.
+
+Paths are relative to `/apis/v2`. New names and field sketches are provisional.
 
 #### Existing operations
 
@@ -272,6 +208,11 @@ run, source and object membership from trusted evidence. Reject ambiguous owners
 In standalone mode bind the local principal to the configured installation. A caller
 cannot select this principal by sending a header.
 
+A backend service can run inside the API server or behind an authenticated
+internal call. A namespace-local receiver must authenticate the calling service
+and enforce the original caller's authorized operation and resource scope.
+Moving the receiver to a separate image alone does not enforce these checks.
+
 Resolve three facts independently on the backend.
 
 - **Ownership.** Authenticate the caller and check current tenant and resource permissions.
@@ -348,17 +289,40 @@ the authorized query succeeded. Report a failed query separately.
 
 ### Logs and source identity
 
+#### From run authorization to backend log delivery
+
+KFP added the [run log API in 2020][log-api-origin] for [CLI and SDK clients][log-request].
+The [Go reader][reader] already served live and archived logs. The [rollout plan][log-rollout]
+kept UI forwarding opt-in until the API could replace the direct reader.
+
+Run Details sends a run ID and Pod name to `/k8s/pod/logs`. With
+[`STREAM_LOGS_FROM_SERVER_API=false`][log-default] (the default), Node reads the
+source directly. With `true`, Node forwards the request to
+`GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. A failed API request never
+switches back to the direct reader.
+
+**[#15553] unified authorization.** Previously, namespace access alone could let
+the direct reader open logs without checking the run. Both readers now use the
+API's run authorization. In direct mode Node requests verified run context with
+`archive_context=true` and still reads the bytes itself. The [browser][browser-logs]
+also distinguishes an authorized missing source from a denial.
+
+To complete [Milestone 1](#implementation-ownership-and-dependencies), the backend
+must serve live and archived logs with direct UI access denied. Retire the
+temporary context exchange with the last Node reader.
+
+#### Source checks and fallback
+
+In multi-user mode, check `runs.readLog` against the run's persisted namespace
+and workflow. A live Pod must carry the run's `pipeline/runid` label. Imported
+history goes straight to its authorized archive, even if a local Pod has the
+same name.
+
 Keep `node_id` compatible with the verified Pod name. Retain plain text and
 `follow=false` by default. Preserve configured container selection and timestamps.
-A non-main stream cannot fall back to the main archive. Retire the temporary
-`archive_context` exchange with the last Node reader. Inventory callers without
+A non-main stream cannot fall back to the main archive. Inventory callers without
 `runid` and migrate them to a verified binding or document retirement. A namespace
 and Pod name alone cannot authorize an alternate log path.
-
-The [Go reader][reader] already supported live and archived logs. The
-[merged change][log-merge] also made the [browser][browser-logs] distinguish
-an authorized missing Pod source from other failures. Preserve those semantics
-as the backend takes over the remaining direct reads.
 
 For multi-user and imported reads without a recorded key, [#16476] uses the
 persisted Workflow creation time in UTC to reconstruct dated paths. A browser
@@ -562,8 +526,9 @@ test needs no registry.
 
 ## Implementation ownership and dependencies
 
-These milestones describe outcomes. Work on each capability and its tests can start
-immediately. Other teams can ship independently of the log work.
+[Log delivery](#from-run-authorization-to-backend-log-delivery) is the first
+implementation example. Other capabilities can migrate independently. Test each
+route with direct UI access denied in standalone and multi-user installations.
 
 **Milestone 1. Prove the API boundary.** Carry the run authorization and fallback
 rules from [#15553] through backend delivery ([#15517]) and Run Details ([#15520]).
@@ -767,11 +732,13 @@ current default in place. Rerun after material changes to the serving path or li
 - 2026-12-11: Separated core read tests from final deployment qualification.
 - 2026-12-12: Added operation contracts, compatibility checks and route replacements.
 - 2026-12-12: Defined the first milestone by backend log delivery with UI access denied.
-- 2026-12-13: [#15553] [merged on `main`][log-merge]. Backend-only delivery remains open.
-- 2026-12-13: Required load testing before switching the log reader default.
-- 2026-12-13: Recorded the [first load comparison][log-load] and remaining checks.
-- 2026-12-14: [#16479] merged the load harness. [#16475], [#16476] and [#16478]
-  merged the cancellation, archive and saved-log changes. The default is unchanged.
+- 2026-12-13: [#15553] [merged on `main`][log-merge], aligning run authorization
+  and fallback across the existing log API and direct reader.
+- 2026-12-13: Required load testing before changing the log default and recorded
+  the [first comparison][log-load].
+- 2026-12-14: [#16479] added the load harness. [#16476] aligned archive dates and
+  distinguished lookup outages from access denials. [#16475] cancels pending reads
+  when users leave Run Details. [#16478] lets users retry failed saved task log reads.
 
 ## Drawbacks
 
@@ -787,6 +754,9 @@ new APIs up front ties existing users to features they do not yet use. Increment
 migration lets each operation prove parity before its old path is removed.
 
 ## Related Work
+
+Pinned source links describe the [December 11 baseline](https://github.com/kubeflow/pipelines/commit/b1a5ba6c0207c4a186175dc42a89257f7ab79786)
+and subsequent log changes through December 14. Relative links open the proposal tree.
 
 [Task snapshots][tasks], [run-wide logs][aggregate] and [log archives][zip] have separate
 delivery schedules. The [November design notes][notes] retain candidate schemas and
