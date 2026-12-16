@@ -1,12 +1,12 @@
 # Retiring the legacy Application controller
 
-KFP's `master` manifests no longer deploy
+KFP 3.0 manifests no longer deploy
 `gcr.io/ml-pipeline/application-crd-controller:20231101` or the KFP
 `app.k8s.io/v1beta1` Application, and no longer install the shared
 `applications.app.k8s.io` CRD from either cluster-scoped installation entrypoint.
 The controller retirement affects `env/gcp`, `env/dev`,
 `env/dev/postgresql`, `env/cert-manager/dev`, and overlays inheriting them,
-including `sample`. This change is not backported to 2.18.1.
+including `sample`. Existing 2.x releases are unchanged.
 
 The integration supplied application metadata, resource grouping, status, and
 ownership for the old Google Cloud Console experience. The Application linked
@@ -19,7 +19,7 @@ resources through your deployment tooling instead.
 Custom overlays must remove imports of `base/application` and
 `third-party/application`, and replacements targeting `kind: Application`.
 Also remove imports of `third-party/application/cluster-scoped`; its definition
-is removed from master. Keep any existing workload selector labels. Other
+is removed in 3.0. Keep any existing workload selector labels. Other
 applications that need the CRD must manage it independently of KFP.
 
 Fresh installations need no migration. Existing installations require the

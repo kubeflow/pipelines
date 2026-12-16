@@ -14,10 +14,10 @@ Starting with 3.0, the GCP and development overlays no longer install the GCP
 inverse-proxy agent. See [replacement access and cleanup guidance](gcp-inverse-proxy-removal.md)
 if you use that integration. Existing 2.x releases are unchanged.
 
-Master also retires the legacy Application controller and stops installing the
+KFP 3.0 also retires the legacy Application controller and stops installing the
 shared Application CRD. Before upgrading, follow the
 [retirement guide](application-controller-retirement.md) to preserve existing
-shared CRDs against pruning. This change is not backported to 2.18.1.
+shared CRDs against pruning. Existing 2.x releases are unchanged.
 
 > **Note:** Replace `2.17.0` with the Kubeflow Pipelines release you want to
 > install. See the [releases page](https://github.com/kubeflow/pipelines/releases)
