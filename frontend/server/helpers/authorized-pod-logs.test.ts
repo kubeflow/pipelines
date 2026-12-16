@@ -10,6 +10,7 @@
 // limitations under the License.
 import express, { type Request, type Response as ExpressResponse } from 'express';
 import requests from 'supertest';
+import { ApiException } from '@kubernetes/client-node';
 import { getPodLogsHandler } from '../handlers/pod-logs.js';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -458,6 +459,41 @@ describe('run-scoped log requests', () => {
       },
     });
   });
+
+  it.each([
+    ['pod lookup', '17'],
+    ['pod logs', undefined],
+    ['standalone logs', '2'],
+  ] as const)(
+    'preserves Kubernetes throttling on %s without falling back',
+    async (stage, delay) => {
+      const busy = new ApiException(
+        429,
+        'busy',
+        'internal details',
+        delay ? { 'retry-after': delay } : {},
+      );
+      if (stage === 'pod lookup') {
+        vi.mocked(getPodForLogAuthorization).mockRejectedValueOnce(busy);
+      } else if (stage === 'pod logs') {
+        vi.mocked(getPodForLogAuthorization).mockResolvedValueOnce({
+          metadata: { namespace: context.namespace, labels: { 'pipeline/runid': context.runId } },
+        });
+        vi.mocked(getAuthorizedPodLogs).mockRejectedValueOnce(busy);
+      } else {
+        vi.mocked(getPodLogs).mockRejectedValueOnce(new Error('wrapped', { cause: busy }));
+      }
+
+      const response = await requests(express().get('/', handler(stage !== 'standalone logs')))
+        .get('/?runid=run-a&podname=pod-a')
+        .expect(429, 'Log service busy. Retry later.');
+      expect(response.headers['retry-after']).toBe(delay);
+      expect(response.headers['x-kfp-log-source']).toBeUndefined();
+      expect(getAuthorizedPodLogs).toHaveBeenCalledTimes(stage === 'pod logs' ? 1 : 0);
+      expect(getArgoWorkflow).not.toHaveBeenCalled();
+      expect(getObjectStream).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the configured standalone archive after a missing Workflow object', async () => {
     vi.mocked(getObjectStream).mockRejectedValueOnce(missing);

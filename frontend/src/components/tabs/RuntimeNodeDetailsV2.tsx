@@ -265,9 +265,8 @@ function TaskNodeDetail({
       }
       if (task.state === PipelineTaskTaskState.CACHED) return getLogsInfo(task);
       if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
-      const reads = logReads(client);
-      return reads.run(signal, (active) =>
-        getLogsInfo(task, runId, namespace, active, () => reads.checkCooldown()),
+      return logReads(client).run(signal, (active, checkCooldown) =>
+        getLogsInfo(task, runId, namespace, active, checkCooldown),
       );
     },
     enabled: !!task && selectedTab === 2,
@@ -308,26 +307,25 @@ function TaskNodeDetail({
         throw new Error('No driver log URI is found.');
       }
       if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
-      return logReads(client).run(signal, (active) =>
-        getDriverLogsInfo(driverLogUri, namespace, active),
-      );
+      return logReads(client).run(signal, (active, checkCooldown) => {
+        checkCooldown(namespace || '');
+        return getDriverLogsInfo(driverLogUri, namespace, active);
+      });
     },
     enabled: !!task && !!driverLogUri && selectedTab === 3,
     subscribed: selectedTab === 3,
     ...polling,
   });
 
-  const logsDetails = logsQueryFailed ? undefined : logsInfo?.get(LOGS_DETAILS);
+  const logsDetails = logsInfo?.get(LOGS_DETAILS);
   const logsBannerMessage = logsQueryFailed
-    ? 'Failed to retrieve pod logs.'
+    ? logsDetails
+      ? 'Could not refresh logs. Showing the last successful read.'
+      : 'Failed to retrieve pod logs.'
     : logsInfo?.get(LOGS_BANNER_MESSAGE);
   const logsBannerAdditionalInfo =
     logsQueryError?.message || logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
-  const systemLogsInfo = driverLogUri
-    ? driverError
-      ? undefined
-      : driverLogsInfo
-    : SYSTEM_LOGS_UNAVAILABLE;
+  const systemLogsInfo = driverLogUri ? driverLogsInfo : SYSTEM_LOGS_UNAVAILABLE;
 
   return (
     <div className={commonCss.page}>
@@ -369,19 +367,26 @@ function TaskNodeDetail({
             details={logsDetails || undefined}
             bannerMessage={logsBannerMessage}
             bannerAdditionalInfo={logsBannerAdditionalInfo}
-            bannerMode={logsDetails ? 'info' : 'error'}
-            onRefresh={logsDetails ? undefined : () => void refetchLogs({ cancelRefetch: false })}
+            bannerMode={logsDetails && !logsQueryFailed ? 'info' : 'error'}
+            onRefresh={
+              logsDetails && !logsQueryFailed
+                ? undefined
+                : () => void refetchLogs({ cancelRefetch: false })
+            }
           />
         )}
         {selectedTab === 3 && (
           <LogsTabPanel
             details={systemLogsInfo?.get(LOGS_DETAILS)}
             bannerMessage={
-              systemLogsInfo?.get(LOGS_BANNER_MESSAGE) ||
-              (driverError ? 'Failed to retrieve system logs.' : undefined)
+              driverError
+                ? systemLogsInfo?.get(LOGS_DETAILS)
+                  ? 'Could not refresh system logs. Showing the last successful read.'
+                  : 'Failed to retrieve system logs.'
+                : systemLogsInfo?.get(LOGS_BANNER_MESSAGE)
             }
             bannerAdditionalInfo={
-              systemLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO) || driverError?.message
+              driverError?.message || systemLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO)
             }
             bannerMode={driverLogUri ? 'error' : 'info'}
             onRefresh={
@@ -687,7 +692,7 @@ export async function getLogsInfo(
   runId?: string,
   namespace?: string,
   signal?: AbortSignal,
-  checkCooldown?: () => void,
+  checkCooldown?: (artifactNamespace?: string) => void,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   if (task.state === PipelineTaskTaskState.CACHED) {
@@ -725,11 +730,11 @@ export async function getLogsInfo(
 
   signal?.throwIfAborted();
   // Another task may have received a 429 while the executor request was in flight.
-  checkCooldown?.();
   const executorLogsArtifact = getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
   let driverLogsError: unknown;
   if (executorLogsArtifact?.uri) {
+    checkCooldown?.(namespace || executorLogsArtifact.namespace || '');
     try {
       logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
@@ -738,6 +743,7 @@ export async function getLogsInfo(
       artifactLogsError = error;
     }
   } else if (runId && driverPod?.name) {
+    checkCooldown?.();
     try {
       logsInfo.set(
         LOGS_DETAILS,

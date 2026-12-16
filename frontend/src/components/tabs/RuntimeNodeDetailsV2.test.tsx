@@ -40,7 +40,7 @@ import {
   RuntimeNodeDetailsV2,
 } from 'src/components/tabs/RuntimeNodeDetailsV2';
 import v2PvcYamlString from 'src/data/test/create_mount_delete_dynamic_pvc.yaml?raw';
-import { Apis } from 'src/lib/Apis';
+import { Apis, RateLimitError } from 'src/lib/Apis';
 import { OutputArtifactLoader } from 'src/lib/OutputArtifactLoader';
 import { getNodeRuntimeInfo } from 'src/lib/v2/DynamicFlow';
 import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
@@ -105,7 +105,7 @@ describe('RuntimeNodeDetailsV2', () => {
     return render(taskView(task, extraProps));
   }
 
-  describe('System Logs', () => {
+  describe('Log viewer', () => {
     const driverLogUri = 's3://pipeline-root/driver-logs.txt';
 
     beforeEach(() => {
@@ -347,6 +347,75 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(screen.queryByText('System logs are not available yet.')).not.toBeInTheDocument();
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['Logs', 'System Logs'])(
+      'keeps the last complete %s visible through throttled refreshes',
+      async (tab) => {
+        vi.useFakeTimers();
+        renderTask(
+          createSystemLogsTask(driverLogUri, {
+            state: PipelineTaskTaskState.RUNNING,
+          }),
+        );
+        const read = tab === 'Logs' ? vi.spyOn(Apis, 'getPodLogs') : vi.spyOn(Apis, 'readFile');
+        read
+          .mockResolvedValueOnce('last complete output')
+          .mockImplementationOnce(async () => {
+            throw new RateLimitError('busy', '30');
+          })
+          .mockResolvedValue('fresh output');
+        fireEvent.click(screen.getByText(tab));
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        await act(async () => vi.advanceTimersByTimeAsync(20));
+        expect(screen.getByText('last complete output')).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(12_000));
+        expect(screen.getByText('last complete output')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await act(async () => vi.advanceTimersByTimeAsync(24_000));
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(screen.getByText('last complete output')).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(24_000));
+        expect(screen.getByText('fresh output')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+      },
+    );
+
+    it.each(['executor', 'driver'])(
+      'isolates a throttled %s artifact from pods and other namespaces',
+      async (source) => {
+        const task = createSystemLogsTask(driverLogUri, {
+          pods: [],
+          outputs: {
+            artifacts: [
+              { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://bucket/logs.txt' }] },
+            ],
+          },
+        });
+        const tab = source === 'executor' ? 'Logs' : 'System Logs';
+        const view = renderTask(task);
+        const read = vi
+          .spyOn(Apis, 'readFile')
+          .mockRejectedValueOnce(new RateLimitError('busy', '600'))
+          .mockResolvedValue('healthy namespace');
+        vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('healthy pod');
+
+        fireEvent.click(screen.getByText(tab));
+        fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+        await screen.findByText(
+          source === 'executor'
+            ? 'Failed to retrieve pod logs.'
+            : 'Failed to retrieve system logs.',
+        );
+        expect(read).toHaveBeenCalledTimes(1);
+        view.rerender(taskView(createTask({ task_id: 'other' })));
+        fireEvent.click(screen.getByText('Logs'));
+        expect(await screen.findByText('healthy pod')).toBeVisible();
+        view.rerender(taskView(task, { namespace: 'other-ns' }));
+        fireEvent.click(screen.getByText(tab));
+        expect(await screen.findByText('healthy namespace')).toBeVisible();
+        expect(read).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('fetches final system logs when the parent run finishes and stops polling', async () => {
       vi.useFakeTimers();

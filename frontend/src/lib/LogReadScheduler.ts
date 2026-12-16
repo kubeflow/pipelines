@@ -31,11 +31,9 @@ export function logReads(client: QueryClient): LogReadScheduler {
 class LogReadScheduler {
   private active = 0;
   private readonly waiting = new Set<() => void>();
-  private resumeAt = 0;
-
-  checkCooldown() {
-    if (Date.now() < this.resumeAt) throw new Error('Log service busy. Retry later.');
-  }
+  // Pod API throttling applies across the client. Artifact services can only
+  // defer reads in their own namespace (empty for standalone deployments).
+  private readonly resumeAt = new Map<string | undefined, number>();
 
   private async acquire(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -58,23 +56,41 @@ class LogReadScheduler {
     });
   }
 
-  async run<T>(parent: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async run<T>(
+    parent: AbortSignal,
+    read: (signal: AbortSignal, checkCooldown: (artifactNamespace?: string) => void) => Promise<T>,
+  ): Promise<T> {
     const deadline = new AbortController();
     const signal = AbortSignal.any([parent, deadline.signal]);
     const timer = setTimeout(
       () => deadline.abort(new Error('Log read timed out. Retry later.')),
       30_000,
     );
+    let scope: string | undefined;
+    const checkCooldown = (artifactNamespace?: string) => {
+      scope = artifactNamespace;
+      const now = Date.now();
+      if (now < (this.resumeAt.get(undefined) ?? 0) || now < (this.resumeAt.get(scope) ?? 0)) {
+        throw new Error('Log service busy. Retry later.');
+      }
+    };
     let acquired = false;
     try {
       await this.acquire(signal);
       acquired = true;
       signal.throwIfAborted();
-      this.checkCooldown();
-      return await read(signal);
+      checkCooldown();
+      return await read(signal, checkCooldown);
     } catch (error) {
       if (error instanceof RateLimitError) {
-        this.resumeAt = Math.max(this.resumeAt, error.retryAt + 250 + Math.random() * 1000);
+        const now = Date.now();
+        for (const [key, until] of this.resumeAt) {
+          if (until <= now) this.resumeAt.delete(key);
+        }
+        this.resumeAt.set(
+          scope,
+          Math.max(this.resumeAt.get(scope) ?? 0, error.retryAt + 250 + Math.random() * 1000),
+        );
       }
       throw error;
     } finally {
