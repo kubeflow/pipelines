@@ -4715,3 +4715,20 @@ func Test_extendPodSpecPatch_PodResourceClaims_DefaultSetOnPod(t *testing.T) {
 	assert.NotEmpty(t, podSpec.Containers[0].Resources.Claims)
 	assert.Empty(t, taskCfg.ResourceClaims)
 }
+
+func TestMissingUserContainerErrorOmitsPodSpec(t *testing.T) {
+	pod := &k8score.PodSpec{InitContainers: []k8score.Container{{
+		Name: "init",
+		Env: []k8score.EnvVar{{
+			Name: "TOKEN",
+			ValueFrom: &k8score.EnvVarSource{SecretKeyRef: &k8score.SecretKeySelector{
+				LocalObjectReference: k8score.LocalObjectReference{Name: "private-reference"},
+				Key:                  "custom-token-field",
+			}},
+		}},
+	}}}
+	err := extendPodSpecPatch(context.Background(), pod, Options{}, nil, nil, nil, nil, nil)
+	require.ErrorContains(t, err, "missing user container")
+	assert.NotContains(t, err.Error(), "private-reference")
+	assert.NotContains(t, err.Error(), "custom-token-field")
+}
