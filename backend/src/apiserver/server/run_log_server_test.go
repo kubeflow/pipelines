@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/kubernetes"
@@ -357,27 +358,33 @@ func TestRunLogArchiveContextDatabaseFailure(t *testing.T) {
 			viper.Set(common.MultiUserMode, multi)
 			clients, manager, run := initWithOneTimeRun(t)
 			server := NewRunLogServer(manager)
-			read := func(id string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest(http.MethodGet, "/log?archive_context=true", nil)
+			read := func(id, path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
 				req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
 				req = mux.SetURLVars(req, map[string]string{RunKey: id, NodeKey: "pod-a"})
 				response := httptest.NewRecorder()
 				server.ReadRunLog(response, req)
 				return response
 			}
-			missing := read("missing-run")
+			missing := read("missing-run", "/log?archive_context=true")
 			require.NoError(t, clients.Close())
 			assert.Equal(t, http.StatusForbidden, missing.Code)
 			assert.Empty(t, missing.Header().Get("X-KFP-Log-Source"))
 
 			// Multi-user requests read the run during authorization. Standalone
 			// requests reach the archive-context lookup before reading it.
-			outage := read(run.UUID)
+			outage := read(run.UUID, "/log?archive_context=true")
 			assert.Equal(t, http.StatusInternalServerError, outage.Code)
 			assert.Empty(t, outage.Header().Get("X-KFP-Log-Source"))
 			assert.Equal(t, "private, no-store", outage.Header().Get("Cache-Control"))
 			assert.NotContains(t, outage.Body.String(), "database is closed")
 			assert.NotContains(t, outage.Body.String(), run.UUID)
+			if !multi {
+				plain := read(run.UUID, "/log")
+				require.Equal(t, http.StatusInternalServerError, plain.Code)
+				assert.NotContains(t, plain.Body.String(), "database is closed")
+				assert.Contains(t, plain.Body.String(), "failed to read run logs")
+			}
 		})
 	}
 }
@@ -570,8 +577,25 @@ func TestRunLogAuthorizationOutage(t *testing.T) {
 
 // Capture glog in a child process without redirecting the whole test suite's stderr.
 func TestRunLogDatabaseDiagnostics(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunLogArchiveContextDatabaseFailure$", "-logtostderr")
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	require.Contains(t, string(output), "database is closed")
+	for _, tc := range []struct {
+		pattern, cause string
+		count          int
+	}{
+		{"^TestRunLogArchiveContextDatabaseFailure$/^multiUser=false$", "database is closed", 2},
+		{"^TestRunLogArchiveContextDatabaseFailure$/^multiUser=true$", "database is closed", 1},
+		{"^TestRunLogAuthorizationOutage$/^timeout$", "context deadline exceeded", 1},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+tc.pattern, "-logtostderr")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			count := 0
+			for _, line := range strings.Split(string(output), "\n") {
+				if strings.Contains(line, "Failed to read run log. Error:") && strings.Contains(line, tc.cause) {
+					count++
+				}
+			}
+			require.Equal(t, tc.count, count, "%s", output)
+		})
+	}
 }
