@@ -809,7 +809,7 @@ it('records cleanup failures and proceeds with later routes', async () => {
   expect(manifest.results[0].error).toContain('cleanup failed');
 });
 
-it.each(['text=Input Artifacts', 'text=mock-dataset'])(
+it.each(['text=Input Artifacts', 'text=mock-dataset', "pre:has-text('/mock-run/mock-dataset')"])(
   'rejects the default run-task tab without %s',
   async (selector) => {
     saveRoutes([baselineRoutes.find((route) => route.name === 'run-task')]);
@@ -843,6 +843,7 @@ it.each([
   ['archived-runs-empty', '/apis/v2/runs?page_size=10'],
   ['experiment-empty', '/apis/v2/runs?experiment_id=empty-experiment'],
   ['run-timeline', '/apis/v2/runs/example/tasks'],
+  ['run-task', '/artifacts/get?source=s3&key=mock-dataset'],
   ['compare', '/apis/v2/runs/example'],
   ['compare', '/apis/v2/experiments?page_size=10'],
   ['new-run-configured', '/apis/v2/experiments/example'],
