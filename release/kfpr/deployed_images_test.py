@@ -4,6 +4,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -107,7 +108,10 @@ def use_sourced_helper(sources, *statements):
     )
 
 
-def checkout_renderer(root: Path):
+Renderer = Callable[..., str]
+
+
+def checkout_renderer(root: Path) -> Renderer:
     """Render this checkout's profiles without running kustomize."""
 
     def render(command: list[str], *, text: bool, timeout: int) -> str:
@@ -119,7 +123,9 @@ def checkout_renderer(root: Path):
     return render
 
 
-def capture_checkout(root: Path, output: Path, render) -> dict[str, Any]:
+def capture_checkout(
+    root: Path, output: Path, render: Renderer
+) -> dict[str, Any]:
     with (
         mock.patch.object(
             inventory.subprocess, 'check_output', side_effect=render
@@ -351,7 +357,7 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(prerequisites['istio'], inventory.ISTIO_OVERLAY)
         self.assertTrue(prerequisites['profiles'].endswith('?ref=' + sha))
 
-    def test_checked_in_components_render_through_their_overlays(self):
+    def test_checked_in_components_render_through_their_overlays(self) -> None:
         # kustomize 5.8.1 cannot build these alone: both patch the
         # pipeline-install-config ConfigMap that only their overlays provide.
         env = 'manifests/kustomize/env/cert-manager/'
@@ -387,14 +393,16 @@ class InventoryTest(unittest.TestCase):
             set(captured['kustomizations']),
         )
 
-    def test_components_render_only_through_including_profiles(self):
+    def test_components_render_only_through_including_profiles(self) -> None:
         profile = 'manifests/kustomize/env/platform-agnostic'
         shared = 'manifests/kustomize/env/shared'
         nested = 'manifests/kustomize/env/shared/nested'
         component = 'kind: Component\n'
         original = json.loads((self.path / 'inputs.json').read_text())
 
-        def write(includes, profiles=original['profiles']):
+        def write(
+            includes: str, profiles: list[str] = original['profiles']
+        ) -> None:
             inputs = json.loads(json.dumps(original))
             inputs['profiles'] = profiles
             inputs['kustomizations'].update(
@@ -430,7 +438,9 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'catalog differs'):
             inventory.discover(self.path)
 
-    def test_kustomization_values_are_read_as_kustomize_reads_them(self):
+    def test_kustomization_values_are_read_as_kustomize_reads_them(
+        self,
+    ) -> None:
         # release-2.18's legacy metadata overlay splits an argument on `=`,
         # which a YAML 1.1 loader cannot construct.
         profile = inventory.LEGACY + 'db'
@@ -454,7 +464,9 @@ class InventoryTest(unittest.TestCase):
         )
         self.assertIn(profile, inventory.discover(self.path)['profiles'])
 
-    def test_capture_rejects_unincluded_component_before_rendering(self):
+    def test_capture_rejects_unincluded_component_before_rendering(
+        self,
+    ) -> None:
         inputs = json.loads((self.path / 'inputs.json').read_text())
         source = self.path / 'source'
         for relative, content in {

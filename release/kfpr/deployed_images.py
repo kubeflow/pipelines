@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
@@ -241,7 +242,7 @@ def extract_images(rendered):
     return images
 
 
-def kustomization_directories(source):
+def kustomization_directories(source: str | os.PathLike[str]) -> list[str]:
     source = Path(source)
     return sorted(
         {
@@ -257,7 +258,7 @@ def kustomization_directories(source):
     )
 
 
-def build_profiles(kustomizations):
+def build_profiles(kustomizations: Mapping[str, str]) -> list[str]:
     """Return the kustomization directories to build, without Components.
 
     A Component can patch resources that only the including overlay
