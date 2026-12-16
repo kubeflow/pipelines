@@ -1108,7 +1108,7 @@ export const namedPipelines = {
 };
 // tslint:enable:object-literal-sort-keys
 
-// Load the fixed templates once, alongside the other mock pipeline data.
+// Templates load once at import. Restart mock:api after editing the YAML fixtures.
 export const v1Templates = {
   conditional: fs.readFileSync(
     `${__dirname}/data/v1/template/mock-conditional-template.yaml`,

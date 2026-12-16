@@ -566,7 +566,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const experiment = fixedData.experiments.find((exp) => exp.id === req.params.eid);
     if (!experiment) {
-      res.status(404).send(`No experiment was found with ID: ${req.params.eid}`);
+      res.status(404).json('Experiment not found.');
       return;
     }
     res.json(toV2Experiment(experiment));
@@ -593,7 +593,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const pipeline = fixedData.pipelines.find((candidate) => candidate.id === req.params.pid);
     if (!pipeline) {
-      res.status(404).send(`No pipeline was found with ID: ${req.params.pid}`);
+      res.status(404).json('Pipeline not found.');
       return;
     }
     res.json(toV2Pipeline(pipeline));
@@ -622,7 +622,7 @@ export default (app: express.Application) => {
       res.header('Content-Type', 'application/json');
       const version = getV2PipelineVersion(req.params.pid, req.params.pvid);
       if (!version) {
-        res.status(404).send(`No pipeline version was found with ID: ${req.params.pvid}`);
+        res.status(404).json('Pipeline version not found.');
         return;
       }
       res.json(version);
@@ -655,7 +655,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const run = fixedData.runs.find((runDetail) => runDetail.run!.id === req.params.rid);
     if (!run) {
-      res.status(404).send('Cannot find a run with id: ' + req.params.rid);
+      res.status(404).json('Run not found.');
       return;
     }
     res.json(toV2Run(run.run!));
@@ -689,7 +689,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const recurringRun = fixedData.jobs.find((job) => job.id === req.params.rid);
     if (!recurringRun) {
-      res.status(404).send(`No recurring run was found with ID: ${req.params.rid}`);
+      res.status(404).json('Recurring run not found.');
       return;
     }
     res.json(toV2RecurringRun(recurringRun));
@@ -777,7 +777,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const experiment = fixedData.experiments.find((exp) => exp.id === req.params.eid);
     if (!experiment) {
-      res.status(404).send(`No experiment was found with ID: ${req.params.eid}`);
+      res.status(404).json('Experiment not found.');
       return;
     }
     res.json(experiment);
@@ -814,6 +814,10 @@ export default (app: express.Application) => {
     switch (req.method) {
       case 'DELETE':
         const i = fixedData.jobs.findIndex((j) => j.id === req.params.jid);
+        if (i === -1) {
+          res.status(404).json('Job not found.');
+          return;
+        }
         if (fixedData.jobs[i].name!.startsWith('Cannot be deleted')) {
           res.status(502).send(`Deletion failed for job: '${fixedData.jobs[i].name}'`);
         } else {
@@ -827,7 +831,7 @@ export default (app: express.Application) => {
         if (job) {
           res.json(job);
         } else {
-          res.status(404).send(`No job was found with ID: ${req.params.jid}`);
+          res.status(404).json('Job not found.');
         }
         break;
       default:
@@ -891,20 +895,22 @@ export default (app: express.Application) => {
     run.scheduled_at = date;
     run.status = 'Running';
 
-    fixedData.runs.push({
+    const detail = {
       pipeline_runtime: {
         workflow_manifest: JSON.stringify(helloWorldRuntime),
       },
       run,
-    });
+    };
+    fixedData.runs.push(detail);
     setTimeout(() => {
-      res.json(run);
+      res.json(detail);
     }, 1000);
   });
 
   app.post<{ rid: string; method: string }>(v1beta1Prefix + '/runs/:rid\\::method', (req, res) => {
     if (req.params.method !== 'archive' && req.params.method !== 'unarchive') {
       res.status(500).send('Bad method');
+      return;
     }
     const runDetail = fixedData.runs.find((r) => r.run!.id === req.params.rid);
     if (runDetail) {
@@ -1033,7 +1039,7 @@ export default (app: express.Application) => {
     const i = fixedData.pipelines.findIndex((p) => p.id === req.params.pid);
 
     if (i === -1) {
-      res.status(404).send(`No pipelines was found with ID: ${req.params.pid}`);
+      res.status(404).json('Pipeline not found.');
       return;
     }
 
@@ -1050,7 +1056,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const pipeline = fixedData.pipelines.find((p) => p.id === req.params.pid);
     if (!pipeline) {
-      res.status(404).send(`No pipeline was found with ID: ${req.params.pid}`);
+      res.status(404).json('Pipeline not found.');
       return;
     }
     res.json(pipeline);
@@ -1086,7 +1092,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const pipeline = PIPELINE_VERSIONS_LIST_FULL.find((p) => p.id === req.params.pid);
     if (!pipeline) {
-      res.status(404).send(`No pipeline was found with ID: ${req.params.pid}`);
+      res.status(404).json('Pipeline version not found.');
       return;
     }
     res.json(pipeline);
@@ -1148,11 +1154,7 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'application/json');
     const pipeline = fixedData.pipelines.find((p) => p.id === req.params.pid);
     if (!pipeline) {
-      res
-        .status(404)
-        .send(
-          `No pipeline found with ID: ${req.params.pid}, non-default version can't be found yet.`,
-        );
+      res.status(404).json('Pipeline version not found.');
       return;
     }
     if (pipeline.default_version) {
