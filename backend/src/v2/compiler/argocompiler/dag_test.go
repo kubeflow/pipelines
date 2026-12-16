@@ -337,14 +337,16 @@ func TestGeneratedNamesStayWithinArgoLimitWithCollisionSuffix(t *testing.T) {
 	seenTasks := map[string]bool{}
 	// Twelve allocations reach two-digit suffixes.
 	for i := 0; i < 12; i++ {
-		tmpl := c.uniqueTemplateName(base)
+		tmpl := c.uniqueTemplateName(base, "-group")
 		assert.LessOrEqual(t, len(tmpl), 128, "template name %q", tmpl)
+		assert.Contains(t, tmpl, "-group", "shortening must keep the generated tail")
 		assert.False(t, seenTemplates[tmpl], "duplicate template name %q", tmpl)
 		seenTemplates[tmpl] = true
 		c.templates[tmpl] = &wfapi.Template{Name: tmpl}
 
-		task := uniqueSuffixedName(base, usedTasks)
+		task := uniqueSuffixedName(base, "-upstream-status", usedTasks)
 		assert.LessOrEqual(t, len(task), 128, "task name %q", task)
+		assert.Contains(t, task, "-upstream-status", "shortening must keep the generated tail")
 		assert.False(t, seenTasks[task], "duplicate task name %q", task)
 		seenTasks[task] = true
 	}

@@ -819,6 +819,9 @@ func TestExitHookGatingIndependentOfCaching(t *testing.T) {
 func TestCompiledFixturesHaveNoUnreachableExitHooks(t *testing.T) {
 	proxy.InitializeConfigWithEmptyForTests()
 	fixtures := []string{
+		"essential/exit_tasks_sharing_producer.yaml",
+		"essential/multi_upstream_ignore_upstream_failure.yaml",
+		"failing/multi_upstream_ignore_upstream_failure_with_failing_producer.yaml",
 		"failing/pipeline_with_exit_handler.yaml",
 		"failing/pipeline_with_multiple_exit_handlers.yaml",
 		"pipeline_as_exit_task.yaml",
@@ -844,6 +847,73 @@ func TestCompiledFixturesHaveNoUnreachableExitHooks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A gate and an aggregating wrapper inside a ParallelFor body run once per
+// iteration, so the iteration index must reach every exit-hook driver through
+// both the hook attachment and the wrapper, or the drivers resolve inputs
+// against the wrong iteration.
+func TestExitHookGateAndWrapperInParallelForForwardIterationIndex(t *testing.T) {
+	proxy.InitializeConfigWithEmptyForTests()
+	spec, platform, err := util.LoadPipelineAndPlatformSpec("testdata/exit_hooks_in_parallel_for.yaml")
+	require.NoError(t, err)
+	raw, err := protojson.Marshal(spec)
+	require.NoError(t, err)
+	specStruct := &structpb.Struct{}
+	require.NoError(t, protojson.Unmarshal(raw, specStruct))
+	wf, err := argocompiler.Compile(&pipelinespec.PipelineJob{PipelineSpec: specStruct},
+		platform.GetPlatforms()["kubernetes"], &argocompiler.Options{})
+	require.NoError(t, err)
+	require.NoError(t, util.NewWorkflow(wf).Validate(false, false))
+
+	assert.Empty(t, unreachableTemplates(wf))
+	for tmpl, sites := range exitHookInvocations(wf) {
+		assert.Len(t, sites, 1, "exit-hook template %q invoked from %d sites: %v", tmpl, len(sites), sites)
+	}
+
+	loopBody := dagTemplate(t, wf, "comp-for-loop-2")
+	gate := dagTask(t, wf, "comp-for-loop-2", "cleanup-upstream-gate")
+	assert.Equal(t, "exit-hook-comp-for-loop-2-cleanup", gate.Hooks.GetExitHook().Template)
+	wrapper := dagTask(t, wf, "comp-for-loop-2", "succeed").Hooks.GetExitHook().Template
+	assert.True(t, strings.HasSuffix(wrapper, "-group"), "succeed carries the aggregating wrapper, got %q", wrapper)
+
+	forwarded := inputParameterRef(paramIterationIndexName)
+	// The loop body hands the index to every hook it attaches.
+	for _, task := range loopBody.DAG.Tasks {
+		hook := task.Hooks.GetExitHook()
+		if hook == nil {
+			continue
+		}
+		arg := findParameter(hook.Arguments.Parameters, paramIterationIndexName)
+		require.NotNil(t, arg, "hook on %q must forward iteration-index", task.Name)
+		assert.Equal(t, forwarded, arg.Value.String(), "hook on %q", task.Name)
+	}
+	// Every exit-hook template, including the wrapper, declares the index and
+	// passes it to the drivers and nested exit hooks it invokes.
+	var drivers int
+	for _, tmpl := range wf.Spec.Templates {
+		if !strings.HasPrefix(tmpl.Name, "exit-hook-") {
+			continue
+		}
+		require.NotNil(t, findParameter(tmpl.Inputs.Parameters, paramIterationIndexName),
+			"template %q must declare iteration-index", tmpl.Name)
+		for _, task := range tmpl.DAG.Tasks {
+			if task.Template != "system-container-driver" && !strings.HasPrefix(task.Template, "exit-hook-") {
+				continue
+			}
+			if task.Template == "system-container-driver" {
+				drivers++
+			}
+			arg := findParameter(task.Arguments.Parameters, paramIterationIndexName)
+			require.NotNil(t, arg, "template %q task %q must receive iteration-index", tmpl.Name, task.Name)
+			assert.Equal(t, forwarded, arg.Value.String(), "template %q task %q", tmpl.Name, task.Name)
+		}
+	}
+	assert.Equal(t, 3, drivers, "each of the three cleanup tasks has one driver")
+}
+
+func inputParameterRef(name string) string {
+	return "{{inputs.parameters." + name + "}}"
 }
 
 func dagTemplate(t *testing.T, wf *wfapi.Workflow, name string) wfapi.Template {
@@ -964,6 +1034,21 @@ func TestGeneratedExitHookNamesStayWithinArgoLimit(t *testing.T) {
 		invocations := exitHookInvocations(wf)[name]
 		assert.Len(t, invocations, 1, "%q must run exactly once, invoked from %v", name, invocations)
 	}
+	assert.True(t, strings.HasSuffix(wrapperA, "-group"), "wrapper %q keeps its tail", wrapperA)
+	assert.True(t, strings.HasSuffix(wrapperB, "-group"), "wrapper %q keeps its tail", wrapperB)
+	var gate, status string
+	for _, task := range dagTemplate(t, wf, "root").DAG.Tasks {
+		switch {
+		case strings.HasSuffix(task.Name, "-upstream-gate"):
+			gate = task.Name
+		case strings.HasSuffix(task.Name, "-upstream-status"):
+			status = task.Name
+		}
+	}
+	require.NotEmpty(t, gate, "a shortened gate task keeps its -upstream-gate tail")
+	require.NotEmpty(t, status, "a shortened status task keeps its -upstream-status tail")
+	assert.Equal(t, "exit-hook-root-"+longCleanup,
+		dagTask(t, wf, "root", gate).Hooks.GetExitHook().Template)
 	assert.ElementsMatch(t,
 		[]string{"exit-hook-root-cleanup-a1", "exit-hook-root-cleanup-a2"},
 		dagTaskTemplates(t, wf, wrapperA))

@@ -763,7 +763,7 @@ func (c *workflowCompiler) exitHookTemplate(dagName string, upstreamTask string,
 
 	// An exit task may itself be named "<upstreamTask>-group", in which case the
 	// first pass already registered a template under this name.
-	wrapperName := c.uniqueTemplateName(fmt.Sprintf("exit-hook-%s-%s-group", dagName, upstreamTask))
+	wrapperName := c.uniqueTemplateName(fmt.Sprintf("exit-hook-%s-%s", dagName, upstreamTask), "-group")
 	wrapper := &wfapi.Template{
 		Name: wrapperName,
 		Inputs: wfapi.Inputs{
@@ -808,13 +808,13 @@ func (c *workflowCompiler) upstreamGateTasks(gated gatedExitTask, usedTaskNames 
 		return nil, err
 	}
 	gate := wfapi.DAGTask{
-		Name:     uniqueSuffixedName(gated.taskName+"-upstream-gate", usedTaskNames),
+		Name:     uniqueSuffixedName(gated.taskName, "-upstream-gate", usedTaskNames),
 		Template: noop,
 		Depends:  dependsAnyFinalState(gated.deps),
 	}
 	addExitTask(&gate, gated.template, inputParameter(paramParentDagTaskID))
 	status := wfapi.DAGTask{
-		Name:     uniqueSuffixedName(gated.taskName+"-upstream-status", usedTaskNames),
+		Name:     uniqueSuffixedName(gated.taskName, "-upstream-status", usedTaskNames),
 		Template: noop,
 		Depends:  depends(gated.deps),
 	}
@@ -836,29 +836,30 @@ func boundedName(base, suffix string) string {
 	return base[:maxArgoNameLength-len(suffix)-len(hash)-1] + "-" + hash + suffix
 }
 
-// uniqueSuffixedName returns base, or base with the smallest numeric suffix
-// that used does not already hold, bounded by boundedName, and records the
-// result in used.
-func uniqueSuffixedName(base string, used map[string]bool) string {
-	name := boundedName(base, "")
+// uniqueSuffixedName returns base+tail, or that with the smallest numeric
+// suffix that used does not already hold, bounded by boundedName so that only
+// base is shortened, and records the result in used.
+func uniqueSuffixedName(base, tail string, used map[string]bool) string {
+	name := boundedName(base, tail)
 	for i := 2; used[name]; i++ {
-		name = boundedName(base, fmt.Sprintf("-%d", i))
+		name = boundedName(base, fmt.Sprintf("%s-%d", tail, i))
 	}
 	used[name] = true
 	return name
 }
 
-// uniqueTemplateName returns base, or base with the smallest numeric suffix
-// that no template has registered yet, bounded by boundedName. Generated
-// template names derive from user-chosen task names, which can collide and can
-// be long enough that an appended part exceeds Argo's limit.
-func (c *workflowCompiler) uniqueTemplateName(base string) string {
-	name := boundedName(base, "")
+// uniqueTemplateName returns base+tail, or that with the smallest numeric
+// suffix that no template has registered yet, bounded by boundedName so that
+// only base is shortened. Generated template names derive from user-chosen
+// task names, which can collide and can be long enough that an appended part
+// exceeds Argo's limit.
+func (c *workflowCompiler) uniqueTemplateName(base, tail string) string {
+	name := boundedName(base, tail)
 	for i := 2; ; i++ {
 		if _, taken := c.templates[c.templateName(name)]; !taken {
 			return name
 		}
-		name = boundedName(base, fmt.Sprintf("-%d", i))
+		name = boundedName(base, fmt.Sprintf("%s-%d", tail, i))
 	}
 }
 
