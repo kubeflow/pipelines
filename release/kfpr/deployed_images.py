@@ -3,6 +3,7 @@ inventory."""
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.request
@@ -240,7 +241,7 @@ def extract_images(rendered):
     return images
 
 
-def profile_paths(source):
+def kustomization_directories(source):
     source = Path(source)
     return sorted(
         {
@@ -254,6 +255,43 @@ def profile_paths(source):
             for path in (source / root).rglob(filename)
         }
     )
+
+
+def build_profiles(kustomizations):
+    """Return the kustomization directories to build, without Components.
+
+    A Component can patch resources that only the including overlay
+    provides, so kustomize cannot build it alone. Its images are
+    rendered through the profiles that include it; an unincluded
+    Component fails.
+    """
+    # Read scalars as strings, like kustomize: a YAML 1.1 loader rejects
+    # values such as `delimiter: =` in the legacy metadata overlay.
+    documents = {
+        str(Path(path).parent): yaml.load(text, Loader=yaml.BaseLoader) or {}
+        for path, text in kustomizations.items()
+    }
+    components = {
+        directory
+        for directory, document in documents.items()
+        if document.get('kind') == 'Component'
+    }
+    profiles = sorted(set(documents) - components)
+    included, pending = set(), list(profiles)
+    while pending:
+        directory = pending.pop()
+        for entry in documents[directory].get('components') or []:
+            path = os.path.normpath(os.path.join(directory, entry))
+            if path in components and path not in included:
+                included.add(path)
+                pending.append(path)
+    if components - included:
+        raise ValueError(
+            'Kustomize Component not included by any inventoried profile: '
+            + ', '.join(sorted(components - included))
+            + '; include it from a profile or update the inventory parser'
+        )
+    return profiles
 
 
 def _match(pattern, text, label):
@@ -422,14 +460,14 @@ def capture(source, kustomize, output):
         sources.update(
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
-    profiles = profile_paths(source)
     kustomizations = {
         str(path.relative_to(source)): path.read_text()
-        for profile in profiles
-        for path in (source / profile).iterdir()
+        for directory in kustomization_directories(source)
+        for path in (source / directory).iterdir()
         if path.name
         in ('kustomization.yaml', 'kustomization.yml', 'Kustomization')
     }
+    profiles = build_profiles(kustomizations)
     _, prerequisites = _pins(sources)
     catalog = {
         'sources': sources,
@@ -507,10 +545,7 @@ def discover(output):
         'manifests/kustomize/env/platform-agnostic-multi-user',
     } <= set(profiles):
         raise ValueError('Missing standard profiles; collect fresh inventory')
-    expected_profiles = sorted(
-        {str(Path(path).parent) for path in inputs['kustomizations']}
-    )
-    if profiles != expected_profiles:
+    if profiles != build_profiles(inputs['kustomizations']):
         raise ValueError(
             'Profile catalog differs from source kustomizations; collect fresh inventory'
         )

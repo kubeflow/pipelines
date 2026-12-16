@@ -107,6 +107,31 @@ def use_sourced_helper(sources, *statements):
     )
 
 
+def checkout_renderer(root: Path):
+    """Render this checkout's profiles without running kustomize."""
+
+    def render(command: list[str], *, text: bool, timeout: int) -> str:
+        if command[-1] == str(root / inventory.ISTIO_OVERLAY):
+            values = json.loads((root / inventory.ISTIO_INPUTS[1]).read_text())
+            return yaml.safe_dump_all(istio_documents(values))
+        return 'spec:\n  containers:\n  - image: example.org/app:v1\n'
+
+    return render
+
+
+def capture_checkout(root: Path, output: Path, render) -> dict[str, Any]:
+    with (
+        mock.patch.object(
+            inventory.subprocess, 'check_output', side_effect=render
+        ),
+        mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+    ):
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b'kind: Certificate\n'
+        )
+        return inventory.capture(root, '/tools/kustomize', output)
+
+
 CI_ISTIO_COMMANDS = [
     inventory.CI_ISTIO_APPLY.format(target)
     for target in ('istio-crds', 'istio-namespace', 'istio-install')
@@ -316,25 +341,7 @@ class InventoryTest(unittest.TestCase):
         # The scheduled inventory parses these scripts from each branch head.
         root = Path(__file__).resolve().parents[2]
         output = self.path / 'checkout'
-
-        def render(command: list[str], *, text: bool, timeout: int) -> str:
-            if command[-1] == str(root / inventory.ISTIO_OVERLAY):
-                values = json.loads(
-                    (root / inventory.ISTIO_INPUTS[1]).read_text()
-                )
-                return yaml.safe_dump_all(istio_documents(values))
-            return 'spec:\n  containers:\n  - image: example.org/app:v1\n'
-
-        with (
-            mock.patch.object(
-                inventory.subprocess, 'check_output', side_effect=render
-            ),
-            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
-        ):
-            urlopen.return_value.__enter__.return_value.read.return_value = (
-                b'kind: Certificate\n'
-            )
-            inventory.capture(root, '/tools/kustomize', output)
+        capture_checkout(root, output, checkout_renderer(root))
         captured = json.loads((output / 'inputs.json').read_text())
         sha, prerequisites = inventory._pins(captured['sources'])
         self.assertEqual(captured['prerequisites'], prerequisites)
@@ -343,6 +350,131 @@ class InventoryTest(unittest.TestCase):
         )
         self.assertEqual(prerequisites['istio'], inventory.ISTIO_OVERLAY)
         self.assertTrue(prerequisites['profiles'].endswith('?ref=' + sha))
+
+    def test_checked_in_components_render_through_their_overlays(self):
+        # kustomize 5.8.1 cannot build these alone: both patch the
+        # pipeline-install-config ConfigMap that only their overlays provide.
+        env = 'manifests/kustomize/env/cert-manager/'
+        components = {
+            env + 'platform-agnostic-standalone-tls/patches',
+            env + 'postgresql-tls',
+        }
+        overlays = {
+            env + 'platform-agnostic-standalone-tls',
+            env + 'platform-agnostic-standalone-tls-postgresql',
+        }
+        root = Path(__file__).resolve().parents[2]
+        render_checkout = checkout_renderer(root)
+
+        def render(command: list[str], *, text: bool, timeout: int) -> str:
+            if command[-1] in {str(root / path) for path in components}:
+                raise subprocess.CalledProcessError(
+                    1,
+                    command,
+                    stderr='Error: nothing selected by ConfigMap.[noVer]'
+                    '.[noGrp]/pipeline-install-config.[noNs]'
+                    ':metadata.namespace',
+                )
+            return render_checkout(command, text=text, timeout=timeout)
+
+        output = self.path / 'checkout'
+        result = capture_checkout(root, output, render)
+        self.assertLessEqual(overlays, set(result['profiles']))
+        self.assertFalse(components & set(result['profiles']))
+        captured = json.loads((output / 'inputs.json').read_text())
+        self.assertLessEqual(
+            {path + '/kustomization.yaml' for path in components},
+            set(captured['kustomizations']),
+        )
+
+    def test_components_render_only_through_including_profiles(self):
+        profile = 'manifests/kustomize/env/platform-agnostic'
+        shared = 'manifests/kustomize/env/shared'
+        nested = 'manifests/kustomize/env/shared/nested'
+        component = 'kind: Component\n'
+        original = json.loads((self.path / 'inputs.json').read_text())
+
+        def write(includes, profiles=original['profiles']):
+            inputs = json.loads(json.dumps(original))
+            inputs['profiles'] = profiles
+            inputs['kustomizations'].update(
+                {
+                    profile + '/kustomization.yaml': 'resources: []\n'
+                    + includes,
+                    shared + '/kustomization.yaml': component
+                    + 'components:\n- nested/\n',
+                    nested + '/kustomization.yaml': component,
+                }
+            )
+            (self.path / 'inputs.json').write_text(json.dumps(inputs))
+
+        write('components:\n- ../shared\n')
+        rendered = inventory.discover(self.path)['profiles']
+        self.assertFalse({shared, nested} & set(rendered))
+        write('')
+        with self.assertRaisesRegex(
+            ValueError,
+            'Component not included by any inventoried profile: '
+            + shared
+            + ', '
+            + nested,
+        ):
+            inventory.discover(self.path)
+        write(
+            'components:\n- ../shared\n',
+            sorted([*original['profiles'], shared]),
+        )
+        self.edit(
+            'rendered.json', lambda data: data.update({shared: 'kind: Pod'})
+        )
+        with self.assertRaisesRegex(ValueError, 'catalog differs'):
+            inventory.discover(self.path)
+
+    def test_kustomization_values_are_read_as_kustomize_reads_them(self):
+        # release-2.18's legacy metadata overlay splits an argument on `=`,
+        # which a YAML 1.1 loader cannot construct.
+        profile = inventory.LEGACY + 'db'
+        self.edit(
+            'inputs.json',
+            lambda data: (
+                data['profiles'].insert(0, profile),
+                data['kustomizations'].update(
+                    {
+                        profile + '/kustomization.yaml': (
+                            'replacements:\n- targets:\n  - options:\n'
+                            '      delimiter: =\n'
+                        )
+                    }
+                ),
+            ),
+        )
+        self.edit(
+            'rendered.json',
+            lambda data: data.update({profile: 'kind: Deployment'}),
+        )
+        self.assertIn(profile, inventory.discover(self.path)['profiles'])
+
+    def test_capture_rejects_unincluded_component_before_rendering(self):
+        inputs = json.loads((self.path / 'inputs.json').read_text())
+        source = self.path / 'source'
+        for relative, content in {
+            **inputs['sources'],
+            **inputs['kustomizations'],
+            'manifests/kustomize/env/shared/kustomization.yaml': (
+                'kind: Component\n'
+            ),
+        }.items():
+            path = source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        with (
+            mock.patch.object(inventory.subprocess, 'check_output') as render,
+            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+        ):
+            with self.assertRaisesRegex(ValueError, 'Component not included'):
+                inventory.capture(source, '/unused/kustomize', self.path / 'o')
+        render.assert_not_called()
+        urlopen.assert_not_called()
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())
