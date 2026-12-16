@@ -5,6 +5,11 @@ on:
       - master
 jobs:
   build-images-for-master:
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
     strategy:
       fail-fast: true
       matrix:
@@ -65,7 +70,6 @@ jobs:
             arch: { arch_name: arm64 }
 
     uses: ./.github/workflows/build-and-push.yml
-    secrets: inherit
     with:
       src_branch: master
       target_tag: master
@@ -81,6 +85,9 @@ jobs:
       push: true
 
   create-manifests:
+    permissions:
+      contents: read
+      packages: write
     needs: build-images-for-master
     strategy:
       fail-fast: true
@@ -100,7 +107,6 @@ jobs:
           - image: kfp-metadata-envoy
           - image: kfp-inverse-proxy-agent
     uses: ./.github/workflows/create-manifest.yml
-    secrets: inherit
     with:
       target_tag: master
       app_to_build: ${{ matrix.component.image }}
