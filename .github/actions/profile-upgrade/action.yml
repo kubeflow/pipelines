@@ -39,6 +39,7 @@ runs:
       uses: actions/setup-node@v7.2.0
       with:
         node-version-file: frontend/.nvmrc
+        package-manager-cache: false
     - name: Install browser test dependencies
       shell: bash
       working-directory: frontend/scripts/ui-smoke-test

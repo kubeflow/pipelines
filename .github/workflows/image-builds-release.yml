@@ -152,6 +152,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-candidate.outputs.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/download-artifact-with-retry
         with:
           path: ${{ runner.temp }}/profile-release-digests
