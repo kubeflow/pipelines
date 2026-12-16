@@ -8,14 +8,14 @@ Kubeflow Pipelines can be installed standalone and as part of the [community dis
 
 ## Legacy Google Cloud Console Application integration
 
-On `master`, KFP no longer installs the legacy Application controller or the
+Starting with 3.0, KFP no longer installs the legacy Application controller or the
 KFP `app.k8s.io` Application. GCP deployment support, Cloud SQL configuration,
 and the KFP UI/API remain available. Existing installations must follow the
 [Application controller retirement guide](../../docs/operator-guides/application-controller-retirement.md)
 before upgrading, especially when using GitOps pruning. New installations no
 longer install the Application CRD. Upgrades must protect any existing shared
 CRD from pruning; existing workload selector labels remain for compatibility.
-This retirement is not backported to 2.18.1.
+Existing 2.x releases are unchanged.
 
 ## Multi-user profile-controller ingress
 

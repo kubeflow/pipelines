@@ -29,9 +29,7 @@ secretGenerator:
 # please also update sample/cluster-scoped-resources/kustomization.yaml's namespace field to the same value
 namespace: kubeflow
 
-# Identifier for application manager to apply ownerReference.
-# The ownerReference ensures the resources get garbage collected
-# when application is deleted.
+# Retain this label in existing immutable workload selectors during upgrades.
 labels:
 - includeSelectors: true
   pairs:
