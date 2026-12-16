@@ -27,7 +27,10 @@ import {
   parseArtifactStoreEndpoint,
 } from './artifact-store.js';
 import { PodLogSourceUnavailable, errorStatus } from './helpers/authorized-pod-logs.js';
-import { isTrustedArtifactEndpoint } from './handlers/domain-checker.js';
+import {
+  ArtifactEndpointNotAllowedError,
+  isTrustedArtifactEndpoint,
+} from './handlers/domain-checker.js';
 import { CORE_SCHEMA, load as jsYamlLoad, mergeTag } from 'js-yaml';
 
 export interface PartialArgoWorkflow {
@@ -389,9 +392,7 @@ export async function getPodLogsArtifactReadRequestFromWorkflow(
     );
   }
   if (!isTrustedArtifactEndpoint(endpoint.origin, trustedEndpoints)) {
-    throw new Error(
-      'Artifact store endpoint is not allowed; add its exact origin to ALLOWED_ARTIFACT_ENDPOINTS',
-    );
+    throw new ArtifactEndpointNotAllowedError(endpoint.origin);
   }
   // Security: Only read the object-store credential Secret from the server's own
   // namespace. In multi-user deployments the run namespace is a customer/user

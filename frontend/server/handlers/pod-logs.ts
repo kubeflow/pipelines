@@ -30,6 +30,7 @@ import { ArgoConfigs, MinioConfigs, AWSConfigs } from '../configs.js';
 import { AuthorizeResourcesEnum, AuthorizeVerbEnum } from '../src/generated/apisv2/auth/index.js';
 import { AuthorizeFn } from '../helpers/auth.js';
 import { getArtifactStoreOrigin } from '../artifact-store.js';
+import { ArtifactEndpointNotAllowedError } from './domain-checker.js';
 
 /**
  * Multi-user reads authorize native run identity through the API and constrain archive keys.
@@ -151,6 +152,11 @@ export function getPodLogsHandler(
       }
       if (error instanceof PodLogAccessError) {
         res.status(error.statusCode).send(error.message);
+        return;
+      }
+      // A rejected artifact store endpoint is the same 400 that artifact reads return.
+      if (error instanceof ArtifactEndpointNotAllowedError) {
+        res.status(400).send('Could not get main container logs: ' + error);
         return;
       }
       if (requiresContext) {
