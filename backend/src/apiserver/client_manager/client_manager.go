@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -54,6 +55,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
+	"github.com/spf13/viper"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -389,17 +391,44 @@ func kubernetesClientParameters() util.ClientParameters {
 	}
 }
 
+func logClientParameters(prefix string, defaults util.ClientParameters) (util.ClientParameters, error) {
+	qpsKey, burstKey := prefix+"_QPS", prefix+"_BURST"
+	if viper.IsSet(qpsKey) {
+		// client-go consumes float32. Reject overflow and values that round to zero.
+		qps, err := strconv.ParseFloat(strings.TrimSpace(viper.GetString(qpsKey)), 32)
+		if err != nil || qps <= 0 || math.IsNaN(qps) || math.IsInf(qps, 0) {
+			return util.ClientParameters{}, fmt.Errorf("%s must be a positive finite number", qpsKey)
+		}
+		defaults.QPS = qps
+	}
+	if viper.IsSet(burstKey) {
+		burst, err := strconv.Atoi(strings.TrimSpace(viper.GetString(burstKey)))
+		if err != nil || burst <= 0 {
+			return util.ClientParameters{}, fmt.Errorf("%s must be a positive integer", burstKey)
+		}
+		defaults.Burst = burst
+	}
+	return defaults, nil
+}
+
 // LogResourceManager reserves the ordinary API clients for non-log traffic.
-// The log clients have independent token buckets with the same configured limits.
 func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
 	timeout := common.GetDurationConfig(initConnectionTimeout)
-	params := kubernetesClientParameters()
-	core := client.CreateKubernetesCoreOrFatal(timeout, params)
+	defaults := kubernetesClientParameters()
+	podParams, err := logClientParameters("KFP_LOG_POD_CLIENT", defaults)
+	if err != nil {
+		glog.Fatalf("Invalid log Pod client configuration: %v", err)
+	}
+	core := client.CreateKubernetesCoreOrFatal(timeout, podParams)
 	var sar client.SubjectAccessReviewInterface
 	var authenticators []auth.Authenticator
 	if common.IsMultiUserMode() {
-		sar = client.CreateSubjectAccessReviewClientOrFatal(timeout, params)
-		authenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, params))
+		sarParams, err := logClientParameters("KFP_LOG_SAR_CLIENT", defaults)
+		if err != nil {
+			glog.Fatalf("Invalid log authorization client configuration: %v", err)
+		}
+		sar = client.CreateSubjectAccessReviewClientOrFatal(timeout, sarParams)
+		authenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, defaults))
 	}
 	manager := resource.NewLogResourceManager(c, core, sar, authenticators)
 	manager.SetLogPoolBudget(c.db.Stats().MaxOpenConnections)

@@ -678,10 +678,27 @@ least the number of seconds in `Retry-After` (currently two) and stagger retries
 Do not switch log sources on overload. These limits apply to API requests even
 when the UI uses the direct reader for log bytes.
 
-Pod, SubjectAccessReview and TokenReview calls for logs use separate client-go
-rate limiters with the same `ClientQPS` and `ClientBurst` settings as their
-ordinary API counterparts. Allow for the additional request budget when sizing
-the Kubernetes API. Both paths still share the KFP database pool.
+The log reader has separate client-go rate limiters for Pod, SubjectAccessReview
+and TokenReview calls. Each inherits `ClientQPS` (default 10 requests per second)
+and `ClientBurst` (default 20). To tune Pod reads or authorization independently,
+set any of these environment variables on the API server and restart its replicas.
+
+| Log client | Requests per second | Burst |
+| --- | --- | --- |
+| Pod metadata and logs | `KFP_LOG_POD_CLIENT_QPS` | `KFP_LOG_POD_CLIENT_BURST` |
+| SubjectAccessReview (multi-user only) | `KFP_LOG_SAR_CLIENT_QPS` | `KFP_LOG_SAR_CLIENT_BURST` |
+
+Each omitted field inherits its corresponding global setting. For example,
+`KFP_LOG_POD_CLIENT_QPS=30` changes only the sustained Pod rate for logs.
+TokenReview and ordinary API clients retain the global settings. An explicit
+QPS must be a positive finite number and burst must be a positive integer.
+Invalid settings for active clients prevent startup. Remove the overrides and
+restart to restore inheritance.
+
+A live log read normally uses two Pod calls, one to verify ownership and one
+to open the log stream. Budget for authorization separately in multi-user mode.
+Check aggregate Kubernetes demand across all replicas before increasing limits.
+These settings do not increase admission slots or isolate the shared database.
 
 Monitor `kfp_run_log_active`, `kfp_run_log_rejected_total`,
 `kfp_run_log_canceled_total` and `kfp_run_log_duration_seconds` by replica and
