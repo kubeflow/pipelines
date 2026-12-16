@@ -112,7 +112,8 @@ export function createAuthorizedPodLogsReader(
       },
     );
     if (!response.ok) {
-      await response.body?.cancel();
+      // A broken error body must not replace the upstream status or Retry-After.
+      await response.body?.cancel().catch(() => {});
       if (response.status === 429) {
         throw new PodLogAccessError(
           429,

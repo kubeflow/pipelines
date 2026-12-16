@@ -747,6 +747,33 @@ describe('RuntimeNodeDetailsV2', () => {
     expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
   });
 
+  it('discards an interrupted snapshot and recovers from the same pod on the next poll', async () => {
+    vi.useFakeTimers();
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial output'));
+      },
+      pull(controller) {
+        controller.error(new TypeError('connection reset'));
+      },
+    });
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(new Response(body))
+      .mockResolvedValueOnce(new Response('complete output'));
+    fireEvent.click(screen.getByText('Logs'));
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(screen.getByText('Failed to retrieve pod logs.')).toBeVisible();
+    expect(screen.queryByTestId(TEST_LOG_VIEW_ID)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
+    expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+  });
+
   it('cancels a pending read when leaving the Logs tab', async () => {
     renderTask(createTask());
     const read = vi.spyOn(Apis, 'getPodLogs').mockImplementation(() => new Promise(() => {}));

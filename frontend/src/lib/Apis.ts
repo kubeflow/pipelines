@@ -90,6 +90,15 @@ export class RateLimitError extends Error {
   }
 }
 
+async function readResponseText(response: Response): Promise<string> {
+  // The status and retry delay remain authoritative even if the error body is interrupted.
+  if (response.status === 429) {
+    const message = await response.text().catch(() => '');
+    throw new RateLimitError(message, response.headers.get('Retry-After'));
+  }
+  return response.text();
+}
+
 export class Apis {
   /**
    * Get pod logs
@@ -116,12 +125,7 @@ export class Apis {
       redirect: 'error',
       signal,
     });
-    if (response.status === 429) {
-      // An interrupted error body must not discard the server's cooldown.
-      const message = await response.text().catch(() => '');
-      throw new RateLimitError(message, response.headers.get('Retry-After'));
-    }
-    const text = await response.text();
+    const text = await readResponseText(response);
     if (response.ok) {
       return text;
     }
@@ -519,15 +523,13 @@ export class Apis {
   ): Promise<string> {
     init = Object.assign(init || {}, { credentials: 'same-origin' });
     const response = await fetch((apisPrefix || '') + path + (query ? '?' + query : ''), init);
-    const responseText = await response.text();
+    const responseText = await readResponseText(response);
     if (response.ok) {
       return responseText;
     } else {
       Utils.logger.error(
         `Response for path: ${path} was not 'ok'\n\nResponse was: ${responseText}`,
       );
-      if (response.status === 429)
-        throw new RateLimitError(responseText, response.headers.get('Retry-After'));
       throw new Error(responseText);
     }
   }
