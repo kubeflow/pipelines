@@ -348,6 +348,18 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a throttle when the deadline interrupts its response body', async () => {
+      const controller = new AbortController();
+      const throttle = new RateLimitError('busy', '60');
+      vi.spyOn(Apis, 'readFile').mockImplementationOnce(async () => {
+        controller.abort();
+        throw throttle;
+      });
+      await expect(getDriverLogsInfo(driverLogUri, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+        throttle,
+      );
+    });
+
     it.each(['Logs', 'System Logs'])('keeps %s visible after a refresh timeout', async (tab) => {
       vi.useFakeTimers();
       renderTask(createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING }));

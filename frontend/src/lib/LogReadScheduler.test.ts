@@ -68,7 +68,9 @@ describe('Run Details log scheduling', () => {
     const other = () => scheduler.run(signal, async (_, check) => check('other'));
     await expect(other()).rejects.toThrow('busy');
     await expect(scheduler.run(signal, async () => 'pod')).resolves.toBe('pod');
-    await vi.advanceTimersByTimeAsync(302_000);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await expect(other()).rejects.toThrow('busy');
+    await vi.advanceTimersByTimeAsync(2_000);
     await expect(other()).resolves.toBeUndefined();
   });
 

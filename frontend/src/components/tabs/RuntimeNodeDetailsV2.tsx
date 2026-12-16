@@ -691,8 +691,8 @@ export async function getDriverLogsInfo(
   try {
     logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace, signal));
   } catch (error) {
-    signal?.throwIfAborted();
     if (error instanceof RateLimitError) throw error;
+    signal?.throwIfAborted();
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve system logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
   }
@@ -728,8 +728,8 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
-      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
+      signal?.throwIfAborted();
       if (!(error instanceof LogSourceUnavailableError)) {
         logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
         logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
@@ -752,8 +752,8 @@ export async function getLogsInfo(
       logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
     } catch (error) {
-      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
+      signal?.throwIfAborted();
       artifactLogsError = error;
     }
   } else if (runId && driverPod?.name) {
@@ -769,8 +769,8 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
-      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
+      signal?.throwIfAborted();
       driverLogsError = error;
     }
   }

@@ -96,13 +96,11 @@ class LogReadScheduler {
         for (const [key, until] of this.resumeAt) {
           if (until <= now) this.resumeAt.delete(key);
         }
+        const until = error.retryAt + 250 + Math.random() * 1000;
         if (scope !== undefined && error.sharedArtifacts) {
-          this.sharedArtifactResumeAt = Math.max(this.sharedArtifactResumeAt, error.retryAt);
+          this.sharedArtifactResumeAt = Math.max(this.sharedArtifactResumeAt, until);
         }
-        this.resumeAt.set(
-          scope,
-          Math.max(this.resumeAt.get(scope) ?? 0, error.retryAt + 250 + Math.random() * 1000),
-        );
+        this.resumeAt.set(scope, Math.max(this.resumeAt.get(scope) ?? 0, until));
       }
       throw error;
     } finally {
