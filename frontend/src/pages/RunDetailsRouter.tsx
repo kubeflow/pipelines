@@ -33,6 +33,7 @@ import {
   RunDetailsV2Props,
   type RunTaskRetryState,
 } from 'src/pages/RunDetailsV2';
+import { runTasksQueryKey } from 'src/lib/v2/RunTaskQueryPolicy';
 import { usePipelineVersionTemplate } from 'src/hooks/usePipelineVersionTemplate';
 import { queryKeys } from 'src/hooks/queryKeys';
 import { hasFinishedV2 } from 'src/lib/StatusUtils';
@@ -322,7 +323,7 @@ function PolledRunDetailsV2(props: RunDetailsV2Props) {
   ]);
 
   const onRetryStarted = useCallback(() => {
-    const currentTaskQueryKey = queryKeys.runTasks(runId, retryRefreshVersion || undefined);
+    const currentTaskQueryKey = runTasksQueryKey(runId, retryRefreshVersion);
     setRetryDiscovery({
       baseline: refreshedRun || props.run,
       preRetryTasks: queryClient.getQueryData<V2PipelineTask[]>(currentTaskQueryKey),
