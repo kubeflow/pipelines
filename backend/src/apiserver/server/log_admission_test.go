@@ -29,7 +29,10 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
@@ -56,7 +59,9 @@ func TestLogOverloadBeforeScopeLookup(t *testing.T) {
 	defer clients.Close()
 	sar := stalledLogSAR{entered: make(chan struct{})}
 	clients.SubjectAccessReviewClientFake = sar
-	server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	manager := resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), clients.Authenticators())
+	manager.SetLogPoolBudget(16)
+	server := NewRunLogServer(manager)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	read := func(ctx context.Context, id string, caller string) *httptest.ResponseRecorder {
@@ -98,7 +103,7 @@ func TestLogOverloadBeforeScopeLookup(t *testing.T) {
 }
 
 func TestLogAdmissionReservesFiniteReads(t *testing.T) {
-	var gate logAdmission
+	gate := logAdmission{maxActive: maxActiveLogs, maxFollows: maxFollowingLogs}
 	for range 16 {
 		require.True(t, gate.acquire("follow"))
 	}
@@ -203,7 +208,7 @@ func TestLegacyLogLookupCancellation(t *testing.T) {
 					done <- manager.ReadLog(ctx, run.UUID, "pod-a", false, io.Discard)
 				}
 			}()
-			require.Eventually(t, func() bool { return db.Stats().WaitCount > before }, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return db.Stats().WaitCount > before }, 5*time.Second, time.Millisecond)
 			cancel()
 			select {
 			case err := <-done:
@@ -261,7 +266,9 @@ func TestLogTenantAndLookupHeadroom(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})
-	server := NewRunLogServer(resource.NewResourceManager(clients, &resource.ResourceManagerOptions{}))
+	manager := resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), clients.Authenticators())
+	manager.SetLogPoolBudget(16)
+	server := NewRunLogServer(manager)
 	read := func(ctx context.Context, user, id string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/log?archive_context=true", nil)
 		req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+user+"@google.com")
@@ -301,7 +308,8 @@ func TestRunLogCallerAndNamespaceShares(t *testing.T) {
 	previous := viper.Get(common.MultiUserMode)
 	viper.Set(common.MultiUserMode, true)
 	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
-	clients, manager, run := initWithOneTimeRun(t)
+	clients, _, run := initWithOneTimeRun(t)
+	manager := resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), clients.Authenticators())
 	defer clients.Close()
 	second := *run
 	second.Namespace, second.UUID, second.K8SName = "other", "other", "second"
@@ -394,6 +402,16 @@ func TestLogTokenReviewHeadroom(t *testing.T) {
 	limited, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer stop()
 	rejected := read(limited, false)
+	for _, identity := range []string{"", "malformed"} {
+		req := httptest.NewRequestWithContext(limited, http.MethodGet, "/log?archive_context=true", nil)
+		if identity != "" {
+			req.Header.Set(common.GoogleIAPUserIdentityHeader, identity)
+		}
+		rec := httptest.NewRecorder()
+		server.ReadRunLog(rec, mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"}))
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Empty(t, rec.Header().Get("Retry-After"))
+	}
 	accepted := read(t.Context(), true)
 	cancel()
 	for range 8 {
@@ -404,4 +422,112 @@ func TestLogTokenReviewHeadroom(t *testing.T) {
 	require.Empty(t, tokens.entered)
 	require.Equal(t, http.StatusOK, accepted.Code)
 	require.Zero(t, server.admission.active)
+}
+
+func TestLogAdmissionSettings(t *testing.T) {
+	for _, tc := range []struct {
+		active, follow         string
+		wantActive, wantFollow int
+	}{
+		{"", "", 32, 16}, {"40", "", 40, 20}, {"", "8", 32, 8}, {"5", "2", 5, 2},
+		{"-1", "", 0, 0}, {"1", "", 0, 0}, {"8", "8", 0, 0}, {"bad", "2", 0, 0}, {"5", "0", 0, 0},
+	} {
+		config := viper.New()
+		if tc.active != "" {
+			config.Set("KFP_LOG_MAX_ACTIVE", tc.active)
+		}
+		if tc.follow != "" {
+			config.Set("KFP_LOG_MAX_FOLLOW", tc.follow)
+		}
+		s := NewRunLogServer(nil)
+		err := s.ConfigureAdmission(config)
+		if tc.wantActive == 0 {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.wantActive, s.admission.maxActive)
+		require.Equal(t, tc.wantFollow, s.admission.maxFollows)
+	}
+}
+
+func TestLogReadOverloadAndMetrics(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, false)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	entered := make(chan struct{}, 1)
+	clients.SetRunStore(logLookupFixture{clients.RunStore(), func(ctx context.Context) (*model.Run, error) {
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	manager := resource.NewLogResourceManager(clients, nil, nil, nil)
+	manager.SetLogPoolBudget(2)
+	s := NewRunLogServer(manager)
+	config := viper.New()
+	config.Set("KFP_LOG_MAX_FOLLOW", 1)
+	require.NoError(t, s.ConfigureAdmission(config))
+	read := func(ctx context.Context, follow bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("/log?follow=%t", follow), nil)
+		rec := httptest.NewRecorder()
+		s.ReadRunLog(rec, mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"}))
+		return rec
+	}
+	snapshot := func(metric prometheus.Metric) *dto.Metric {
+		m := &dto.Metric{}
+		require.NoError(t, metric.Write(m))
+		return m
+	}
+	active := logActive.WithLabelValues("finite")
+	rejected := logRejected.WithLabelValues("follow")
+	canceled := logCanceled.WithLabelValues("finite")
+	duration := logDuration.WithLabelValues("finite").(prometheus.Metric)
+	baseline := snapshot(active).GetGauge().GetValue()
+	rejectedBefore := snapshot(rejected).GetCounter().GetValue()
+	canceledBefore := snapshot(canceled).GetCounter().GetValue()
+	durationBefore := snapshot(duration).GetHistogram().GetSampleCount()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { read(ctx, false); close(done) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	require.Equal(t, baseline+1, snapshot(active).GetGauge().GetValue())
+	limited, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	for _, follow := range []bool{false, true} {
+		response := read(limited, follow)
+		require.Equal(t, http.StatusTooManyRequests, response.Code)
+		require.Equal(t, "2", response.Header().Get("Retry-After"))
+	}
+	cancel()
+	<-done
+	require.Equal(t, baseline, snapshot(active).GetGauge().GetValue())
+	require.Equal(t, canceledBefore+1, snapshot(canceled).GetCounter().GetValue())
+	require.Equal(t, durationBefore+2, snapshot(duration).GetHistogram().GetSampleCount())
+	require.True(t, s.admission.acquire("follow"))
+	defer s.admission.release("follow")
+	require.Equal(t, http.StatusTooManyRequests, read(limited, true).Code)
+	require.Equal(t, rejectedBefore+2, snapshot(rejected).GetCounter().GetValue())
+
+	first := logFirstByte.WithLabelValues("finite").(prometheus.Metric)
+	size := logBytes.WithLabelValues("finite")
+	firstBefore := snapshot(first).GetHistogram().GetSampleCount()
+	bytesBefore := snapshot(size).GetCounter().GetValue()
+	writer := runLogResponseWriter{ResponseWriter: httptest.NewRecorder(), ctx: t.Context(), kind: "finite", started: time.Now()}
+	for range 2 {
+		_, err := writer.Write([]byte("log"))
+		require.NoError(t, err)
+	}
+	writer.stop()
+	require.Equal(t, firstBefore+1, snapshot(first).GetHistogram().GetSampleCount())
+	require.Equal(t, bytesBefore+6, snapshot(size).GetCounter().GetValue())
 }

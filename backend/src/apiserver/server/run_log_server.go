@@ -277,7 +277,9 @@ func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, den
 }
 
 func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {
-	glog.Errorf("Failed to read run log. Error: %+v", err)
+	if code != http.StatusTooManyRequests {
+		glog.Errorf("Failed to read run log. Error: %+v", err)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	errorResponse := &apiError{ErrorMessage: err.Error()}
@@ -290,6 +292,7 @@ func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err
 
 func NewRunLogServer(resourceManager *resource.ResourceManager) *RunLogServer {
 	return &RunLogServer{
+		admission: logAdmission{maxActive: maxActiveLogs, maxFollows: maxFollowingLogs},
 		BaseRunServer: &BaseRunServer{
 			resourceManager: resourceManager,
 			options:         &RunServerOptions{CollectMetrics: false},

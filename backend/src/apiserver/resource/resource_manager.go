@@ -315,6 +315,7 @@ const maxLogTokenReviews = 8
 
 // NewLogResourceManager shares storage with the main API but uses dedicated
 // client-go rate limiters for log traffic, including authentication.
+// Only log methods are supported. Other stores and execution clients are nil.
 func NewLogResourceManager(c ClientManagerInterface, core client.KubernetesCoreInterface, sar client.SubjectAccessReviewInterface, authenticators []kfpauth.Authenticator) *ResourceManager {
 	return &ResourceManager{
 		logLookups:                make(chan struct{}, maxLogLookups),
@@ -4219,7 +4220,10 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 	for _, auth := range r.authenticators {
 		// The log manager tries the configured identity header first. Bound only
 		// the remote authentication step, before a caller can be charged.
-		if _, token := auth.(*kfpauth.TokenReviewAuthenticator); token && r.logTokenReviews != nil {
+		if reviewer, ok := auth.(*kfpauth.TokenReviewAuthenticator); ok && r.logTokenReviews != nil {
+			if !reviewer.HasToken(ctx) {
+				continue
+			}
 			select {
 			case r.logTokenReviews <- struct{}{}:
 				defer func() { <-r.logTokenReviews }()

@@ -654,16 +654,25 @@ Each retry and each success after a retry is logged at the default (info) level,
 
 ## Run log capacity
 
-Each API server replica admits up to 32 run log requests across the v2 and
+By default each API server replica admits up to 32 run log requests across the v2 and
 v2beta1 routes, including archive context requests. At most 16 requests can
 follow live logs. A slow follow occupies its slot until the handler returns.
 The request context expires after 30 minutes. Clients should treat interrupted
 streams as incomplete.
 
+Set `KFP_LOG_MAX_ACTIVE` (minimum two) to change the total per replica.
+`KFP_LOG_MAX_FOLLOW` defaults to half that total, rounded down. It must be
+a positive integer below the total so finite reads keep capacity. Invalid
+values stop startup. Restart replicas after changing the settings. Neither
+setting changes the caller, namespace, TokenReview or SQL limits below.
+Keep enough headroom for these limits when lowering the total.
+
 In multi-user mode, at most eight log requests per replica can wait for
 TokenReview at once. These requests count toward the global limit. Requests
 authenticated by the configured identity header do not need a TokenReview
-slot. The slot is released before the run lookup and access review.
+slot. Absent or malformed credentials without a usable bearer token return
+403 even if TokenReview is saturated, provided global admission succeeds.
+The slot is released before the run lookup and access review.
 
 Each authenticated caller in multi-user mode can hold eight requests, up
 to four of which can follow. Each authorized namespace can hold 16 requests

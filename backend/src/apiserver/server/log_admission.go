@@ -15,10 +15,14 @@
 package server
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/spf13/viper"
 )
 
 const (
@@ -55,18 +59,46 @@ var (
 )
 
 // Both HTTP aliases use the same server. Do not queue excess work on the
-// database or Kubernetes clients. Leave half of the slots available to
+// database or Kubernetes clients. Reserve slots for
 // finite reads and archive context requests even during long follows.
 type logAdmission struct {
-	callers, namespaces logShare
-	mu                  sync.Mutex
-	active, follows     int
+	callers, namespaces   logShare
+	mu                    sync.Mutex
+	active, follows       int
+	maxActive, maxFollows int
+}
+
+// ConfigureAdmission must run before the server accepts traffic.
+func (s *RunLogServer) ConfigureAdmission(config *viper.Viper) error {
+	limit := func(key string, fallback int) (int, error) {
+		if !config.IsSet(key) {
+			return fallback, nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(config.GetString(key)))
+		if err != nil || n < 1 {
+			return 0, fmt.Errorf("%s must be a positive integer", key)
+		}
+		return n, nil
+	}
+	active, err := limit("KFP_LOG_MAX_ACTIVE", maxActiveLogs)
+	if err != nil {
+		return err
+	}
+	follow, err := limit("KFP_LOG_MAX_FOLLOW", active/2)
+	if err != nil {
+		return err
+	}
+	if follow < 1 || follow >= active {
+		return fmt.Errorf("KFP_LOG_MAX_FOLLOW must be positive and less than KFP_LOG_MAX_ACTIVE")
+	}
+	s.admission.maxActive, s.admission.maxFollows = active, follow
+	return nil
 }
 
 func (a *logAdmission) acquire(kind string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active >= maxActiveLogs || (kind == "follow" && a.follows >= maxFollowingLogs) {
+	if a.active >= a.maxActive || (kind == "follow" && a.follows >= a.maxFollows) {
 		return false
 	}
 	a.active++

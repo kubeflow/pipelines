@@ -385,6 +385,9 @@ func main() {
 	go startRPCServer(resourceManager, tlsCfg)
 	// This is blocking
 	runLogServer := server.NewRunLogServer(clientManager.LogResourceManager())
+	if err := runLogServer.ConfigureAdmission(viper.GetViper()); err != nil {
+		glog.Fatalf("Invalid log admission settings: %v", err)
+	}
 	startHTTPProxy(resourceManager, runLogServer, *usePipelinesKubernetesStorage, tlsCfg, func(net.Listener) {
 		clientManager.RunPipelineRefBackfill(backgroundCtx)
 	}, &wg)
