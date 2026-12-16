@@ -652,6 +652,75 @@ The write timeout is longer than the read budget because a timed-out write is no
 
 Each retry and each success after a retry is logged at the default (info) level, and every call that ends in a final failure, an exhausted budget or a caller cancellation after it started is logged as a warning. Log lines contain the operation name, attempt count, gRPC status code and elapsed time. Credentials and request payloads are not logged.
 
+## Run log capacity
+
+By default each API server replica admits up to 32 run log requests across the v2 and
+v2beta1 routes, including archive context requests. At most 16 requests can
+follow live logs. A slow follow occupies its slot until the handler returns.
+The request context expires after 30 minutes. Clients should treat interrupted
+streams as incomplete.
+
+Set `KFP_LOG_MAX_ACTIVE` (minimum two) to change the total per replica.
+`KFP_LOG_MAX_FOLLOW` defaults to half that total, rounded down. It must be
+a positive integer below the total so finite reads keep capacity. Invalid
+values stop startup. Restart replicas after changing the settings. Neither
+setting changes the caller, namespace, TokenReview or SQL limits below.
+Keep enough headroom for these limits when lowering the total.
+
+In multi-user mode, at most eight log requests per replica can wait for
+TokenReview at once. These requests count toward the global limit. Requests
+authenticated by the configured identity header do not need a TokenReview
+slot. Absent or malformed credentials without a usable bearer token return
+403 even if TokenReview is saturated, provided global admission succeeds.
+The slot is released before the run lookup and access review.
+
+Each authenticated caller in multi-user mode can hold eight requests, up
+to four of which can follow. Each authorized namespace can hold 16 requests
+including up to eight follows. A full caller share rejects before a run lookup.
+The namespace check uses the persisted namespace after authorization. These
+limits reserve concurrency for other users. They do not reserve throughput
+in Kubernetes or isolate clusters.
+
+At most eight log lookups can use the shared SQL pool at once. If the pool
+has a configured connection limit, log lookups use at most half of it,
+rounded down with a minimum of one. A single-connection pool cannot reserve
+a second connection for other operations. Streaming does not hold a lookup
+slot. Measure database pressure across all replicas.
+
+Excess requests receive HTTP 429. Wait at
+least the number of seconds in `Retry-After` (currently two) and stagger retries.
+Do not switch log sources on overload. These limits apply to API requests even
+when the UI uses the direct reader for log bytes.
+
+The log reader has separate client-go rate limiters for Pod, SubjectAccessReview
+and TokenReview calls. Each inherits `ClientQPS` (default 10 requests per second)
+and `ClientBurst` (default 20). To tune Pod reads or authorization independently,
+set any of these environment variables on the API server and restart its replicas.
+
+| Log client | Requests per second | Burst |
+| --- | --- | --- |
+| Pod metadata and logs | `KFP_LOG_POD_CLIENT_QPS` | `KFP_LOG_POD_CLIENT_BURST` |
+| SubjectAccessReview (multi-user only) | `KFP_LOG_SAR_CLIENT_QPS` | `KFP_LOG_SAR_CLIENT_BURST` |
+
+Each omitted field inherits its corresponding global setting. For example,
+`KFP_LOG_POD_CLIENT_QPS=30` changes only the sustained Pod rate for logs.
+TokenReview and ordinary API clients retain the global settings. An explicit
+QPS must be a positive finite number and burst must be a positive integer.
+Invalid settings for active clients prevent startup. Remove the overrides and
+restart to restore inheritance.
+
+A live log read normally uses two Pod calls, one to verify ownership and one
+to open the log stream. Budget for authorization separately in multi-user mode.
+Check aggregate Kubernetes demand across all replicas before increasing limits.
+These settings do not increase admission slots or isolate the shared database.
+
+Monitor `kfp_run_log_active`, `kfp_run_log_rejected_total`,
+`kfp_run_log_canceled_total` and `kfp_run_log_duration_seconds` by replica and
+request kind (`finite`, `follow`, `context`). For log bytes, also track
+`kfp_run_log_first_byte_seconds` and `kfp_run_log_bytes_total`. Compare these
+with database utilization and latency for unrelated calls before increasing
+replica counts.
+
 ## Archived log ownership
 
 Multi-user archived-log reads require run `readLog` authorization and an

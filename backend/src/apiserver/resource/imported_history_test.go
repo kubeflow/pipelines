@@ -38,6 +38,9 @@ type importedHistoryRunStore struct {
 	deleted bool
 }
 
+func (s *importedHistoryRunStore) GetRunWithoutTasks(_ context.Context, id string) (*model.Run, error) {
+	return s.GetRun(id, false)
+}
 func (s *importedHistoryRunStore) GetRun(id string, _ bool) (*model.Run, error) {
 	if id != s.run.UUID || s.deleted {
 		return nil, util.NewResourceNotFoundError("run", id)

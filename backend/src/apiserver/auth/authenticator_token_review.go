@@ -45,6 +45,13 @@ func NewTokenReviewAuthenticator(tokenHeader, tokenPrefix string, audiences []st
 	}
 }
 
+// HasToken checks the same configured header and prefix as GetUserIdentity
+// before a caller reserves capacity for a remote review.
+func (tra *TokenReviewAuthenticator) HasToken(ctx context.Context) bool {
+	token, err := singlePrefixedHeaderFromMetadata(ctx, tra.tokenHeader, tra.tokenPrefix)
+	return err == nil && token != ""
+}
+
 func (tra *TokenReviewAuthenticator) GetUserIdentity(ctx context.Context) (string, error) {
 	token, err := singlePrefixedHeaderFromMetadata(ctx, tra.tokenHeader, tra.tokenPrefix)
 	if err != nil {

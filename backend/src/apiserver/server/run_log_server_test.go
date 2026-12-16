@@ -209,7 +209,8 @@ func TestReadRunLog_AuthorizedOverPlainHTTP(t *testing.T) {
 	req := httptest.NewRequest("GET", "/apis/v2/runs/"+run.UUID+"/nodes/node-1/log", nil)
 	req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
 
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr := server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 }
 
 type logTestKubernetesCore struct {
@@ -508,14 +509,16 @@ func TestRunLogScopeLookup(t *testing.T) {
 	// A legacy run inherits its experiment namespace without loading tasks.
 	exec("UPDATE experiments SET Namespace = 'tenant-a' WHERE UUID = ?", run.ExperimentId)
 	exec("UPDATE run_details SET Namespace = '', Name = 'allowed-workflow' WHERE UUID = ?", run.UUID)
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr := server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 	exec("UPDATE experiments SET Namespace = '' WHERE UUID = ?", run.ExperimentId)
 	check(http.StatusForbidden)
 	// Older records may store the scope as a resource reference.
 	exec(`INSERT INTO resource_references
 		(ResourceUUID, ResourceType, ReferenceUUID, ReferenceName, ReferenceType, Relationship, Payload)
 		VALUES (?, 'Run', 'tenant-a', '', 'Namespace', 'Owner', '{"ReferenceType":"Namespace","ReferenceUUID":"tenant-a"}')`, run.UUID)
-	assert.NoError(t, server.authorize(req, run.UUID))
+	_, authErr = server.authorize(req, run.UUID, func(string) bool { return true })
+	assert.NoError(t, authErr)
 	exec("UPDATE run_details SET Name = '' WHERE UUID = ?", run.UUID)
 	check(http.StatusForbidden)
 	assert.Len(t, sar.requests, 3)

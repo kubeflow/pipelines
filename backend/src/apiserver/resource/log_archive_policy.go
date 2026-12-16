@@ -12,6 +12,7 @@
 package resource
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,8 +47,8 @@ type RunLogArchiveContext struct {
 
 // GetRunLogArchiveContext resolves persisted run scope and optional archive hints.
 // The caller must authorize readLog for runID before using the result.
-func (r *ResourceManager) GetRunLogArchiveContext(runID, nodeID string) (*RunLogArchiveContext, error) {
-	run, err := r.GetRun(runID)
+func (r *ResourceManager) GetRunLogArchiveContext(ctx context.Context, runID, nodeID string) (*RunLogArchiveContext, error) {
+	run, err := r.getLogRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +57,7 @@ func (r *ResourceManager) GetRunLogArchiveContext(runID, nodeID string) (*RunLog
 	if !common.IsMultiUserMode() && run.ImportedFrom == "" {
 		return &RunLogArchiveContext{RunID: run.UUID, Namespace: run.Namespace, WorkflowName: run.K8SName}, nil
 	}
-	identity, err := r.runLogArchiveContext(run)
+	identity, err := r.runLogArchiveContext(ctx, run)
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +68,11 @@ func (r *ResourceManager) GetRunLogArchiveContext(runID, nodeID string) (*RunLog
 	return identity, nil
 }
 
-func (r *ResourceManager) runLogArchiveContext(run *model.Run) (*RunLogArchiveContext, error) {
+func (r *ResourceManager) runLogArchiveContext(ctx context.Context, run *model.Run) (*RunLogArchiveContext, error) {
 	namespace := run.Namespace
 	if r.IsEmptyNamespace(namespace) {
 		var err error
-		namespace, err = r.GetNamespaceFromExperimentId(run.ExperimentId)
+		namespace, err = r.logNamespace(ctx, run)
 		if err != nil {
 			return nil, err
 		}
