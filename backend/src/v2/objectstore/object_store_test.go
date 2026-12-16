@@ -585,7 +585,8 @@ func TestGetGCSTokenClientOmitsConfiguredTokenKeyFromErrors(t *testing.T) {
 			_, err := getGCSTokenClient(context.Background(), "testnamespace", session, client)
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), key)
-			assert.Contains(t, err.Error(), "GCS credential")
+			assert.Contains(t, err.Error(), `name="gcs-provider"`)
+			assert.Contains(t, err.Error(), `namespace="testnamespace"`)
 		})
 	}
 }
