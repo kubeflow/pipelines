@@ -9,7 +9,7 @@ on:
         type: string
         default: ''
       queue_base_ref:
-        description: Queue target branch, master or main (internal queue dispatch)
+        description: Queue target branch, master, main, or release-2.18 (internal queue dispatch)
         required: false
         type: string
         default: ''
@@ -20,7 +20,7 @@ on:
         default: ''
   merge_group:
     types: [checks_requested]
-    branches: [master, main]
+    branches: [master, main, release-2.18]
   push:
     branches: [ master, main ]
   pull_request:
@@ -62,10 +62,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
-
-      - name: Install Dependencies
-        run: |
-          pip install ruamel.yaml
 
       - name: Verify Argo compatibility matrix freshness
         run: |

@@ -247,14 +247,18 @@ func (l *LauncherV2) Execute(ctx context.Context) (executionErr error) {
 	}()
 
 	defer func() {
+		// Bounded even on the normal path: finalization (batch flush, GetRun,
+		// UpdateStatuses, and the FAILED fallback write) must not hang forever on
+		// an unresponsive API server. When the launcher ctx is already canceled
+		// (e.g. SIGTERM), finalize on a detached context instead, with the same
+		// bound, so terminal state still persists after the parent is gone.
 		finalizeCtx := ctx
 		if ctx.Err() != nil {
-			// The launcher ctx is already canceled (e.g. SIGTERM): finalize
-			// on a detached, bounded context so terminal state still persists.
-			var cancel context.CancelFunc
-			finalizeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
+			finalizeCtx = context.WithoutCancel(ctx)
 		}
+		var cancel context.CancelFunc
+		finalizeCtx, cancel = context.WithTimeout(finalizeCtx, 30*time.Second)
+		defer cancel()
 		executionErr = l.finalizeExecution(finalizeCtx, executionErr)
 	}()
 
@@ -280,6 +284,14 @@ func (l *LauncherV2) Execute(ctx context.Context) (executionErr error) {
 		dispatcher.ApplyCustomProperties(structValuesToStringMap(taskProps))
 	}
 
+	// Required, not best effort: the defers above are already registered, including the
+	// real dispatcher selection, so a write failure here still finalizes the task as
+	// FAILED, still notifies the plugin dispatcher of that state, and still fails before
+	// any user code below has a chance to run.
+	if err := l.persistExecutorPod(ctx); err != nil {
+		return fmt.Errorf("failed to record executor pod before execution: %w", err)
+	}
+
 	// Fetch Launcher config and initialize KFP API client if not already set (testing mode)
 	// Production path: fetch real config and create real client
 	launcherConfig, executionErr := config.LoadLauncherConfig(ctx, l.clientManager.K8sClient(), l.options.Namespace)
@@ -296,6 +308,41 @@ func (l *LauncherV2) Execute(ctx context.Context) (executionErr error) {
 		return fmt.Errorf("failed to execute component: %w", executionErr)
 	}
 	l.options.Task.State = apiV2.PipelineTask_SUCCEEDED
+	return nil
+}
+
+// persistExecutorPod saves the pods recorded on the task, now including this executor pod, before
+// any user code runs. The task update at the end of Execute carries the same pods, but a launcher
+// that is killed first (OOMKilled, evicted) never gets there, and the API server would then know
+// only the driver pod and could not tie the dead executor pod to this task. Required, not best
+// effort: a write that silently doesn't happen here reopens exactly the gap this exists to close,
+// just with a different trigger (a dead write instead of a dead launcher), so a failure here fails
+// the attempt instead of continuing into user code.
+func (l *LauncherV2) persistExecutorPod(ctx context.Context) error {
+	task := l.options.Task
+	if l.clientManager == nil || task.GetTaskId() == "" {
+		return nil
+	}
+	apiClient := l.clientManager.KFPAPIClient()
+	if apiClient == nil {
+		return nil
+	}
+	// Bounded on its own timeout: required or not, this write must not hang
+	// forever if the API server is unresponsive.
+	persistCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := apiClient.UpdateTask(persistCtx, &apiV2.UpdateTaskRequest{
+		TaskId: task.GetTaskId(),
+		RunId:  task.GetRunId(),
+		Task: &apiV2.PipelineTask{
+			TaskId: task.GetTaskId(),
+			RunId:  task.GetRunId(),
+			Pods:   task.GetPods(),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("record executor pod %q on task %s: %w", l.options.PodName, task.GetTaskId(), err)
+	}
 	return nil
 }
 
@@ -368,7 +415,12 @@ func (l *LauncherV2) persistFailedTaskAfterFinalizationError(
 		l.options.Task.StatusMetadata = &apiV2.PipelineTask_StatusMetadata{}
 	}
 	l.options.Task.StatusMetadata.Message = finalizationErr.Error()
-	_, updateTaskErr := l.clientManager.KFPAPIClient().UpdateTask(ctx, &apiV2.UpdateTaskRequest{
+	// A fresh, detached timeout: ctx may already be at or near its deadline after the
+	// finalization step that just failed, and FAILED state persisting is the one thing
+	// this fallback exists to do, so it gets its own budget rather than whatever is left.
+	fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, updateTaskErr := l.clientManager.KFPAPIClient().UpdateTask(fallbackCtx, &apiV2.UpdateTaskRequest{
 		TaskId: l.options.Task.GetTaskId(),
 		Task:   l.options.Task,
 		RunId:  l.options.Task.GetRunId(),
@@ -424,7 +476,7 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	// Parsed once so every pause path - barriers below and finalization -
 	// shares one config; env values cannot change mid-execution anyway.
 	l.debugPauseCfg = NewDebugPauseConfigFromEnv()
-	qualifyExecutorLogsForRetry(ctx, l.executorInput, l.options.PublishLogs, l.options.Namespace, l.clientManager.K8sClient(), l.options.PodName)
+	qualifyExecutorLogsForRetry(ctx, l.executorInput, l.options.PublishLogs, l.options.Namespace, l.clientManager.K8sClient(), l.options.PodName, l.options.PodUID)
 
 	// Populate component defaults for placeholders without mutating the original
 	// executor input used by the rest of the launcher flow.
@@ -590,15 +642,12 @@ const OutputMetadataFilepath = "/tmp/kfp_outputs/output_metadata.json"
 // We overwrite this as a DI mechanism for testing getLogWriter.
 var osCreateFunc = os.Create
 
-// qualifyExecutorLogsURI appends the retry index to the executor-logs artifact
-// URI so that each Argo retry attempt writes to and registers a distinct,
-// human-readable path in the object store and MLMD (e.g. executor-logs-0,
-// executor-logs-1, …). Without this, all retry pods share the single URI that
-// the driver provisioned before any attempt ran, causing every retry to
-// overwrite the same S3 key and register duplicate MLMD artifacts pointing at
-// stale data.
-func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, retryIndex string) {
-	if retryIndex == "" {
+// qualifyExecutorLogsURI gives every executor pod an immutable log location.
+// Manual retry can retain the successful driver and reuse its output prefix and
+// automatic retry index, but Kubernetes assigns the new executor a fresh UID.
+// Keep the executor-logs-N basename for clients that identify log artifacts by it.
+func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, retryIndex, podUID string) {
+	if retryIndex == "" || podUID == "" {
 		return
 	}
 	logsArtifactList, ok := artifacts["executor-logs"]
@@ -609,23 +658,28 @@ func qualifyExecutorLogsURI(artifacts map[string]*pipelinespec.ArtifactList, ret
 	if art == nil {
 		return
 	}
-	art.Uri = appendRetryIndexSuffix(art.Uri, retryIndex)
+	art.Uri = executorLogAttemptPath(art.Uri, retryIndex, podUID)
 	if art.CustomPath != nil && *art.CustomPath != "" {
-		*art.CustomPath = appendRetryIndexSuffix(*art.CustomPath, retryIndex)
+		*art.CustomPath = executorLogAttemptPath(*art.CustomPath, retryIndex, podUID)
 	}
 }
 
-// appendRetryIndexSuffix appends "-<retryIndex>" to a log path or URI once,
-// preserving already-qualified values.
-func appendRetryIndexSuffix(pathOrURI, retryIndex string) string {
-	if pathOrURI == "" || retryIndex == "" {
+// executorLogAttemptPath qualifies a driver-provisioned URI or local path once.
+func executorLogAttemptPath(pathOrURI, retryIndex, podUID string) string {
+	if pathOrURI == "" {
 		return pathOrURI
+	}
+	separator := strings.LastIndex(pathOrURI, "/")
+	parent, name := pathOrURI[:separator+1], pathOrURI[separator+1:]
+	attemptDirectory := "attempts/" + podUID + "/"
+	if !strings.HasSuffix(parent, attemptDirectory) {
+		parent += attemptDirectory
 	}
 	suffix := "-" + retryIndex
-	if strings.HasSuffix(pathOrURI, suffix) {
-		return pathOrURI
+	if !strings.HasSuffix(name, suffix) {
+		name += suffix
 	}
-	return pathOrURI + suffix
+	return parent + name
 }
 
 // qualifyExecutorLogsForRetry resolves the current retry attempt and updates the
@@ -637,6 +691,7 @@ func qualifyExecutorLogsForRetry(
 	namespace string,
 	k8sClient kubernetes.Interface,
 	podName string,
+	podUID string,
 ) {
 	if publishLogs != "true" {
 		return
@@ -653,7 +708,7 @@ func qualifyExecutorLogsForRetry(
 	if retryIndex == "" {
 		retryIndex = "0"
 	}
-	qualifyExecutorLogsURI(executorInput.GetOutputs().GetArtifacts(), retryIndex)
+	qualifyExecutorLogsURI(executorInput.GetOutputs().GetArtifacts(), retryIndex, podUID)
 }
 
 // retryIndexFromPodAnnotation reads the Argo node-name annotation on the current

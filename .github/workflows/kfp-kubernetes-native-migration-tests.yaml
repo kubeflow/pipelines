@@ -9,7 +9,7 @@ on:
         type: string
         default: ''
       queue_base_ref:
-        description: Queue target branch, master or main (internal queue dispatch)
+        description: Queue target branch, master, main, or release-2.18 (internal queue dispatch)
         required: false
         type: string
         default: ''
@@ -20,7 +20,7 @@ on:
         default: ''
   merge_group:
     types: [checks_requested]
-    branches: [master, main]
+    branches: [master, main, release-2.18]
   push:
     branches: [master, main]
 
@@ -96,6 +96,8 @@ jobs:
 
       - name: Deploy
         id: deploy
+        env:
+          KFP_MIGRATION_DIAGNOSTICS: /tmp/tmp.log
         uses: ./.github/actions/deploy
         if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
         with:
@@ -139,7 +141,7 @@ jobs:
           echo "Installing cert-manager..."
 
           # Install cert-manager
-          kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.13.3/cert-manager.yaml
+          kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 
           # Wait for cert-manager to be ready
           kubectl wait --for=condition=available --timeout=300s deployment/cert-manager -n cert-manager
@@ -217,11 +219,13 @@ jobs:
         continue-on-error: true
 
       - name: Collect failed logs
-        if:
-          ${{ steps.deploy.outcome != 'success' || steps.run-db-mode-tests.outcome != 'success' ||
-          steps.switch-to-k8s-mode.outcome != 'success' || steps.re-forward-api-port.outcome != 'success' || steps.run-k8s-mode-tests.outcome != 'success' }}
+        if: >-
+          !cancelled() && (failure() || steps.deploy.outcome != 'success' ||
+          steps.run-db-mode-tests.outcome != 'success' || steps.switch-to-k8s-mode.outcome != 'success' ||
+          steps.re-forward-api-port.outcome != 'success' || steps.run-k8s-mode-tests.outcome != 'success')
+        timeout-minutes: 4
         run: |
-          ./.github/resources/scripts/collect-logs.sh --ns kubeflow --output /tmp/tmp_pod_log.txt
+          ./.github/resources/scripts/collect-logs.sh --ns kubeflow --output /tmp/tmp.log/tmp_pod_log.txt
           exit 1
 
       - name: Collect test results

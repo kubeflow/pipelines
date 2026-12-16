@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,9 +44,11 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	commonsql "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql"
 	sqldrv "github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/migration/mlmd"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/transfer"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/validation"
 	"github.com/kubeflow/pipelines/backend/src/common/dbcreds"
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
@@ -107,6 +110,7 @@ var _ resource.ClientManagerInterface = &ClientManager{}
 // ClientManager Container for all service clients.
 type ClientManager struct {
 	db                        *sql.DB
+	backfillDB                *gorm.DB
 	dbDialect                 sqldrv.DBDialect
 	experimentStore           storage.ExperimentStoreInterface
 	pipelineStore             storage.PipelineStoreInterface
@@ -304,12 +308,13 @@ func (c *ClientManager) init(options *Options) error {
 	}
 	glog.Info("Initializing client manager")
 	glog.Info("Initializing DB client...")
-	db, dbDialect, gcIndexChecker := InitDBClient(common.GetDurationConfig(initConnectionTimeout))
+	db, backfillDB, dbDialect, gcIndexChecker := initDBClient(options.Context, common.GetDurationConfig(initConnectionTimeout))
 	db.SetConnMaxLifetime(common.GetDurationConfig(dbConMaxLifeTime))
 	c.dbDialect = dbDialect
 	glog.Info("DB client initialized successfully")
 
 	c.db = db
+	c.backfillDB = backfillDB
 	c.gcIndexChecker = gcIndexChecker
 	if !options.UsePipelineKubernetesStorage {
 		c.pipelineStore = storage.NewPipelineStore(db, c.time, c.uuid, c.dbDialect)
@@ -323,7 +328,7 @@ func (c *ClientManager) init(options *Options) error {
 	c.jobStore = jobStore
 	if common.IsMultiUserMode() {
 		if err := reportRecurringRunMigration(jobStore, glog.Warningf); err != nil {
-			glog.Errorf("recurring_run_migration inventory_failed: %v; run the operator-guide inventory before enabling recurring runs", err)
+			glog.Errorf("recurring_run_migration inventory_failed: %v; verify 2.18 SQL adoption as described in docs/operator-guides/upgrade-3.0-schedules.md", err)
 		}
 	}
 	c.taskStore = storage.NewTaskStore(db, c.time, c.uuid, c.dbDialect)
@@ -423,9 +428,8 @@ func (status garbageCollectorIndexStatus) isReady(spec garbageCollectorIndexSpec
 }
 
 // validateGarbageCollectorIndexes only reads database catalog metadata. Index
-// creation is an explicit operator migration so API-server startup never runs
-// heavyweight DDL from every replica. All required indexes must be present
-// and usable.
+// preparation runs separately from startup and collection. All required indexes
+// must be present and usable before retention can process runs.
 func validateGarbageCollectorIndexes(db *gorm.DB, dialect sqldrv.DBDialect) (bool, error) {
 	for _, spec := range garbageCollectorRequiredIndexes {
 		ready, err := validateGarbageCollectorIndex(db, dialect, spec)
@@ -475,11 +479,19 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 			GROUP BY table_namespace.nspname, table_class.relname, index_class.relname,
 			         index_metadata.indisvalid, index_metadata.indisready`, garbageCollectorTableName, spec.name).Row()
 	case "mysql":
+		var version string
+		if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil {
+			return false, fmt.Errorf("read retention database version: %w", err)
+		}
+		visibility := "IS_VISIBLE = 'YES'"
+		if strings.Contains(strings.ToLower(version), "mariadb") {
+			visibility = "IGNORED = 'NO'"
+		}
 		row = db.Raw(`
 			SELECT DATABASE(), TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
 			       GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ','),
 			       TRUE, TRUE,
-			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE') = COUNT(*)
+			       SUM(SUB_PART IS NULL AND INDEX_TYPE = 'BTREE' AND `+visibility+`) = COUNT(*)
 			FROM information_schema.STATISTICS
 			WHERE TABLE_SCHEMA = DATABASE()
 			  AND TABLE_NAME = ?
@@ -510,6 +522,18 @@ func validateGarbageCollectorIndex(db *gorm.DB, dialect sqldrv.DBDialect, spec g
 }
 
 func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialect, func() bool) {
+	pool, _, dbDialect, gcIndexChecker := initDBClient(context.Background(), initConnectionTimeout)
+	return pool, dbDialect, gcIndexChecker
+}
+
+func initDBClient(ctx context.Context, initConnectionTimeout time.Duration) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	return initDBClientWithMigration(ctx, initConnectionTimeout, mlmd.CutoverEnabled)
+}
+
+func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.Duration, allowCutover bool) (*sql.DB, *gorm.DB, sqldrv.DBDialect, func() bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Allowed driverName values:
 	// 1) To use MySQL, use `mysql`
 	// 2) To use PostgreSQL, use `pgx`
@@ -550,26 +574,7 @@ func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialec
 	util.TerminateIfError(err)
 	dbDialect := sqldrv.NewDBDialect(driverName)
 
-	legacy, err := isLegacySchema(db)
-	if err != nil {
-		glog.Fatalf("failed to detect schema version: %v", err)
-	}
-	if legacy {
-		// Legacy schema (pre-2.15): run the one-time legacy upgrade to shrink columns,
-		// clean up legacy indexes/constraints, and perform backfills.
-		util.TerminateIfError(runLegacyUpgradeFlow(db, dbDialect))
-	} else {
-		// Non-legacy schema (>=2.15): run autoMigrate for both first-time installs and
-		// upgrades between >=2.15 versions.
-		util.TerminateIfError(autoMigrate(db))
-	}
-
-	// Runs on both paths: a deployment that took the legacy upgrade before this
-	// backfill existed is no longer detected as legacy, but can still hold
-	// reference-only rows. Recorded in migration_statuses once complete, so
-	// later startups return before touching run_details.
-	util.TerminateIfError(backfillPipelineRefsToRunTable(db, dbDialect))
-	createExpressionIndexes(db, dbDialect)
+	util.TerminateIfError(migrateDatabaseOnStartup(ctx, db, driverName, dbDialect, allowCutover, common.IsMultiUserMode()))
 
 	// gcIndexChecker re-reads the catalog on demand; the gorm handle shares
 	// the connection pool with the returned *sql.DB. The GC loop calls
@@ -584,15 +589,52 @@ func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialec
 	}
 	if (common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0) && !gcIndexChecker() {
 		glog.Warning("Run GC paused: idx_run_gc_lifecycle and/or idx_run_gc_archived is missing or incompatible. " +
-			"Apply the online index migration in docs/agents/development.md; " +
-			"GC re-checks the index on every collection tick and starts automatically once it is ready.")
+			"The background index preparer will create missing indexes online; " +
+			"GC remains paused until preparation succeeds. See docs/agents/development.md for recovery guidance.")
 	}
 
 	newdb, err := db.DB()
 	if err != nil {
 		glog.Fatalf("Failed to retrieve *sql.DB from gorm.DB. Error: %v", err)
 	}
-	return newdb, dbDialect, gcIndexChecker
+	return newdb, db, dbDialect, gcIndexChecker
+}
+
+// Check the upgrade source before any schema or data migration, including
+// the native bootstrap and MLMD cutover. A failed check must leave SQL intact.
+func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName string, dbDialect sqldrv.DBDialect, allowCutover, multiUser bool) error {
+	if multiUser {
+		if err := requireCompletedRecurringRunAdoption(db.WithContext(ctx)); err != nil {
+			return err
+		}
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
+	if err != nil {
+		return err
+	}
+	if !bootstrapped {
+		if err := migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover); err != nil {
+			return err
+		}
+		legacy, err := isLegacySchema(db)
+		if err != nil {
+			return fmt.Errorf("failed to detect schema version: %w", err)
+		}
+		if legacy {
+			err = runLegacyUpgradeFlow(db, dbDialect)
+		} else {
+			err = autoMigrate(db)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	createExpressionIndexes(db, dbDialect)
+	return nil
 }
 
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
@@ -658,7 +700,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 	// Refer to manifests/kustomize/third-party/postgresql/base/pg-secret.yaml
 	drvDialect := sqldrv.NewDBDialect(driverName)
 	operation = func() error {
-		_, err = db.Exec(fmt.Sprintf("CREATE DATABASE %s", drvDialect.QuoteIdentifier(dbName)))
+		err = dbcreds.CreateDatabaseIfMissing(context.Background(), db, driverName, dbName, drvDialect.QuoteIdentifier(dbName))
 		if ignoreAlreadyExistError(drvDialect, err) != nil {
 			return err
 		}
@@ -910,8 +952,38 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 func autoMigrate(db *gorm.DB) error {
 	glog.Infof("Running AutoMigrate.")
 
-	if err := db.AutoMigrate(model.AllModels()...); err != nil {
+	if err := createTaskLogHistory(db); err != nil {
+		return err
+	}
+	reconcileDB := db.Session(&gorm.Session{})
+	reconcileDB.Dialector = nativeCacheColumnDialector{db.Dialector}
+	// The immutable history table uses its own create-only migration.
+	models := slices.DeleteFunc(model.AllModels(), func(entry any) bool {
+		_, history := entry.(*model.TaskLogHistory)
+		return history
+	})
+	if db.Name() == "mysql" {
+		layout, err := transfer.InspectMySQLReceiptLayout(db)
+		if err != nil {
+			return err
+		}
+		if layout.SourceWidth != 0 {
+			// Both receipt layouts are usable. Reconciliation can rebuild the
+			// released table solely to match the native model's Source width.
+			models = slices.DeleteFunc(models, func(entry any) bool {
+				_, receipt := entry.(*model.TransferReceipt)
+				return receipt
+			})
+		}
+	}
+	if err := reconcileDB.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("AutoMigrate failed: %w", err)
+	}
+	if err := reconcileNativeCacheColumn(db); err != nil {
+		if errors.Is(err, errIncompatibleCacheColumn) {
+			return err
+		}
+		glog.Warningf("Native cached task column upgrade deferred: %v", err)
 	}
 
 	return nil
@@ -1317,8 +1389,8 @@ var expressionIndexes = []expressionIndexSpec{
 // and unique) exist. Only runs on PostgreSQL (pgx); other dialects are
 // no-ops.
 //
-// Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are left
-// to an explicit operator migration because run_details can be a very large,
+// Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are built
+// separately in the background because run_details can be a very large,
 // high-write table, these indexes track the number of pipelines/experiments,
 // not run history. Building them automatically on every startup is cheap, so
 // a best-effort self-heal here (see ensureExpressionIndex) is an acceptable
@@ -1768,62 +1840,6 @@ func initPipelineVersionsFromPipelines(db *gorm.DB) {
 // migration_statuses.
 const backfillPipelineRefsMigration = "backfill_pipeline_refs"
 
-// backfillPipelineRefsToRunTable populates PipelineId and PipelineVersionId for
-// legacy runs and recurring jobs that recorded them only as resource references.
-// scanRowsToRuns and JobStore.scanRows reconstruct those values after the query
-// returns, so without this the stored columns and the reported values disagree.
-// Jobs are repaired too because ReportWorkflowResource copies a job's
-// PipelineSpec into every run it creates.
-//
-// migration_statuses guards the work: the UPDATEs scan whole tables, and even a
-// zero-row rerun takes locks that block concurrent writes.
-func backfillPipelineRefsToRunTable(db *gorm.DB, dialect sqldrv.DBDialect) error {
-	applied, err := migrationApplied(db, backfillPipelineRefsMigration)
-	if err != nil {
-		return err
-	}
-	if applied {
-		return nil
-	}
-
-	// The marker is claimed inside the same transaction as the UPDATEs, so
-	// replicas starting together during a rolling upgrade do not all run the
-	// scan: the first to claim proceeds, the rest block briefly, see the
-	// conflict and skip. A crash rolls back the marker with the work, leaving
-	// the migration pending rather than recorded but incomplete.
-	return db.Transaction(func(tx *gorm.DB) error {
-		claimed, err := claimMigration(tx, backfillPipelineRefsMigration)
-		if err != nil {
-			return err
-		}
-		if !claimed {
-			return nil
-		}
-		// Statements go through tx, not tx.DB(): the latter hands back the
-		// shared pool, which would run them on another connection and outside
-		// this transaction.
-		for _, table := range []string{"run_details", "jobs"} {
-			// Direct references first: the last statement reads the column the
-			// second one writes, and only fills rows the first left empty.
-			for _, c := range []struct {
-				column  string
-				refType model.ResourceType
-			}{
-				{"PipelineId", model.PipelineResourceType},
-				{"PipelineVersionId", model.PipelineVersionResourceType},
-			} {
-				if err := tx.Exec(backfillRefColumnSQL(dialect, table, c.column, c.refType)).Error; err != nil {
-					return fmt.Errorf("backfill %s.%s: %w", table, c.column, err)
-				}
-			}
-			if err := tx.Exec(backfillPipelineIDFromVersionSQL(dialect, table)).Error; err != nil {
-				return fmt.Errorf("backfill %s.PipelineId from pipeline version: %w", table, err)
-			}
-		}
-		return nil
-	})
-}
-
 // migrationApplied reports whether a one-time data migration has already run.
 // A missing table means AutoMigrate has not created it yet, which can only
 // happen before the first run, so the migration is treated as pending.
@@ -1859,68 +1875,6 @@ func claimMigration(tx *gorm.DB, name string) (bool, error) {
 		return false, fmt.Errorf("read migration claim %q: %w", name, err)
 	}
 	return stored.ClaimToken == token, nil
-}
-
-// backfillRefColumnSQL updates only the target table while its subqueries read
-// resource_references, so MySQL's restriction on selecting from the table being
-// updated does not apply. The (ResourceUUID, ResourceType, ReferenceType) key
-// means at most one row matches per record, keeping the subquery scalar.
-func backfillRefColumnSQL(dialect sqldrv.DBDialect, table, column string, refType model.ResourceType) string {
-	// Bare mixed-case identifiers fold to lower case on PostgreSQL.
-	q := dialect.QuoteIdentifier
-	resourceType := model.RunResourceType
-	if table == "jobs" {
-		resourceType = model.JobResourceType
-	}
-	refPredicate := fmt.Sprintf(
-		`rr.%s = %s.%s AND rr.%s = '%s' AND rr.%s = '%s' AND rr.%s <> ''`,
-		q("ResourceUUID"), table, q("UUID"),
-		q("ResourceType"), resourceType,
-		q("ReferenceType"), refType,
-		q("ReferenceUUID"),
-	)
-	return fmt.Sprintf(`
-		UPDATE %s
-		SET %s = (
-			SELECT rr.%s FROM resource_references rr WHERE %s
-		)
-		WHERE (%s.%s = '' OR %s.%s IS NULL)
-			AND EXISTS (
-				SELECT 1 FROM resource_references rr WHERE %s
-			)`,
-		table,
-		q(column),
-		q("ReferenceUUID"), refPredicate,
-		table, q(column), table, q(column),
-		refPredicate,
-	)
-}
-
-// backfillPipelineIDFromVersionSQL resolves the parent through
-// pipeline_versions.PipelineId, reading the PipelineVersionId column rather than
-// the resource reference so it also covers rows that only ever stored a version.
-func backfillPipelineIDFromVersionSQL(dialect sqldrv.DBDialect, table string) string {
-	q := dialect.QuoteIdentifier
-	source := fmt.Sprintf(
-		`SELECT pv.%s FROM pipeline_versions pv
-			WHERE pv.%s = %s.%s AND pv.%s <> ''`,
-		q("PipelineId"),
-		q("UUID"), table, q("PipelineVersionId"), q("PipelineId"),
-	)
-	return fmt.Sprintf(`
-		UPDATE %s
-		SET %s = (%s)
-		WHERE (%s.%s = '' OR %s.%s IS NULL)
-			AND %s.%s IS NOT NULL
-			AND %s.%s <> ''
-			AND EXISTS (%s)`,
-		table,
-		q("PipelineId"), source,
-		table, q("PipelineId"), table, q("PipelineId"),
-		table, q("PipelineVersionId"),
-		table, q("PipelineVersionId"),
-		source,
-	)
 }
 
 func backfillExperimentIDToRunTable(db *gorm.DB, dialect sqldrv.DBDialect) error {

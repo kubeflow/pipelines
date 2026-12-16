@@ -20,13 +20,14 @@ CONTROL_PLANE_IMAGE_ARTIFACTS=(
   "persistenceagent"
   "frontend"
   "viewer-crd-controller"
+  "profile-controller"
 )
 RUNTIME_IMAGE_ARTIFACTS=("driver" "launcher")
 BRANCH_CI_IMAGE_ARTIFACTS=(
   "${CONTROL_PLANE_IMAGE_ARTIFACTS[@]}"
   "${RUNTIME_IMAGE_ARTIFACTS[@]}"
 )
-ALL_CI_IMAGE_ARTIFACTS=("${BRANCH_CI_IMAGE_ARTIFACTS[@]}" "runtime-base-images")
+ALL_CI_IMAGE_ARTIFACTS=("${BRANCH_CI_IMAGE_ARTIFACTS[@]}" "tensorboard" "runtime-base-images")
 
 # The native tooling producer and its consumers use these same output names.
 TOOL_GENERATOR_IMAGE="kfp-api-generator"
@@ -46,12 +47,15 @@ tool_output_files() {
 }
 
 ci_artifact_files() {
-  local kind="${1:?Expected artifact inventory command}" architecture image file attempt
+  local kind="${1:?Expected artifact inventory command}" architecture image file scope
   case "$kind" in
     branch-image-files)
       for image in "${BRANCH_CI_IMAGE_ARTIFACTS[@]}"; do
         printf '%s/%s.tar\n' "$image" "$image"
       done
+      ;;
+    tensorboard-image-files)
+      printf '%s\n' 'tensorboard.tar'
       ;;
     runtime-base-image-files)
       case "${2:-false}" in
@@ -64,7 +68,7 @@ ci_artifact_files() {
       fi
       ;;
     arm64-image-files)
-      for image in "${CONTROL_PLANE_IMAGE_ARTIFACTS[@]}" "${RUNTIME_IMAGE_ARTIFACTS[@]}"; do
+      for image in "${BRANCH_CI_IMAGE_ARTIFACTS[@]}" tensorboard; do
         printf '%s-arm64.tar\n%s-arm64.json\n' "$image" "$image"
       done
       ;;
@@ -77,14 +81,14 @@ ci_artifact_files() {
       tool_output_files
       ;;
     tool-output-artifacts)
-      attempt="${2:?Expected workflow run attempt}"
-      if [[ ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
-        echo "Expected a positive workflow run attempt" >&2
+      scope="${2:?Expected workflow run ID or attempt}"
+      if [[ ! "$scope" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Expected a positive workflow run ID or attempt" >&2
         return 1
       fi
       for architecture in "${TOOL_ARCHITECTURES[@]}"; do
         while IFS= read -r file; do
-          printf 'tool-output-%s-%s/%s\n' "$architecture" "$attempt" "$file"
+          printf 'tool-output-%s-%s/%s\n' "$architecture" "$scope" "$file"
         done < <(tool_output_files)
       done
       ;;

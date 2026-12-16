@@ -456,6 +456,27 @@ func (c *workflowCompiler) propagateIterationIndexToNestedDAGTemplates(templateN
 				return err
 			}
 		}
+
+		// Exit lifecycle hooks are only reachable through task.Hooks, never through
+		// DAG.Tasks, so the loop above does not see them. A hook attached inside a
+		// loop body runs once per iteration and its driver resolves inputs relative
+		// to that iteration, so it needs the same iteration-index as its sibling
+		// tasks. Without it the driver falls back to its "-1" default and resolves
+		// against the wrong iteration.
+		for event, hook := range task.Hooks {
+			hookTemplate, hookExists := c.templates[hook.Template]
+			if !hookExists || hookTemplate == nil || hookTemplate.DAG == nil {
+				continue
+			}
+			hook.Arguments.Parameters = appendParameterIfMissing(hook.Arguments.Parameters, wfapi.Parameter{
+				Name:  paramIterationIndex,
+				Value: wfapi.AnyStringPtr(inputParameter(paramIterationIndex)),
+			})
+			task.Hooks[event] = hook
+			if err := c.propagateIterationIndexToNestedDAGTemplates(hook.Template, visited); err != nil {
+				return err
+			}
+		}
 	}
 
 	c.syncTemplate(templateName)
@@ -603,24 +624,55 @@ func addImplicitDependencies(dagSpec *pipelinespec.DagSpec) error {
 			}
 			return nil
 		}
-		for _, input := range task.GetInputs().GetParameters() {
+		addParameterInputDeps := func(input *pipelinespec.TaskInputsSpec_InputParameterSpec) error {
 			switch input.GetKind().(type) {
 			case *pipelinespec.TaskInputsSpec_InputParameterSpec_TaskOutputParameter:
 				if err := addDep(input.GetTaskOutputParameter().GetProducerTask()); err != nil {
-					return wrap(err)
+					return err
+				}
+			case *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList:
+				for _, item := range input.GetParameterList().GetItems() {
+					if item.GetTaskOutputParameter() == nil {
+						continue
+					}
+					if err := addDep(item.GetTaskOutputParameter().GetProducerTask()); err != nil {
+						return err
+					}
 				}
 			default:
 				// other parameter input types do not introduce implicit dependencies
 			}
+			return nil
 		}
-		for _, input := range task.GetInputs().GetArtifacts() {
+		for _, input := range task.GetInputs().GetParameters() {
+			if err := addParameterInputDeps(input); err != nil {
+				return wrap(err)
+			}
+		}
+
+		addArtifactInputDeps := func(input *pipelinespec.TaskInputsSpec_InputArtifactSpec) error {
 			switch input.GetKind().(type) {
 			case *pipelinespec.TaskInputsSpec_InputArtifactSpec_TaskOutputArtifact:
 				if err := addDep(input.GetTaskOutputArtifact().GetProducerTask()); err != nil {
-					return wrap(err)
+					return err
+				}
+			case *pipelinespec.TaskInputsSpec_InputArtifactSpec_ArtifactList:
+				for _, item := range input.GetArtifactList().GetItems() {
+					if item.GetTaskOutputArtifact() == nil {
+						continue
+					}
+					if err := addDep(item.GetTaskOutputArtifact().GetProducerTask()); err != nil {
+						return err
+					}
 				}
 			default:
 				// other artifact input types do not introduce implicit dependencies
+			}
+			return nil
+		}
+		for _, input := range task.GetInputs().GetArtifacts() {
+			if err := addArtifactInputDeps(input); err != nil {
+				return wrap(err)
 			}
 		}
 		// Dependencies are collected by iterating input maps, whose order is not

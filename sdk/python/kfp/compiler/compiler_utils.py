@@ -189,6 +189,22 @@ def get_condition_channels_for_tasks(
     return conditions
 
 
+def _pop_channels_owned_by_loop(
+    channels_to_add: collections.deque,
+    loop_argument: pipeline_channel.PipelineChannel,
+) -> None:
+    """Drops the channels a loop group consumes, going top-down.
+
+    channels_to_add runs from the task's channel (front) to the pipeline
+    input or task output it comes from (back). Below a loop, only the
+    loop's own item and what is derived from it are needed, e.g.
+    ParallelFor(item.children) as child passes child, not item.children.
+    """
+    if any(c is loop_argument for c in channels_to_add):
+        while channels_to_add[-1] is not loop_argument:
+            channels_to_add.pop()
+
+
 def get_inputs_for_all_groups(
     pipeline: pipeline_context.Pipeline,
     task_name_to_parent_groups: Mapping[str, List[str]],
@@ -308,18 +324,11 @@ def get_inputs_for_all_groups(
                     inputs[group_name].add((channels_to_add[-1], producer_task))
 
                     if group_name in name_to_for_loop_group:
-                        loop_group = name_to_for_loop_group[group_name]
-
-                        # Pop out the last elements from channels_to_add if it
-                        # is found in the current (loop) DAG. Downstreams
-                        # would only need the more specific versions for it.
-                        if (
-                            channels_to_add[-1].full_name
-                            in loop_group.loop_argument.full_name
-                        ):
-                            channels_to_add.pop()
-                            if not channels_to_add:
-                                break
+                        # Downstreams only need the more specific channels.
+                        _pop_channels_owned_by_loop(
+                            channels_to_add,
+                            name_to_for_loop_group[group_name].loop_argument,
+                        )
 
             else:
                 # The PipelineChannel is not produced by a task. It's either
@@ -389,15 +398,12 @@ def get_inputs_for_all_groups(
                     for group_name in task_name_to_parent_groups[task.name]:
                         inputs[group_name].add((channels_to_add[-1], None))
                         if group_name in name_to_for_loop_group:
-                            loop_group = name_to_for_loop_group[group_name]
-
-                            if (
-                                channels_to_add[-1].full_name
-                                in loop_group.loop_argument.full_name
-                            ):
-                                channels_to_add.pop()
-                                if not channels_to_add:
-                                    break
+                            _pop_channels_owned_by_loop(
+                                channels_to_add,
+                                name_to_for_loop_group[
+                                    group_name
+                                ].loop_argument,
+                            )
 
     return inputs
 

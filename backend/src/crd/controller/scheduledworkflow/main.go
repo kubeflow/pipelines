@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	"k8s.io/client-go/tools/clientcmd"
@@ -129,6 +130,9 @@ func main() {
 	} else {
 		scheduleInformerFactory = swfinformers.NewFilteredSharedInformerFactory(scheduleClient, defaultResync, namespace, nil)
 	}
+	if err := commonutil.RegisterScheduledWorkflowInformer(scheduleInformerFactory, dynamic.NewForConfigOrDie(cfg), namespace); err != nil {
+		log.Fatalf("Error registering the ScheduledWorkflow informer: %v", err)
+	}
 
 	grpcAddress := fmt.Sprintf("%s:%s", mlPipelineAPIServerName, mlPipelineServiceGRPCPort)
 
@@ -177,6 +181,22 @@ func main() {
 		return controller
 	}
 
+	if multiUser {
+		podName := os.Getenv("POD_NAME")
+		lastReason := ""
+		err = commonutil.WaitForManagedScheduleWriters(shutdownContext, kubeClient, os.Getenv("POD_NAMESPACE"), podName, func(err error) {
+			if err.Error() != lastReason {
+				log.Warnf("Waiting for managed schedule writers: %v", err)
+				lastReason = err.Error()
+			}
+		})
+		if err != nil {
+			if shutdownContext.Err() != nil {
+				return
+			}
+			log.Fatalf("Cannot start managed schedule writer: %v", err)
+		}
+	}
 	// Request both informers so that the factories start them now: with leader
 	// election, the controller is created only when this replica becomes leader.
 	scheduleInformerFactory.Scheduledworkflow().V1beta1().ScheduledWorkflows().Informer()

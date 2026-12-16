@@ -604,7 +604,7 @@ func TestEnableJob(t *testing.T) {
 	db, _, jobStore := initializeDBAndStore()
 	defer db.Close()
 
-	err := jobStore.ChangeJobMode("1", false)
+	err := jobStore.ChangeJobModeAtGeneration("1", false, 0)
 	assert.Nil(t, err)
 
 	jobExpected := &model.Job{
@@ -634,7 +634,7 @@ func TestEnableJob(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, jobExpected.ToV2(), job.ToV2(), "Got unexpected job")
 
-	err = jobStore.ChangeJobMode("1", true)
+	err = jobStore.ChangeJobModeAtGeneration("1", true, 0)
 	assert.Nil(t, err)
 
 	jobExpected2 := &model.Job{
@@ -665,11 +665,11 @@ func TestEnableJob(t *testing.T) {
 	assert.Equal(t, jobExpected2.ToV2(), job.ToV2(), "Got unexpected job")
 }
 
-func TestEnableJob_SkipUpdate(t *testing.T) {
+func TestEnableJob_NoOpRecordsModeRequest(t *testing.T) {
 	db, _, jobStore := initializeDBAndStore()
 	defer db.Close()
 
-	err := jobStore.ChangeJobMode("1", true)
+	err := jobStore.ChangeJobModeAtGeneration("1", true, 0)
 	assert.Nil(t, err)
 
 	jobExpected := &model.Job{
@@ -691,7 +691,7 @@ func TestEnableJob_SkipUpdate(t *testing.T) {
 			},
 		},
 		CreatedAtInSec: 1,
-		UpdatedAtInSec: 1,
+		UpdatedAtInSec: 3,
 		ExperimentId:   defaultFakeExpId,
 	}
 
@@ -707,8 +707,9 @@ func TestEnableJob_DatabaseError(t *testing.T) {
 	db.Close()
 
 	// Enabling the job.
-	err := jobStore.ChangeJobMode("1", true)
-	assert.Contains(t, err.Error(), "Error when enabling job 1 to true: sql: database is closed")
+	err := jobStore.ChangeJobModeAtGeneration("1", true, 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database is closed")
 }
 
 func TestUpdateJob_Success(t *testing.T) {
@@ -972,6 +973,14 @@ func TestUpdateJob_MostlyEmptySpec(t *testing.T) {
 	assert.Equal(t, jobExpected.ToV2(), job.ToV2())
 }
 
+func TestChangeJobModeAtGeneration_JobAlreadyDeleted(t *testing.T) {
+	db, _, store := initializeDBAndStore()
+	defer db.Close()
+	require.NoError(t, store.DeleteJob("1"))
+	err := store.ChangeJobModeAtGeneration("1", true, 3)
+	require.True(t, util.IsUserErrorCodeMatch(err, codes.NotFound), "unexpected error: %v", err)
+}
+
 func TestUpdateJob_RecordNotFound(t *testing.T) {
 	db, _, jobStore := initializeDBAndStore()
 	defer db.Close()
@@ -1102,7 +1111,7 @@ func TestBuildSelectJobsQuery_PgxPlaceholder(t *testing.T) {
 	//   2. $N numbers are globally sequential — if addResourceReferences used Dollar
 	//      format prematurely its $1 would appear twice in the output.
 	//   3. args are in the correct order and count.
-	expectedSQL := `SELECT "jobs".*, '[' || COALESCE((SELECT string_agg("r"."Payload", ',') FROM "resource_references" AS "r" WHERE "r"."ResourceType"='Job' AND "r"."ResourceUUID" = "jobs"."UUID"), '') || ']' AS "refs" FROM (SELECT "UUID", "DisplayName", "Name", "Namespace", "ServiceAccount", "Description", "MaxConcurrency", "NoCatchup", "CreatedAtInSec", "UpdatedAtInSec", "Enabled", "CronScheduleStartTimeInSec", "CronScheduleEndTimeInSec", "Schedule", "PeriodicScheduleStartTimeInSec", "PeriodicScheduleEndTimeInSec", "IntervalSecond", "PipelineId", "PipelineName", "PipelineSpecManifest", "WorkflowSpecManifest", "Parameters", "Conditions", "RuntimeParameters", "PipelineRoot", "ExperimentUUID", "PipelineVersionId", "PluginsInput" FROM "jobs" WHERE "ExperimentUUID" = $1) AS "jobs" ORDER BY ("jobs"."DisplayName" IS NULL) ASC, LOWER("jobs"."DisplayName") ASC, "jobs"."UUID" ASC LIMIT 11`
+	expectedSQL := `SELECT "jobs".*, '[' || COALESCE((SELECT string_agg("r"."Payload", ',') FROM "resource_references" AS "r" WHERE "r"."ResourceType"='Job' AND "r"."ResourceUUID" = "jobs"."UUID"), '') || ']' AS "refs" FROM (SELECT "UUID", "DisplayName", "Name", "Namespace", "ServiceAccount", "Description", "MaxConcurrency", "NoCatchup", "CreatedAtInSec", "UpdatedAtInSec", "Enabled", "CronScheduleStartTimeInSec", "CronScheduleEndTimeInSec", "Schedule", "PeriodicScheduleStartTimeInSec", "PeriodicScheduleEndTimeInSec", "IntervalSecond", "PipelineId", "PipelineName", "PipelineSpecManifest", "WorkflowSpecManifest", "Parameters", "Conditions", "RuntimeParameters", "PipelineRoot", "EnableCaching", "ExperimentUUID", "PipelineVersionId", "PluginsInput" FROM "jobs" WHERE "ExperimentUUID" = $1) AS "jobs" ORDER BY ("jobs"."DisplayName" IS NULL) ASC, LOWER("jobs"."DisplayName") ASC, "jobs"."UUID" ASC LIMIT 11`
 	assert.Equal(t, expectedSQL, sqlStr,
 		"SQL must use $N placeholders (not ?) and $1 must appear exactly once for ExperimentUUID")
 	assert.Equal(t, []interface{}{"exp-123"}, args,

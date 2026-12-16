@@ -26,9 +26,11 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"google.golang.org/grpc/credentials"
@@ -196,6 +198,17 @@ func initCerts() (*tls.Config, error) {
 	return tlsCfg, nil
 }
 
+func newLivenessServer() *http.Server {
+	return &http.Server{
+		Addr: ":8889",
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+	}
+}
+
 func main() {
 	flag.Parse()
 
@@ -204,6 +217,9 @@ func main() {
 	}
 	if _, err := common.GetPipelineSizeLimits(); err != nil {
 		glog.Fatalf("Failed to initialize pipeline size limits: %v", err)
+	}
+	if err := common.ValidateRunsGCIndexConfig(); err != nil {
+		glog.Fatalf("Failed to initialize run GC index configuration: %v", err)
 	}
 	// check ExecutionType Settings if presents
 	if viper.IsSet(executionTypeEnv) {
@@ -215,6 +231,15 @@ func main() {
 
 	backgroundCtx, backgroundCancel := context.WithCancel(signals.SetupSignalHandler())
 	defer backgroundCancel()
+	// Migration can outlast the normal API startup probe. Keep liveness separate
+	// from API readiness while the database is being converted.
+	liveServer := newLivenessServer()
+	go func() {
+		if err := liveServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			glog.Fatalf("Failed to start liveness server: %v", err)
+		}
+	}()
+	defer liveServer.Shutdown(context.Background())
 
 	wg := sync.WaitGroup{}
 
@@ -293,20 +318,18 @@ func main() {
 		glog.Fatalf("Failed to get Workspace PVC Spec: %v", err)
 	}
 
-	resourceManager := resource.NewResourceManager(
-		clientManager,
-		&resource.ResourceManagerOptions{
-			CollectMetrics:         *collectMetricsFlag,
-			CacheDisabled:          !common.GetBoolConfigWithDefault("CacheEnabled", true),
-			DefaultWorkspace:       pvcSpec,
-			MLPipelineTLSEnabled:   tlsCfg != nil,
-			DefaultRunAsUser:       parseOptionalInt64(common.GetDefaultSecurityContextRunAsUser()),
-			DefaultRunAsGroup:      parseOptionalInt64(common.GetDefaultSecurityContextRunAsGroup()),
-			DefaultRunAsNonRoot:    parseOptionalBool(common.GetDefaultSecurityContextRunAsNonRoot()),
-			DefaultHostUsers:       parseOptionalBool(common.GetDefaultSecurityContextHostUsers()),
-			DefaultPVCStorageClass: parseOptionalString(common.GetDefaultPVCStorageClass()),
-		},
-	)
+	resourceOptions := &resource.ResourceManagerOptions{
+		CollectMetrics:         *collectMetricsFlag,
+		CacheDisabled:          !common.GetBoolConfigWithDefault("CacheEnabled", true),
+		DefaultWorkspace:       pvcSpec,
+		MLPipelineTLSEnabled:   tlsCfg != nil,
+		DefaultRunAsUser:       parseOptionalInt64(common.GetDefaultSecurityContextRunAsUser()),
+		DefaultRunAsGroup:      parseOptionalInt64(common.GetDefaultSecurityContextRunAsGroup()),
+		DefaultRunAsNonRoot:    parseOptionalBool(common.GetDefaultSecurityContextRunAsNonRoot()),
+		DefaultHostUsers:       parseOptionalBool(common.GetDefaultSecurityContextHostUsers()),
+		DefaultPVCStorageClass: parseOptionalString(common.GetDefaultPVCStorageClass()),
+	}
+	resourceManager := resource.NewResourceManager(clientManager, resourceOptions)
 	err = config.LoadSamples(resourceManager, *sampleConfigPath)
 	if err != nil {
 		glog.Fatalf("Failed to load samples. Err: %v", err)
@@ -319,18 +342,38 @@ func main() {
 		}
 	}
 
-	wg.Add(1)
-	go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	if common.IsMultiUserMode() {
+		podName := os.Getenv("POD_NAME")
+		namespace := common.GetPodNamespace()
+		if podName == "" || namespace == "" {
+			glog.Fatal("Managed schedule writer identity is missing; set POD_NAME and POD_NAMESPACE from the Downward API")
+		}
+		kubeClient := clientManager.KubernetesCoreClient().GetClientSet()
+		writersReady := util.NewManagedScheduleWriterHandoff(kubeClient, namespace, podName)
+		resourceOptions.ScheduleWritersReady = writersReady
+		synchronization := resource.NewAutomaticRecurringRunSynchronization(resourceManager, writersReady)
+		resourceOptions.EnsureRecurringRunSynchronized = synchronization.Ensure
+		resourceOptions.EnsureRecurringRunModeChanged = synchronization.EnsureAfterModeChange
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			synchronization.Run(backgroundCtx)
+		}()
+	} else {
+		wg.Add(1)
+		go reconcileSwfCrs(resourceManager, backgroundCtx, &wg)
+	}
 
-	// Start run GC when a retention window is configured. The collector
-	// re-validates the required database index on every tick and skips
-	// collection until the operator has applied the index migration.
-	if common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
+	// Prepare indexes in the elected background worker, independently of API
+	// readiness. Prepare-only allows staging indexes before enabling retention.
+	prepareOnly, _ := common.GetRunsGCIndexPrepareOnly() // validated above
+	if prepareOnly || common.GetRunsRetentionTime() > 0 || common.GetArchivedRunsRetentionTime() > 0 {
 		runGC := gc.NewRunGarbageCollector(
 			clientManager.RunStore(),
 			clientManager.KubernetesCoreClient().GetClientSet(),
 			common.GetPodNamespace(),
 			clientManager.GarbageCollectorIndexChecker(),
+			clientManager.GarbageCollectorIndexPreparer(),
 		)
 		wg.Add(1)
 		go func() {
@@ -341,7 +384,9 @@ func main() {
 
 	go startRPCServer(resourceManager, tlsCfg)
 	// This is blocking
-	startHTTPProxy(resourceManager, *usePipelinesKubernetesStorage, tlsCfg)
+	startHTTPProxy(resourceManager, *usePipelinesKubernetesStorage, tlsCfg, func(net.Listener) {
+		clientManager.RunPipelineRefBackfill(backgroundCtx)
+	}, &wg)
 	backgroundCancel()
 	wg.Wait()
 }
@@ -480,7 +525,7 @@ func startRPCServer(resourceManager *resource.ResourceManager, tlsCfg *tls.Confi
 	glog.Info("RPC server started")
 }
 
-func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKubernetesStorage bool, tlsCfg *tls.Config) {
+func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKubernetesStorage bool, tlsCfg *tls.Config, runBackfill func(net.Listener), wg *sync.WaitGroup) {
 	glog.Info("Starting Http Proxy")
 
 	ctx := context.Background()
@@ -534,7 +579,7 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 	// non-zero status, like startRPCServer does. Returning here instead would
 	// let main finish its normal shutdown and exit 0, hiding the failure from
 	// pod status and restart-based alerting.
-	if err := serveHTTPProxy(httpServer, tlsCfg, *tlsCertPath, *tlsCertKeyPath); err != nil {
+	if err := serveHTTPProxy(httpServer, tlsCfg, *tlsCertPath, *tlsCertKeyPath, runBackfill, wg); err != nil {
 		glog.Fatalf("Failed to serve HTTP proxy on %s: %v", *httpPortFlag, err)
 	}
 	glog.Info("Http Proxy stopped")
@@ -543,7 +588,13 @@ func startHTTPProxy(resourceManager *resource.ResourceManager, usePipelinesKuber
 // serveHTTPProxy serves httpServer, over TLS when tlsCfg is set, until it
 // stops. A deliberate shutdown is reported as nil; any other reason the
 // server stopped, including a listener that never started, is returned.
-func serveHTTPProxy(httpServer *http.Server, tlsCfg *tls.Config, certPath, keyPath string) error {
+func serveHTTPProxy(httpServer *http.Server, tlsCfg *tls.Config, certPath, keyPath string, runBackfill func(net.Listener), wg *sync.WaitGroup) error {
+	// net/http calls BaseContext after registering the bound listener and
+	// preparing TLS. A bind or certificate failure must not start database work.
+	httpServer.BaseContext = func(listener net.Listener) context.Context {
+		wg.Go(func() { runBackfill(listener) })
+		return context.Background()
+	}
 	var err error
 	if tlsCfg != nil {
 		httpServer.TLSConfig = tlsCfg

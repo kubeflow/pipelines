@@ -16,6 +16,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -24,10 +25,14 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -87,9 +92,16 @@ type TaskStoreInterface interface {
 	// UpdateTask Updates an existing task entry in the database.
 	UpdateTask(new *model.Task) (*model.Task, error)
 
+	// UpdateTaskIfAttempt behaves like UpdateTask but only applies the update while the stored task
+	// is still the attempt the caller has evidence about: in the guard's state, with the guard's
+	// executor pod as its latest executor pod. Both checks share one row lock with the write, so
+	// neither a report that moved the task on first nor a retry that reset it is overwritten.
+	// applied is false, with no error, when the guard does not hold.
+	UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (updated *model.Task, applied bool, err error)
+
 	// ResetTasksForRetry clears attempt-local state so retried tasks can resume
 	// from a clean RUNNING attempt while preserving task history.
-	ResetTasksForRetry(taskIDs []string) error
+	ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error
 
 	// GetChildTasks Fetches all child tasks for a given task UUID.
 	GetChildTasks(taskID string) ([]*model.Task, error)
@@ -108,20 +120,66 @@ type TaskStoreInterface interface {
 }
 
 type TaskStore struct {
-	dbDialect dialect.DBDialect
-	db        *sql.DB
-	time      util.TimeInterface
-	uuid      util.UUIDGeneratorInterface
+	dbDialect               dialect.DBDialect
+	db                      *sql.DB
+	time                    util.TimeInterface
+	uuid                    util.UUIDGeneratorInterface
+	withoutCachedTaskColumn atomic.Bool
 }
 
 // NewTaskStore creates a new TaskStore.
-func NewTaskStore(db *sql.DB, time util.TimeInterface, uuid util.UUIDGeneratorInterface, d dialect.DBDialect) *TaskStore {
-	return &TaskStore{
+func NewTaskStore(db *sql.DB, clock util.TimeInterface, uuid util.UUIDGeneratorInterface, d dialect.DBDialect) *TaskStore {
+	store := &TaskStore{
 		dbDialect: d,
 		db:        db,
-		time:      time,
+		time:      clock,
 		uuid:      uuid,
 	}
+	if db != nil {
+		// Use the compatible schema until the column is confirmed present.
+		store.withoutCachedTaskColumn.Store(true)
+		if _, err := store.refreshCachedTaskColumn(db); err != nil {
+			glog.Warningf("Could not inspect cached task column: %v", err)
+		}
+	}
+	return store
+}
+
+// refreshCachedTaskColumn adopts the column once it is added. Updates and
+// resets refresh through the transaction that already locked the task rows.
+func (s *TaskStore) refreshCachedTaskColumn(query interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (bool, error) {
+	if !s.withoutCachedTaskColumn.Load() {
+		return true, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var present bool
+	if err := query.QueryRowContext(ctx, dialect.CachedTaskColumnQuery(s.dbDialect.Name())).Scan(&present); err != nil {
+		return false, err
+	}
+	if present {
+		s.withoutCachedTaskColumn.Store(false)
+	}
+	return present, nil
+}
+
+// taskProjection adds cache provenance to the shared task columns for task reads.
+func (s *TaskStore) taskProjection(table string) []string {
+	q := s.dbDialect.QuoteIdentifier
+	prefix := ""
+	if table != "" {
+		prefix = q(table) + "."
+	}
+	columns := make([]string, 0, len(taskColumns)+1)
+	for _, column := range taskColumns {
+		columns = append(columns, prefix+q(column))
+	}
+	if s.withoutCachedTaskColumn.Load() {
+		return append(columns, "NULL AS "+q("CachedTaskUUID"))
+	}
+	return append(columns, prefix+q("CachedTaskUUID"))
 }
 
 // nilOrLargeText converts a *model.LargeText pointer to an interface{} suitable for SQL:
@@ -140,14 +198,46 @@ func nilOrString(value *string) interface{} {
 	return *value
 }
 
-// scanTaskRow scans a single row into a model.Task. It expects the column order to match taskColumns.
-func scanTaskRow(rowscanner interface{ Scan(dest ...any) error }) (*model.Task, error) {
+type taskRowScanner interface{ Scan(dest ...any) error }
+
+// scanTaskRow reads the shared task columns used by run hydration.
+func scanTaskRow(row taskRowScanner) (*model.Task, error) {
+	return scanTask(row, false)
+}
+
+// scanTaskRowWithProvenance reads the projection returned by TaskStore.taskProjection.
+func scanTaskRowWithProvenance(row taskRowScanner) (*model.Task, error) {
+	return scanTask(row, true)
+}
+
+func scanTask(row taskRowScanner, includeProvenance bool) (*model.Task, error) {
+	result, err := scanTaskRowWithSortFields(row, includeProvenance)
+	if err != nil {
+		return nil, err
+	}
+	return result.Task, nil
+}
+
+// taskListRow preserves nullable scalar sort values without changing API models.
+type taskListRow struct {
+	*model.Task
+	sortFields map[string]interface{}
+}
+
+func (t *taskListRow) GetFieldValue(name string) interface{} {
+	if value, ok := t.sortFields[name]; ok {
+		return value
+	}
+	return t.Task.GetFieldValue(name)
+}
+
+func scanTaskRowWithSortFields(row taskRowScanner, includeProvenance bool) (*taskListRow, error) {
 	var uuid, namespace, runUUID, fingerprint string
 	var name, displayName, parentTaskID, pods, statusMetadata, stateHistory, inputParams, outputParams, typeAttrs, scopePath, logicalKey sql.NullString
 	var createdAtInSec, startedInSec, finishedInSec sql.NullInt64
 	var taskState, taskType int32
-	var lifecycleMessage, lifecycleCategory sql.NullString
-	if err := rowscanner.Scan(
+	var lifecycleMessage, lifecycleCategory, cachedTaskUUID sql.NullString
+	dest := []any{
 		&uuid,
 		&namespace,
 		&runUUID,
@@ -170,7 +260,11 @@ func scanTaskRow(rowscanner interface{ Scan(dest ...any) error }) (*model.Task, 
 		&logicalKey,
 		&lifecycleMessage,
 		&lifecycleCategory,
-	); err != nil {
+	}
+	if includeProvenance {
+		dest = append(dest, &cachedTaskUUID)
+	}
+	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	var statusMetadataNew model.JSONData
@@ -231,7 +325,12 @@ func scanTaskRow(rowscanner interface{ Scan(dest ...any) error }) (*model.Task, 
 	if logicalKey.Valid {
 		logicalKeyNew = &logicalKey.String
 	}
-	return &model.Task{
+	var cachedTaskID *string
+	if cachedTaskUUID.Valid {
+		cachedTaskID = &cachedTaskUUID.String
+	}
+	task := &model.Task{
+		CachedTaskUUID:    cachedTaskID,
 		UUID:              uuid,
 		Namespace:         namespace,
 		RunUUID:           runUUID,
@@ -254,13 +353,20 @@ func scanTaskRow(rowscanner interface{ Scan(dest ...any) error }) (*model.Task, 
 		LogicalKey:        logicalKeyNew,
 		LifecycleMessage:  lifecycleMessagePtr,
 		LifecycleCategory: lifecycleCategoryPtr,
-	}, nil
+	}
+	return &taskListRow{Task: task, sortFields: map[string]interface{}{
+		"Name": NullStringToPointer(name), "DisplayName": NullStringToPointer(displayName),
+		"StartedInSec": NullInt64ToPointer(startedInSec), "FinishedInSec": NullInt64ToPointer(finishedInSec),
+		"ScopePath": NullStringToPointer(scopePath), "LifecycleMessage": lifecycleMessagePtr, "LifecycleCategory": lifecycleCategoryPtr,
+	}}, nil
 }
 
-// hydrateArtifactsForTasks fills InputArtifactsHydrated and OutputArtifactsHydrated for provided tasks by
-// querying artifact_tasks joined with artifacts. It uses TaskID IN (...) to limit scope.
-// The helper clears previously hydrated transient slices first so repeated hydration is idempotent.
-func hydrateArtifactsForTasks(db *sql.DB, tasks []*model.Task, d dialect.DBDialect) error {
+type taskQueryer interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+// hydrateArtifactsForTasks replaces transient artifact slices in one batch.
+func hydrateArtifactsForTasks(db taskQueryer, tasks []*model.Task, d dialect.DBDialect) error {
 	q := d.QuoteIdentifier
 	qb := d.QueryBuilder()
 	if len(tasks) == 0 {
@@ -424,7 +530,13 @@ func hydrateArtifactsForTasks(db *sql.DB, tasks []*model.Task, d dialect.DBDiale
 			task.InputArtifactsHydrated = append(task.InputArtifactsHydrated, h)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return nil
 }
 
 func iOTypeIsOutput(ioType apiv2.IOType) (bool, error) {
@@ -448,18 +560,25 @@ func iOTypeIsOutput(ioType apiv2.IOType) (bool, error) {
 }
 
 func (s *TaskStore) scanRows(rows *sql.Rows) ([]*model.Task, error) {
+	tasks, _, err := s.scanRowsWithSortFields(rows)
+	return tasks, err
+}
+
+func (s *TaskStore) scanRowsWithSortFields(rows *sql.Rows) ([]*model.Task, []*taskListRow, error) {
 	var tasks []*model.Task
+	var cursors []*taskListRow
 	for rows.Next() {
-		t, err := scanTaskRow(rows)
+		row, err := scanTaskRowWithSortFields(rows, true)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		tasks = append(tasks, t)
+		tasks = append(tasks, row.Task)
+		cursors = append(cursors, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return tasks, nil
+	return tasks, cursors, nil
 }
 
 func taskIterationIndex(typeAttrs model.JSONData) (*int64, error) {
@@ -550,14 +669,14 @@ func (s *TaskStore) findTaskByLogicalKey(logicalKey string) (*model.Task, error)
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	rowSQL, rowArgs, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+		Select(s.taskProjection("")...).
 		From(q(tableName)).
 		Where(sq.Eq{q("LogicalKey"): logicalKey}).
 		ToSql()
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create logical task key query: %v", err.Error())
 	}
-	task, err := scanTaskRow(s.db.QueryRow(rowSQL, rowArgs...))
+	task, err := scanTaskRowWithProvenance(s.db.QueryRow(rowSQL, rowArgs...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -657,6 +776,17 @@ func (s *TaskStore) CreateTask(task *model.Task) (*model.Task, error) {
 		return nil, util.NewInternalServerError(err, "Failed to marshal output parameters in a new task")
 	}
 
+	hasCachedTaskColumn, err := s.refreshCachedTaskColumn(s.db)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to inspect cache provenance schema")
+	}
+	if !hasCachedTaskColumn {
+		newTask.CachedTaskUUID = nil
+	} else if newTask.CachedTaskUUID != nil {
+		if err := s.validateCacheProducer(s.db, newTask.RunUUID, newTask.State, newTask.Fingerprint, *newTask.CachedTaskUUID); err != nil {
+			return nil, err
+		}
+	}
 	statusMetadataString := ""
 	if statusMetadata, err := json.Marshal(newTask.StatusMetadata); err == nil {
 		statusMetadataString = string(statusMetadata)
@@ -671,35 +801,34 @@ func (s *TaskStore) CreateTask(task *model.Task) (*model.Task, error) {
 		return nil, util.NewInternalServerError(err, "Failed to marshal type attributes in a new task")
 	}
 
-	sql, args, err := qb.
-		Insert(q(tableName)).
-		SetMap(
-			sq.Eq{
-				q("UUID"):              newTask.UUID,
-				q("Namespace"):         newTask.Namespace,
-				q("RunUUID"):           newTask.RunUUID,
-				q("pods"):              podsString,
-				q("CreatedAtInSec"):    newTask.CreatedAtInSec,
-				q("StartedInSec"):      newTask.StartedInSec,
-				q("FinishedInSec"):     newTask.FinishedInSec,
-				q("Fingerprint"):       newTask.Fingerprint,
-				q("Name"):              newTask.Name,
-				q("DisplayName"):       newTask.DisplayName,
-				q("ParentTaskUUID"):    newTask.ParentTaskUUID,
-				q("ScopePath"):         newTask.ScopePath,
-				q("State"):             newTask.State,
-				q("StatusMetadata"):    statusMetadataString,
-				q("StateHistory"):      stateHistoryString,
-				q("InputParameters"):   inputParamsString,
-				q("OutputParameters"):  outputParamsString,
-				q("Type"):              newTask.Type,
-				q("TypeAttrs"):         typeAttrsString,
-				q("LogicalKey"):        newTask.LogicalKey,
-				q("LifecycleMessage"):  nilOrLargeText(newTask.LifecycleMessage),
-				q("LifecycleCategory"): nilOrString(newTask.LifecycleCategory),
-			},
-		).
-		ToSql()
+	values := sq.Eq{
+		q("UUID"):              newTask.UUID,
+		q("Namespace"):         newTask.Namespace,
+		q("RunUUID"):           newTask.RunUUID,
+		q("pods"):              podsString,
+		q("CreatedAtInSec"):    newTask.CreatedAtInSec,
+		q("StartedInSec"):      newTask.StartedInSec,
+		q("FinishedInSec"):     newTask.FinishedInSec,
+		q("Fingerprint"):       newTask.Fingerprint,
+		q("Name"):              newTask.Name,
+		q("DisplayName"):       newTask.DisplayName,
+		q("ParentTaskUUID"):    newTask.ParentTaskUUID,
+		q("ScopePath"):         newTask.ScopePath,
+		q("State"):             newTask.State,
+		q("StatusMetadata"):    statusMetadataString,
+		q("StateHistory"):      stateHistoryString,
+		q("InputParameters"):   inputParamsString,
+		q("OutputParameters"):  outputParamsString,
+		q("Type"):              newTask.Type,
+		q("TypeAttrs"):         typeAttrsString,
+		q("LogicalKey"):        newTask.LogicalKey,
+		q("LifecycleMessage"):  nilOrLargeText(newTask.LifecycleMessage),
+		q("LifecycleCategory"): nilOrString(newTask.LifecycleCategory),
+	}
+	if hasCachedTaskColumn {
+		values[q("CachedTaskUUID")] = newTask.CachedTaskUUID
+	}
+	sql, args, err := qb.Insert(q(tableName)).SetMap(values).ToSql()
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create query to insert task to task table: %v",
 			err.Error())
@@ -728,7 +857,7 @@ func (s *TaskStore) ListTasks(filterContext *model.FilterContext, opts *list.Opt
 	}
 
 	// SQL for getting the filtered and paginated rows
-	sqlBuilder := qb.Select(dialect.QuoteAll(q, taskColumns)...).From(q("tasks"))
+	sqlBuilder := qb.Select(s.taskProjection("")...).From(q("tasks"))
 	if filterContext.ReferenceKey != nil && filterContext.ReferenceKey.Type == model.RunResourceType {
 		sqlBuilder = sqlBuilder.Where(sq.Eq{q("RunUUID"): filterContext.ID})
 	}
@@ -771,7 +900,7 @@ func (s *TaskStore) ListTasks(filterContext *model.FilterContext, opts *list.Opt
 	}
 
 	// Use a transaction to make sure we're returning the total_size of the same rows queried
-	tx, err := s.db.Begin()
+	tx, err := beginTaskReadSnapshot(s.db)
 	if err != nil {
 		glog.Errorf("Failed to start transaction to list tasks")
 		return errorF(err)
@@ -788,47 +917,32 @@ func (s *TaskStore) ListTasks(filterContext *model.FilterContext, opts *list.Opt
 		tx.Rollback()
 		return errorF(err)
 	}
-	exps, err := s.scanRows(rows)
+	exps, cursors, err := s.scanRowsWithSortFields(rows)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
 	}
 
-	sizeRow, err := tx.Query(sizeSQL, sizeArgs...)
-	if err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	defer sizeRow.Close()
-	if err := sizeRow.Err(); err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	total_size, err := list.ScanRowToTotalSize(sizeRow)
-	if err != nil {
-		tx.Rollback()
+	var totalSize int
+	if err := tx.QueryRow(sizeSQL, sizeArgs...).Scan(&totalSize); err != nil {
 		return errorF(err)
 	}
 
-	err = tx.Commit()
-	if err != nil {
-		glog.Errorf("Failed to commit transaction to list experiments")
-		return errorF(err)
-	}
-
-	if len(exps) <= opts.PageSize {
-		if err := hydrateArtifactsForTasks(s.db, exps, s.dbDialect); err != nil {
+	var next string
+	if len(exps) > opts.PageSize {
+		next, err = opts.NextPageToken(cursors[opts.PageSize])
+		if err != nil {
 			return errorF(err)
 		}
-		return exps, total_size, "", nil
+		exps = exps[:opts.PageSize]
 	}
-
-	npt, err := opts.NextPageToken(exps[opts.PageSize])
-	page := exps[:opts.PageSize]
-	if err := hydrateArtifactsForTasks(s.db, page, s.dbDialect); err != nil {
+	if err := hydrateArtifactsForTasks(tx, exps, s.dbDialect); err != nil {
 		return errorF(err)
 	}
-	return page, total_size, npt, err
+	if err := tx.Commit(); err != nil {
+		return errorF(err)
+	}
+	return exps, totalSize, next, nil
 }
 
 func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opts *list.Options) ([]*model.Task, int, string, error) {
@@ -838,7 +952,7 @@ func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opt
 		return nil, 0, "", util.NewInternalServerError(err, "Failed to list tasks: %v", err)
 	}
 
-	sqlBuilder := qb.Select(dialect.QuoteAll(q, taskColumns)...).From(q("tasks")).
+	sqlBuilder := qb.Select(s.taskProjection("")...).From(q("tasks")).
 		Where(sq.Eq{q("RunUUID"): runID}).
 		Where(sq.Eq{q("ParentTaskUUID"): parentTaskID})
 	sqlBuilder = opts.AddFilterToSelect(sqlBuilder, q)
@@ -856,7 +970,7 @@ func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opt
 		return errorF(err)
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := beginTaskReadSnapshot(s.db)
 	if err != nil {
 		glog.Errorf("Failed to start transaction to list tasks by parent and run")
 		return errorF(err)
@@ -873,61 +987,57 @@ func (s *TaskStore) ListChildTasksByParentAndRun(parentTaskID, runID string, opt
 		tx.Rollback()
 		return errorF(err)
 	}
-	tasks, err := s.scanRows(rows)
+	tasks, cursors, err := s.scanRowsWithSortFields(rows)
 	if err != nil {
 		tx.Rollback()
 		return errorF(err)
 	}
 
-	sizeRow, err := tx.Query(sizeSQL, sizeArgs...)
-	if err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	defer sizeRow.Close()
-	if err := sizeRow.Err(); err != nil {
-		tx.Rollback()
-		return errorF(err)
-	}
-	totalSize, err := list.ScanRowToTotalSize(sizeRow)
-	if err != nil {
-		tx.Rollback()
+	var totalSize int
+	if err := tx.QueryRow(sizeSQL, sizeArgs...).Scan(&totalSize); err != nil {
 		return errorF(err)
 	}
 
-	err = tx.Commit()
-	if err != nil {
-		glog.Errorf("Failed to commit transaction to list tasks by parent and run")
-		return errorF(err)
-	}
-
-	if len(tasks) <= opts.PageSize {
-		if err := hydrateArtifactsForTasks(s.db, tasks, s.dbDialect); err != nil {
+	var next string
+	if len(tasks) > opts.PageSize {
+		next, err = opts.NextPageToken(cursors[opts.PageSize])
+		if err != nil {
 			return errorF(err)
 		}
-		return tasks, totalSize, "", nil
+		tasks = tasks[:opts.PageSize]
 	}
-
-	npt, err := opts.NextPageToken(tasks[opts.PageSize])
-	page := tasks[:opts.PageSize]
-	if err := hydrateArtifactsForTasks(s.db, page, s.dbDialect); err != nil {
+	if err := hydrateArtifactsForTasks(tx, tasks, s.dbDialect); err != nil {
 		return errorF(err)
 	}
-	return page, totalSize, npt, err
+	if err := tx.Commit(); err != nil {
+		return errorF(err)
+	}
+	return tasks, totalSize, next, nil
+}
+
+// A retry moves current log references to history atomically. Keep every
+// task projection and its current artifact hydration on the same snapshot.
+func beginTaskReadSnapshot(db *sql.DB) (*sql.Tx, error) {
+	return db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }
 
 func (s *TaskStore) GetTask(id string) (*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	toSQL, args, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+		Select(s.taskProjection("")...).
 		From(q("tasks")).
 		Where(sq.Eq{q("tasks") + "." + q("UUID"): id}).
 		Limit(1).ToSql()
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to create query to get task: %v", err.Error())
 	}
-	r, err := s.db.Query(toSQL, args...)
+	tx, err := beginTaskReadSnapshot(s.db)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to start task read")
+	}
+	defer tx.Rollback()
+	r, err := tx.Query(toSQL, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get task: %v", err.Error())
 	}
@@ -941,17 +1051,19 @@ func (s *TaskStore) GetTask(id string) (*model.Task, error) {
 		return nil, util.NewResourceNotFoundError("task", fmt.Sprint(id))
 	}
 	// Hydrate artifacts for this task
-	if err := hydrateArtifactsForTasks(s.db, []*model.Task{tasks[0]}, s.dbDialect); err != nil {
+	if err := hydrateArtifactsForTasks(tx, []*model.Task{tasks[0]}, s.dbDialect); err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to hydrate task artifacts")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to finish task read")
 	}
 	return tasks[0], nil
 }
 
-func (s *TaskStore) FindLatestCachedTask(namespace, fingerprint string) (*model.Task, error) {
+func (s *TaskStore) eligibleCacheProducers(fingerprint string, columns ...string) sq.SelectBuilder {
 	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	sqlBuilder := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+	return s.dbDialect.QueryBuilder().
+		Select(columns...).
 		From(q("tasks")).
 		Where(sq.Expr("EXISTS (SELECT 1 FROM " + q("run_details") + " WHERE " +
 			q("run_details") + "." + q("UUID") + " = " + q("tasks") + "." + q("RunUUID") + " AND (" +
@@ -960,6 +1072,11 @@ func (s *TaskStore) FindLatestCachedTask(namespace, fingerprint string) (*model.
 			q("Fingerprint"): fingerprint,
 			q("State"):       model.TaskStatus(apiv2.PipelineTask_SUCCEEDED),
 		})
+}
+
+func (s *TaskStore) FindLatestCachedTask(namespace, fingerprint string) (*model.Task, error) {
+	q := s.dbDialect.QuoteIdentifier
+	sqlBuilder := s.eligibleCacheProducers(fingerprint, s.taskProjection("")...)
 	if namespace != "" {
 		sqlBuilder = sqlBuilder.Where(sq.Eq{q("Namespace"): namespace})
 	}
@@ -972,7 +1089,12 @@ func (s *TaskStore) FindLatestCachedTask(namespace, fingerprint string) (*model.
 		return nil, util.NewInternalServerError(err, "Failed to create query to find latest cached task: %v", err.Error())
 	}
 
-	rows, err := s.db.Query(sqlStr, args...)
+	tx, err := beginTaskReadSnapshot(s.db)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to start task read")
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(sqlStr, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to find latest cached task: %v", err.Error())
 	}
@@ -985,12 +1107,99 @@ func (s *TaskStore) FindLatestCachedTask(namespace, fingerprint string) (*model.
 	if len(tasks) == 0 {
 		return nil, nil
 	}
-	if err := hydrateArtifactsForTasks(s.db, []*model.Task{tasks[0]}, s.dbDialect); err != nil {
+	if err := hydrateArtifactsForTasks(tx, []*model.Task{tasks[0]}, s.dbDialect); err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to hydrate latest cached task artifacts")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to finish task read")
 	}
 	return tasks[0], nil
 }
 
+type cacheProvenanceQueryer interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// Read the same persisted run and experiment ownership used by authorization,
+// including legacy references, on the same connection as the task update.
+func (s *TaskStore) cacheRunNamespace(db cacheProvenanceQueryer, runID string) (string, error) {
+	q := s.dbDialect.QuoteIdentifier
+	run := dialect.QualifiedColumn(q, "r")
+	experiment := dialect.QualifiedColumn(q, "e")
+	ref := dialect.QualifiedColumn(q, "rr")
+	legacyReference := func(id string, ownerType, referenceType model.ResourceType) string {
+		return fmt.Sprintf("(SELECT NULLIF(%s, '') FROM %s AS rr WHERE %s = %s AND %s = '%s' AND %s = '%s')",
+			ref("ReferenceUUID"), q("resource_references"), ref("ResourceUUID"), id,
+			ref("ResourceType"), ownerType, ref("ReferenceType"), referenceType)
+	}
+	runNamespace := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s)", run("Namespace"),
+		legacyReference(run("UUID"), model.RunResourceType, model.NamespaceResourceType))
+	experimentID := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s)", run("ExperimentUUID"),
+		legacyReference(run("UUID"), model.RunResourceType, model.ExperimentResourceType))
+	namespace := fmt.Sprintf("COALESCE(NULLIF(%s, '%s'), NULLIF(%s, ''), %s, '')",
+		runNamespace, model.NoNamespace, experiment("Namespace"),
+		legacyReference(experiment("UUID"), model.ExperimentResourceType, model.NamespaceResourceType))
+	query, args, err := s.dbDialect.QueryBuilder().Select(namespace).
+		From(q("run_details") + " AS r").
+		LeftJoin(fmt.Sprintf("%s AS e ON %s = %s", q("experiments"), experiment("UUID"), experimentID)).
+		Where(sq.Eq{run("UUID"): runID}).ToSql()
+	if err != nil {
+		return "", err
+	}
+	var owner string
+	err = db.QueryRow(query, args...).Scan(&owner)
+	return owner, err
+}
+
+func (s *TaskStore) validateCacheProducer(db cacheProvenanceQueryer, runID string, state model.TaskStatus, fingerprint, producerID string) error {
+	if state != model.TaskStatus(apiv2.PipelineTask_CACHED) || fingerprint == "" || producerID == "" {
+		return util.NewInvalidInputError("A cache producer requires a CACHED task, a fingerprint, and a producer ID")
+	}
+	ineligible := util.NewInvalidInputError("The cache producer is not eligible for this task")
+	q := s.dbDialect.QuoteIdentifier
+	producer := s.eligibleCacheProducers(fingerprint, q("UUID"), q("RunUUID")).Where(sq.Eq{q("UUID"): producerID})
+	var namespace string
+	if common.IsMultiUserMode() {
+		var err error
+		namespace, err = s.cacheRunNamespace(db, runID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (namespace == "" || namespace == model.NoNamespace)) {
+			return ineligible
+		}
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to resolve the cache consumer's namespace")
+		}
+		producer = producer.Where(sq.Eq{q("Namespace"): namespace})
+	}
+	query, args, err := producer.ToSql()
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to build cache producer validation query")
+	}
+	var storedID, producerRunID string
+	err = db.QueryRow(query, args...).Scan(&storedID, &producerRunID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && storedID != producerID) {
+		return ineligible
+	}
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to validate cache producer")
+	}
+	if namespace != "" && producerRunID != runID {
+		owner, err := s.cacheRunNamespace(db, producerRunID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != namespace) {
+			return ineligible
+		}
+		if err != nil {
+			return util.NewInternalServerError(err, "Failed to resolve the cache producer's namespace")
+		}
+	}
+	return nil
+}
+
+// GetTasksByIDs fetches a batch of tasks keyed by task ID without hydrating artifacts.
+// It joins the requested IDs to the stored UUIDs in SQL using the column's
+// own comparison semantics, returning the matching request spelling alongside
+// each row to preserve database collation and trailing whitespace behavior.
+// Requests with more than maxIDsPerQuery distinct IDs are partitioned into bounded
+// batches to stay within compound SELECT limits (such as SQLite's SQLITE_LIMIT_COMPOUND_SELECT).
 func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
@@ -1015,29 +1224,66 @@ func (s *TaskStore) GetTasksByIDs(taskIDs []string) (map[string]*model.Task, err
 		return tasksByID, nil
 	}
 
-	rowsSQL, rowsArgs, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
-		From(q("tasks")).
-		Where(sq.Eq{q("UUID"): dedupedTaskIDs}).
-		OrderBy(q("RunUUID")+" ASC", q("CreatedAtInSec")+" ASC", q("UUID")+" ASC").
-		ToSql()
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to create query to get tasks by IDs: %v", err.Error())
+	selectCols := append([]string{q("req") + "." + q("req_id")}, s.taskProjection(tableName)...)
+
+	for i := 0; i < len(dedupedTaskIDs); i += maxIDsPerQuery {
+		end := i + maxIDsPerQuery
+		if end > len(dedupedTaskIDs) {
+			end = len(dedupedTaskIDs)
+		}
+		chunk := dedupedTaskIDs[i:end]
+
+		args := make([]interface{}, len(chunk))
+		for j, id := range chunk {
+			args[j] = id
+		}
+
+		unionClause := "(SELECT ? AS " + q("req_id") + strings.Repeat(" UNION ALL SELECT ?", len(chunk)-1) + ") " + q("req")
+		joinClause := unionClause + " ON " + q(tableName) + "." + q("UUID") + " = " + q("req") + "." + q("req_id")
+
+		queryBuilder := qb.
+			Select(selectCols...).
+			From(q(tableName)).
+			Join(joinClause, args...).
+			OrderBy(q(tableName)+"."+q("RunUUID")+" ASC", q(tableName)+"."+q("CreatedAtInSec")+" ASC", q(tableName)+"."+q("UUID")+" ASC")
+
+		var rowsSQL string
+		var rowsArgs []interface{}
+		var err error
+		if s.dbDialect != nil {
+			rowsSQL, rowsArgs, err = s.dbDialect.FinalizeSelect(queryBuilder)
+		} else {
+			rowsSQL, rowsArgs, err = queryBuilder.ToSql()
+		}
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to create query to get tasks by IDs: %v", err.Error())
+		}
+
+		rows, err := s.db.Query(rowsSQL, rowsArgs...)
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to get tasks by IDs: %v", err.Error())
+		}
+
+		for rows.Next() {
+			var reqID string
+			scanner := &reqIDRowScanner{
+				reqID: &reqID,
+				inner: rows,
+			}
+			task, err := scanTaskRowWithProvenance(scanner)
+			if err != nil {
+				rows.Close()
+				return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
+			}
+			tasksByID[reqID] = task
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, util.NewInternalServerError(err, "Failed to iterate tasks by IDs: %v", err.Error())
+		}
+		rows.Close()
 	}
 
-	rows, err := s.db.Query(rowsSQL, rowsArgs...)
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to get tasks by IDs: %v", err.Error())
-	}
-	defer rows.Close()
-
-	tasks, err := s.scanRows(rows)
-	if err != nil {
-		return nil, util.NewInternalServerError(err, "Failed to scan tasks by IDs: %v", err.Error())
-	}
-	for _, task := range tasks {
-		tasksByID[task.UUID] = task
-	}
 	return tasksByID, nil
 }
 
@@ -1050,7 +1296,7 @@ func (s *TaskStore) getTaskForUpdate(tx *sql.Tx, id string) (*model.Task, error)
 	qb := s.dbDialect.QueryBuilder()
 	// Build SELECT query
 	sqlStr, args, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+		Select(s.taskProjection("")...).
 		From(q("tasks")).
 		Where(sq.Eq{q("tasks") + "." + q("UUID"): id}).
 		Limit(1).
@@ -1065,7 +1311,7 @@ func (s *TaskStore) getTaskForUpdate(tx *sql.Tx, id string) (*model.Task, error)
 	// Execute query within the transaction
 	row := tx.QueryRow(sqlStr, args...)
 
-	task, err := scanTaskRow(row)
+	task, err := scanTaskRowWithProvenance(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, util.NewResourceNotFoundError("task", fmt.Sprint(id))
@@ -1076,10 +1322,63 @@ func (s *TaskStore) getTaskForUpdate(tx *sql.Tx, id string) (*model.Task, error)
 	return task, nil
 }
 
+// errTaskAttemptMismatch is returned by updateTask when the stored task no longer matches the caller's guard.
+var errTaskAttemptMismatch = errors.New("task is not the expected attempt")
+
 // UpdateTask updates an existing task in the tasks table and returns the updated task.
 // Uses row-level locking to prevent race conditions when multiple concurrent updates
 // try to modify the same task (e.g., loop iterations propagating parameters to parent task).
 func (s *TaskStore) UpdateTask(new *model.Task) (*model.Task, error) {
+	return s.updateTask(new, nil)
+}
+
+// TaskAttemptGuard names the attempt of a task that a conditional update may touch.
+type TaskAttemptGuard struct {
+	// State is the state the stored task must still be in.
+	State model.TaskStatus
+	// ExecutorPod is the name of the executor pod that must still be the latest one recorded on
+	// the stored task. A retry reset clears the pods, and a newer attempt records a different pod,
+	// so a stale snapshot of an older attempt no longer matches.
+	ExecutorPod string
+}
+
+// UpdateTaskIfAttempt updates a task like UpdateTask, but only while the stored task is in the
+// guard's state and its latest executor pod is the guard's pod. It is for writers that infer an
+// outcome from outside evidence and must not overwrite a report that arrived first, or a retry
+// that started after the evidence was read. applied is false, with no error, when the guard fails.
+func (s *TaskStore) UpdateTaskIfAttempt(guard TaskAttemptGuard, new *model.Task) (*model.Task, bool, error) {
+	if guard.ExecutorPod == "" {
+		return nil, false, util.NewInvalidInputError("Failed to update task: the guard needs an executor pod")
+	}
+	updated, err := s.updateTask(new, &guard)
+	if errors.Is(err, errTaskAttemptMismatch) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, true, nil
+}
+
+// latestExecutorPodName returns the name of the last executor pod recorded in pods, or "".
+func latestExecutorPodName(pods model.JSONSlice) (string, error) {
+	taskPods, err := model.JSONSliceToProtoSlice(pods, func() *apiv2.PipelineTask_TaskPod {
+		return &apiv2.PipelineTask_TaskPod{}
+	})
+	if err != nil {
+		return "", err
+	}
+	for i := len(taskPods) - 1; i >= 0; i-- {
+		if taskPods[i].GetType() == apiv2.PipelineTask_EXECUTOR {
+			return taskPods[i].GetName(), nil
+		}
+	}
+	return "", nil
+}
+
+// updateTask implements UpdateTask. When guard is not nil the update is skipped, and
+// errTaskAttemptMismatch returned, unless the locked task matches the guard.
+func (s *TaskStore) updateTask(new *model.Task, guard *TaskAttemptGuard) (*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	if new == nil {
@@ -1106,6 +1405,18 @@ func (s *TaskStore) UpdateTask(new *model.Task) (*model.Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	if guard != nil {
+		if lockedOld.State != guard.State {
+			return nil, errTaskAttemptMismatch
+		}
+		latestPod, err := latestExecutorPodName(lockedOld.Pods)
+		if err != nil {
+			return nil, util.NewInternalServerError(err, "Failed to read pods of task %s", new.UUID)
+		}
+		if latestPod != guard.ExecutorPod {
+			return nil, errTaskAttemptMismatch
+		}
+	}
 
 	// Use the locked version for merging instead of the 'old' parameter
 	// This ensures we merge against the most recent state
@@ -1120,6 +1431,34 @@ func (s *TaskStore) UpdateTask(new *model.Task) (*model.Task, error) {
 	}
 	if new.RunUUID != "" {
 		setMap[q("RunUUID")] = new.RunUUID
+	}
+	hasCachedTaskColumn, err := s.refreshCachedTaskColumn(tx)
+	if err != nil {
+		return nil, util.NewInternalServerError(err, "Failed to inspect cache provenance schema")
+	}
+	if hasCachedTaskColumn && new.CachedTaskUUID != nil {
+		producerID := *new.CachedTaskUUID
+		if producerID == lockedOld.UUID {
+			return nil, util.NewInvalidInputError("A task cannot be its own cache producer")
+		}
+		// A driver replay can select a newer hit for the same fingerprint.
+		// Validate a new reference while allowing an unchanged one to be echoed.
+		if lockedOld.CachedTaskUUID == nil || producerID == "" || producerID != *lockedOld.CachedTaskUUID {
+			runID, state, fingerprint := lockedOld.RunUUID, lockedOld.State, lockedOld.Fingerprint
+			if new.RunUUID != "" {
+				runID = new.RunUUID
+			}
+			if new.State != 0 {
+				state = new.State
+			}
+			if new.Fingerprint != "" {
+				fingerprint = new.Fingerprint
+			}
+			if err := s.validateCacheProducer(tx, runID, state, fingerprint, producerID); err != nil {
+				return nil, err
+			}
+			setMap[q("CachedTaskUUID")] = producerID
+		}
 	}
 	if new.Fingerprint != "" {
 		setMap[q("Fingerprint")] = new.Fingerprint
@@ -1290,7 +1629,7 @@ func (s *TaskStore) UpdateTask(new *model.Task) (*model.Task, error) {
 	return s.GetTask(new.UUID)
 }
 
-func (s *TaskStore) ResetTasksForRetry(taskIDs []string) error {
+func (s *TaskStore) ResetTasksForRetry(runUUID string, retryGeneration int64, taskIDs []string) error {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	if len(taskIDs) == 0 {
@@ -1307,10 +1646,23 @@ func (s *TaskStore) ResetTasksForRetry(taskIDs []string) error {
 		}
 	}()
 
+	// Lock the run first so an older retry claimant cannot reset a newer attempt.
+	runSQL, runArgs, err := qb.Select(q("RetryGeneration")).From(q("run_details")).Where(sq.Eq{q("UUID"): runUUID}).ToSql()
+	if err != nil {
+		return err
+	}
+	var generation int64
+	if err := tx.QueryRow(s.dbDialect.SelectForUpdate(runSQL), runArgs...).Scan(&generation); err != nil {
+		return err
+	}
+	if generation != retryGeneration {
+		return util.NewFailedPreconditionError(fmt.Errorf("retry generation changed"), "Retry task reset is stale")
+	}
+
 	sqlStr, args, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+		Select(s.taskProjection("")...).
 		From(q(tableName)).
-		Where(sq.Eq{q("UUID"): taskIDs}).
+		Where(sq.Eq{q("UUID"): taskIDs, q("RunUUID"): runUUID}).
 		OrderBy(q("CreatedAtInSec")+" ASC", q("UUID")+" ASC").
 		ToSql()
 	if err != nil {
@@ -1325,7 +1677,7 @@ func (s *TaskStore) ResetTasksForRetry(taskIDs []string) error {
 
 	tasks := make([]*model.Task, 0, len(taskIDs))
 	for rows.Next() {
-		task, err := scanTaskRow(rows)
+		task, err := scanTaskRowWithProvenance(rows)
 		if err != nil {
 			return util.NewInternalServerError(err, "Failed to scan retry task for reset: %v", err.Error())
 		}
@@ -1335,9 +1687,72 @@ func (s *TaskStore) ResetTasksForRetry(taskIDs []string) error {
 		return util.NewInternalServerError(err, "Failed while reading retry tasks for reset: %v", err.Error())
 	}
 
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(tasks) != len(taskIDs) {
+		return fmt.Errorf("retry task does not belong to run %s", runUUID)
+	}
+	if err := hydrateArtifactsForTasks(tx, tasks, s.dbDialect); err != nil {
+		return err
+	}
+	// An empty snapshot still fences duplicate delivery of the same reset.
+	markerSQL, markerArgs, err := qb.Select(q("TaskID")).From(q("task_log_history")).
+		Where(sq.Eq{q("TaskID"): taskIDs, q("BeforeRetryGeneration"): retryGeneration, q("RunUUID"): runUUID}).ToSql()
+	if err != nil {
+		return err
+	}
+	markerRows, err := tx.Query(markerSQL, markerArgs...)
+	if err != nil {
+		return err
+	}
+	resetTasks := map[string]bool{}
+	for markerRows.Next() {
+		var id string
+		if err := markerRows.Scan(&id); err != nil {
+			markerRows.Close()
+			return err
+		}
+		resetTasks[id] = true
+	}
+	markerErr := markerRows.Err()
+	markerRows.Close()
+	if markerErr != nil {
+		return markerErr
+	}
+	hasCachedTaskColumn, err := s.refreshCachedTaskColumn(tx)
+	if err != nil {
+		return util.NewInternalServerError(err, "Failed to inspect cache provenance schema")
+	}
 	retryStartedAt := s.time.Now().Unix()
 	emptyJSONArray := "[]"
 	for _, task := range tasks {
+		// A committed snapshot is the idempotency marker for this retry boundary.
+		if resetTasks[task.UUID] {
+			continue
+		}
+		switch task.State {
+		case model.TaskStatus(apiv2.PipelineTask_SUCCEEDED), model.TaskStatus(apiv2.PipelineTask_CACHED), model.TaskStatus(apiv2.PipelineTask_SKIPPED):
+			continue
+		}
+		encoded, err := json.Marshal(retryLogSnapshot(task, retryStartedAt))
+		if err != nil {
+			return err
+		}
+		insertSQL, insertArgs, err := qb.Insert(q("task_log_history")).Columns(q("TaskID"), q("BeforeRetryGeneration"), q("RunUUID"), q("Snapshot")).Values(task.UUID, retryGeneration, runUUID, string(encoded)).ToSql()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(insertSQL, insertArgs...); err != nil {
+			return err
+		}
+		deleteSQL, deleteArgs, err := qb.Delete(q("artifact_tasks")).Where(sq.Eq{q("TaskID"): task.UUID, q("RunUUID"): runUUID}).ToSql()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(deleteSQL, deleteArgs...); err != nil {
+			return err
+		}
 		mergedHistory := task.StateHistory
 		if len(mergedHistory) == 0 || getLastTaskState(mergedHistory) != model.TaskStatus(apiv2.PipelineTask_RUNNING) {
 			taskStatus := &apiv2.PipelineTask_TaskStatus{
@@ -1357,21 +1772,22 @@ func (s *TaskStore) ResetTasksForRetry(taskIDs []string) error {
 			return util.NewInternalServerError(err, "Failed to marshal retry task state history")
 		}
 
-		updateSQL, updateArgs, err := qb.
-			Update(q(tableName)).
-			SetMap(sq.Eq{
-				q("State"):             model.TaskStatus(apiv2.PipelineTask_RUNNING),
-				q("StartedInSec"):      retryStartedAt,
-				q("FinishedInSec"):     0,
-				q("StatusMetadata"):    nil,
-				q("pods"):              emptyJSONArray,
-				q("OutputParameters"):  emptyJSONArray,
-				q("StateHistory"):      string(historyBytes),
-				q("LifecycleMessage"):  nil,
-				q("LifecycleCategory"): nil,
-			}).
-			Where(sq.Eq{q("UUID"): task.UUID}).
-			ToSql()
+		values := sq.Eq{
+			q("State"):             model.TaskStatus(apiv2.PipelineTask_RUNNING),
+			q("StartedInSec"):      retryStartedAt,
+			q("FinishedInSec"):     0,
+			q("StatusMetadata"):    nil,
+			q("pods"):              emptyJSONArray,
+			q("OutputParameters"):  emptyJSONArray,
+			q("StateHistory"):      string(historyBytes),
+			q("LifecycleMessage"):  nil,
+			q("LifecycleCategory"): nil,
+		}
+		if hasCachedTaskColumn {
+			values[q("CachedTaskUUID")] = nil
+		}
+		updateSQL, updateArgs, err := qb.Update(q(tableName)).SetMap(values).
+			Where(sq.Eq{q("UUID"): task.UUID}).ToSql()
 		if err != nil {
 			return util.NewInternalServerError(err, "Failed to create query to reset retry task %s: %v", task.UUID, err.Error())
 		}
@@ -1472,7 +1888,7 @@ func (s *TaskStore) GetChildTasks(taskID string) ([]*model.Task, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	toSQL, args, err := qb.
-		Select(dialect.QuoteAll(q, taskColumns)...).
+		Select(s.taskProjection("")...).
 		From(q("tasks")).
 		Where(sq.Eq{q("ParentTaskUUID"): taskID}).
 		OrderBy(q("CreatedAtInSec")+" ASC", q("UUID")+" ASC").
@@ -1673,19 +2089,34 @@ func getLastTaskState(history model.JSONSlice) model.TaskStatus {
 // DeleteTasksForRun deletes all tasks associated with a specific run.
 // This should be called before deleting a run to avoid foreign key constraint violations.
 func (s *TaskStore) DeleteTasksForRun(tx *sql.Tx, runUUID string) error {
+	if tx == nil {
+		ownTx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer ownTx.Rollback()
+		if err := s.DeleteTasksForRun(ownTx, runUUID); err != nil {
+			return err
+		}
+		return ownTx.Commit()
+	}
+
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
+	historySQL, historyArgs, err := qb.Delete(q("task_log_history")).Where(sq.Eq{q("RunUUID"): runUUID}).ToSql()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(historySQL, historyArgs...); err != nil {
+		return err
+	}
+
 	deleteSQL, deleteArgs, err := qb.Delete(q(tableName)).Where(sq.Eq{q("RunUUID"): runUUID}).ToSql()
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to create query to delete tasks for run: %s", runUUID)
 	}
 
-	var result sql.Result
-	if tx != nil {
-		result, err = tx.Exec(deleteSQL, deleteArgs...)
-	} else {
-		result, err = s.db.Exec(deleteSQL, deleteArgs...)
-	}
+	result, err := tx.Exec(deleteSQL, deleteArgs...)
 
 	if err != nil {
 		return util.NewInternalServerError(err, "Failed to delete tasks for run %s from table", runUUID)
@@ -1699,4 +2130,44 @@ func (s *TaskStore) DeleteTasksForRun(tx *sql.Tx, runUUID string) error {
 	}
 
 	return nil
+}
+
+// These private snapshots are never decoded by current task, run or cache reads.
+// The retry claim is a deduplication key on the row, not an accepted attempt ID.
+type taskLogSnapshot struct {
+	ArchivedAt    int64              `json:"archivedAt"`
+	StartedAt     int64              `json:"startedAt,omitempty"`
+	FinishedAt    int64              `json:"finishedAt,omitempty"`
+	State         model.TaskStatus   `json:"state"`
+	Pods          model.JSONSlice    `json:"pods,omitempty"`
+	DriverLogsURI string             `json:"driverLogsUri,omitempty"`
+	LogArtifacts  []taskLogReference `json:"logArtifacts,omitempty"`
+}
+
+type taskLogReference struct {
+	Key        string  `json:"key"`
+	ArtifactID string  `json:"artifactId"`
+	URI        *string `json:"uri,omitempty"`
+}
+
+func retryLogSnapshot(task *model.Task, archivedAt int64) *taskLogSnapshot {
+	snapshot := &taskLogSnapshot{
+		ArchivedAt: archivedAt, StartedAt: task.StartedInSec, FinishedAt: task.FinishedInSec,
+		State: task.State, Pods: task.Pods,
+	}
+	// Extract only the log URI. Newer servers may have added unrelated status fields.
+	for _, key := range []string{"customProperties", "custom_properties"} {
+		properties, _ := task.StatusMetadata[key].(map[string]any)
+		if uri, ok := properties["driver_logs_uri"].(string); ok {
+			snapshot.DriverLogsURI = uri
+			break
+		}
+	}
+	for _, h := range task.OutputArtifactsHydrated {
+		if h.Value == nil || (h.Key != "executor-logs" && h.Key != "driver-logs") {
+			continue
+		}
+		snapshot.LogArtifacts = append(snapshot.LogArtifacts, taskLogReference{Key: h.Key, ArtifactID: h.Value.UUID, URI: h.Value.URI})
+	}
+	return snapshot
 }

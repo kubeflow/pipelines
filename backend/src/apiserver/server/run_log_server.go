@@ -16,6 +16,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
@@ -41,7 +43,8 @@ type RunLogServer struct {
 // Log streaming endpoint
 // This endpoint is not exposed through grpc endpoint, since grpc-gateway cannot handle native HTTP content streaming.
 func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
-	glog.Infof("Read run log called")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	vars := mux.Vars(r)
 
@@ -60,7 +63,20 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	follow := r.URL.Query().Get("follow") == "true" // defaults to false
 
 	if err := s.authorize(r, runId); err != nil {
-		s.writeErrorToResponse(w, http.StatusForbidden, util.Wrap(err, "Failed to authorize the request"))
+		s.writeLogAccessError(w, err, "failed to authorize the request. Check if you have access to namespace logs")
+		return
+	}
+
+	if r.URL.Query().Get("archive_context") == "true" {
+		identity, err := s.resourceManager.GetRunLogArchiveContext(runId, nodeId)
+		if err != nil {
+			s.writeLogAccessError(w, err, "run log context unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(identity); err != nil {
+			glog.Errorf("Failed to write archive context: %v", err)
+		}
 		return
 	}
 
@@ -68,7 +84,6 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	// streamed log write sends 200 implicitly, while a validation failure
 	// inside ReadLog can still produce a non-2xx JSON response.
 	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Cache-Control", "no-cache, private")
 
 	dst := &runLogResponseWriter{ResponseWriter: w, follow: follow}
 	err := s.resourceManager.ReadLog(r.Context(), runId, nodeId, follow, dst)
@@ -77,10 +92,18 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if dst.written {
-			glog.Errorf("Run log stream ended after response started: %v", err)
-			return
+			// Abort the HTTP stream so clients never mistake a truncated log for EOF.
+			panic(http.ErrAbortHandler)
 		}
-		s.writeErrorToResponse(w, http.StatusInternalServerError, err)
+		switch {
+		case errors.Is(err, resource.ErrLogSourceUnavailable):
+			w.Header().Set("X-KFP-Log-Source", "unavailable")
+			s.writeErrorToResponse(w, http.StatusNotFound, err)
+		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied), util.IsUserErrorCodeMatch(err, codes.FailedPrecondition):
+			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("log access denied for this run"))
+		default:
+			s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to read run logs"))
+		}
 	}
 }
 
@@ -112,19 +135,44 @@ func (w *runLogResponseWriter) Write(data []byte) (int, error) {
 // The dedicated readLog verb keeps log access behind a SubjectAccessReview even
 // in shared read mode, which auto-approves the shared get/list verbs.
 func (s *RunLogServer) authorize(r *http.Request, runID string) error {
+	if !common.IsMultiUserMode() {
+		return nil
+	}
+	namespace, workflow, err := s.resourceManager.GetRunLogScope(r.Context(), runID)
+	if err != nil {
+		return err
+	}
+	if workflow == "" {
+		return util.NewInvalidInputError("A run must have a workflow name in multi-user mode")
+	}
 	md := metadata.MD{}
 	for key, values := range r.Header {
 		md.Set(key, values...)
 	}
 	ctx := metadata.NewIncomingContext(r.Context(), md)
-	return s.canAccessRun(ctx, runID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbReadLog})
+	return s.authorizeRunScope(ctx, runID, &authorizationv1.ResourceAttributes{
+		Verb: common.RbacResourceVerbReadLog, Namespace: namespace, Name: workflow,
+	})
+}
+
+// Both authorization and the archive-context lookup read persisted run data.
+// Keep missing or inaccessible runs indistinguishable without hiding outages.
+func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, denied string) {
+	switch {
+	case util.IsUserErrorCodeMatch(err, codes.Internal):
+		s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to resolve run log access. Retry later"))
+	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
+		s.writeErrorToResponse(w, http.StatusServiceUnavailable, errors.New("run log access checks are unavailable. Retry later"))
+	default:
+		s.writeErrorToResponse(w, http.StatusForbidden, errors.New(denied))
+	}
 }
 
 func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err error) {
 	glog.Errorf("Failed to read run log. Error: %+v", err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	errorResponse := &apiError{ErrorMessage: err.Error(), ErrorDetails: fmt.Sprintf("%+v", err)}
+	errorResponse := &apiError{ErrorMessage: err.Error()}
 	errBytes, err := json.Marshal(errorResponse)
 	if err != nil {
 		w.Write([]byte("Error reading run log"))

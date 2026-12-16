@@ -143,6 +143,9 @@ func (s *BaseRunServer) createRun(ctx context.Context, run *model.Run) (*model.R
 	if err := s.canAccessRun(ctx, "", resourceAttributes); err != nil {
 		return nil, util.Wrapf(err, "Failed to create a run due to authorization error. Check if you have write permissions to namespace %s", run.Namespace)
 	}
+	if err := resolvePipelineNameRef(ctx, s.resourceManager, &run.PipelineSpec, run.Namespace); err != nil {
+		return nil, util.Wrap(err, "Failed to create a run due to an invalid pipeline reference")
+	}
 	if err := validateRecurringRunNamespace(s.resourceManager, run); err != nil {
 		return nil, util.Wrap(err, "Failed to create a run for the referenced recurring run")
 	}
@@ -307,6 +310,10 @@ func (s *RunServer) CreateRun(ctx context.Context, request *apiv2.CreateRunReque
 	if err != nil {
 		return nil, util.Wrap(err, "CreateJob(job.ToV2())Failed to create a run due to conversion error")
 	}
+	// run_id is output only. The API server generates run IDs, and those of
+	// scheduled ticks are derived from public values, so a caller must not be
+	// able to choose one.
+	modelRun.UUID = ""
 	// The run body wins; fall back to the request-level namespace.
 	if modelRun.Namespace == "" {
 		modelRun.Namespace = request.GetNamespace()
@@ -800,7 +807,7 @@ func (s *RunServer) FindCachedTask(ctx context.Context, request *apiv2.FindCache
 		}
 		if effectiveNamespace != "" && effectiveNamespace != namespace {
 			return nil, util.NewPermissionDeniedError(
-				nil,
+				fmt.Errorf("bound run namespace %q does not match requested namespace %q", effectiveNamespace, namespace),
 				"bound run %s is not in namespace %s",
 				boundRunID,
 				namespace,
@@ -882,11 +889,17 @@ func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resource
 		if resourceAttributes.Name == "" {
 			resourceAttributes.Name = run.K8SName
 		}
+	}
+	return s.authorizeRunScope(ctx, runId, resourceAttributes)
+}
+
+func (s *BaseRunServer) authorizeRunScope(ctx context.Context, runID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	if runID != "" {
 		// Bind TokenReview to this run so a projected runtime token for another
 		// run cannot authorize mutations here. Header-authenticated users are
 		// unaffected; base-audience SA tokens still authenticate as broad via
 		// a single multi-audience TokenReview.
-		ctx = auth.WithRequestedRunID(ctx, runId)
+		ctx = auth.WithRequestedRunID(ctx, runID)
 	}
 	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
 		return util.NewInvalidInputError("A run cannot have an empty namespace in multi-user mode")
@@ -897,10 +910,10 @@ func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resource
 	resourceAttributes.Resource = common.RbacResourceTypeRuns
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrapf(err, "Failed to access run %s. Check if you have access to namespace %s", runId, resourceAttributes.Namespace)
+		return util.Wrapf(err, "Failed to access run %s. Check if you have access to namespace %s", runID, resourceAttributes.Namespace)
 	}
-	if err := auth.EnforceAuthenticatedRunScope(ctx, runId); err != nil {
-		return util.Wrapf(err, "Failed to access run %s", runId)
+	if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
+		return util.Wrapf(err, "Failed to access run %s", runID)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import re
 import time
 from pathlib import Path
 
@@ -62,13 +63,153 @@ def wait_for_pr_merge(runner: CommandRunner, pr_url: str) -> None:
         time.sleep(60)
 
 
-def is_pending_merge_queue_check(check: dict) -> bool:
-    """Tide's pending merge eligibility is not an unfinished CI test."""
+def is_pending_merge_queue_check(
+    check: dict, *, merged_pr_url: str | None = None
+) -> bool:
+    """Identify queue bookkeeping that can outlive CI and the PR itself."""
+    if (
+        check.get('__typename') != 'StatusContext'
+        or check.get('state') != 'PENDING'
+    ):
+        return False
+    if check.get('context') == 'tide':
+        return check.get('targetUrl') == 'https://oss.gprow.dev/tide'
+    if check.get('context') == 'queue-admission-attempt':
+        # Admission records this receipt as a permanently pending status when
+        # it enqueues a PR. It carries no CI result.
+        target = check.get('targetUrl')
+        return merged_pr_url is not None and (
+            not target
+            or re.fullmatch(
+                rf'https://github\.com/{REPO}/actions/runs/[1-9][0-9]*'
+                r'#queue-admission-time=[0-9a-f]{64}:[!-~]+',
+                target,
+            )
+            is not None
+        )
     return (
-        check.get('__typename') == 'StatusContext'
-        and check.get('context') == 'tide'
-        and check.get('targetUrl') == 'https://oss.gprow.dev/tide'
-        and check.get('state') == 'PENDING'
+        check.get('context') == 'merge-queue-admission'
+        and merged_pr_url is not None
+        and re.fullmatch(
+            r'https://github\.com/kubeflow/pipelines/pull/[1-9][0-9]*',
+            merged_pr_url,
+        )
+        is not None
+        and check.get('targetUrl') == merged_pr_url
+    )
+
+
+def closed_duplicate_pr_statuses(api, checks, merged_pr_url, head, branch):
+    """Recognize aggregate statuses rewritten by a closed duplicate PR.
+
+    Commit statuses belong to the head commit, not to a PR. A second PR
+    opened from the merged PR's head takes over `merge-queue-admission`,
+    and closing it replaces `ci-passed` with a failure for the shared
+    commit.
+    """
+    admissions = [
+        check
+        for check in checks
+        if check.get('__typename') == 'StatusContext'
+        and check.get('context') == 'merge-queue-admission'
+    ]
+    if len(admissions) != 1 or admissions[0].get('state') != 'PENDING':
+        return False
+    target = admissions[0].get('targetUrl') or ''
+    match = re.fullmatch(
+        rf'https://github\.com/{REPO}/pull/([1-9][0-9]*)', target
+    )
+    if (
+        not match
+        or target == merged_pr_url
+        or not re.fullmatch('[0-9a-f]{40}', head or '')
+    ):
+        return False
+    duplicate = api(f'pulls/{match[1]}')
+    base = duplicate.get('base') or {}
+    return (
+        duplicate.get('number') == int(match[1])
+        and duplicate.get('state') == 'closed'
+        and duplicate.get('merged') is False
+        and (duplicate.get('head') or {}).get('sha') == head
+        and base.get('ref') == branch
+        and (base.get('repo') or {}).get('full_name') == REPO
+    )
+
+
+def has_successful_ci_passed(checks: list[dict]) -> bool:
+    aggregate = [
+        check
+        for check in checks
+        if check.get('__typename') == 'StatusContext'
+        and check.get('context') == 'ci-passed'
+    ]
+    return bool(aggregate) and all(
+        check.get('state') == 'SUCCESS' for check in aggregate
+    )
+
+
+def superseded_ci_bookkeeping(api, check, checks, head):
+    """Recognize cancelled aggregate/admission jobs followed by actual
+    success."""
+    # The reusable jobs keep the same duties as their original inline jobs.
+    job_names = {
+        'queue_admission': 'queue_admission / reconcile',
+        'check_ci_status (0)': 'check_ci_status (0) / publish',
+    }
+    name = job_names.get(check.get('name'), check.get('name'))
+    if not (
+        re.fullmatch('[0-9a-f]{40}', head or '')
+        and check.get('__typename') == 'CheckRun'
+        and check.get('workflowName') == 'CI Check'
+        and name
+        in (*job_names.values(), 'check_ci_status (0) / wake_admission')
+        and check.get('status') == 'COMPLETED'
+        and check.get('conclusion') == 'CANCELLED'
+        and check.get('startedAt')
+    ):
+        return False
+    successors = [
+        other
+        for other in checks
+        if all(
+            other.get(key) == check[key]
+            for key in ('__typename', 'workflowName', 'status')
+        )
+        and job_names.get(other.get('name'), other.get('name')) == name
+        and other.get('conclusion') == 'SUCCESS'
+        and (other.get('startedAt') or '') > check['startedAt']
+    ]
+    if not successors:
+        return False
+    newest = max(successors, key=lambda other: other['startedAt'])
+    return all(trusted_ci_check(api, job, head) for job in (check, newest))
+
+
+def trusted_ci_check(api, job, head):
+    match = re.fullmatch(
+        rf'https://github[.]com/{REPO}/actions/runs/([1-9][0-9]*)/job/[1-9][0-9]*',
+        job.get('detailsUrl') or '',
+    )
+    if not match or not re.fullmatch('[0-9a-f]{40}', head or ''):
+        return False
+    run = api(f'actions/runs/{match[1]}')
+    return (
+        run.get('path') == '.github/workflows/ci-checks.yml'
+        and run.get('event') == 'pull_request_target'
+        and run.get('head_sha') == head
+        and (run.get('repository') or {}).get('full_name') == REPO
+    )
+
+
+def cancelled_queue_notification(api, check, head):
+    return (
+        check.get('__typename') == 'CheckRun'
+        and check.get('workflowName') == 'CI Check'
+        and check.get('name') == 'check_ci_status (0) / wake_admission'
+        and check.get('status') == 'COMPLETED'
+        and check.get('conclusion') == 'CANCELLED'
+        and trusted_ci_check(api, check, head)
     )
 
 
@@ -83,9 +224,15 @@ def watch_pr_ci(runner: CommandRunner, pr_url: str) -> None:
     if runner.dry_run:
         print('[dry-run] PR CI watch skipped')
         return
+
+    def read_run(endpoint):
+        return json.loads(
+            runner.capture(['gh', 'api', f'repos/{REPO}/{endpoint}'])
+        )
+
     reported_check_urls = set()
     while True:
-        checks = json.loads(
+        pr = json.loads(
             runner.capture(
                 [
                     'gh',
@@ -93,14 +240,19 @@ def watch_pr_ci(runner: CommandRunner, pr_url: str) -> None:
                     'view',
                     pr_url,
                     '--json',
-                    'statusCheckRollup',
-                    '--jq',
-                    '.statusCheckRollup',
+                    'state,url,headRefOid,statusCheckRollup',
                 ]
             )
         )
         checks = [
-            check for check in checks if not is_pending_merge_queue_check(check)
+            check
+            for check in pr['statusCheckRollup']
+            if not is_pending_merge_queue_check(
+                check,
+                merged_pr_url=pr.get('url')
+                if pr['state'] == 'MERGED'
+                else None,
+            )
         ]
         if not checks:
             print('No CI gates reported yet')
@@ -108,6 +260,13 @@ def watch_pr_ci(runner: CommandRunner, pr_url: str) -> None:
             continue
         latest_checks = {}
         for check in checks:
+            head = pr.get('headRefOid')
+            if (
+                pr['state'] == 'MERGED'
+                and cancelled_queue_notification(read_run, check, head)
+                or superseded_ci_bookkeeping(read_run, check, checks, head)
+            ):
+                continue
             name = (
                 check.get('name')
                 or check.get('workflowName')
@@ -115,9 +274,11 @@ def watch_pr_ci(runner: CommandRunner, pr_url: str) -> None:
                 or 'unknown'
             )
             timestamp = check.get('startedAt') or check.get('completedAt') or ''
-            previous = latest_checks.get(name)
+            # A CheckRun and StatusContext can share a display name.
+            key = (check.get('__typename'), check.get('workflowName'), name)
+            previous = latest_checks.get(key)
             if previous is None or timestamp >= previous[0]:
-                latest_checks[name] = (timestamp, check)
+                latest_checks[key] = (timestamp, check)
         completed = 0
         for check in [item[1] for item in latest_checks.values()]:
             name = (
@@ -146,6 +307,10 @@ def watch_pr_ci(runner: CommandRunner, pr_url: str) -> None:
                 reported_check_urls.add(details_url)
                 print(underline_links(f'Watching check: {name}: {details_url}'))
         if completed == len(latest_checks):
+            if pr['state'] == 'MERGED' and not has_successful_ci_passed(checks):
+                print('Waiting for successful ci-passed on the merged PR')
+                time.sleep(60)
+                continue
             print(
                 f'All PR CI gates completed successfully ({completed}/{len(latest_checks)})'
             )

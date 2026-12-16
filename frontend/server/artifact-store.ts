@@ -1318,19 +1318,31 @@ function detectCompression(onCompressionDetermined: (compressed: boolean) => voi
 function extractFirstTarRecordAsStream() {
   const extract = tar.extract();
   const transformStream = new Transform({
-    write: (chunk: any, _encoding: string, callback: (error?: Error | null) => void) => {
-      extract.write(chunk, callback);
+    transform(chunk, _encoding, callback) {
+      // tar-stream uses streamx, whose write() has no completion callback.
+      if (extract.write(chunk)) callback();
+      else extract.once('drain', callback);
+    },
+    flush(callback) {
+      extract.once('finish', callback);
+      extract.end(undefined);
+    },
+    destroy(error, callback) {
+      extract.destroy();
+      callback(error);
     },
   });
-  extract.once('entry', function (_header, stream, next) {
-    stream.on('data', (buffer: any) => transformStream.push(buffer));
-    stream.on('end', () => {
-      transformStream.emit('end');
-      next();
-    });
-    stream.resume(); // just auto drain the stream
+  let first = true;
+  extract.on('entry', (_header, stream, next) => {
+    if (first) {
+      first = false;
+      stream.on('data', (buffer) => transformStream.push(buffer));
+    }
+    stream.on('error', (error) => transformStream.destroy(error));
+    stream.on('end', next);
+    stream.resume();
   });
-  extract.on('error', (error) => transformStream.emit('error', error));
+  extract.on('error', (error) => transformStream.destroy(error));
   return transformStream;
 }
 

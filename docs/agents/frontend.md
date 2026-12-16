@@ -30,3 +30,24 @@ Use `npm run mock:api` with `npm start` for mock development, or `npm run start:
 When effect behavior changes, add or run a focused regression test for duplicate mutation success, refresh-preserved selections, retry recovery, or unexpected mount-time callbacks.
 
 Prettier uses single quotes, trailing commas, and a 100-character line width.
+
+## Comparing UI builds during rolling updates
+
+Maintainers can reproduce mixed-version asset failures with two locally served
+UI builds or separate test installations. Serve one build per port, for example
+by forwarding port 3000 to the current UI Pod and port 3001 to the candidate UI
+Pod in a staging installation. Run from the repository root.
+
+```bash
+python3 frontend/scripts/check-rolling-ui-assets.py http://localhost:3000/ http://localhost:3001/
+```
+
+The check compares the entry scripts and styles served by both UI Pods. In a
+multi-user deployment, it skips the root script `/dashboard_lib.bundle.js`,
+which the central dashboard supplies. A missing or different Pod-served asset
+causes the check to exit nonzero. Lazy-loaded chunks and API compatibility
+require separate validation.
+
+Vite changes filenames when asset content changes. A mismatch is expected for
+many releases and indicates that a page may need a reload after rollout. Use
+this diagnostic to investigate compatibility, never as a release gate.

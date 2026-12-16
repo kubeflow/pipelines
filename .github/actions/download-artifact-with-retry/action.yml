@@ -33,6 +33,9 @@ inputs:
     description: "Workflow run containing the artifacts"
     required: false
     default: ${{ github.run_id }}
+  idle-timeout-seconds:
+    description: "Optional seconds without download progress before an attempt fails"
+    default: ''
   retry-delay-seconds:
     description: "Delay before the retry attempt"
     required: false
@@ -63,6 +66,12 @@ runs:
     - name: Download artifact
       id: primary
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      env:
+        NODE_OPTIONS: >-
+          --require "${{ github.action_path }}/../../resources/scripts/node_http_accounting.cjs"
+          --require "${{ github.action_path }}/download-timeout.cjs"
+        KFP_DOWNLOAD_IDLE_SECONDS: ${{ inputs.idle-timeout-seconds }}
+        CI_HTTP_ACCOUNTING_SCOPE: artifact_primary
       with:
         name: ${{ inputs.name }}
         artifact-ids: ${{ inputs.artifact-ids }}
@@ -107,6 +116,12 @@ runs:
       id: retry
       if: ${{ !cancelled() && steps.prepare-retry.outcome == 'success' }}
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      env:
+        NODE_OPTIONS: >-
+          --require "${{ github.action_path }}/../../resources/scripts/node_http_accounting.cjs"
+          --require "${{ github.action_path }}/download-timeout.cjs"
+        KFP_DOWNLOAD_IDLE_SECONDS: ${{ inputs.idle-timeout-seconds }}
+        CI_HTTP_ACCOUNTING_SCOPE: artifact_retry
       with:
         name: ${{ inputs.name }}
         artifact-ids: ${{ inputs.artifact-ids }}

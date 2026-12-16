@@ -16,9 +16,13 @@
 
 import ast
 import json
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+from generate_ci_workflow_inventory import local_inventory
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = ROOT / '.github/resources/scripts/ci_expected_workflows.js'
@@ -191,18 +195,28 @@ def good_run(**overrides):
 
 class ExpectedWorkflowsTest(unittest.TestCase):
     def test_completion_selector_covers_master_and_release_workflows(self):
-        inventory = json.loads(
-            (ROOT / '.github/resources/ci-workflow-inventory.json').read_text()
-        )
+        inventory = local_inventory()
         expected = [
             workflow['name']
             for workflow in inventory['workflows']
             if workflow['pull_request'] is not None
         ]
         # The default-branch publisher also handles release-branch reruns.
-        legacy = 'KFP API Integration V2 (Legacy)'
-        if legacy not in expected:
-            expected.append(legacy)
+        release_names = {
+            'Artifact storage acceptance',
+            'KFP backend visualization tests',
+            'Build tools images merge group',
+            'Legacy cache rolling upgrade',
+            'KFP API Integration v1 tests',
+            'KFP API Integration V2 (Legacy)',
+            'PostgreSQL image retained-data upgrade',
+            'Runtime Base Images Merge Group',
+            'TensorBoard runtime acceptance',
+            'Upgrade readiness tool',
+            'KFP SDK Isort Test',
+            'KFP SDK YAPF Tests',
+        }
+        expected.extend(release_names - set(expected))
         workflow = (ROOT / '.github/workflows/ci-checks.yml').read_text()
         selector = workflow.split('  workflow_run:\n', 1)[1].split(
             '    workflows:\n', 1
@@ -215,7 +229,43 @@ class ExpectedWorkflowsTest(unittest.TestCase):
                 break
         self.assertCountEqual(names, expected)
 
+    def test_combined_triggers_without_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / '.github/resources/scripts'
+            scripts.mkdir(parents=True)
+            shutil.copy(
+                MODULE.with_name('generate_ci_workflow_inventory.py'), scripts
+            )
+            workflows = root / '.github/workflows'
+            workflows.mkdir()
+            workflow = workflows / 'ci-scripts-tests.yml'
+            workflow.write_text(
+                'name: CI Scripts Tests\non:\n  pull_request:\n    paths:\n'
+                '      - test/retention-index-mysql-recovery.py\n'
+                '      - .github/workflows/e2e-nested.yml\n'
+                'jobs:\n  test:\n    runs-on: ubuntu-latest\n'
+                '    steps: [{run: echo ok}]\n'
+            )
+            result = node(f"""
+const loaded = gate.loadLocalInventory({json.dumps(directory)});
+console.log(JSON.stringify(loaded.inventory.workflows[0].pull_request.paths));
+""")
+            self.assertEqual(
+                result,
+                [
+                    'test/retention-index-mysql-recovery.py',
+                    '.github/workflows/e2e-nested.yml',
+                ],
+            )
+            self.assertFalse(
+                (scripts.parent / 'ci-workflow-inventory.json').exists()
+            )
+
     def test_inventory_matches_every_workflow_trigger_header(self):
+        self.assertFalse(
+            (ROOT / '.github/resources/ci-workflow-inventory.json').exists()
+        )
         result = node("""
 const loaded = gate.loadLocalInventory(process.cwd());
 console.log(JSON.stringify(loaded.inventory.workflows.length));
@@ -888,9 +938,7 @@ console.log(JSON.stringify(['root.py', 'a/b.py', 'sdk/no.py', 'sdk/keep.py']
         # the trailing "Maintainer investigation required." must survive. The
         # longest real inventory path is used so an accidental re-introduction
         # of the prefix would push the reason past the limit.
-        inventory = json.loads(
-            (ROOT / '.github/resources/ci-workflow-inventory.json').read_text()
-        )
+        inventory = local_inventory()
         longest = max(workflow['path'] for workflow in inventory['workflows'])
         for associated_prs, fragment in [
             ([], 'no merged PR for base '),
@@ -1200,19 +1248,55 @@ gate.verifyExpectedWorkflows({{github, owner: 'owner', repo: 'repo', ...inventor
         self.assertEqual(result['state'], 'failure')
         self.assertIn('replacement', ' '.join(result['reasons']))
 
+    def test_release_pr_requires_pre_commit(self):
+        pre_commit = '.github/workflows/pre-commit.yml'
+        frontend = '.github/workflows/frontend.yml'
+        other = good_run(path=frontend)
+        for paths, runs, state in [
+            ([frontend], [other], 'failure'),
+            ([frontend, pre_commit], [other], 'pending'),
+            (
+                [frontend, pre_commit],
+                [
+                    other,
+                    good_run(id=101, path=pre_commit, conclusion='failure'),
+                ],
+                'failure',
+            ),
+            (
+                [frontend, pre_commit],
+                [other, good_run(id=101, path=pre_commit)],
+                'success',
+            ),
+        ]:
+            with self.subTest(paths=paths, state=state):
+                result = verify(
+                    base_ref='release-2.18',
+                    workflow_paths=paths,
+                    trigger={'branches': ['release-2.18']},
+                    runs=runs,
+                )
+                self.assertEqual(result['state'], state, result)
+
     def test_release_branches_still_require_legacy(self):
         legacy = '.github/workflows/legacy-v2-api-integration-tests.yml'
         replacement = '.github/workflows/api-server-tests.yml'
+        pre_commit = '.github/workflows/pre-commit.yml'
         result = verify(
             base_ref='release-2.18',
-            workflow_paths=[legacy, replacement],
+            workflow_paths=[legacy, replacement, pre_commit],
             trigger={'paths': ['backend/**']},
             files=[{'filename': 'backend/test/v2/api/cache_api_test.go'}],
-            runs=[good_run(path=replacement)],
+            runs=[
+                good_run(path=replacement),
+                good_run(id=101, path=pre_commit),
+            ],
         )
         self.assertEqual(result['state'], 'pending')
         self.assertEqual(result['missing'], [legacy])
-        self.assertCountEqual(result['expected'], [legacy, replacement])
+        self.assertCountEqual(
+            result['expected'], [legacy, replacement, pre_commit]
+        )
         self.assertEqual(result['disabled'], [])
 
     def test_real_api_trigger_covers_legacy_workflow_deletion(self):

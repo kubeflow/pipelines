@@ -1419,3 +1419,99 @@ func TestNestedPipelineOptionalInputChildLevel(t *testing.T) {
 	require.Equal(t, "Input 2 - nested pipeline", inputParams["nestedInputStr2"].GetStringValue(),
 		"nestedInputStr2 should be 'Input 2 - nested pipeline' (from default)")
 }
+
+func TestStaticArtifactListForwardedThroughNestedDAG(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/static_artifact_list_nested.yaml")
+	outputFiles := map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}
+
+	producerArtifactIDs := map[string]string{}
+	for _, producer := range []string{"train", "train-2"} {
+		execution, _ := tc.RunContainerDriver(producer, tc.RootTask, nil, false)
+		launcherExecution := tc.RunLauncher(execution, outputFiles, true)
+		require.Len(t, launcherExecution.Task.GetOutputs().GetArtifacts(), 1)
+		producerArtifactIDs[producer] = launcherExecution.Task.GetOutputs().GetArtifacts()[0].GetArtifacts()[0].GetArtifactId()
+	}
+
+	_, nestedTask := tc.RunDagDriver("evaluate-models", tc.RootTask)
+	execution, consumerTask := tc.RunContainerDriver("evaluate", nestedTask, nil, false)
+
+	var artifactIDs []string
+	for _, artifact := range execution.ExecutorInput.GetInputs().GetArtifacts()["models"].GetArtifacts() {
+		artifactIDs = append(artifactIDs, artifact.GetArtifactId())
+	}
+	assert.Equal(t, []string{
+		producerArtifactIDs["train"],
+		producerArtifactIDs["train-2"],
+		producerArtifactIDs["train"],
+	}, artifactIDs)
+
+	links, err := tc.ClientManager.KFPAPIClient().ListArtifactTasks(context.Background(), &apiv2.ListArtifactTasksRequest{})
+	require.NoError(t, err)
+	// Repeating the same artifact instance in the list reuses its input link.
+	var consumerLinks []*apiv2.ArtifactTask
+	for _, link := range links.GetArtifactTasks() {
+		if link.GetTaskId() == consumerTask.GetTaskId() && link.GetKey() == "models" {
+			consumerLinks = append(consumerLinks, link)
+		}
+	}
+	require.Len(t, consumerLinks, 2)
+	linkedProducers := map[string]string{}
+	for _, link := range consumerLinks {
+		linkedProducers[link.GetArtifactId()] = link.GetProducer().GetTaskName()
+	}
+	assert.Equal(t, map[string]string{
+		producerArtifactIDs["train"]:   "train",
+		producerArtifactIDs["train-2"]: "train-2",
+	}, linkedProducers)
+}
+
+func TestWorkspaceImportedArtifactIsReadFromWorkspaceInNestedDAG(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/workspace_artifact_nested.yaml")
+	// The importer launcher records its output after downloading it into the workspace.
+	importer, err := tc.MockAPI.CreateTask(context.Background(), &apiv2.CreateTaskRequest{Task: &apiv2.PipelineTask{
+		Name:           "importer",
+		RunId:          tc.Run.GetRunId(),
+		ParentTaskId:   util.StringPointer(tc.RootTask.GetTaskId()),
+		ScopePath:      "root.importer",
+		Type:           apiv2.PipelineTask_IMPORTER,
+		State:          apiv2.PipelineTask_SUCCEEDED,
+		TypeAttributes: &apiv2.PipelineTask_TypeAttributes{DownloadToWorkspace: util.BoolPointer(true)},
+	}})
+	require.NoError(t, err)
+	tc.MockLauncherOutputArtifactCreate(importer.GetTaskId(), "artifact", apiv2.Artifact_Model, apiv2.IOType_OUTPUT, "importer", nil)
+
+	_, dagTask := tc.RunDagDriver("consume-imported", tc.RootTask)
+	require.NoError(t, tc.Push("consume"))
+	opts := tc.setupContainerOptions(dagTask, tc.GetLast().GetTaskSpec(), nil)
+	opts.RunName = "workspace-run"
+	execution, err := Container(context.Background(), opts, tc.ClientManager)
+	require.NoError(t, err)
+
+	inputs := execution.ExecutorInput.GetInputs().GetArtifacts()
+	assert.Equal(t, []bool{true}, workspaceFlags(inputs["model"]))
+	assert.Equal(t, []bool{true, true}, workspaceFlags(inputs["models"]))
+	assert.Contains(t, execution.PodSpecPatch, GetWorkspacePVCName(opts.RunName))
+
+	tc.RefreshRun()
+	launcherExecution := tc.RunLauncher(execution, nil, true)
+	assert.Empty(t, launcherExecution.MockObjStore.GetDownloadCallsForKey("model"))
+	assert.Empty(t, launcherExecution.MockObjStore.GetDownloadCallsForKey("models"))
+}
+
+func TestWorkspacePlaceholderIsSubstitutedInCollectionParameters(t *testing.T) {
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
+		ParameterValues: map[string]*structpb.Value{"name": structpb.NewStringValue("data")},
+	}, "test_data/workspace_artifact_nested.yaml")
+	require.NoError(t, tc.Push("use-paths"))
+	defer tc.ExitDag()
+	opts := tc.setupContainerOptions(tc.RootTask, tc.GetLast().GetTaskSpec(), nil)
+	opts.RunName = "workspace-run"
+	execution, err := Container(context.Background(), opts, tc.ClientManager)
+	require.NoError(t, err)
+
+	parameters := execution.ExecutorInput.GetInputs().GetParameterValues()
+	assert.Equal(t, []any{"data", "/kfp-workspace/model"}, parameters["paths"].AsInterface())
+	assert.Equal(t, []any{"/kfp-workspace/a"}, parameters["constants"].AsInterface())
+	assert.Equal(t, map[string]any{"out": []any{"/kfp-workspace/b"}}, parameters["config"].AsInterface())
+	assert.Contains(t, execution.PodSpecPatch, GetWorkspacePVCName(opts.RunName))
+}

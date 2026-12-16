@@ -27,6 +27,7 @@ INSTALLS = [
     'manifests/kustomize/env/platform-agnostic',
     'manifests/kustomize/env/platform-agnostic-multi-user',
     'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls',
+    'manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls-postgresql',
 ]
 
 

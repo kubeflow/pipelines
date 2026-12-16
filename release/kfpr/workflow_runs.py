@@ -32,7 +32,14 @@ def validate_run(data, identity, completed=True):
 
 
 def dispatch_and_watch(
-    api, run_command, identity, inputs, *, attempts=24, interval=5
+    api,
+    run_command,
+    identity,
+    inputs,
+    *,
+    attempts=24,
+    interval=5,
+    on_discovered=None,
 ):
     """Find one request, watch it, and recheck provenance before artifacts."""
     if identity.get('workflow_ref') not in ('master', 'main'):
@@ -52,9 +59,11 @@ def dispatch_and_watch(
         command.extend(['-f', f'{name}={value}'])
     run_command(command, check=True)
     for _ in range(attempts):
-        runs = api(
-            f'actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=100'
-        )['workflow_runs']
+        # GitHub's event-filtered listing can omit a queued run for minutes,
+        # so list every run of the workflow. validate_run checks the event.
+        runs = api(f'actions/workflows/{workflow}/runs?per_page=100')[
+            'workflow_runs'
+        ]
         matches = [
             run for run in runs if run.get('display_title') == identity['title']
         ]
@@ -74,6 +83,8 @@ def dispatch_and_watch(
                 run_id=str(run['id']), run_attempt=run['run_attempt']
             )
             validate_run(run, identity, completed=False)
+            if on_discovered is not None:
+                on_discovered(identity)
             run_command(
                 [
                     'gh',

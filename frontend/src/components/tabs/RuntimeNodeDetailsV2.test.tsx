@@ -32,6 +32,8 @@ import {
   LOGS_BANNER_MESSAGE,
   LIFECYCLE_ENDED_MESSAGE,
   LIFECYCLE_FAILURE_MESSAGE,
+  LIFECYCLE_STATUS_ENDED_MESSAGE,
+  LIFECYCLE_STATUS_MESSAGE,
   LIFECYCLE_WARNING_MESSAGE,
   LOGS_DETAILS,
   RuntimeNodeDetailsV2,
@@ -191,6 +193,7 @@ describe('RuntimeNodeDetailsV2', () => {
         expect(screen.getByText('finished')).toBeVisible();
         expect(screen.queryByText('executor output')).not.toBeInTheDocument();
         expect(readFileSpy).toHaveBeenCalledExactlyOnceWith({
+          signal: expect.objectContaining({ aborted: false }),
           path: {
             bucket: 'pipeline-root',
             key: 'driver-logs.txt',
@@ -377,6 +380,46 @@ describe('RuntimeNodeDetailsV2', () => {
     await screen.findByText('Failed to retrieve pod logs.');
   });
 
+  it.each(['executor', 'driver', 'artifact'])(
+    'cancels a pending %s read when the task panel unmounts',
+    async (source) => {
+      const fetch = vi.spyOn(window, 'fetch').mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      );
+      const task = createTask({
+        pods:
+          source === 'executor'
+            ? [{ name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR }]
+            : [{ name: 'driver', type: PipelineTaskTaskPodType.DRIVER }],
+        outputs:
+          source === 'artifact'
+            ? {
+                artifacts: [
+                  {
+                    artifact_key: 'executor-logs',
+                    artifacts: [{ uri: 's3://pipeline-root/logs.txt' }],
+                  },
+                ],
+              }
+            : undefined,
+      });
+      const { unmount } = renderTask(task);
+      const logs = await screen.findByText('Logs');
+      fetch.mockClear();
+      fireEvent.click(logs);
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      const [url, init] = fetch.mock.calls[0];
+      expect(String(url)).toContain(source === 'artifact' ? 'artifacts/get' : 'k8s/pod/logs');
+      expect(init?.signal?.aborted).toBe(false);
+      unmount();
+      expect(init?.signal?.aborted).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('displays pod logs on the execution side panel', async () => {
     const getPodLogsSpy = vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('test-logs-details');
     renderTask(createTask());
@@ -393,7 +436,13 @@ describe('RuntimeNodeDetailsV2', () => {
     const logsInfo = await getLogsInfo(createTask(), TEST_RUN_ID);
 
     expect(logsInfo.get(LOGS_DETAILS)).toBe('test-logs-details');
-    expect(getPodLogsSpy).toHaveBeenCalledWith(TEST_RUN_ID, TEST_POD_NAME, '', '2026-08-11');
+    expect(getPodLogsSpy).toHaveBeenCalledWith(
+      TEST_RUN_ID,
+      TEST_POD_NAME,
+      '',
+      '2026-08-11',
+      undefined,
+    );
   });
 
   it('falls back to explicitly labeled driver logs when executor output is unavailable', async () => {
@@ -410,6 +459,7 @@ describe('RuntimeNodeDetailsV2', () => {
       'driver-pod',
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
     expect(logsInfo.get(LOGS_DETAILS)).toBe('driver diagnostics');
     expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe(
@@ -451,6 +501,7 @@ describe('RuntimeNodeDetailsV2', () => {
       TEST_POD_NAME,
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
     expect(logsInfo.get(LOGS_DETAILS)).toBe('executor output');
     expect(logsInfo.has(LOGS_BANNER_MESSAGE)).toBe(false);
@@ -475,6 +526,7 @@ describe('RuntimeNodeDetailsV2', () => {
       'retry-executor',
       TEST_NAMESPACE,
       '2026-08-11',
+      undefined,
     );
   });
 
@@ -573,8 +625,81 @@ describe('RuntimeNodeDetailsV2', () => {
     vi.useRealTimers();
   });
 
-  it('falls back to the native executor-logs artifact when pod logs fail', async () => {
-    vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('Pod logs unavailable'));
+  it('does not start a driver read when cancellation races a missing executor', async () => {
+    const controller = new AbortController();
+    const fetch = vi.spyOn(window, 'fetch').mockImplementationOnce(async () => {
+      controller.abort();
+      return unavailableLogSource();
+    });
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+    });
+
+    await expect(getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+      controller.signal.reason,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  function unavailableLogSource() {
+    return new Response('pod was garbage collected', {
+      status: 404,
+      headers: { 'X-KFP-Log-Source': 'unavailable' },
+    });
+  }
+
+  it.each([
+    ['denial', new Response('forbidden', { status: 403 })],
+    ['unmarked 404', new Response('not found', { status: 404 })],
+    ['provider error', new Response('unavailable', { status: 500 })],
+    ['cancellation', new DOMException('cancelled', 'AbortError')],
+  ] as const)('stops log fallback after %s', async (_, result) => {
+    const fetch = vi.spyOn(window, 'fetch');
+    if (result instanceof Response) {
+      fetch.mockResolvedValue(result);
+    } else {
+      fetch.mockRejectedValue(result);
+    }
+    const readFile = vi.spyOn(Apis, 'readFile').mockResolvedValue('artifact content');
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+      outputs: {
+        artifacts: [
+          { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://pipeline-root/logs.txt' }] },
+        ],
+      },
+    });
+
+    const resultInfo = await getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(resultInfo.has(LOGS_DETAILS)).toBe(false);
+  });
+
+  it('does not request driver logs after an interrupted executor response', async () => {
+    const response = new Response('partial executor output');
+    vi.spyOn(response, 'text').mockRejectedValue(new TypeError('connection reset'));
+    const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(response);
+    const task = createTask({
+      pods: [
+        { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+        { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+      ],
+    });
+
+    const logs = await getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(logs.has(LOGS_DETAILS)).toBe(false);
+  });
+
+  it('falls back to the native executor-logs artifact on explicit source unavailability', async () => {
+    vi.spyOn(window, 'fetch').mockResolvedValue(unavailableLogSource());
     const readFileSpy = vi.spyOn(Apis, 'readFile').mockResolvedValue('artifact-log-details');
     renderTask(
       createTask({
@@ -604,10 +729,14 @@ describe('RuntimeNodeDetailsV2', () => {
   });
 
   it('reports both pod and executor-artifact errors when both log sources fail', async () => {
-    vi.spyOn(Apis, 'getPodLogs').mockRejectedValue(new Error('pod was garbage collected'));
+    const fetch = vi.spyOn(window, 'fetch').mockResolvedValue(unavailableLogSource());
     vi.spyOn(Apis, 'readFile').mockRejectedValue(new Error('storage credentials expired'));
     const logsInfo = await getLogsInfo(
       createTask({
+        pods: [
+          { name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR },
+          { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+        ],
         outputs: {
           artifacts: [
             {
@@ -627,7 +756,10 @@ describe('RuntimeNodeDetailsV2', () => {
       TEST_NAMESPACE,
     );
 
-    expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe('Failed to retrieve task logs.');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(logsInfo.get(LOGS_BANNER_MESSAGE)).toBe(
+      'Task logs could not be loaded from the saved artifact.',
+    );
     expect(logsInfo.get(LOGS_BANNER_ADDITIONAL_INFO)).toContain(
       'Pod logs error: pod was garbage collected',
     );
@@ -643,6 +775,40 @@ describe('RuntimeNodeDetailsV2', () => {
       },
       namespace: TEST_NAMESPACE,
     });
+  });
+
+  it('explains a failed executor log artifact and retries it on Refresh', async () => {
+    vi.spyOn(window, 'fetch').mockImplementation(async () => unavailableLogSource());
+    const readFileSpy = vi
+      .spyOn(Apis, 'readFile')
+      .mockRejectedValue(new Error('storage temporarily unavailable'));
+    renderTask(
+      createTask({
+        outputs: {
+          artifacts: [
+            {
+              artifact_key: 'executor-logs',
+              artifacts: [{ uri: 's3://pipeline-root/logs.txt' }],
+            },
+          ],
+        },
+      }),
+    );
+
+    fireEvent.click(await screen.findByText('Logs'));
+    expect(
+      await screen.findByText('Task logs could not be loaded from the saved artifact.'),
+    ).toBeVisible();
+    expect(screen.queryByTestId(TEST_LOG_VIEW_ID)).not.toBeInTheDocument();
+
+    const initialReads = readFileSpy.mock.calls.length;
+    readFileSpy.mockResolvedValue('recovered executor logs');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+    expect(
+      screen.queryByText('Task logs could not be loaded from the saved artifact.'),
+    ).not.toBeInTheDocument();
+    expect(readFileSpy).toHaveBeenCalledTimes(initialReads + 1);
   });
 
   it('falls back to the current date when the task creation timestamp is invalid', async () => {
@@ -666,6 +832,7 @@ describe('RuntimeNodeDetailsV2', () => {
         'executor-pod',
         TEST_NAMESPACE,
         '2026-08-22',
+        undefined,
       );
     } finally {
       vi.useRealTimers();
@@ -714,6 +881,59 @@ describe('RuntimeNodeDetailsV2', () => {
 
     expect(screen.getByText(LIFECYCLE_ENDED_MESSAGE)).toBeInTheDocument();
     expect(screen.queryByText(LIFECYCLE_WARNING_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('shows an unclassified lifecycle message as information, not a problem', () => {
+    renderTask(
+      createTask({
+        state: PipelineTaskTaskState.RUNNING,
+        lifecycle_message: 'ContainerCreating-ish',
+        lifecycle_category: 'unknown',
+      }),
+    );
+
+    expect(screen.getByText(LIFECYCLE_STATUS_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText(LIFECYCLE_WARNING_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('does not say an unclassified status may recover once the run has finished', () => {
+    renderTask(
+      createTask({
+        state: PipelineTaskTaskState.RUNNING,
+        lifecycle_message: 'ContainerCreating-ish',
+        lifecycle_category: 'unknown',
+      }),
+      { sourceFinished: true },
+    );
+
+    expect(screen.getByText(LIFECYCLE_STATUS_ENDED_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText(LIFECYCLE_STATUS_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('keeps the warning wording for a classified lifecycle message', () => {
+    renderTask(
+      createTask({
+        state: PipelineTaskTaskState.RUNNING,
+        lifecycle_message: 'Insufficient cpu',
+        lifecycle_category: 'scheduling',
+      }),
+    );
+
+    expect(screen.getByText(LIFECYCLE_WARNING_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText(LIFECYCLE_STATUS_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('shows the failure wording, not the information wording, once an unclassified task fails', () => {
+    renderTask(
+      createTask({
+        state: PipelineTaskTaskState.FAILED,
+        lifecycle_message: 'ContainerCreating-ish',
+        lifecycle_category: 'unknown',
+      }),
+    );
+
+    expect(screen.getByText(LIFECYCLE_FAILURE_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText(LIFECYCLE_STATUS_MESSAGE)).not.toBeInTheDocument();
   });
 
   it('says the task failed, not that it has not failed yet, once a task with a lifecycle message fails', () => {

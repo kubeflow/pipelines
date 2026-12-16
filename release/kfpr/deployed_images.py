@@ -10,21 +10,172 @@ from pathlib import Path
 
 import yaml
 
-SOURCE_PATHS = (
+DEPLOY_INSTALLER = '.github/resources/scripts/deploy-kfp.sh'
+CI_ISTIO_INSTALLER = '.github/resources/scripts/ci-istio.sh'
+_BASE_SOURCE_PATHS = (
     'manifests/kustomize',
-    '.github/resources/scripts/deploy-kfp.sh',
+    DEPLOY_INSTALLER,
     'backend/Makefile',
     'backend/src/apiserver/config/config.json',
     'backend/src/crd/controller/viewer/reconciler/reconciler.go',
     'frontend/src/components/viewers/Tensorboard.tsx',
     'backend/src/cache/server/mutation.go',
 )
+SOURCE_PATHS = (*_BASE_SOURCE_PATHS, CI_ISTIO_INSTALLER)
 CACHE_CONSUMER = SOURCE_PATHS[6]
+ISTIO_OVERLAY = 'manifests/kustomize/third-party/istio/install'
+ISTIO_LOCAL_APPLY = 'kubectl apply -k "' + ISTIO_OVERLAY + '"'
+ISTIO_INPUTS = (
+    ISTIO_OVERLAY + '/kustomization.yaml',
+    ISTIO_OVERLAY + '/injector-values.json',
+)
+ISTIO_REPOSITORIES = {
+    'docker.io/istio/install-cni',
+    'docker.io/istio/pilot',
+    'docker.io/istio/proxyv2',
+}
+
+
+def _local_istio(sources, sha):
+    """Validate the bounded local image patch and its injection settings."""
+    overlay = yaml.safe_load(sources[ISTIO_INPUTS[0]])
+    expected = (
+        'https://github.com/kubeflow/community-distribution/'
+        + PREREQUISITES['istio']
+        + '?ref='
+        + sha
+    )
+    if overlay.get('resources') != [expected]:
+        raise ValueError('Istio overlay must use the pinned prerequisite base')
+    images = overlay.get('images', [])
+    if (
+        len(images) != 3
+        or {i.get('name') for i in images} != ISTIO_REPOSITORIES
+        or any(set(i) != {'name', 'newTag'} for i in images)
+    ):
+        raise ValueError(
+            'Istio overlay requires exactly the three runtime image overrides'
+        )
+    versions = {i['newTag'] for i in images}
+    if len(versions) != 1 or not re.fullmatch(
+        r'1\.31\.[0-9]+', next(iter(versions))
+    ):
+        raise ValueError(
+            'Istio patch images must share the compatible 1.31 version'
+        )
+    version = next(iter(versions))
+    values = json.loads(sources[ISTIO_INPUTS[1]])
+    if (
+        values.get('global', {}).get('tag') != version
+        or values['global'].get('hub') != 'docker.io/istio'
+    ):
+        raise ValueError(
+            'Istio injected sidecar version differs from runtime images'
+        )
+    global_values = values['global']
+    if (
+        any(
+            not isinstance(global_values.get(selector), dict)
+            or global_values[selector].get('image') != 'proxyv2'
+            for selector in ('proxy', 'proxy_init')
+        )
+        or global_values.get('variant', '') != ''
+    ):
+        raise ValueError(
+            'Istio injected image selectors must use proxyv2 without a variant'
+        )
+    if overlay.get('configMapGenerator') != [
+        {
+            'name': 'istio-sidecar-injector',
+            'namespace': 'istio-system',
+            'behavior': 'merge',
+            'files': ['values=injector-values.json'],
+        }
+    ]:
+        raise ValueError('Istio injector must consume the retained values file')
+    patches = overlay.get('patches', [])
+    target = {
+        'version': 'v1',
+        'kind': 'ConfigMap',
+        'name': 'istio-cni-config',
+        'namespace': 'kube-system',
+    }
+    if (
+        len(patches) != 1
+        or patches[0].get('target') != target
+        or yaml.safe_load(patches[0].get('patch', ''))
+        != [
+            {
+                'op': 'replace',
+                'path': '/data/CURRENT_AGENT_VERSION',
+                'value': version,
+            }
+        ]
+    ):
+        raise ValueError('Istio CNI version differs from runtime images')
+    return version, values
+
+
+def _validate_istio_render(sources, rendered, sha):
+    version, values = _local_istio(sources, sha)
+    images = {
+        image
+        for image in extract_images(rendered)
+        if repository_name(image) in ISTIO_REPOSITORIES
+    }
+    if images != {name + ':' + version for name in ISTIO_REPOSITORIES}:
+        raise ValueError(
+            'Rendered Istio images differ from the retained overlay'
+        )
+    maps = {
+        d['metadata']['name']: d
+        for d in yaml.safe_load_all(rendered)
+        if d and d.get('kind') == 'ConfigMap'
+    }
+    if (
+        json.loads(
+            maps.get('istio-sidecar-injector', {})
+            .get('data', {})
+            .get('values', '{}')
+        )
+        != values
+        or maps.get('istio-cni-config', {})
+        .get('data', {})
+        .get('CURRENT_AGENT_VERSION')
+        != version
+    ):
+        raise ValueError(
+            'Rendered Istio injection or CNI settings differ from retained inputs'
+        )
+
+
 LEGACY = 'manifests/kustomize/base/metadata/overlays/'
 PREREQUISITES = {
     'istio': 'common/istio/istio-install/base',
     'profiles': 'applications/dashboard/upstream/profile-controller/overlays/kubeflow',
 }
+CI_ISTIO_BASE = (
+    'local base=https://github.com/kubeflow/community-distribution/common/istio'
+)
+CI_ISTIO_APPLY = 'kubectl apply -k "$base/{}/base?ref=$KUBEFLOW_MANIFESTS_SHA"'
+CI_ISTIO_INSTALL = CI_ISTIO_APPLY.format('istio-install')
+DISTRIBUTION_APPLY = (
+    'kubectl apply -k "https://github.com/kubeflow/community-distribution/'
+    '{}?ref=${{KUBEFLOW_MANIFESTS_SHA}}"'
+)
+# The deployment script may apply these inline; they deploy no images.
+INLINE_ISTIO_SETUP = frozenset(
+    DISTRIBUTION_APPLY.format('common/istio/' + target + '/base')
+    for target in ('istio-crds', 'istio-namespace')
+)
+INSTALLER_CHANGED = (
+    'Prerequisite installer location changed; update the inventory parser'
+)
+# These targets deploy no images; any other target needs inventory support.
+CI_ISTIO_SETUP = frozenset(
+    CI_ISTIO_APPLY.format(target)
+    for target in ('istio-crds', 'istio-namespace')
+)
 
 
 def repository_name(image):
@@ -114,28 +265,105 @@ def _match(pattern, text, label):
     return matches[0]
 
 
-def _pins(sources):
-    sha = _match(
-        r'^KUBEFLOW_MANIFESTS_SHA=["\']([0-9a-f]{40})["\']',
-        sources[SOURCE_PATHS[1]],
-        'prerequisite commit',
+def _istio_installer_path(installer):
+    if re.search(
+        r'^source "\$\{C_DIR\}/ci-istio\.sh"[ \t]*$', installer, re.MULTILINE
+    ):
+        return CI_ISTIO_INSTALLER
+    return DEPLOY_INSTALLER
+
+
+def _kubectl_commands(installer):
+    lines = (line.strip() for line in installer.splitlines())
+    return {
+        line for line in lines if 'kubectl' in line and not line.startswith('#')
+    }
+
+
+def _applies_local_istio(installer):
+    """Report whether an executable command applies the local overlay."""
+    commands = {
+        command
+        for command in _kubectl_commands(installer)
+        if ISTIO_OVERLAY in command
+    }
+    # Any other form could be read as a remote install the shell never runs.
+    if commands - {ISTIO_LOCAL_APPLY}:
+        raise ValueError(INSTALLER_CHANGED)
+    return bool(commands)
+
+
+def _known_istio_helper(helper, install):
+    """Accept only statements the inventory accounts for, in a fixed shape.
+
+    Any other statement could change what the known commands deploy.
+    """
+    statements = [
+        line.strip()
+        for line in helper.splitlines()
+        if line.strip() and not line.strip().startswith('#')
+    ]
+    if len(statements) < 4:
+        return False
+    pin, opener, *body, closer = statements
+    allowed = {ISTIO_LOCAL_APPLY}
+    if body[0] == CI_ISTIO_BASE:
+        body = body[1:]
+        allowed = CI_ISTIO_SETUP | {install}
+    return (
+        pin.startswith('KUBEFLOW_MANIFESTS_SHA=')
+        and (opener, closer) == ('apply_ci_istio() {', '}')
+        and install in body
+        and set(body) <= allowed
     )
+
+
+def _pins(sources):
+    installer = sources[DEPLOY_INSTALLER]
+    istio_path = _istio_installer_path(installer)
+    istio_installer = sources[istio_path]
+    assignment = r'^[ \t]*KUBEFLOW_MANIFESTS_SHA=(.*)$'
+    pin = _match(assignment, istio_installer, 'prerequisite commit')
+    sha_match = re.fullmatch(r"([\"'])([0-9a-f]{40})\1[ \t]*", pin)
+    if not sha_match or (
+        istio_path == CI_ISTIO_INSTALLER
+        and re.search(assignment, installer, re.MULTILINE)
+    ):
+        raise ValueError(
+            'Cannot identify prerequisite commit; update the inventory parser'
+        )
+    sha = sha_match[2]
     version = _match(
         r'^CERT_MANAGER_VERSION\s*\?=\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$',
         sources[SOURCE_PATHS[2]],
         'cert-manager version',
     )
-    installer = sources[SOURCE_PATHS[1]]
-    for path in PREREQUISITES.values():
-        expected = (
-            'https://github.com/kubeflow/community-distribution/'
-            + path
-            + '?ref=${KUBEFLOW_MANIFESTS_SHA}'
+    local_istio = _applies_local_istio(istio_installer)
+    sourced = istio_path == CI_ISTIO_INSTALLER
+    if sourced and not (
+        re.search(r'^[ \t]*apply_ci_istio[ \t]*$', installer, re.MULTILINE)
+        and _known_istio_helper(
+            istio_installer,
+            ISTIO_LOCAL_APPLY if local_istio else CI_ISTIO_INSTALL,
         )
-        if expected not in installer:
-            raise ValueError(
-                'Prerequisite installer location changed; update the inventory parser'
-            )
+    ):
+        raise ValueError(INSTALLER_CHANGED)
+    if local_istio:
+        _local_istio(sources, sha)
+    # Compare whole commands: a trailing comment can hold a URL that kubectl
+    # never receives, and an added distribution target would go unscanned.
+    required = {
+        DISTRIBUTION_APPLY.format(path)
+        for name, path in PREREQUISITES.items()
+        if not (name == 'istio' and (local_istio or sourced))
+    }
+    applied = {
+        command
+        for command in _kubectl_commands(installer)
+        if 'community-distribution' in command
+    }
+    if not required <= applied <= required | INLINE_ISTIO_SETUP:
+        raise ValueError(INSTALLER_CHANGED)
     certificate_url = (
         'https://github.com/cert-manager/cert-manager/releases/download/'
         '$(CERT_MANAGER_VERSION)/cert-manager.yaml'
@@ -144,9 +372,11 @@ def _pins(sources):
         raise ValueError(
             'Certificate installer location changed; update the inventory parser'
         )
-    return {
+    return sha, {
         **{
-            name: 'https://github.com/kubeflow/community-distribution/'
+            name: ISTIO_OVERLAY
+            if name == 'istio' and local_istio
+            else 'https://github.com/kubeflow/community-distribution/'
             + path
             + '?ref='
             + sha
@@ -167,7 +397,7 @@ def capture(source, kustomize, output):
     source, output = Path(source), Path(output)
     missing = [
         path
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
         if path != CACHE_CONSUMER and not (source / path).is_file()
     ]
     if missing:
@@ -179,8 +409,19 @@ def capture(source, kustomize, output):
     output.mkdir(parents=True, exist_ok=False)
     sources = {
         path: (source / path).read_text() if (source / path).is_file() else None
-        for path in SOURCE_PATHS[1:]
+        for path in _BASE_SOURCE_PATHS[1:]
     }
+    istio_path = _istio_installer_path(sources[DEPLOY_INSTALLER])
+    if istio_path == CI_ISTIO_INSTALLER:
+        if not (source / istio_path).is_file():
+            raise ValueError(
+                f'Missing inventory source: {istio_path}; fetch the complete source'
+            )
+        sources[istio_path] = (source / istio_path).read_text()
+    if _applies_local_istio(sources[istio_path]):
+        sources.update(
+            {path: (source / path).read_text() for path in ISTIO_INPUTS}
+        )
     profiles = profile_paths(source)
     kustomizations = {
         str(path.relative_to(source)): path.read_text()
@@ -189,11 +430,12 @@ def capture(source, kustomize, output):
         if path.name
         in ('kustomization.yaml', 'kustomization.yml', 'Kustomization')
     }
+    _, prerequisites = _pins(sources)
     catalog = {
         'sources': sources,
         'kustomizations': kustomizations,
         'profiles': profiles,
-        'prerequisites': _pins(sources),
+        'prerequisites': prerequisites,
     }
     (output / 'inputs.json').write_text(json.dumps(catalog, sort_keys=True))
     renders = {}
@@ -216,7 +458,13 @@ def capture(source, kustomize, output):
                     renders['prerequisite/' + name] = response.read().decode()
             else:
                 renders['prerequisite/' + name] = subprocess.check_output(
-                    [str(kustomize), 'build', url], text=True, timeout=300
+                    [
+                        str(kustomize),
+                        'build',
+                        str(source / url) if url == ISTIO_OVERLAY else url,
+                    ],
+                    text=True,
+                    timeout=300,
                 )
     finally:
         # Failed collection retains completed renders without qualifying them.
@@ -266,10 +514,6 @@ def discover(output):
         raise ValueError(
             'Profile catalog differs from source kustomizations; collect fresh inventory'
         )
-    if set(sources) != set(SOURCE_PATHS[1:]):
-        raise ValueError(
-            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
-        )
     if any(
         not isinstance(content, str)
         and not (path == CACHE_CONSUMER and content is None)
@@ -278,13 +522,24 @@ def discover(output):
         raise ValueError(
             'Invalid inventory source content; collect fresh inputs'
         )
-    pins = _pins(sources)
+    expected_sources = set(_BASE_SOURCE_PATHS[1:])
+    istio_path = _istio_installer_path(sources.get(DEPLOY_INSTALLER, ''))
+    expected_sources.add(istio_path)
+    if _applies_local_istio(sources.get(istio_path, '')):
+        expected_sources.update(ISTIO_INPUTS)
+    if set(sources) != expected_sources:
+        raise ValueError(
+            'Missing or unexpected inventory source; collect complete inputs or update the parser for the new source layout'
+        )
+    sha, pins = _pins(sources)
     if inputs['prerequisites'] != pins or set(renders) != set(profiles) | {
         'prerequisite/' + name for name in pins
     }:
         raise ValueError(
             'Incomplete inventory renders; collect every profile and prerequisite'
         )
+    if pins['istio'] == ISTIO_OVERLAY:
+        _validate_istio_render(sources, renders['prerequisite/istio'], sha)
     targets = {}
 
     def add(image, scope, profile, role=None):

@@ -61,6 +61,28 @@ class SdkRuntimeTest(unittest.TestCase):
         """)
         )
         uv.chmod(0o755)
+        self.docker_log = self.root / 'docker.log'
+        docker = self.fake_bin / 'docker'
+        docker.write_text("""#!/bin/bash
+echo "$*" >> "$DOCKER_LOG"
+case "$1" in
+  image)
+    if [[ "$FAIL_PHASE" == "missing" ]]; then exit 1; fi
+    if [[ "$FAIL_PHASE" == "cold" ]]; then
+      [[ $(grep -c "^pull $3$" "$DOCKER_LOG") -ge 2 ]]
+    fi ;;
+  pull) exit 0 ;;
+  info) exit 9 ;;
+  *) exit 99 ;;
+esac
+""")
+        docker.chmod(0o755)
+        sleep = self.fake_bin / 'sleep'
+        sleep.write_text('#!/bin/bash\nexit 0\n')
+        sleep.chmod(0o755)
+        timeout = self.fake_bin / 'timeout'
+        timeout.write_text('#!/bin/bash\nshift\nexec "$@"\n')
+        timeout.chmod(0o755)
 
     def run_presubmit(
         self,
@@ -71,12 +93,14 @@ class SdkRuntimeTest(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         """Run the entrypoint and verify its temporary build is removed."""
         self.log.write_text('')
+        self.docker_log.write_text('')
         result = subprocess.run(
             ['bash', str(SCRIPT)],
             cwd=self.root,
             env={
                 **os.environ,
                 'PATH': f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
+                'DOCKER_LOG': str(self.docker_log),
                 'COMMAND_LOG': str(self.log),
                 'FAIL_PHASE': failure,
                 'WHEEL_COUNT': str(wheel_count),
@@ -98,6 +122,32 @@ class SdkRuntimeTest(unittest.TestCase):
         self.output = Path(build[build.index('--out-dir') + 1])
         self.assertFalse(self.output.exists())
         return result
+
+    def test_verify_images_before_parallel_tests(self) -> None:
+        """Verify the tag after Docker reports a successful pull."""
+        result = self.run_presubmit(failure='cold')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.docker_log.read_text().splitlines()
+        for image in [
+            'python:3.11',
+            'registry.access.redhat.com/ubi9/python-311:latest',
+        ]:
+            self.assertEqual(calls.count(f'pull {image}'), 2)
+        self.assertIn('--dist=loadscope', self.commands[1]['args'])
+
+    def test_missing_image_stops_before_pytest(self) -> None:
+        result = self.run_presubmit(failure='missing')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(self.docker_log.read_text().count('pull '), 3)
+
+    def test_cached_images_and_failed_diagnostics_preserve_suite_failure(
+        self,
+    ) -> None:
+        result = self.run_presubmit(failure='suite')
+        self.assertEqual(result.returncode, 23)
+        self.assertNotIn('pull ', self.docker_log.read_text())
+        self.assertIn('info ', self.docker_log.read_text())
 
     def test_all_phases_install_the_single_checkout_wheel(self) -> None:
         """Avoid repeated Git clones/builds without changing test coverage."""
@@ -131,7 +181,9 @@ class SdkRuntimeTest(unittest.TestCase):
                     self.assertIn('--cov=kfp', command['args'])
                     self.assertIn('regression', command['args'])
                     self.assertNotIn('-s', command['args'])
-                    self.assertEqual(command['args'][-2:], ['-n', '2'])
+                    self.assertEqual(
+                        command['args'][command['args'].index('-n') + 1], '2'
+                    )
 
     def test_build_and_test_failures_stop_the_presubmit(self) -> None:
         """Propagate each failed phase and remove its build directory."""

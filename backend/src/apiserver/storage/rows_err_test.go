@@ -309,7 +309,7 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 		[]driver.Value{"exp-1", "name", "desc", int64(1), int64(1), "ns", "AVAILABLE"},
 		func(rows *sql.Rows) (int, error) {
 			store := &ExperimentStore{dbDialect: sqliteDialect}
-			items, err := store.scanRows(rows)
+			items, _, err := store.scanRows(rows)
 			return len(items), err
 		},
 	)
@@ -341,7 +341,7 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 			"CronScheduleStartTimeInSec", "CronScheduleEndTimeInSec", "Cron",
 			"PeriodicScheduleStartTimeInSec", "PeriodicScheduleEndTimeInSec", "IntervalSecond",
 			"PipelineId", "PipelineName", "PipelineSpecManifest", "WorkflowSpecManifest", "Parameters",
-			"Conditions", "RuntimeParameters", "PipelineRoot", "ExperimentUUID",
+			"Conditions", "RuntimeParameters", "PipelineRoot", "EnableCaching", "ExperimentUUID",
 			"PipelineVersionId", "PluginsInput", "refs",
 		},
 		[]driver.Value{
@@ -350,7 +350,7 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 			nil, nil, nil,
 			nil, nil, nil,
 			"p-1", "pname", "", "", "[]",
-			"", nil, nil, nil,
+			"", nil, nil, nil, nil,
 			nil, nil, nil,
 		},
 		func(rows *sql.Rows) (int, error) {
@@ -395,13 +395,13 @@ func TestStoragePropagatesRowsErr(t *testing.T) {
 			"UUID", "Namespace", "RunUUID", "Pods", "CreatedAtInSec", "StartedInSec", "FinishedInSec",
 			"Fingerprint", "Name", "DisplayName", "ParentTaskUUID", "State", "StatusMetadata",
 			"StateHistory", "InputParameters", "OutputParameters", "Type", "TypeAttrs",
-			"ScopePath", "LogicalKey", "LifecycleMessage", "LifecycleCategory",
+			"ScopePath", "LogicalKey", "LifecycleMessage", "LifecycleCategory", "CachedTaskUUID",
 		},
 		[]driver.Value{
 			"task-1", "ns", "run-1", nil, int64(1), nil, nil,
 			"fp", "tname", "tdisplay", nil, int64(1), nil,
 			nil, nil, nil, int64(1), nil,
-			nil, nil, nil, nil,
+			nil, nil, nil, nil, nil,
 		},
 		func(rows *sql.Rows) (int, error) {
 			store := NewTaskStore(nil, fakeTime, fakeUUID, sqliteDialect)

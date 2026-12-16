@@ -44,9 +44,29 @@ report_iam_conntrack_window() {
   "${C_DIR}/conntrack-window.sh" report "$IAM_CONNTRACK_BASELINE" || true
 }
 
-# Multi-user deployment may exit under `set -e` anywhere between the IAM gate
-# and Profile reconciliation. Preserve that entire conntrack window on failure.
-trap report_iam_conntrack_window EXIT
+fixture_overlay=""
+cleanup() {
+  # Preserve the IAM conntrack window even if Profile reconciliation fails.
+  report_iam_conntrack_window
+  if [[ -n "$fixture_overlay" ]]; then
+    rm -f "$fixture_overlay/kustomization.yaml"
+    rmdir "$fixture_overlay"
+  fi
+}
+trap cleanup EXIT
+
+# Each PostgreSQL overlay mirrors a MySQL one: "postgresql" for the default
+# variant and "postgresql-<variant>" for the others.
+database_overlay() {
+  local variant="$1"
+  if [ "${DB_TYPE}" != "pgx" ]; then
+    echo "${variant}"
+  elif [ "${variant}" == "default" ]; then
+    echo "postgresql"
+  else
+    echo "postgresql-${variant}"
+  fi
+}
 
 # Loop over script arguments passed. This uses a single switch-case
 # block with default value in case we want to make alternative deployments
@@ -110,7 +130,24 @@ if [ "${MULTI_USER}" == "true" ] && [ "${USE_PROXY}" == "true" ]; then
   exit 1
 fi
 
-if [ -n "${AWF_VERSION}"  ]; then
+if [ "${POD_TO_POD_TLS_ENABLED}" == "true" ] && { [ "${CACHE_DISABLED}" == "true" ] || [ "${USE_PROXY}" == "true" ] || [ "${MULTI_USER}" == "true" ]; }; then
+  echo "ERROR: POD_TO_POD_TLS_ENABLED cannot be combined with CACHE_DISABLED, USE_PROXY, or MULTI_USER (no TLS overlay exists for those deployments)." >&2
+  exit 1
+fi
+
+if [ "${MULTI_USER}" == "true" ] && [ "${ARTIFACT_PROXY_ENABLED}" == "true" ] && [ "${CACHE_DISABLED}" == "true" ]; then
+  echo "ERROR: ARTIFACT_PROXY_ENABLED cannot be combined with CACHE_DISABLED in multi-user mode (no overlay exists for that deployment)." >&2
+  exit 1
+fi
+
+if [ -n "${KFP_ARGO_MANIFESTS_DIRECTORY:-}" ]; then
+  selected_argo_version="${AWF_VERSION:-$(cat third_party/argo/VERSION)}"
+  python3 "${C_DIR}/argo_manifest_artifacts.py" install \
+    --directory "$KFP_ARGO_MANIFESTS_DIRECTORY" --version "$selected_argo_version"
+elif [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  echo "ERROR: CI deployment requires the verified pinned Argo manifest artifact. Use the deploy action."
+  exit 1
+elif [ -n "${AWF_VERSION}"  ]; then
   echo "NOTE: Argo version ${AWF_VERSION} specified, updating Argo Workflow manifests..."
   echo "${AWF_VERSION}" > third_party/argo/VERSION
   make -C ./third_party/argo update_manifests
@@ -137,37 +174,27 @@ if [ "${PIPELINES_STORE}" == "kubernetes" ] || [ "${POD_TO_POD_TLS_ENABLED}" == 
 fi
 
 
-# Pin kubeflow/community-distribution to a specific commit for reproducibility.
-# To upgrade: verify all four paths below exist at the new SHA before updating.
-KUBEFLOW_MANIFESTS_SHA="c5e3896566d52e02090f15b476f4528605a9c35f"
+# shellcheck source=.github/resources/scripts/ci-istio.sh
+source "${C_DIR}/ci-istio.sh"
 
-# Deploy multi-user prerequisites if multi-user mode is enabled
-# wait_for_pods_ready waits for pods to reach condition=Ready and, on timeout,
-# dumps pod status, per-container readiness (including any istio-proxy sidecar),
-# recent namespace events, and container logs before failing. These multi-user
-# prerequisites intermittently miss the readiness deadline; without this a
-# timeout under `set -e` exits with only a bare "timed out" line and no state,
-# leaving the cause (sidecar not ready, image pull, slow init) undiagnosable.
-wait_for_pods_ready() {
+# Collect pod diagnostics when a multi-user prerequisite misses its readiness deadline.
+wait_for_readiness() {
   local namespace="$1" selector="$2" timeout="$3" label="$4"
-  local wait_args=(-n "$namespace" wait --for=condition=Ready pods --timeout "$timeout")
-  local scope_args=(-n "$namespace")
+  shift 4
+  local filter=()
   if [ -n "$selector" ]; then
-    wait_args+=(-l "$selector")
-    scope_args+=(-l "$selector")
-  else
-    wait_args+=(--all)
+    filter=(-l "$selector")
   fi
 
-  if kubectl "${wait_args[@]}"; then
+  if kubectl -n "$namespace" "$@" "${filter[@]}" --timeout="$timeout"; then
     return 0
   fi
 
   echo "ERROR: ${label} did not become Ready within ${timeout}; collecting diagnostics:"
   echo "----- pods -----"
-  kubectl "${scope_args[@]}" get pods -o wide || true
+  kubectl -n "$namespace" get pods "${filter[@]}" -o wide || true
   echo "----- describe (container readiness / events) -----"
-  kubectl "${scope_args[@]}" describe pods || true
+  kubectl -n "$namespace" describe pods "${filter[@]}" || true
   echo "----- recent namespace events -----"
   # Sort by creationTimestamp: lastTimestamp is deprecated/absent for
   # events.k8s.io/v1 objects, which leaves the output unsorted on new clusters.
@@ -187,11 +214,10 @@ wait_for_pods_ready() {
 
 if [ "${MULTI_USER}" == "true" ]; then
   echo "Installing Istio..."
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-crds/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-namespace/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
-  kubectl apply -k "https://github.com/kubeflow/community-distribution/common/istio/istio-install/base?ref=${KUBEFLOW_MANIFESTS_SHA}"
-  echo "Waiting for all Istio Pods to become ready..."
-  wait_for_pods_ready istio-system "" 300s "Istio pods"
+  apply_ci_istio
+  # During upgrades the old pods may be deleted while kubectl is watching.
+  wait_for_readiness istio-system "" 300s "Istio deployments" \
+    rollout status deployment/istiod deployment/istio-ingressgateway
 
   echo "Deploying Metacontroller CRD..."
   kubectl apply -f manifests/kustomize/third-party/metacontroller/base/crd.yaml
@@ -204,30 +230,17 @@ fi
 
 # Manifests will be deployed according to the flag provided
 if [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" != "kubernetes" ]; then
-  TEST_MANIFESTS="${TEST_MANIFESTS}/standalone"
-
-  if $POD_TO_POD_TLS_ENABLED && [ "${DB_TYPE}" == "pgx" ]; then
-    echo "Error: POD_TO_POD_TLS_ENABLED and DB_TYPE=pgx cannot be used together (TLS+PostgreSQL overlay not yet implemented)." >&2
-    exit 1
-  fi
-  if [ "${DB_TYPE}" == "pgx" ] && { $CACHE_DISABLED || $USE_PROXY; }; then
-    echo "Error: DB_TYPE=pgx cannot be combined with CACHE_DISABLED or USE_PROXY." >&2
-    exit 1
-  fi
-
+  variant="default"
   if $CACHE_DISABLED && $USE_PROXY; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled-proxy"
+    variant="cache-disabled-proxy"
   elif $CACHE_DISABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled"
+    variant="cache-disabled"
   elif $USE_PROXY; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/proxy"
+    variant="proxy"
   elif $POD_TO_POD_TLS_ENABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/tls-enabled"
-  elif [ "${DB_TYPE}" == "pgx" ]; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/postgresql"
-  else
-    TEST_MANIFESTS="${TEST_MANIFESTS}/default"
+    variant="tls-enabled"
   fi
+  TEST_MANIFESTS="${TEST_MANIFESTS}/standalone/$(database_overlay "${variant}")"
 elif [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" == "kubernetes" ]; then
   TEST_MANIFESTS="${TEST_MANIFESTS}/kubernetes-native"
   if $CACHE_DISABLED; then
@@ -236,36 +249,91 @@ elif [ "${MULTI_USER}" == "false" ] && [ "${PIPELINES_STORE}" == "kubernetes" ];
     TEST_MANIFESTS="${TEST_MANIFESTS}/default"
   fi
 elif [ "${MULTI_USER}" == "true" ]; then
-  TEST_MANIFESTS="${TEST_MANIFESTS}/multiuser"
-
-  if [ "${DB_TYPE}" == "pgx" ] && $CACHE_DISABLED; then
-    echo "Error: DB_TYPE=pgx cannot be combined with CACHE_DISABLED in multi-user mode (no corresponding overlay exists)." >&2
-    exit 1
-  fi
-  if [ "${DB_TYPE}" == "pgx" ] && $ARTIFACT_PROXY_ENABLED; then
-    echo "Error: DB_TYPE=pgx cannot be combined with ARTIFACT_PROXY_ENABLED in multi-user mode (no corresponding overlay exists)." >&2
-    exit 1
-  fi
-
-  if [ "${DB_TYPE}" == "pgx" ]; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/postgresql"
-  elif $ARTIFACT_PROXY_ENABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/artifact-proxy"
+  variant="default"
+  if $ARTIFACT_PROXY_ENABLED; then
+    variant="artifact-proxy"
   elif $CACHE_DISABLED; then
-    TEST_MANIFESTS="${TEST_MANIFESTS}/cache-disabled"
-  else
-    TEST_MANIFESTS="${TEST_MANIFESTS}/default"
+    variant="cache-disabled"
   fi
+  TEST_MANIFESTS="${TEST_MANIFESTS}/multiuser/$(database_overlay "${variant}")"
+fi
+
+if [ ! -d "${TEST_MANIFESTS}" ]; then
+  echo "Error: no overlay exists at ${TEST_MANIFESTS} for this combination of options." >&2
+  exit 1
 fi
 
 
 echo "Deploying ${TEST_MANIFESTS}..."
 
-kubectl kustomize --load-restrictor LoadRestrictionsNone "${TEST_MANIFESTS}" | kubectl apply -f - || EXIT_CODE=$?
+# Wrap the selected CI overlay without mutating shared manifests. Setting this
+# after readiness would restart the API pod just before the tests connect.
+if [[ "${KFP_API_URL_FIXTURES:-false}" == "true" ]]; then
+  fixture_overlay=$(mktemp -d "${TEST_MANIFESTS}.fixtures.XXXXXX")
+  cat > "$fixture_overlay/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../${TEST_MANIFESTS##*/}
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ml-pipeline
+      spec:
+        template:
+          spec:
+            containers:
+              - name: ml-pipeline-api-server
+                env:
+                  - name: PIPELINE_URL_VALIDATION_ENABLED
+                    value: "false"
+EOF
+  TEST_MANIFESTS="$fixture_overlay"
+fi
+
+apply_manifests() {
+  kubectl kustomize --load-restrictor LoadRestrictionsNone "${TEST_MANIFESTS}" | kubectl apply -f -
+}
+
+source "${C_DIR}/ci-mysql.sh"
+mysql_bootstrap=""
+if [[ "$DB_TYPE" != pgx && "$MULTI_USER" == false ]]; then
+  mysql_bootstrap=$(new_ci_mysql_context) || mysql_bootstrap=""
+fi
+
+# Retry: the cert-manager webhook may briefly reject CRs after its pods are ready.
+retry 5 5 apply_manifests || EXIT_CODE=$?
 if [[ $EXIT_CODE -ne 0 ]]
 then
   echo "Deploy unsuccessful. Failure applying ${TEST_MANIFESTS}."
   exit 1
+fi
+
+if [[ -n "$mysql_bootstrap" ]]; then
+  wait_for_mysql_tcp kubeflow deployment/mysql 240 "$mysql_bootstrap" || exit 1
+fi
+
+# The TLS and kubernetes-native lanes apply Certificate resources above.
+# Wait here for cert-manager to finish issuing them, so pods that mount the
+# TLS secrets do not start before the secrets exist. Multi-user deployments
+# never apply Certificates, regardless of the store flag.
+if [ "${MULTI_USER}" == "false" ] && { [ "${PIPELINES_STORE}" == "kubernetes" ] || [ "${POD_TO_POD_TLS_ENABLED}" == "true" ]; }; then
+  kubectl wait --for=condition=Ready certificate --all -n kubeflow --timeout=180s || EXIT_CODE=$?
+  if [[ $EXIT_CODE -ne 0 ]]
+  then
+    echo "Deploy unsuccessful. TLS certificates did not become Ready."
+    echo "----- certificates -----"
+    kubectl -n kubeflow describe certificate || true
+    echo "----- issuers -----"
+    kubectl -n kubeflow describe issuer || true
+    echo "----- cert-manager logs -----"
+    kubectl -n cert-manager logs deployment/cert-manager --tail=100 --prefix=true || true
+    kubectl -n cert-manager logs deployment/cert-manager-webhook --tail=100 --prefix=true || true
+    kubectl -n cert-manager logs deployment/cert-manager-cainjector --tail=100 --prefix=true || true
+    exit 1
+  fi
 fi
 
 # Check if all pods are running - (10 minutes)
@@ -280,7 +348,8 @@ if [ "${MULTI_USER}" == "true" ]; then
   # The profile controller is independent of the main KFP rollout until the
   # Profile is created below. Apply both first, then join their readiness gates
   # so controller startup is hidden behind the longer KFP rollout.
-  wait_for_pods_ready kubeflow "app.kubernetes.io/name=profile-controller" 180s "profile-controller pod"
+  wait_for_readiness kubeflow "app.kubernetes.io/name=profile-controller" 180s "profile-controller pod" \
+    wait --for=condition=Ready pods
 
   # Profile reconciliation makes a one-shot IAM request before creating the
   # user namespace artifact secret. Pod readiness alone does not prove that

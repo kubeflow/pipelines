@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -e
+set -eo pipefail
 
 SETUP_ENV="${SETUP_ENV:-true}"
 PYTEST_PARALLEL_WORKERS="${PYTEST_PARALLEL_WORKERS:-2}"
@@ -42,9 +42,32 @@ fi
 # cases bind-mount this file read-only at the same absolute path.
 export KFP_PACKAGE_PATH="${runtime_wheels[0]}"
 
+# The notebook and lightweight fixtures share one daemon across xdist workers.
+# Verify the tag after pulling: the SDK immediately looks it up by name.
+source "$(dirname "${BASH_SOURCE[0]}")/../.github/resources/scripts/helper-functions.sh"
+pull_and_verify() {
+  docker pull "$1" && docker image inspect "$1" >/dev/null
+}
+
+for image in python:3.11 registry.access.redhat.com/ubi9/python-311:latest; do
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    retry 3 5 pull_and_verify "$image"
+  fi
+done
+
+# Schedule the DockerRunner class together so workers do not race container creation.
 # Keep pytest capture enabled: xdist cannot forward worker stdout/stderr with -s.
 uv run python -m pytest sdk/python/test --ignore=sdk/python/test/runtime \
-  -v -m regression --cov=kfp -n "${PYTEST_PARALLEL_WORKERS}"
+  -v -m regression --cov=kfp --dist=loadscope -n "${PYTEST_PARALLEL_WORKERS}" \
+  --durations=30 --durations-min=0.1 --junitxml=sdk-regression.xml \
+  2>&1 | tee sdk-regression.log || {
+    status=$?
+    # Never replay container creation after an ambiguous daemon timeout.
+    timeout 10s docker info --format 'containers={{.Containers}} running={{.ContainersRunning}} driver={{.Driver}} cpus={{.NCPU}} memory={{.MemTotal}}' || true
+    exit "$status"
+  }
 
 uv run python -m pytest sdk/python/test/runtime -v -m regression \
-    --cov=kfp --cov-append -n "${PYTEST_PARALLEL_WORKERS}"
+    --cov=kfp --cov-append -n "${PYTEST_PARALLEL_WORKERS}" \
+    --durations=30 --durations-min=0.1 --junitxml=sdk-regression-runtime.xml \
+    2>&1 | tee sdk-regression-runtime.log

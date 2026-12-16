@@ -16,7 +16,7 @@ env:
 on:
   merge_group:
     types: [checks_requested]
-    branches: [master, main]
+    branches: [master, main, release-2.18]
   push:
     branches: [master, main]
 
@@ -24,6 +24,7 @@ on:
     paths:
       - '**/pyproject.toml'
       - 'uv.lock'
+      - '.github/workflows/e2e-nested.yml'
       - '.github/workflows/e2e-test.yml'
       - '.github/workflows/image-builds.yml'
       - '.github/workflows/ci-images.yml'
@@ -66,7 +67,7 @@ on:
         type: string
         default: ''
       queue_base_ref:
-        description: Queue target branch, master or main (internal queue dispatch)
+        description: Queue target branch, master, main, or release-2.18 (internal queue dispatch)
         required: false
         type: string
         default: ''
@@ -125,16 +126,16 @@ jobs:
       matrix:
         k8s_version: ["v1.36.1"]
         cache_enabled: ["true", "false"]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
         proxy: [ "false" ]
         # Automatic runs split the dominant Critical suite across two Kind
         # runners. Manual dispatch retains the historical unsharded labels.
-        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB", "E2EEssential", "E2EParallelNested"]') }}
+        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB"]') }}
         pod_to_pod_tls_enabled: [ "false" ]
         include:
           - k8s_version: "v1.33.12"
             cache_enabled: "false"
-            argo_version: "v4.0.13"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             test_label: "E2ECritical"
           - k8s_version: "v1.36.1"
             cache_enabled: "false"
@@ -150,7 +151,7 @@ jobs:
           # Schedule-only NVIDIA GPU lane (Kind + Fake GPU Operator fake backend).
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
-            argo_version: "v4.0.13"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             proxy: "false"
             test_label: "gpu-scheduling-check"
             pod_to_pod_tls_enabled: "false"
@@ -158,16 +159,15 @@ jobs:
           # 1.34.13 fixes multi-claim status flapping (kubernetes/kubernetes#142025).
           - k8s_version: "v1.34.13"
             cache_enabled: "true"
-            argo_version: "v4.0.13"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             proxy: "false"
             test_label: "dra-check"
             pod_to_pod_tls_enabled: "false"
-          # PostgreSQL lane — cache_enabled=true only (no pgx overlay for
-          # cache-disabled, proxy, or TLS).
-          # TODO: expand when additional standalone/postgresql/* overlays exist.
+          # PostgreSQL lane on the core overlay. The cache-disabled, proxy and
+          # TLS PostgreSQL overlays are covered by the API server tests.
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
-            argo_version: "v4.1.6"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_version }}"
             proxy: "false"
             pod_to_pod_tls_enabled: "false"
             db_type: "pgx"
@@ -236,6 +236,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' && steps.install-dra-driver.outcome != 'failure' }}
         id: deploy
         with:
@@ -287,10 +288,6 @@ jobs:
             TEST_LABEL="E2ECritical && $TEST_LABEL"
           elif [ "$TEST_LABEL" == "E2ECritical" ] || [ "$TEST_LABEL" == "E2EEssential" ]; then
             NUMBER_OF_NODES=10
-          elif [ "$TEST_LABEL" == "E2EParallelNested" ]; then
-            # Each spec fans out into nested child pipelines, so retain its
-            # historical lower cap instead of using the global default.
-            NUMBER_OF_NODES=3
           fi
 
           # Explicit dispatch inputs take precedence over automatic lane caps.
@@ -322,6 +319,33 @@ jobs:
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
 
+  # Keep the retry decision local to each Essential and nested configuration. Manual
+  # dispatch continues to use the operator's label and worker count above.
+  nested-pipelines:
+    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    needs: image-artifacts-ready
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s_version: ["v1.36.1"]
+        cache_enabled: ["true", "false"]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
+        suite:
+          - {label: E2EParallelNested, workers: '3'}
+          - {label: E2EEssential, workers: '10'}
+    name: End to End ${{ matrix.suite.label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }}
+    uses: ./.github/workflows/e2e-nested.yml
+    with:
+      test_label: ${{ matrix.suite.label }}
+      num_parallel_nodes: ${{ matrix.suite.workers }}
+      image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
+      k8s_version: ${{ matrix.k8s_version }}
+      cache_enabled: ${{ format('{0}', matrix.cache_enabled) }}
+      argo_version: ${{ matrix.argo_version }}
+
   dag-scale-test:
     needs: image-artifacts-ready
     name: DAG Scale Test - 120 nodes
@@ -344,10 +368,11 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           cache_enabled: "false"
-          argo_version: "v4.1.6"
+          argo_version: "${{ needs.image-artifacts-ready.outputs.argo_version }}"
           image_path: images_${{ github.run_id }}
           image_tag: latest
           image_registry: kind-registry:5000
@@ -376,16 +401,8 @@ jobs:
         multi_user: [ "true" ]
         db_type: ["mysql", "pgx"]
         test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical"]' || '["E2ECriticalShardA", "E2ECriticalShardB"]') }}
-        exclude:
-          # PostgreSQL has no cache-disabled multi-user overlay.
-          - db_type: "pgx"
-            cache_enabled: "false"
-        include:
-          # Keep both PostgreSQL shards on the supported non-proxy overlay.
-          - db_type: "pgx"
-            artifact_proxy: "false"
       fail-fast: false
-    name: End to End Critical Scenario Multi User ${{ matrix.test_label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} multiUser=${{ matrix.multi_user }} artifactProxy=${{ matrix.artifact_proxy || matrix.cache_enabled }} dbType=${{ matrix.db_type }}
+    name: End to End Critical Scenario Multi User ${{ matrix.test_label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} multiUser=${{ matrix.multi_user }} artifactProxy=${{ matrix.cache_enabled }} dbType=${{ matrix.db_type }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -401,6 +418,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:
@@ -409,9 +427,7 @@ jobs:
           multi_user: "true"
           # The cache-enabled multi-user variant is the artifact-proxy
           # compatibility lane; both automatic Critical shards exercise it.
-          # pgx include sets artifact_proxy explicitly to "false" because no
-          # multiuser/postgresql/artifact-proxy overlay exists yet.
-          artifact_proxy: ${{ matrix.artifact_proxy || matrix.cache_enabled }}
+          artifact_proxy: ${{ matrix.cache_enabled }}
           db_type: ${{ matrix.db_type }}
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -446,7 +462,7 @@ jobs:
 
       - name: Test Artifact Proxy
         id: test-artifact-proxy
-        if: ${{ steps.deploy.outcome == 'success' && (matrix.artifact_proxy || matrix.cache_enabled) == 'true' }}
+        if: ${{ steps.deploy.outcome == 'success' && matrix.cache_enabled == 'true' }}
         shell: bash
         env:
           USER_NAMESPACE: ${{ env.USER_NAMESPACE }}
@@ -489,7 +505,7 @@ jobs:
       matrix:
         k8s_version: [ "v1.36.1" ]
         cache_enabled: [ "true", "false" ]
-        argo_version: [ "v4.0.13" ]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}" ]
         proxy: [ "false" ]
         test_label: [ "MLflow" ]
         pod_to_pod_tls_enabled: [ "false" ]
@@ -508,7 +524,7 @@ jobs:
           # PostgreSQL lane for KFP database — cache_enabled=true only.
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
-            argo_version: "v4.0.13"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             proxy: "false"
             test_label: "MLflow"
             pod_to_pod_tls_enabled: "false"
@@ -536,6 +552,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:
@@ -553,7 +570,7 @@ jobs:
 
       - name: Deploy MLflow with Kubernetes auth
         id: deploy-mlflow
-        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@518de9f9c6caa1c54f7e32456377e70ece7166a2
+        uses: opendatahub-io/mlflow-operator/.github/actions/deploy@277fee96f84fe0c9207560a9a2dfcc6698970159
         if: ${{ steps.create-cluster.outcome == 'success' && matrix.mlflow_auth_type == 'kubernetes' }}
         with:
           namespace: 'opendatahub'

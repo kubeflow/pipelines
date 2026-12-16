@@ -15,6 +15,7 @@
 package resolver
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
@@ -124,7 +125,7 @@ func TestResolveTaskOutputParameter_FindsIterationScopedNonRuntimeProducer(t *te
 
 			paramSpec := common.InputParamTaskOutput("produce", "result")
 
-			resolved, err := resolveTaskOutputParameter(opts, paramSpec)
+			resolved, err := resolveTaskOutputParameter(opts, paramSpec, newRunIndex(opts.Run))
 			require.NoError(t, err)
 			require.NotNil(t, resolved)
 			assert.Equal(t, "resolved", resolved.GetValue().GetStringValue())
@@ -294,6 +295,180 @@ func TestResolveParameters_AppliesSelectorAndStringCoercion(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, parameters, 1)
 	assert.Equal(t, "42", parameters[0].ParameterIO.GetValue().GetStringValue())
+}
+
+func TestResolveParameters_StaticCollectionPreservesOrderAndSelectors(t *testing.T) {
+	first, err := structpb.NewValue(map[string]interface{}{"name": "first"})
+	require.NoError(t, err)
+	second, err := structpb.NewValue(map[string]interface{}{"name": "second"})
+	require.NoError(t, err)
+
+	opts := common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+					{ParameterKey: "first", Value: first},
+					{ParameterKey: "second", Value: second},
+				},
+			},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"names": {
+						Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
+							ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{
+								Items: []*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "first",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "second",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+									{
+										Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+											ComponentInputParameter: "first",
+										},
+										ParameterExpressionSelector: "struct_value.name",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"names": {ParameterType: pipelinespec.ParameterType_LIST},
+				},
+			},
+		},
+	}
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, parameters[0].ParameterIO.GetType())
+	values := parameters[0].ParameterIO.GetValue().GetListValue().GetValues()
+	require.Len(t, values, 3)
+	assert.Equal(t, []string{"first", "second", "first"}, []string{
+		values[0].GetStringValue(),
+		values[1].GetStringValue(),
+		values[2].GetStringValue(),
+	})
+}
+
+func staticParameterListOptions(
+	t *testing.T,
+	parentInputs map[string]interface{},
+	items ...*pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec,
+) common.Options {
+	t.Helper()
+	parameters := make([]*apiv2.PipelineTask_InputOutputs_IOParameter, 0, len(parentInputs))
+	for key, raw := range parentInputs {
+		value, err := structpb.NewValue(raw)
+		require.NoError(t, err)
+		parameters = append(parameters, &apiv2.PipelineTask_InputOutputs_IOParameter{ParameterKey: key, Value: value})
+	}
+	return common.Options{
+		ParentTask: &apiv2.PipelineTask{
+			Inputs: &apiv2.PipelineTask_InputOutputs{Parameters: parameters},
+		},
+		Task: &pipelinespec.PipelineTaskSpec{
+			Inputs: &pipelinespec.TaskInputsSpec{
+				Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+					"values": {
+						Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterList{
+							ParameterList: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListSpec{Items: items},
+						},
+					},
+				},
+			},
+		},
+		Component: &pipelinespec.ComponentSpec{
+			InputDefinitions: &pipelinespec.ComponentInputsSpec{
+				Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{
+					"values": {ParameterType: pipelinespec.ParameterType_LIST},
+				},
+			},
+		},
+	}
+}
+
+func referenceItem(name, selector string) *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec {
+	return &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_ComponentInputParameter{
+			ComponentInputParameter: name,
+		},
+		ParameterExpressionSelector: selector,
+	}
+}
+
+func constantItem(t *testing.T, raw interface{}) *pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec {
+	t.Helper()
+	value, err := structpb.NewValue(raw)
+	require.NoError(t, err)
+	return &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec{
+		Kind: &pipelinespec.TaskInputsSpec_InputParameterSpec_ParameterListItemSpec_Constant{Constant: value},
+	}
+}
+
+func TestResolveParameters_StaticListPreservesTypedReferencesAndConstants(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"count": 3.0, "enabled": true, "text": `say "hi" \ bye`},
+		referenceItem("count", ""),
+		constantItem(t, `a "quoted" \ constant`),
+		referenceItem("enabled", ""),
+		constantItem(t, []interface{}{1.0, "nested"}),
+		referenceItem("text", ""),
+		constantItem(t, false),
+	)
+
+	parameters, err := resolveParameters(opts)
+	require.NoError(t, err)
+	require.Len(t, parameters, 1)
+	got := parameters[0].ParameterIO.GetValue().AsInterface()
+	assert.Equal(t, []interface{}{
+		3.0,
+		`a "quoted" \ constant`,
+		true,
+		[]interface{}{1.0, "nested"},
+		`say "hi" \ bye`,
+		false,
+	}, got)
+}
+
+func TestResolveParameters_StaticListRejectsNonScalarSelectorResult(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"config": `{"items": [1, 2]}`},
+		referenceItem("config", `parseJson(string_value)["items"]`),
+	)
+
+	_, err := resolveParameters(opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must resolve to scalar values")
+}
+
+func TestResolveParameters_StaticListRejectsSelectorOnConstant(t *testing.T) {
+	constant := constantItem(t, "value")
+	constant.ParameterExpressionSelector = "string_value"
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"name": "first"},
+		referenceItem("name", ""),
+		constant,
+	)
+
+	_, err := resolveParameters(opts)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "selector is invalid on a constant item")
 }
 
 func TestResolveParameters_ValidatesLiterals(t *testing.T) {
@@ -485,7 +660,7 @@ func TestResolveTaskOutputParameter_EmptyLoopProducesEmptyCollection(t *testing.
 		IterationIndex: -1,
 	}
 
-	resolved, err := resolveTaskOutputParameter(opts, common.InputParamTaskOutput("loop", "result"))
+	resolved, err := resolveTaskOutputParameter(opts, common.InputParamTaskOutput("loop", "result"), newRunIndex(opts.Run))
 	require.NoError(t, err)
 	require.NotNil(t, resolved)
 	assert.Equal(t, apiv2.IOType_COLLECTED_INPUTS, resolved.GetType())
@@ -587,5 +762,269 @@ func iteratorParameter(
 			TaskName:  "producer",
 			Iteration: util.Int64Pointer(iteration),
 		},
+	}
+}
+
+// A task inside a ParallelFor body, including one compiled into an exit
+// lifecycle hook, resolves the loop item from the loop task's inputs. Those
+// inputs hold one entry per iteration under the same parameter key, so the
+// iteration index is what disambiguates them. Resolving without it would return
+// the first iteration's value for every iteration.
+func TestResolveParameterComponentInputParameter_SelectsMatchingIteration(t *testing.T) {
+	const itemKey = "pipelinechannel--loop-item-param-1"
+	loopTask := &apiv2.PipelineTask{
+		TaskId: "loop-dag-1",
+		Name:   "for-loop-1",
+		Type:   apiv2.PipelineTask_LOOP,
+		Inputs: &apiv2.PipelineTask_InputOutputs{
+			Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{
+				{
+					ParameterKey: itemKey,
+					Type:         apiv2.IOType_ITERATOR_INPUT,
+					Value:        structpb.NewStringValue("A"),
+					Producer: &apiv2.IOProducer{
+						TaskName:  "for-loop-1",
+						Iteration: util.Int64Pointer(0),
+					},
+				},
+				{
+					ParameterKey: itemKey,
+					Type:         apiv2.IOType_ITERATOR_INPUT,
+					Value:        structpb.NewStringValue("B"),
+					Producer: &apiv2.IOProducer{
+						TaskName:  "for-loop-1",
+						Iteration: util.Int64Pointer(1),
+					},
+				},
+			},
+		},
+	}
+
+	for _, test := range []struct {
+		iterationIndex int
+		want           string
+	}{
+		{iterationIndex: 0, want: "A"},
+		{iterationIndex: 1, want: "B"},
+	} {
+		opts := common.Options{
+			ParentTask:     loopTask,
+			Run:            &apiv2.Run{RunId: "run-1"},
+			IterationIndex: test.iterationIndex,
+		}
+		resolved, err := resolveParameterComponentInputParameter(
+			opts,
+			common.InputParamComponent(itemKey),
+			loopTask.GetInputs().GetParameters(),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, resolved)
+		assert.Equal(t, test.want, resolved.GetValue().GetStringValue(),
+			"iteration %d resolved the wrong loop item", test.iterationIndex)
+		require.NotNil(t, resolved.GetProducer().Iteration)
+		assert.Equal(t, int64(test.iterationIndex), *resolved.GetProducer().Iteration)
+	}
+}
+
+// Loop children are keyed by task name, parent DAG task id and iteration
+// index, so a consumer in the same loop body must carry the iteration index to
+// find its sibling producer.
+func TestResolveTaskOutputParameter_RequiresIterationIndexForLoopSibling(t *testing.T) {
+	parentTaskID := "loop-dag-1"
+	loopTask := &apiv2.PipelineTask{
+		TaskId: parentTaskID,
+		Name:   "for-loop-1",
+		Type:   apiv2.PipelineTask_LOOP,
+	}
+	var producers []*apiv2.PipelineTask
+	for index, value := range []string{"A-out", "B-out"} {
+		producers = append(producers, &apiv2.PipelineTask{
+			TaskId:       fmt.Sprintf("produce-%d", index),
+			Name:         "produce",
+			ParentTaskId: util.StringPointer(parentTaskID),
+			Type:         apiv2.PipelineTask_RUNTIME,
+			TypeAttributes: &apiv2.PipelineTask_TypeAttributes{
+				IterationIndex: util.Int64Pointer(int64(index)),
+			},
+			Outputs: &apiv2.PipelineTask_InputOutputs{
+				Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{{
+					ParameterKey: "Output",
+					Value:        structpb.NewStringValue(value),
+					Producer:     &apiv2.IOProducer{TaskName: "produce"},
+				}},
+			},
+		})
+	}
+	paramSpec := common.InputParamTaskOutput("produce", "Output")
+
+	for _, test := range []struct {
+		iterationIndex int
+		want           string
+	}{
+		{iterationIndex: 0, want: "A-out"},
+		{iterationIndex: 1, want: "B-out"},
+	} {
+		opts := common.Options{
+			ParentTask:     loopTask,
+			Run:            &apiv2.Run{RunId: "run-1", Tasks: producers},
+			IterationIndex: test.iterationIndex,
+		}
+		resolved, err := resolveTaskOutputParameter(opts, paramSpec, newRunIndex(opts.Run))
+		require.NoError(t, err)
+		require.NotNil(t, resolved)
+		assert.Equal(t, test.want, resolved.GetValue().GetStringValue())
+	}
+
+	// Without an iteration index the lookup key loses its iteration suffix and
+	// no sibling producer matches, even though both producers succeeded.
+	opts := common.Options{
+		ParentTask:     loopTask,
+		Run:            &apiv2.Run{RunId: "run-1", Tasks: producers},
+		IterationIndex: -1,
+	}
+	_, err := resolveTaskOutputParameter(opts, paramSpec, newRunIndex(opts.Run))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "produce_"+parentTaskID+" not found")
+}
+
+// upstreamProducer returns a task named name under "root-id" in the given
+// state, with outputs when they are set.
+func upstreamProducer(name string, state apiv2.PipelineTask_TaskState, outputs *apiv2.PipelineTask_InputOutputs) *apiv2.PipelineTask {
+	if outputs == nil {
+		outputs = &apiv2.PipelineTask_InputOutputs{}
+	}
+	return &apiv2.PipelineTask{
+		TaskId:       name + "-id",
+		Name:         name,
+		ParentTaskId: util.StringPointer("root-id"),
+		Type:         apiv2.PipelineTask_RUNTIME,
+		State:        state,
+		Outputs:      outputs,
+	}
+}
+
+func TestResolveParameters_IterationProducerLeavesStoredProducersUnchanged(t *testing.T) {
+	loopInput := &apiv2.PipelineTask_InputOutputs_IOParameter{
+		ParameterKey: "pipelinechannel--train-Output",
+		Type:         apiv2.IOType_TASK_OUTPUT_INPUT,
+		Value:        structpb.NewStringValue("trained"),
+		Producer:     &apiv2.IOProducer{TaskName: "train"},
+	}
+	loop := &apiv2.PipelineTask{
+		TaskId: "loop-id", Name: "for-loop", Type: apiv2.PipelineTask_LOOP,
+		Inputs: &apiv2.PipelineTask_InputOutputs{Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{loopInput}},
+	}
+	// A nested pipeline in the iteration exports its child's output without an iteration.
+	nested := upstreamProducer("nested", apiv2.PipelineTask_SUCCEEDED, &apiv2.PipelineTask_InputOutputs{
+		Parameters: []*apiv2.PipelineTask_InputOutputs_IOParameter{{
+			ParameterKey: "Output", Type: apiv2.IOType_OUTPUT, Value: structpb.NewStringValue("nested"),
+			Producer: &apiv2.IOProducer{TaskName: "child"},
+		}},
+	})
+	nested.Type = apiv2.PipelineTask_DAG
+	nested.ParentTaskId = util.StringPointer(loop.GetTaskId())
+	nested.TypeAttributes = &apiv2.PipelineTask_TypeAttributes{IterationIndex: util.Int64Pointer(1)}
+	stringInput := &pipelinespec.ComponentInputsSpec_ParameterSpec{ParameterType: pipelinespec.ParameterType_STRING}
+
+	parameters, err := resolveParameters(common.Options{
+		Run:            &apiv2.Run{Tasks: []*apiv2.PipelineTask{loop, nested}},
+		ParentTask:     loop,
+		IterationIndex: 1,
+		Task: &pipelinespec.PipelineTaskSpec{Inputs: &pipelinespec.TaskInputsSpec{
+			Parameters: map[string]*pipelinespec.TaskInputsSpec_InputParameterSpec{
+				"outside": common.InputParamComponent("pipelinechannel--train-Output"),
+				"nested":  common.InputParamTaskOutput("nested", "Output"),
+			},
+		}},
+		Component: &pipelinespec.ComponentSpec{InputDefinitions: &pipelinespec.ComponentInputsSpec{
+			Parameters: map[string]*pipelinespec.ComponentInputsSpec_ParameterSpec{"outside": stringInput, "nested": stringInput},
+		}},
+	})
+	require.NoError(t, err)
+	require.Len(t, parameters, 2)
+	for _, parameter := range parameters {
+		assert.Equal(t, util.Int64Pointer(1), parameter.ParameterIO.GetProducer().Iteration, parameter.Key)
+	}
+	assert.Nil(t, loopInput.GetProducer().Iteration)
+	assert.Nil(t, nested.GetOutputs().GetParameters()[0].GetProducer().Iteration)
+}
+
+func TestResolveParameters_StaticListValidatesLiterals(t *testing.T) {
+	allowed := structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{
+		structpb.NewNumberValue(1), structpb.NewNumberValue(2),
+	}})
+	for second, wantErr := range map[float64]bool{2: false, 3: true} {
+		t.Run(fmt.Sprintf("second item %v", second), func(t *testing.T) {
+			opts := staticParameterListOptions(t,
+				map[string]interface{}{"first": 1.0, "second": second},
+				referenceItem("first", ""),
+				referenceItem("second", ""),
+			)
+			opts.Component.GetInputDefinitions().GetParameters()["values"].Literals = []*structpb.Value{allowed}
+
+			parameters, err := resolveParameters(opts)
+			if wantErr {
+				require.ErrorContains(t, err, `validating parameter "values"`)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, parameters, 1)
+			assert.Equal(t, []interface{}{1.0, 2.0}, parameters[0].ParameterIO.GetValue().AsInterface())
+		})
+	}
+}
+
+func TestResolveParameters_StaticListRejectsNullConstant(t *testing.T) {
+	opts := staticParameterListOptions(t,
+		map[string]interface{}{"name": "a"},
+		referenceItem("name", ""),
+		constantItem(t, nil),
+	)
+	_, err := resolveParameters(opts)
+	require.ErrorContains(t, err, "list item 1: static list items must not be null")
+}
+
+func TestResolveParameters_StaticListRejectsNullTaskOutput(t *testing.T) {
+	opts := flatFanInOptions(2)
+	opts.Task.Inputs.Artifacts = nil
+	opts.Run.GetTasks()[2].GetOutputs().GetParameters()[0].Value = structpb.NewNullValue()
+	_, err := resolveParameters(opts)
+	require.ErrorContains(t, err, "list item 1: static list items must not be null")
+}
+
+func TestResolveParameters_DefaultReplacesWorkspacePath(t *testing.T) {
+	for name, test := range map[string]struct {
+		parameterType pipelinespec.ParameterType_ParameterTypeEnum
+		defaultValue  interface{}
+		expected      interface{}
+	}{
+		"list": {
+			parameterType: pipelinespec.ParameterType_LIST,
+			defaultValue:  []interface{}{"{{$.workspace_path}}/model", "other"},
+			expected:      []interface{}{"/kfp-workspace/model", "other"},
+		},
+		"string": {
+			parameterType: pipelinespec.ParameterType_STRING,
+			defaultValue:  "{{$.workspace_path}}/model",
+			expected:      "/kfp-workspace/model",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defaultValue, err := structpb.NewValue(test.defaultValue)
+			require.NoError(t, err)
+			opts := staticParameterListOptions(t, nil)
+			opts.Task.Inputs.Parameters = nil
+			opts.Component.InputDefinitions.Parameters["values"] = &pipelinespec.ComponentInputsSpec_ParameterSpec{
+				ParameterType: test.parameterType,
+				DefaultValue:  defaultValue,
+				IsOptional:    true,
+			}
+
+			parameters, err := resolveParameters(opts)
+			require.NoError(t, err)
+			require.Len(t, parameters, 1)
+			assert.Equal(t, test.expected, parameters[0].ParameterIO.GetValue().AsInterface())
+			assert.Equal(t, test.defaultValue, defaultValue.AsInterface(), "the pipeline spec must not change")
+		})
 	}
 }
