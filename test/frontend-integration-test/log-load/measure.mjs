@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { promisify } from 'node:util';
 
 const burst = process.env.BURST === '1';
+const submit = process.env.SUBMIT === '1';
+const submitted = new Set();
 const exec = promisify(execFile);
 async function usage() {
   const { stdout } = await exec(
@@ -58,7 +60,35 @@ function logCase(i, tenant) {
 }
 
 function control(op, tenant) {
-  const path = op === 'list' ? '?namespace=logs-' + tenant : '/run-' + tenant + '/tasks';
+  if (op === 'submit') {
+    // Same inline pipeline shape as the API server's one-off run fixture.
+    const data = {
+      display_name: 'log-load-' + crypto.randomUUID(),
+      namespace: 'logs-' + tenant,
+      runtime_config: {},
+      pipeline_spec: {
+        pipelineInfo: { name: 'log-load' },
+        schemaVersion: '2.1.0',
+        root: {
+          dag: {
+            tasks: {
+              echo: { taskInfo: { name: 'echo' }, componentRef: { name: 'comp-echo' } },
+            },
+          },
+        },
+        components: { 'comp-echo': { executorLabel: 'exec-echo' } },
+        deploymentSpec: {
+          executors: {
+            'exec-echo': { container: { image: 'busybox:1.37', command: ['echo', 'hello'] } },
+          },
+        },
+      },
+    };
+    return { op, tenant, path: '/apis/v2/runs', data };
+  }
+  // Keep the oldest seeded rows on page one as new runs accumulate.
+  const sort = submit ? '&sort_by=created_at%20asc&page_size=4' : '';
+  const path = op === 'list' ? '?namespace=logs-' + tenant + sort : '/run-' + tenant + '/tasks';
   return { op, tenant, path: '/apis/v2/runs' + path };
 }
 
@@ -68,7 +98,12 @@ async function read(url, spec) {
   const start = performance.now();
   try {
     const res = await fetch(url + path, {
-      headers: { 'kubeflow-userid': tenant + '@example.test', 'accept-encoding': 'identity' },
+      headers: {
+        'kubeflow-userid': tenant + '@example.test',
+        'accept-encoding': 'identity',
+        ...(spec.data && { 'content-type': 'application/json' }),
+      },
+      ...(spec.data && { method: 'POST', body: JSON.stringify(spec.data) }),
       signal: AbortSignal.timeout(8000),
       redirect: 'error',
     });
@@ -85,6 +120,13 @@ async function read(url, spec) {
     if (res.status !== 200) row.error = 'HTTP ' + res.status;
     else if (op === 'log') {
       if (!body.equals(expected.get(key))) row.error = 'wrong content';
+    } else if (op === 'submit') {
+      const run = JSON.parse(body);
+      if (!run.run_id || submitted.has(run.run_id) || run.display_name !== spec.data.display_name) {
+        row.error = 'invalid submission response';
+      } else {
+        submitted.add(run.run_id);
+      }
     } else {
       const data = JSON.parse(body);
       const items = op === 'list' ? data.runs : data.tasks;
@@ -111,6 +153,7 @@ async function benchmark(mode, api, reader) {
       for (const spec of [
         control('list', tenant),
         control('tasks', tenant),
+        ...(submit ? [control('submit', tenant)] : []),
         ...[0, 1, 2, 3].map((i) => logCase(i, tenant)),
       ]) {
         const row = await read(spec.op === 'log' ? ui : backend, spec);
@@ -161,12 +204,19 @@ async function run({ mode, reader, child, ui, backend }) {
       rows.push({ at, sent, ...row });
     }
     const duration = burst ? 5000 : 20000;
-    for (let at = 0; at < duration; at += 200) {
-      const tenant = at % 400 ? 'a' : 'b';
+    // Leave room for the two namespace checks on each one-off creation.
+    const interval = submit ? 250 : 200;
+    for (let at = 0; at < duration; at += interval) {
+      const tenant = (at / interval) % 2 ? 'a' : 'b';
       jobs.push(
         schedule(at, control('list', tenant)),
         schedule(at + 100, control('tasks', tenant)),
       );
+    }
+    if (submit) {
+      for (let at = 150; at < duration; at += 1000) {
+        jobs.push(schedule(at, control('submit', at % 2000 === 150 ? 'a' : 'b')));
+      }
     }
     for (let i = 0; i < viewers * (burst ? 1 : 2); i++) {
       const at = burst ? 1000 : (i * 10000) / viewers;
@@ -189,6 +239,7 @@ async function run({ mode, reader, child, ui, backend }) {
         mode,
         reader,
         burst,
+        ...(submit && { submit }),
         viewers,
         peak,
         duration,
