@@ -23,13 +23,14 @@ retry_ci_mysql_init() {
   local kube=(kubectl --context "$context" -n kubeflow)
   patch=$("${kube[@]}" get deployment mysql -o json --request-timeout=10s | jq -er '
     .spec.template.spec as $pod |
-    select(.metadata.uid and .metadata.resourceVersion and .spec.strategy.type == "Recreate" and
+    select(.metadata.uid and .metadata.generation and .spec.strategy.type == "Recreate" and
       $pod.containers[0].name == "mysql" and
       $pod.volumes[0].persistentVolumeClaim.claimName == "mysql-pv-claim" and
       $pod.volumes[0].name == $pod.containers[0].volumeMounts[0].name and
       $pod.containers[0].volumeMounts[0].mountPath == "/var/lib/mysql" and
       ($pod.containers[0].volumeMounts[0] | has("subPath") or has("subPathExpr") | not)) |
-    [{op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
+    [{op:"test", path:"/metadata/uid", value:.metadata.uid},
+     {op:"test", path:"/metadata/generation", value:.metadata.generation},
      {op:"add", path:"/spec/template/spec/containers/0/volumeMounts/0/subPath",
       value:("ci-retry-" + .metadata.uid)}]') || return 1
   echo "::warning::MySQL initialization blocked by MY-010457. Retrying once on a fresh CI subdirectory."
@@ -43,7 +44,7 @@ mysql_connection=(--protocol=TCP --host=127.0.0.1 --port=3306 --user=root)
 
 wait_for_mysql_tcp() {
   local namespace="$1" target="$2" wait_seconds="$3" result deadline
-  local bootstrap=${4:-} previous current first_error=""
+  local bootstrap=${4:-} previous current log line code reported=" "
   deadline=$((SECONDS + wait_seconds))
   while (( SECONDS < deadline )); do
     if result=$(timeout -k 2s 8s kubectl -n "$namespace" exec "$target" -c mysql -- mysql --no-defaults "${mysql_connection[@]}" \
@@ -59,15 +60,23 @@ wait_for_mysql_tcp() {
       # terminated container may be the only one with the initialization error.
       previous=$("${logs[@]}" --previous 2>/dev/null) || previous=""
       current=$("${logs[@]}" 2>/dev/null) || current=""
-      # Surface the first observed error code before a restart replaces it.
-      # Avoid echoing arbitrary database output into the workflow log.
-      if [[ -z $first_error && "$previous$current" =~ \[ERROR\][[:space:]]+\[(MY-[0-9]+)\] ]]; then
-        first_error=${BASH_REMATCH[1]}
-        echo "First observed MySQL startup error: $first_error" >&2
-      fi
+      # Report distinct codes only for the container that aborted. MY-010338
+      # (missing error-message file) is also emitted by healthy fixtures.
+      for log in "$previous" "$current"; do
+        [[ $log == *'[ERROR] [MY-010119]'* ]] || continue
+        while IFS= read -r line; do
+          [[ $line =~ \[ERROR\][[:space:]]+\[(MY-[0-9]+)\] ]] || continue
+          code=${BASH_REMATCH[1]}
+          [[ $code != MY-010338 && $reported != *" $code "* ]] || continue
+          reported+="$code "
+          echo "MySQL startup aborted with error code: $code" >&2
+        done <<< "$log"
+      done
       if [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
         retry_ci_mysql_init "$bootstrap" || return 1
         bootstrap=""
+        deadline=$((SECONDS + wait_seconds))
+        continue
       fi
     fi
     sleep 2

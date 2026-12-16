@@ -18,5 +18,7 @@ labels:
 # rollout completes. The child status CEL constraint applies immediately.
 #
 # Update metacontroller CRD:
-# Copy the upstream file at the controller image tag to crd.yaml.
+# Copy the linked release file to crd.yaml and update the tag and SHA-256
+# in metacontroller_crd_test.py. The schema may be newer than the running
+# controller during a staged rollout.
 # Upstream file: https://github.com/metacontroller/metacontroller/blob/v4.22.7/manifests/production/metacontroller-crds-v1.yaml

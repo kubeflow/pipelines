@@ -297,6 +297,7 @@ apply_manifests() {
   kubectl kustomize --load-restrictor LoadRestrictionsNone "${TEST_MANIFESTS}" | kubectl apply -f -
 }
 
+# shellcheck source=.github/resources/scripts/ci-mysql.sh
 source "${C_DIR}/ci-mysql.sh"
 mysql_bootstrap=""
 if [[ "$DB_TYPE" != pgx && "$MULTI_USER" == false ]]; then
