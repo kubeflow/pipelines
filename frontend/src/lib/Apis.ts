@@ -78,6 +78,27 @@ const crossBrowserFetch: FetchAPI = (url, init) =>
 /** The run was authorized, but the requested log source was absent. */
 export class LogSourceUnavailableError extends Error {}
 
+export class RateLimitError extends Error {
+  readonly retryAt: number;
+
+  constructor(message: string, retryAfter: string | null) {
+    super(message || 'Too many requests. Retry later.');
+    const now = Date.now();
+    const value = retryAfter?.trim() || '';
+    const until = /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value);
+    this.retryAt = Number.isFinite(until) ? Math.max(until, now) : now + 10_000;
+  }
+}
+
+async function readResponseText(response: Response): Promise<string> {
+  // The status and retry delay remain authoritative even if the error body is interrupted.
+  if (response.status === 429) {
+    const message = await response.text().catch(() => '');
+    throw new RateLimitError(message, response.headers.get('Retry-After'));
+  }
+  return response.text();
+}
+
 export class Apis {
   /**
    * Get pod logs
@@ -104,7 +125,7 @@ export class Apis {
       redirect: 'error',
       signal,
     });
-    const text = await response.text();
+    const text = await readResponseText(response);
     if (response.ok) {
       return text;
     }
@@ -502,7 +523,7 @@ export class Apis {
   ): Promise<string> {
     init = Object.assign(init || {}, { credentials: 'same-origin' });
     const response = await fetch((apisPrefix || '') + path + (query ? '?' + query : ''), init);
-    const responseText = await response.text();
+    const responseText = await readResponseText(response);
     if (response.ok) {
       return responseText;
     } else {
