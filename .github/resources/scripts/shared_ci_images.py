@@ -372,7 +372,7 @@ def producer_recovery(identity):
     if queue_identity(identity):
         return (
             'check the queue base before retrying. If stale, do not rerun. '
-            'Follow the fresh dispatch procedure in docs/agents/ci.md'
+            'Follow the fresh dispatch procedure in docs/agents/ci.md#recover-from-a-stale-queue-base'
         )
     return 'rerun the complete producer, then consumers'
 
@@ -804,7 +804,7 @@ def validate_artifact(
     require(
         artifact.get('expired') is False
         or (allow_expired and artifact.get('expired') is True),
-        'Artifact expired; rerun complete producer',
+        f'Artifact expired; {producer_recovery(identity)}',
     )
     require(
         type(artifact.get('size_in_bytes')) is int
@@ -835,7 +835,9 @@ def named_artifact(artifacts, identity, name):
     artifact = validate_artifact(found[0], identity, name, allow_expired=True)
     if artifact['expired']:
         raise UnavailableArtifact(
-            'Artifact expired; rerun complete producer', name, artifact['id']
+            f'Artifact expired; {producer_recovery(identity)}',
+            name,
+            artifact['id'],
         )
     return artifact
 

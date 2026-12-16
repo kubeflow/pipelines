@@ -2833,7 +2833,7 @@ class AutomaticRetryTest(unittest.TestCase):
         marker = self.pause_marker(fixture)
         self.assertTrue(
             marker['description'].startswith(
-                'Shared CI outage paused retries until 2026-11-13T13:15:00.000Z'
+                'Possible shared CI outage, retries paused until 2026-11-13T13:15:00.000Z'
             )
         )
         fixture['statuses'][0].insert(0, marker)
@@ -2901,6 +2901,11 @@ class AutomaticRetryTest(unittest.TestCase):
         result = run_case(**fixture)
         self.assertNotIn('error', result)
         self.assertEqual(result['writes'], [])
+        self.assertTrue(
+            self.pause_marker(fixture)['description'].startswith(
+                'Possible shared CI outage'
+            )
+        )
         peers = [
             call['options']['run_id']
             for call in result['calls']
