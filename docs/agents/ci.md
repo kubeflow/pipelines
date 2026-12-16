@@ -290,23 +290,18 @@ shipped PostgreSQL manifests. It does not enable PostgreSQL deployment in the
 2.18 release matrices or resolve the MLMD concurrency limitation in #14353.
 The path-filtered PR workflow and manual dispatch use Kind, render the candidate
 manifests, and retain their PVC, PGDATA, service-account and security settings.
-The only initial deployment override is the old same-major database image:
-18.7-alpine3.23 for the default database and 14.25-alpine3.23 for the legacy
-metadata overlay, both pinned by digest in `PROFILES`. For every later image
-bump, advance each affected baseline to the previously shipped manifest image
-and digest so this lane tests the immediately preceding supported image.
-Do not refresh baseline digests independently of that transition.
+The only initial deployment override is the previous PostgreSQL 18 image,
+18.7-alpine3.23, pinned by digest in `PROFILES`. For each image bump, set
+the baseline to the previously shipped manifest image and digest. Do not
+refresh the baseline independently.
 
-Each lane retains the same PVC and database identity while replacing the image
-with the digest-pinned candidate from the manifest. It checks records, JSONB
-queries, indexes, a subsequent write and a further pod restart. The 18 lane calls
-KFP's real database initialization/migration code and preserves an experiment;
-the 14 lane uses the actual MLMD deployment and verifies a metadata artifact
-through gRPC before and after the database replacement and restart. This checks
-single-client persistence, not concurrent MLMD type creation. Both lanes upload
-rendered manifests, a success receipt, pod logs and volume events. Command or
-application failures cannot create a passing receipt, and pipeline `pipefail`
-preserves errors when saving console output.
+The test runs KFP's database initialization and migration code and preserves
+an experiment across the image change. It verifies the PVC, database identity,
+records, JSONB queries, indexes and a subsequent write after a pod restart.
+The job uploads rendered manifests, a receipt, pod logs and volume events.
+A failed command cannot produce a passing receipt. The separate PostgreSQL 14
+MLMD test retired with the standalone metadata overlay. The PostgreSQL 18
+test does not exercise MLMD or qualify major-version upgrades.
 
 ## JavaScript dependency security guards
 
@@ -386,33 +381,29 @@ The backend and metadata writer projects select Python 3.11,
 matching their runtime images. SDK and Kubernetes platform development tooling
 also select 3.11. Their dev requirements pin docformatter 1.7.7 to match the
 repository hook and support the SDK formatting lane on Python 3.9.
-The PostgreSQL retained-data harness selects 3.10 for frozen MLMD 1.14. SDK and
-platform package metadata, universal requirements markers and CI retain Python
+SDK and platform package metadata, universal requirements markers and CI retain Python
 3.9 support. MLMD updates remain ignored; package pins are unchanged.
 
 The [verified updater image](https://github.com/dependabot/dependabot-core/blob/8786cc38519048e4031db4fa07a1e90eddcc5a35/python/Dockerfile)
-bundles pyenv v2.6.16. Its catalog recognizes `3.11.14` and `3.10.19`, whereas
-`3.11.17` and `3.10.20` are ignored. The recognized selectors choose the updater's
-bundled Python 3.11.15 and 3.10.20 respectively; they do not downgrade deployment
-images or pin Dependabot to those older patches. Locally, pyenv/uv may use the
-literal patch selected by the file.
+bundles pyenv v2.6.16. Its catalog recognizes `3.11.14` but ignores
+`3.11.17`. The recognized selector chooses the updater's bundled Python
+3.11.15. Locally, pyenv/uv may use the literal patch selected by the file.
 
-`test_projects_select_compatible_updater_python` checks the selectors against the
-3.10/3.11 catalog bounds from that image. Before changing these bounds, inspect
+`test_projects_select_compatible_updater_python` checks the selectors against
+the 3.11 catalog bounds from that image. Before changing these bounds, inspect
 the image tag in the latest hosted run and its pinned pyenv release. Verify
 interpreter recognition as well as dependency resolution; a local resolver run
 with an explicitly supplied Python version bypasses the failure this test guards.
 
 ### Release updater audit
 
-All 19 configured projects were checked with uv 0.13.5 against
+All 18 remaining projects were checked with uv 0.13.5 against
 `x86_64-manylinux_2_39`. The table records the resolver interpreter, not the
 minimum supported product Python. Pass means the existing requirements resolve;
 it does not guarantee every future proposed upgrade or hosted updater run passes.
 
 | Configured project | Resolver Python | Result |
 | --- | --- | --- |
-| `.github/resources/postgresql-upgrade` | 3.10 (explicit) | Pass |
 | `.github/resources/scripts/kfp-readiness` | 3.14 | Pass |
 | `api/v2alpha1/python` | 3.14 | Pass |
 | `backend` | 3.11 (explicit) | Pass, including immediate metadata-writer requirements separately |

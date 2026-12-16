@@ -5,6 +5,7 @@ name: TensorBoard runtime acceptance
     - backend/Dockerfile.tensorboard
     - backend/src/tensorboard/**
     - backend/src/crd/controller/viewer/**
+    - frontend/.nvmrc
     - frontend/src/components/viewers/Tensorboard*
     - frontend/server/handlers/tensorboard*
     - test/tensorboard/**

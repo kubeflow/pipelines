@@ -13,13 +13,11 @@ from pathlib import Path
 import re
 import socket
 import subprocess
-import sys
 import time
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURES = ROOT / '.github/resources/postgresql-upgrade'
 
 
 @dataclass(frozen=True)
@@ -37,12 +35,6 @@ PROFILES = {
         Profile(
             'third-party/postgresql/base', 'postgres', 'postgres-pvc', 'user',
             'docker.io/postgres:18.7-alpine3.23@sha256:339a86bf416979bb4d3d2e30a1f9e096e7302564faff4151b804cf53463059d5'
-        ),
-    '14':
-        Profile(
-            'base/metadata/overlays/postgres', 'metadata-postgres-db',
-            'metadata-postgres', 'root',
-            'docker.io/postgres:14.25-alpine3.23@sha256:abe3efc5218a8fcd8f9160de2d6d945ccd150afc8409d37611b82be3c395e46d'
         ),
 }
 
@@ -62,7 +54,7 @@ def run(args, **kwargs):
 
 def select_resources(documents, lane: str,
                      namespace: str) -> tuple[list, str, int]:
-    """Keep database dependencies and the actual legacy MLMD deployment."""
+    """Keep the PostgreSQL deployment and its dependencies."""
     profile = PROFILES[lane]
     deployment, claim = profile.deployment, profile.claim
     selected = []
@@ -73,9 +65,8 @@ def select_resources(documents, lane: str,
         keep = (
             kind in ('Secret', 'ConfigMap', 'ServiceAccount') or
             (kind == 'PersistentVolumeClaim' and name == claim) or
-            (kind == 'Service' and name in (deployment, 'postgres-service')) or
-            (kind == 'Deployment' and
-             name in (deployment, 'metadata-grpc-deployment')))
+            (kind == 'Service' and name == 'postgres-service') or
+            (kind == 'Deployment' and name == deployment))
         if keep:
             resource = copy.deepcopy(original)
             resource['metadata']['namespace'] = namespace
@@ -175,39 +166,17 @@ class Acceptance:
         self.forwards.clear()
 
     def application(self, phase: str) -> None:
-        """Check actual KFP or MLMD persistence for one upgrade phase."""
-        if self.lane == '18':
-            self.forward(self.deployment, 15432, 5432)
-            run([
-                str(self.schema), '--phase',
-                'seed' if phase == 'old' else 'verify', '--host', '127.0.0.1',
-                '--port', '15432', '--database', 'mlpipeline', '--user',
-                self.user, '--password', 'password'
-            ])
-        else:
-            self.kubectl('apply', '-f', str(self.output / 'mlmd.yaml'))
-            self.kubectl('rollout', 'status',
-                         'deployment/metadata-grpc-deployment',
-                         '--timeout=240s')
-            self.forward('metadata-grpc-deployment', 15433, 8080)
-            run([
-                sys.executable,
-                str(FIXTURES / 'mlmd-client.py'), '--phase',
-                'seed' if phase == 'old' else phase, '--host', '127.0.0.1',
-                '--port', '15433'
-            ])
+        """Check KFP persistence for one upgrade phase."""
+        self.forward(self.deployment, 15432, 5432)
+        run([
+            str(self.schema), '--phase', 'seed' if phase == 'old' else 'verify',
+            '--host', '127.0.0.1', '--port', '15432', '--database',
+            'mlpipeline', '--user', self.user, '--password', 'password'
+        ])
         self.stop_forwards()
         self.receipt['phases'].append(phase)
         (self.output /
          'receipt.json').write_text(json.dumps(self.receipt, indent=2) + '\n')
-
-    def stop_mlmd(self) -> None:
-        """Stop the legacy client before changing its database image."""
-        if self.lane == '14':
-            self.kubectl('scale', 'deployment/metadata-grpc-deployment',
-                         '--replicas=0')
-            self.kubectl('wait', '--for=delete', 'pod', '-l',
-                         'component=metadata-grpc-server', '--timeout=120s')
 
     def diagnostic(self) -> None:
         """Save deployment and volume diagnostics even after a failed phase."""
@@ -221,15 +190,14 @@ class Acceptance:
                                stdout=output,
                                stderr=subprocess.STDOUT,
                                check=False)
-        for deployment in (self.deployment, 'metadata-grpc-deployment'):
-            with (self.output / f'{deployment}.log').open('w') as output:
-                subprocess.run([
-                    'kubectl', '-n', self.namespace, 'logs',
-                    'deployment/' + deployment, '--all-containers'
-                ],
-                               stdout=output,
-                               stderr=subprocess.STDOUT,
-                               check=False)
+        with (self.output / f'{self.deployment}.log').open('w') as output:
+            subprocess.run([
+                'kubectl', '-n', self.namespace, 'logs',
+                'deployment/' + self.deployment, '--all-containers'
+            ],
+                           stdout=output,
+                           stderr=subprocess.STDOUT,
+                           check=False)
 
     def deploy_old(self) -> tuple[str, str, int]:
         """Render the candidate and deploy its pinned predecessor."""
@@ -241,12 +209,6 @@ class Acceptance:
             yaml.safe_load_all(rendered), self.lane, self.namespace)
         self.receipt['candidate_image'] = candidate
         (self.output / 'rendered.yaml').write_text(rendered)
-        mlmd = [
-            r for r in resources if r['kind'] == 'Deployment' and
-            r['metadata']['name'] == 'metadata-grpc-deployment'
-        ]
-        (self.output / 'mlmd.yaml').write_text(yaml.safe_dump_all(mlmd))
-        resources = [r for r in resources if r not in mlmd]
         database = next(r for r in resources if r['kind'] == 'Deployment')
         database['spec']['template']['spec']['containers'][0][
             'image'] = self.old
@@ -273,17 +235,13 @@ CREATE INDEX records_payload ON patch_acceptance.records USING gin(payload);
 INSERT INTO patch_acceptance.records(name,payload,created)
  SELECT 'record-'||i,jsonb_build_object('value',i),
  TIMESTAMPTZ '2026-01-01 12:00:00+00' FROM generate_series(1,1000) i;''')
-        if self.lane == '14':
-            self.sql('CREATE DATABASE mlmdpostgres')
         self.application('old')
-        tables = self.sql(SCHEMA_QUERY,
-                          'mlpipeline') if self.lane == '18' else ''
+        tables = self.sql(SCHEMA_QUERY, 'mlpipeline')
         return self.sql(DIGEST_QUERY), self.sql(SYSTEM_ID_QUERY), tables
 
     def upgrade(self, container: str, candidate: str,
                 expected_version: int) -> None:
         """Replace only the image and require the intended server version."""
-        self.stop_mlmd()
         self.kubectl('set', 'image', 'deployment/' + self.deployment,
                      container + '=' + candidate)
         self.wait_database()
@@ -298,7 +256,7 @@ INSERT INTO patch_acceptance.records(name,payload,created)
                 self.sql(SYSTEM_ID_QUERY) != system_id):
             raise RuntimeError('Upgrade changed retained data or database '
                                'identity; investigate the mounted PVC.')
-        if self.lane == '18' and self.sql(SCHEMA_QUERY, 'mlpipeline') != tables:
+        if self.sql(SCHEMA_QUERY, 'mlpipeline') != tables:
             raise RuntimeError('Upgrade changed the KFP table set; inspect the '
                                'retained database before running migrations.')
         self.sql('''DO $$ BEGIN
@@ -315,7 +273,6 @@ INSERT INTO patch_acceptance.records(name,payload,created)
 
     def restart_and_verify(self) -> None:
         """Require post-upgrade writes and the original PVC after a restart."""
-        self.stop_mlmd()
         self.kubectl('rollout', 'restart', 'deployment/' + self.deployment)
         self.wait_database()
         if self.sql('SELECT count(*) FROM patch_acceptance.records') != '1001':

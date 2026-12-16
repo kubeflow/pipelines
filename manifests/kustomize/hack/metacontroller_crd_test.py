@@ -15,16 +15,28 @@
 
 import unittest
 
-from tensorboard_signing_key_test import render
-from tensorboard_signing_key_test import REPO_ROOT
-from tensorboard_signing_key_test import resource
+from manifest_test_utils import render
+from manifest_test_utils import REPO_ROOT
+from manifest_test_utils import resource
+
+BASE = REPO_ROOT / 'manifests/kustomize/third-party/metacontroller/base'
 
 
 class MetacontrollerCrdTest(unittest.TestCase):
 
+    def test_crd_source_tracks_controller_image(self) -> None:
+        controller = resource(render(BASE), 'StatefulSet', 'metacontroller')
+        containers = controller['spec']['template']['spec']['containers']
+        image = next(
+            c['image'] for c in containers if c['name'] == 'metacontroller')
+        tag = image.split('@')[0].rsplit(':', 1)[-1]
+        self.assertIn(
+            f'https://github.com/metacontroller/metacontroller/blob/{tag}/manifests/production/metacontroller-crds-v1.yaml',
+            (BASE / 'kustomization.yaml').read_text(),
+            'Refresh crd.yaml and its source URL when updating Metacontroller.')
+
     def test_controller_fields_and_validation(self):
-        objects = render(REPO_ROOT /
-                         "manifests/kustomize/third-party/metacontroller/base")
+        objects = render(BASE)
 
         def spec_fields(plural):
             crd = resource(objects, "CustomResourceDefinition",
