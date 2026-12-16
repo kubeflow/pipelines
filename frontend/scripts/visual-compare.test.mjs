@@ -821,9 +821,10 @@ it.each(['text=Input Artifacts', 'text=mock-dataset', "pre:has-text('/mock-run/m
   },
 );
 
-it('requires the loaded consumer detail and fails on task API and page errors', async () => {
+it('fails the default run-task capture on a task API error', async () => {
   const task = baselineRoutes.find((route) => route.name === 'run-task');
 
+  expect(task.fitGraph).toBe(true);
   expect(task.failOnPageErrors).toBe(true);
   saveRoutes([task]);
   const { browserType } = fakeBrowser({

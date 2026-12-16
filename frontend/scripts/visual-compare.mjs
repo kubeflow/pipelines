@@ -493,7 +493,6 @@ export async function captureScreenshots({
           } catch (error) {
             result.error += '; screenshot cleanup failed: ' + String(error);
           }
-
           console.error(`Failed to capture ${url}: ${result.error}`);
         } else {
           console.log(`Captured ${url} -> ${filePath}`);
@@ -808,7 +807,6 @@ export function runDiff({
         mismatchedPixels,
         error: null,
       });
-
       console.log(`${fileName}: ${mismatchedPixels} pixels differ`);
     } catch (error) {
       results.push({
@@ -819,7 +817,6 @@ export function runDiff({
         mismatchedPixels: 0,
         error: String(error),
       });
-
       console.error(`Failed to diff ${fileName}: ${error}`);
     }
   }
