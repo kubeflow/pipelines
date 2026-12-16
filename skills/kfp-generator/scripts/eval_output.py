@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+from kfp import components
 
 
 def get_venv_python(workspace_dir: str) -> str:
@@ -269,22 +269,12 @@ def main():
         )
         sys.exit(1)
     try:
-        with open(expected_yaml, 'r', encoding='utf-8') as f:
-            spec = yaml.safe_load(f)
+        loaded = components.load_component_from_file(expected_yaml)
     except Exception as exc:
         sys.stderr.write(
-            f'[!] VALIDATION FAILED: Could not parse YAML at {expected_yaml}: {exc}\n'
+            f'[!] VALIDATION FAILED: {expected_yaml} is not a valid KFP v2 pipeline specification: {exc}\n'
         )
         sys.exit(1)
-
-    if not isinstance(spec, dict) or not (
-        {'pipelineInfo', 'deploymentSpec', 'components'} & set(spec.keys())
-    ):
-        sys.stderr.write(
-            f'[!] VALIDATION FAILED: {expected_yaml} does not contain a valid KFP pipeline specification.\n'
-        )
-        sys.exit(1)
-
     print(
         '\n[✓] STATIC VALIDATION PASSED: The pipeline compiles into a valid KFP v2 YAML workflow specification.'
     )
@@ -384,6 +374,13 @@ def main():
     }
 
     grading_path = os.path.join(output_dir, 'grading.json')
+    if os.path.exists(grading_path):
+        try:
+            os.remove(grading_path)
+            print(f'Removed stale grading.json file')
+        except Exception as e:
+            sys.stderr.write(f'Could not remove stale grading.json file')
+
     with open(grading_path, 'w') as f:
         json.dump(grading_data, f, indent=2)
     print(f'[✓] Saved grading scorecard to {grading_path}')
