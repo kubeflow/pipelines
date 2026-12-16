@@ -67,7 +67,8 @@ import {
   namedPipelines,
   PIPELINE_VERSIONS_LIST_FULL,
   PIPELINE_VERSIONS_LIST_MAP,
-  v2PipelineSpecMap,
+  v1Templates,
+  v2PipelineTemplates,
 } from './fixed-data';
 import helloWorldRuntime from './data/v1/runtime/integration-test-runtime';
 import registerTensorboardProxy from './tensorboard-proxy';
@@ -768,7 +769,7 @@ export default (app: express.Application) => {
     fixedData.experiments.push(experiment);
 
     setTimeout(() => {
-      res.send(fixedData.experiments[fixedData.experiments.length - 1]);
+      res.json(experiment);
     }, 1000);
   });
 
@@ -804,7 +805,7 @@ export default (app: express.Application) => {
       },
     });
     setTimeout(() => {
-      res.send(fixedData.jobs[fixedData.jobs.length - 1]);
+      res.json(job);
     }, 1000);
   });
 
@@ -876,7 +877,7 @@ export default (app: express.Application) => {
     const rid = req.params.rid;
     const run = fixedData.runs.find((r) => r.run!.id === rid);
     if (!run) {
-      res.status(404).send('Cannot find a run with id: ' + rid);
+      res.status(404).type('text/plain').send('Run not found.');
       return;
     }
     res.json(run);
@@ -897,7 +898,7 @@ export default (app: express.Application) => {
       run,
     });
     setTimeout(() => {
-      res.send(fixedData.jobs[fixedData.jobs.length - 1]);
+      res.json(run);
     }, 1000);
   });
 
@@ -913,7 +914,7 @@ export default (app: express.Application) => {
           : ApiRunStorageState.STORAGESTATE_AVAILABLE;
       res.json({});
     } else {
-      res.status(500).send('Cannot find a run with id ' + req.params.rid);
+      res.status(500).type('text/plain').send('Run not found.');
     }
   });
 
@@ -924,7 +925,7 @@ export default (app: express.Application) => {
         job.enabled = true;
         res.json({});
       } else {
-        res.status(500).send('Cannot find a job with id ' + req.params.jid);
+        res.status(500).type('text/plain').send('Job not found.');
       }
     }, 1000);
   });
@@ -936,7 +937,7 @@ export default (app: express.Application) => {
         job.enabled = false;
         res.json({});
       } else {
-        res.status(500).send('Cannot find a job with id ' + req.params.jid);
+        res.status(500).type('text/plain').send('Job not found.');
       }
     }, 1000);
   });
@@ -1059,47 +1060,26 @@ export default (app: express.Application) => {
     res.header('Content-Type', 'text/x-yaml');
     const pipeline = fixedData.pipelines.find((p) => p.id === req.params.pid);
     if (!pipeline) {
-      res.status(404).send(`No pipeline was found with ID: ${req.params.pid}`);
+      res.status(404).send('Pipeline not found.');
       return;
     }
-    let filePath = '';
-    if (req.params.pid === namedPipelines.noParams.id) {
-      filePath = './mock-backend/data/v1/template/mock-conditional-template.yaml';
-    } else if (req.params.pid === namedPipelines.unstructuredText.id) {
-      filePath = './mock-backend/data/v1/template/mock-recursive-template.yaml';
-    } else {
-      filePath = './mock-backend/data/v1/template/mock-template.yaml';
+    let template = v1Templates.default;
+    if (pipeline.id === namedPipelines.noParams.id) {
+      template = v1Templates.conditional;
+    } else if (pipeline.id === namedPipelines.unstructuredText.id) {
+      template = v1Templates.recursive;
     }
-    if (v2PipelineSpecMap.has(req.params.pid)) {
-      const specPath = v2PipelineSpecMap.get(req.params.pid);
-      if (specPath) {
-        filePath = specPath;
-      }
-      console.log(filePath);
-    }
-    res.send(JSON.stringify({ template: fs.readFileSync(filePath, 'utf-8') }));
+    res.send(JSON.stringify({ template: v2PipelineTemplates.get(req.params.pid) ?? template }));
   });
 
   app.get<{ pid: string }>(v1beta1Prefix + '/pipeline_versions/:pid/templates', (req, res) => {
     res.header('Content-Type', 'text/x-yaml');
-
-    // Find v2 pipeline template
-    const templatePath = v2PipelineSpecMap.get(req.params.pid);
-    if (templatePath != null) {
-      console.log(templatePath);
-      res.send(JSON.stringify({ template: fs.readFileSync(templatePath, 'utf-8') }));
+    const template = v2PipelineTemplates.get(req.params.pid);
+    if (template === undefined && !fixedData.versions.some((p) => p.id === req.params.pid)) {
+      res.status(404).send('Pipeline version not found.');
       return;
     }
-
-    // Default and v1 version list. Return mock template consistently.
-    const version = fixedData.versions.find((p) => p.id === req.params.pid);
-    if (!version) {
-      res.status(404).send(`No pipeline was found with ID: ${req.params.pid}`);
-      return;
-    }
-    const filePath = './mock-backend/mock-recursive-template.yaml';
-
-    res.send(JSON.stringify({ template: fs.readFileSync(filePath, 'utf-8') }));
+    res.send(JSON.stringify({ template: template ?? v1Templates.recursive }));
   });
 
   app.get(v1beta1Prefix + '/pipeline_versions/:pid', (req, res) => {

@@ -29,6 +29,37 @@ describe('mock backend routes', () => {
     request = await createMockBackendRequest();
   });
 
+  it.each(['experiments', 'jobs', 'runs'])(
+    'returns each created %s record as JSON',
+    async (resource) => {
+      const names = ['first-record', 'second-record'];
+      const responses = await Promise.all(
+        names.map((name) =>
+          request
+            .post('/apis/v1beta1/' + resource)
+            .send({ name })
+            .expect(200)
+            .expect('Content-Type', /application\/json/),
+        ),
+      );
+      expect(responses.map((response) => response.body.name)).toEqual(names);
+      expect(responses[0].body.id).not.toEqual(responses[1].body.id);
+    },
+  );
+
+  it.each([
+    ['runs/unknown-id', 404],
+    ['runs/unknown-id:archive', 500],
+    ['jobs/unknown-id/enable', 500],
+    ['jobs/unknown-id/disable', 500],
+  ] as const)('returns a plain error for %s without reflecting the ID', async (path, status) => {
+    const url = '/apis/v1beta1/' + path;
+    const response = await (status === 404 ? request.get(url) : request.post(url))
+      .expect(status)
+      .expect('Content-Type', /text\/plain/);
+    expect(response.text).not.toContain('unknown-id');
+  });
+
   describe('basic endpoints', () => {
     it('serves healthz status', async () => {
       const response = await request.get('/apis/v1beta1/healthz').expect(200);
@@ -551,7 +582,27 @@ describe('mock backend routes', () => {
       expect(payload.template).toContain('defaultPipelineRoot: minio://dummy_root');
     });
 
-    it.todo('serves v1 pipeline version templates from a stable checked-in path');
+    it('serves the v1 version template from the checked-in fixture', async () => {
+      const response = await request
+        .get('/apis/v1beta1/pipeline_versions/8fbe3bd6-a01f-11e8-98d0-529269fb14591/templates')
+        .expect(200);
+      expect(JSON.parse(response.text).template).toContain('kind: Workflow');
+    });
+
+    it('serves both template routes independently of the request-time working directory', async () => {
+      const cwd = process.cwd();
+      try {
+        process.chdir('server');
+        for (const route of ['pipelines', 'pipeline_versions']) {
+          await request
+            .get('/apis/v1beta1/' + route + '/8fbe3bd6-a01f-11e8-98d0-529269fb1460/templates')
+            .expect(200)
+            .expect('Content-Type', /text\/x-yaml/);
+        }
+      } finally {
+        process.chdir(cwd);
+      }
+    });
   });
 
   describe('file and pod endpoints', () => {
