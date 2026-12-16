@@ -857,3 +857,16 @@ func TestNewS3ClientRetryAttempts(t *testing.T) {
 		})
 	}
 }
+
+func TestGlobalS3EndpointMatch(t *testing.T) {
+	for _, endpoint := range []string{"s3.amazonaws.com", "https://s3.amazonaws.com:443/"} {
+		client, err := newS3Client(context.Background(), &S3Params{Endpoint: endpoint}, nil)
+		require.NoError(t, err)
+		assert.Nil(t, client.Options().BaseEndpoint)
+	}
+	for _, endpoint := range []string{"https://s3-amazonaws-com", "https://s3.amazonaws.com.example.org"} {
+		client, err := newS3Client(context.Background(), &S3Params{Endpoint: endpoint}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, endpoint, aws.ToString(client.Options().BaseEndpoint))
+	}
+}
