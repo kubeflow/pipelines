@@ -2730,8 +2730,10 @@ class AutomaticRetryTest(unittest.TestCase):
         result = run_case(**fixture, now='2026-11-13T13:00:00Z')
         self.assertEqual([w['route'] for w in result['writes']], ['comment'])
 
-    def outage_fixture(self, conclusion: str = 'failure') -> dict:
-        fixture = self.failed_candidate('Set up job')
+    def outage_fixture(
+        self, conclusion: str = 'failure', retries: int = 0
+    ) -> dict:
+        fixture = self.failed_candidate('Set up job', retries)
         fixture['failedRuns'][0]['conclusion'] = conclusion
         job = fixture['failedJobs'][201][0]
         job['conclusion'] = conclusion
@@ -2768,6 +2770,107 @@ class AutomaticRetryTest(unittest.TestCase):
                     'enqueue', [w['route'] for w in resumed['writes']]
                 )
 
+    def test_deterministic_failure_stops_during_shared_outage(self) -> None:
+        fixture = self.outage_fixture()
+        for jobs in fixture['failedJobs'].values():
+            jobs[0]['steps'][0]['name'] = 'Run ruff'
+        result = run_case(**fixture)
+        self.assertEqual([w['route'] for w in result['writes']], ['comment'])
+        self.assertFalse(any(c['route'] == 'recent' for c in result['calls']))
+
+    def pause_marker(self, fixture: dict) -> dict:
+        return dict(
+            run_case(**fixture)['diagnostics'][0],
+            creator={'type': 'Bot', 'login': 'github-actions[bot]'},
+            created_at='2026-11-13T13:00:00Z',
+        )
+
+    def test_pause_requires_trusted_pending_marker_with_bounded_expiry(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        fixture['recent'].clear()
+        expiry = '2026-11-13T13:15:00.000Z'
+        description = marker['description']
+        self.assertIn(expiry, description)
+        for change in [
+            {'creator': {'type': 'Bot', 'login': 'other[bot]'}},
+            {'state': 'success'},
+            {'description': description.replace(expiry, 'invalid')},
+            {
+                'description': description.replace(
+                    expiry, '2026-11-13T13:15:01.000Z'
+                )
+            },
+        ]:
+            with self.subTest(change=change):
+                invalid = dict(marker, **change)
+                passed, consumed = fixture['statuses'][0]
+                result = run_case(
+                    **dict(fixture, statuses=[[invalid, passed, consumed]]),
+                    diagnosticStatuses=[invalid],
+                )
+                self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_new_ci_fingerprint_invalidates_pause(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        fixture['recent'].clear()
+        rerun = admitted_run(run_attempt=2)
+        passed, consumed = fixture['statuses'][0]
+        passed['target_url'] = attempts_url([rerun])
+        stamp = passed['target_url'].split('=')[-1]
+        consumed['description'] = f'Admission master; CI attempts {stamp}.'
+        fixture['statuses'][0].insert(0, marker)
+        result = run_case(
+            **fixture, runs=[[rerun]], diagnosticStatuses=[marker]
+        )
+        self.assertIn('enqueue', [w['route'] for w in result['writes']])
+
+    def test_pause_skips_candidate_and_peer_reads_until_expiry(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        self.assertTrue(
+            marker['description'].startswith(
+                'Possible shared CI outage, retries paused until 2026-11-13T13:15:00.000Z'
+            )
+        )
+        fixture['statuses'][0].insert(0, marker)
+        fixture['diagnosticStatuses'] = [marker]
+        fixture['recent'].clear()
+        waiting = run_case(**fixture, now='2026-11-13T13:14:59Z')
+        self.assertNotIn('error', waiting)
+        self.assertEqual(waiting['writes'], [])
+        self.assertEqual(waiting['diagnostics'], [])
+        self.assertFalse(
+            any(
+                c['route'] in ('jobs', 'recent')
+                or c['options'].get('head_sha') == CANDIDATE
+                for c in waiting['calls']
+            )
+        )
+        resumed = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertIn('enqueue', [w['route'] for w in resumed['writes']])
+        event = fixture['removals'][0]['repository']['pullRequest'][
+            'timelineItems'
+        ]['nodes'][0]
+        event['id'] = 'another-removal'
+        fresh = run_case(**fixture)
+        self.assertIn('enqueue', [w['route'] for w in fresh['writes']])
+
+    def test_outage_at_retry_limit_defers_stop_without_extra_retry(
+        self,
+    ) -> None:
+        fixture = self.outage_fixture(retries=3)
+        paused = run_case(**fixture)
+        self.assertEqual(paused['writes'], [])
+        self.assertIn('paused', paused['diagnostics'][0]['description'])
+        fixture['recent'].clear()
+        stopped = run_case(**fixture, now='2026-11-13T13:15:00Z')
+        self.assertEqual([w['route'] for w in stopped['writes']], ['comment'])
+        self.assertIn('exhausted', stopped['writes'][0]['options']['body'])
+
     def test_distinct_steps_do_not_combine_into_one_outage(self) -> None:
         fixture = self.outage_fixture()
         first, second = (
@@ -2798,6 +2901,11 @@ class AutomaticRetryTest(unittest.TestCase):
         result = run_case(**fixture)
         self.assertNotIn('error', result)
         self.assertEqual(result['writes'], [])
+        self.assertTrue(
+            self.pause_marker(fixture)['description'].startswith(
+                'Possible shared CI outage'
+            )
+        )
         peers = [
             call['options']['run_id']
             for call in result['calls']

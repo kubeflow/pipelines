@@ -208,12 +208,14 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 
 - Frontend Node consumers read `frontend/.nvmrc`; update its exact version together with the frontend manifest and lockfile engine. The dependency configuration tests guard these pins, shared CI/image consumers, and npm's strict engine enforcement. jsdom 30's CSS dependency tree requires at least Node 24.15.0 on the Node 24 line.
 
+- During native migration deployment, readiness saves the first available previous MySQL and API server logs under `/tmp/tmp.log/`. Failure collection adds pod descriptions, events and current and previous logs to the same artifact. Check the per-pod files for early crashes before relying on the last restart.
 - The Kubernetes-native migration experiment-creation test uses a 60-second polling budget for a reported run state. Initial Workflow persistence may temporarily omit the state before Argo reports a phase. API errors and observed failed/canceled runs fail immediately; an unreported state times out with the run ID and log guidance. CI Scripts Tests covers delayed state, timeout, and error behavior without a cluster.
 
 - Update this guide when changing workflows, CI matrices, commands, generated outputs, or common failure handling.
 - `release-qualification.yml` disables all GitHub Actions cache access with workflow-level `cache-mode: none` (no job overrides), since repository read-only permissions do not isolate cache tokens when executing selected source. It is a read-only `workflow_dispatch` workflow for all release qualification builds and scans. Trusted tooling comes from `github.workflow_sha`; release source is checked out at the requested full SHA with credentials disabled. Source dependency scanning runs before wheel generation and requires root Go/frontend lockfile coverage. Source-only blank-version lockfile declarations without findings are preserved in a verified `unresolved_inventory` as unaudited inputs, matching the limitation of manifest-only scanning; they cannot satisfy required Go/frontend coverage. Installed Python and image inventories remain strict about resolved versions. The SDK job builds wheels once, qualifies every Python minor advertised by that source, and scans each exact installed distribution inventory, including qualified local packages. Executable environments stay outside uploaded evidence; freezes, compiled pipelines, command logs and checksummed wheels are retained. Native AMD64/ARM64 image lanes use the source commit's release matrix and exclusions, build without registry login or push, and scan verified immutable Docker archives. All qualification scans use checksum-pinned OSV Scanner 2.5.0 with empty configuration and complete JSON package/vulnerability output. Source/Python coverage, scanner exits, archive/image identity and all evidence checksums must validate before aggregation. The attempt-bound `kfpr-images-<request_id>-<run_attempt>` artifact binds scope, source/tool SHAs, request/run/attempt, all image/platform lanes and all declared Python minors; source/Python evidence is under `security/`. The local client verifies the complete artifact and live run, then applies the selected fixability/exception policy centrally; CI does not silently waive findings. Exception aliases match only within the exact scope, artifact, package and installed version, and expiry is rechecked at publication. Generated tracked source changes require a new version PR. Qualification is CI-only: legacy local modes and interpreter overrides are rejected, and old Trivy or SARIF-only receipts cannot satisfy the OSV JSON contract. SDK-only releases skip images; backend-only releases skip wheels; source scans always run. The workflow must merge upstream before dispatch. Test using `PYTHONPATH=release python -m unittest kfpr.ci_qualification_client_test kfpr.ci_qualification_runner_test kfpr.ci_security_runner_test kfpr.osv_reports_test` plus the image runner and workflow contract tests.
 - `release-branch-image-scanning.yml` runs centrally from master for `release-2.18`: any completed same-repository `pre-commit` push run wakes it, with weekly and manual recovery. Lint failures do not suppress image security scans. The resolver validates the triggering workflow/repository/branch and reads the current release branch SHA, so late events scan current code. Runs serialize per tool branch; unrelated events cannot replace pending scans. Tooling comes from `github.workflow_sha`; the literal release source checkout is immediately checked against its resolved full SHA. Its own VERSION and image/platform matrix define the build. The shared qualification runner builds native lanes without registry login or publication. Branch scans explicitly select checksum-pinned OSV 2.5.0, export each immutable local image to a Docker archive, verify the archive config digest matches the image ID, and scan that archive without registry fallback. Evidence binds the image ID, archive checksum, scanner identity, exit status and unfiltered SARIF to the source/tool/request/run attempt. Exit codes other than 0/1, missing packages/reports, mixed scanners, missing lanes or checksum mismatches fail closed. Complete aggregate validation precedes extraction of the unchanged OSV SARIF; clean scans retain valid empty results. Only the separate master-only upload job has `security-events: write`, with exact release SHA/ref and stable image/platform categories. Manual candidate-branch dispatches build and validate all artifacts but skip upload; they cannot clear release alerts. Release qualification also uses OSV, but retains full JSON evidence for fixability policy; branch alert uploads retain SARIF. Test using `PYTHONPATH=release python -m unittest kfpr.branch_scan_test kfpr.ci_images_runner_test kfpr.osv_image_scan_test` plus the release branch workflow contract test. Scanner migrations require successful merged-workflow uploads for every expected lane before deleting old scanner configurations.
 
+- The first single-user MySQL deploy (standalone or Kubernetes-native) on `kind-kfp` and the pinned upgrade deploy on `kind-kfp-mlmd-upgrade` check for an existing claim before applying manifests. On GitHub Actions only, if the claim was absent and the server reports `MY-010457` during initial TCP readiness, `ci-mysql.sh` retries once using a fresh subdirectory of the same volume. The patch checks the Deployment UID and generation so status updates are harmless. It preserves the original files. Diagnostics report distinct error codes from aborted containers only, excluding the benign `MY-010338` message. Multi-user deployments, existing claims, later migration checks and PostgreSQL never opt into recovery. After the replacement rolls out, it gets a fresh 240 seconds to pass `SELECT 1` over TCP. Run `mysql_fixture_test` and `upgrade_pause_test` when changing this path.
 - The bundled MySQL database stays on 8.4 LTS. Pin its exact patch and multi-platform index digest in `manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml` and keep `.github/resources/runtime-base-images.txt` identical after registry-name normalization. Dependabot ignores versions outside 8.4, while patch and digest refreshes remain enabled. Review future proposals for both references; the preload consistency test rejects drift. Major/LTS migrations require explicit authentication, persisted-data upgrade, and recovery validation, not an image-only bump.
 - The analyzer lockfile is generated with gh-aw v1.4.8 (`gh aw compile ai-analyzer`); keep `.github/aw/actions-lock.json` with the generated update. The compiler reserves job-wide OIDC token issuance in activation and conclusion for its admission protocol, even when admission is disabled. The agent and detection jobs only receive the Copilot inference grant. The `github/gh-aw-actions/setup` version in the lockfile must equal its `compiler_version`, because the setup action only trusts the firewall and Copilot CLI releases its own compiler pins. A Dependabot bump of the setup action alone fails every analyzer run before the agent starts; recompile with the matching gh-aw instead. `analyzer_lock_versions_test.py` enforces this. Actionlint v1.7.12 does not yet understand GitHub's `concurrency.queue`, `copilot-requests` permission, or `job.workflow_sha`. `.github/actionlint.yaml` ignores only those exact diagnostics in `ai-analyzer.lock.yml`; `actionlint_compatibility_test.py` checks the exception scope and generated values. Remove these exceptions once actionlint supports the fields; do not exclude the generated workflow from linting. The compiler excludes collector endpoint/header credentials from both the primary agent and threat-detection sandboxes while retaining host/API-proxy telemetry; `analyzer_telemetry_isolation_test.py` guards both boundaries.
 - Automatic `E2EEssential` and `E2EParallelNested` tests use `e2e-nested.yml` with ten and three workers respectively per cache and Argo combination. After image loading, three or more slow etcd WAL syncs in 90 seconds plus a scheduler/controller-manager restart or an unsuccessful API readiness probe trigger a 30-second observation window. Two or more new slow syncs move that configuration to one fresh runner with the same image state. A second degraded runner fails the lane. Inconclusive probes continue through normal deployment and tests. Deployment and test failures never request replacement. Manual dispatch retains its label and worker overrides.
@@ -285,6 +287,7 @@ and workflow overlap contracts with the rest of CI Scripts Tests.
 - CI Docker-sensitive paths use retry wrappers for image builds, BuildKit bootstrap, and runtime-image pulls. GitHub-hosted Docker jobs configure `mirror.gcr.io` as a Docker Hub pull-through cache, docker-container builders use the same mirror through `buildkitd.toml`, and uncached images still fall back to Docker Hub. Build jobs explicitly try and locally tag the mirrored BuildKit bootstrap image before falling back to Docker Hub within the shared retry budget.
 - `runtime-base-images.yml` refreshes the shared runtime-image artifact. `image-builds.yml` prefers a matching current-source or trusted-default-branch artifact, but rebuilds locally after a bounded lookup miss or failed download. Both workflows use `build-runtime-base-images.sh` to archive test-task, MySQL, and supported Argo images plus the Modelcar fixture. This keeps release branches and older PR snapshots working after shared artifacts expire without permanent release-specific producer lanes. Generation failures stop the job before upload; opted-in E2E lanes still require the Modelcar archive during deployment. Runtime base-image pulls and the archive select the Docker server's platform: Kind imports archives with `--all-platforms`, and an unscoped export from the containerd image store keeps index entries for platforms that were never pulled. The archive fingerprint includes `helper-functions.sh`, so changes to this export logic invalidate old artifacts and caches.
 - Runtime E2E fixture images must be covered by `.github/resources/runtime-base-images.txt`; `runtime_fixture_images_test.py` checks selected fixture directories, Python sources, pull policies, and the proxy fixture copy. New image references need preload coverage or an explicit driver/local-build exception. Use versioned fixture tags; jq's upstream only provides `latest`, so its task explicitly uses `IfNotPresent`. Inventory entries may pin acquisition with `tag@sha256:digest`: the producer pulls the digest, then archives the fixture tag because Docker save/load does not guarantee preservation of RepoDigests. Do not use digest-qualified fixture refs with this tag-based archive path.
+- CI overlays use the `preloaded-alpine` component for wait init containers. Keep production and archive acquisition pinned to the same Alpine digest. Kind loads only the version tag from the archive.
 - MySQL CI overlays use the `preloaded-mysql` component to derive the retained version tag from the digest-pinned base image and set `IfNotPresent`. Acquisition and production deployments retain their digest pins. The manifest suite renders every MySQL CI variant, checks its image against the shared preload inventory, and verifies PostgreSQL and production variants remain unchanged; CI overlay and inventory changes trigger that suite.
 - The source inventory scanner resolves direct and aliased DSL imports and CodeFlare `ClusterConfiguration` workload images. The sole external-workload exception is the exact compatibility-pinned Ray digest in `integration/ray_integration.py`: Ray creates its own pods and pulls that digest directly, outside the tag-based KFP executor archive. The exception is scoped by fixture and image, is checked against the compiled component, and does not exempt other Ray images or digest changes.
 - Runtime image acquisition makes at most five attempts with exponential backoff plus jitter, capped at 120 seconds between attempts. Docker CLI does not expose `Retry-After`; ECR `Data limit exceeded` fails immediately with the original error because short waits cannot repair a data quota. Consumers require the shared archive and verify each expected tag exists on every Kind node, instead of amplifying failures into per-lane registry pulls. After import, verification checks local CRI metadata up to ten times two seconds apart to allow containerd's asynchronous image index to catch up. It never pulls; exhaustion fails setup and prints both CRI and containerd inventories.
@@ -575,12 +578,18 @@ is inspected by the packaging regression suite to prevent tracked exports from r
   replicas at zero. Update both pins together after checking runtime provenance,
   operator-supported version, and all four file/S3 and cache-enabled/disabled
   combinations. The separate `red-hat-data-services` image selection is unchanged.
-- Multi-user CI uses the Kubeflow Community Distribution revision pinned in
-  `.github/resources/scripts/deploy-kfp.sh` for Dashboard v2.0.1 and Istio
-  1.31.3. Its manifests use `docker.io/istio` for control-plane,
-  gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
+- Multi-user CI pins the Kubeflow Community Distribution revision in
+  `.github/resources/scripts/ci-istio.sh` for Dashboard v2.0.1 and the Istio
+  1.31.3 base manifests. The local overlay updates the control plane, gateway,
+  CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
+  Update the revision in `manifests/kustomize/third-party/istio/install/kustomization.yaml`
+  alongside the helper. Follow the
+  overlay README to regenerate `injector-values.json` from the rendered
+  upstream `istio-sidecar-injector` ConfigMap. Compare the parsed JSON and
+  verify that only `global.tag` differs. Kustomize replaces the entire
+  `values` key, so a stale copy discards upstream changes.
 
 - Docker mirror setup only modifies and restarts an active local systemd Docker
   service. Containerized/provider-managed runners without that service retain
@@ -824,7 +833,7 @@ image tags as part of the Git branch rename.
 - Scheduled recovery keeps the paginated REST PR listing and batches exact upstream-repository commit-status reads in sequential GraphQL groups of at most 50 unique heads. Missing or malformed commit evidence fails discovery; absent status contexts remain recovery candidates. Three times per hour discovery uses batched check-run counts to defer idle failed PRs to the hourly full sweep (see [external-check recovery](ci-passed.md#external-check-recovery)). The ordinary recovery path also checks always-required, unfiltered PR lanes before starting a full assessment for a head whose aggregate status is already failure. A confirmed missing, failed, or old-base required lane can retain that existing failure. Pending statuses always receive full recovery, preserving missing-workflow deadlines and newly failed checks. Active attempts receive ordinary recovery. If a successful rerun has just finished and the check counts still include a superseded failure, a narrow sweep can defer the PR until the hourly sweep. This read-only check shares trusted base metadata only within one sweep; it never publishes success, caches mutable run evidence across sweeps, or changes the recovery interval. Run `ci_recovery_preflight_test.py` with the CI gate regressions when changing this selection.
 - Image-artifact readiness revalidates every REST page using ETags in a temporary per-wait cache. Only complete successful responses are returned; a 304 requires an exact-URL prior response. `list-image-artifacts.sh` and the shared-image polling client apply the same last-page rule: a stored last page that is full is read unconditionally, so it cannot end the inventory before a new page. This reduces primary quota consumption, not HTTP request count or secondary-limit pressure. Preserve the configured polling cadence, producer/grace handling, and parallel image-build/cluster preparation.
 
-- Merge-queue admission is inactive unless `.github/merge-queue-policy.json` explicitly enables a development branch and GitHub reports an active `merge_queue` ruleset rule. Admission, explicit queue CI dispatch, and `ci-passed` writes use builtin `GITHUB_TOKEN`; no additional App or PAT is required. Recovery runs every five minutes, subject to GitHub scheduling delays. Per-candidate/workflow dispatch receipts allow 120 seconds for run registration and at most three dispatch attempts; only a [confirmed hosted runner disconnect](merge-queue-activation.md#hosted-runner-recovery) qualifies for an automatic job rerun. A successful enqueue consumes the workflow snapshot fingerprint attached to the trusted PR success in `queue-admission-attempt`. For failed checks, [queue recovery](merge-queue-activation.md) allows one retry after 15 minutes and two more after 30 and 60 minutes only for recognized provisioning failures. Deterministic checks stop recovery. Shared failures pause it. Each retry needs a durable `queue-admission-retry` reservation and a later acknowledged admission before another attempt is possible. Manual removals do not qualify. Current run IDs, attempts, states and conclusions must still match the published fingerprint; a deliberate PR-workflow rerun followed by verified success starts a new admission budget. Preserve Prow approval and hold policy, current-head CI/retarget verification, and queue-candidate rechecks. See [activation and offline Tide patch](merge-queue-activation.md). Run `ci_merge_queue_policy_test.py`, `merge_queue_admission_test.py`, `merge_queue_admission_workflow_test.py`, `ci_merge_group_test.py`, `merge_queue_dispatch_test.py`, `merge_queue_dispatch_workflows_test.py`, and `prepare_tide_merge_queue_test.py` when changing this boundary.
+- Merge-queue admission is inactive unless `.github/merge-queue-policy.json` explicitly enables a development branch and GitHub reports an active `merge_queue` ruleset rule. Admission, explicit queue CI dispatch, and `ci-passed` writes use builtin `GITHUB_TOKEN`; no additional App or PAT is required. Recovery runs every five minutes, subject to GitHub scheduling delays. Per-candidate/workflow dispatch receipts allow 120 seconds for run registration and at most three dispatch attempts; only a [confirmed hosted runner disconnect](merge-queue-activation.md#hosted-runner-recovery) qualifies for an automatic job rerun. A successful enqueue consumes the workflow snapshot fingerprint attached to the trusted PR success in `queue-admission-attempt`. For failed checks, [queue recovery](merge-queue-activation.md) allows one retry after 15 minutes and two more after 30 and 60 minutes only for recognized provisioning failures. Deterministic checks stop recovery. Shared failures pause it. Each retry needs a durable `queue-admission-retry` reservation. Another attempt normally requires a later acknowledged admission. If a queue change races with enqueue, the controller can release the reservation without an acknowledgement only after it confirms its own compensating dequeue and verifies that the matching removal is still the latest queue event. Manual removals do not qualify. Current run IDs, attempts, states and conclusions must still match the published fingerprint; a deliberate PR-workflow rerun followed by verified success starts a new admission budget. Preserve Prow approval and hold policy, current-head CI/retarget verification, and queue-candidate rechecks. See [activation and offline Tide patch](merge-queue-activation.md). Run `ci_merge_queue_policy_test.py`, `merge_queue_admission_test.py`, `merge_queue_admission_workflow_test.py`, `ci_merge_group_test.py`, `merge_queue_dispatch_test.py`, `merge_queue_dispatch_workflows_test.py`, and `prepare_tide_merge_queue_test.py` when changing this boundary.
 
 Queue dispatch reads candidate/base refs, the current default branch, queue
 membership, and approval policy together through a fresh GraphQL snapshot, then
@@ -846,28 +855,6 @@ the candidate pending if positions remain unsettled, unless required CI
 already failed. Discovery and admission cleanup retain their existing error
 handling, including possible dequeue after an enqueue. Invalid identities,
 truncation and policy failures still fail verification.
-
-If the dispatch guard is the only failing job in `ci-images.yml` and it
-confirms a stale base, scheduled recovery can redispatch the producer.
-Consumers that passed their guard but failed producer verification are
-ineligible for this retry. Confirm that the exact candidate is still queued
-and the new producer succeeded on that SHA. If the producer and consumer use different bases, both bases
-must be verified ancestors of that candidate and the queue refs must match.
-Stop if either ancestry check fails. Compare the consumer's original
-`queue_base_sha` with the current target branch SHA.
-
-- If they match, rerun the entire affected consumer workflow.
-- If they differ, a rerun retains the stale input and will fail the guard.
-  Revalidate the candidate and its ancestry, then request a fresh dispatch
-  with the current base SHA and unchanged candidate ref and head SHA.
-  Stop if the candidate changed or no longer contains the base.
-
-On the first live stale-base failure, inspect the original attempt with
-`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
-In the guard job, confirm that `Validate exact queue dispatch identity` failed
-and the successful step name is `Stale queue base <sha>` with the original
-reserved base SHA substituted. A missing or unevaluated marker prevents
-automatic redispatch.
 
 When a candidate disappears during scheduled dispatch or status reconciliation,
 skip the obsolete SHA only after a complete fresh queue read excludes it and
@@ -917,6 +904,47 @@ When a queue producer and consumer share an exact candidate and refs but
 their base SHAs differ, require both bases to be ancestors of that candidate.
 Cache positive comparisons only within the API client. Identical bases require
 no extra calls. Retain this check on readiness imports and final verification.
+
+### Recover from a stale queue base
+
+**Do not rerun a stale image producer.** A rerun keeps the stale base and loses automatic recovery, which requires
+the bot's first attempt. If someone already reran it, use a fresh dispatch.
+Any workflow with another failed job needs manual investigation, even if
+both its guard and image readiness failed.
+
+If only the producer dispatch guard failed, allow one scheduled recovery sweep.
+On the first live stale-base failure, inspect the original attempt with
+`gh api --paginate repos/kubeflow/pipelines/actions/runs/RUN_ID/attempts/1/jobs`.
+In the guard job, confirm that `Validate exact queue dispatch identity` failed
+and the successful step name is `Stale queue base <sha>` with the original
+reserved base SHA substituted. A missing or unevaluated marker prevents
+automatic redispatch.
+
+1. Confirm the exact SHA and branch are still queued. If removed, follow
+   the [post-removal admission policy](merge-queue-activation.md#builtin-token-and-explicit-queue-ci). Stop if
+   the queue branch changed or either base is not an ancestor of the candidate.
+2. Read the original `queue_base_sha` from the description of the matching
+   `ci-queue-dispatch/<workflow>` status on the candidate. Compare it with
+   the current target SHA. Check for a replacement run before dispatching.
+3. Recover `ci-images.yml` first. Wait for success on the exact candidate
+   before recovering consumers. If the consumer base is still current,
+   rerun the entire consumer workflow. For stale inputs, dispatch afresh.
+
+Set `queue_branch` to the live `gh-readonly-queue/...` branch, `candidate` to
+its verified SHA, `base` to the target branch name and `workflow` to the file
+name. Recheck membership and ancestry immediately before each dispatch.
+
+```bash
+repo=kubeflow/pipelines
+current=$(gh api "repos/$repo/commits/$base" --jq .sha) &&
+  test "$(gh api "repos/$repo/git/ref/heads/$queue_branch" --jq .object.sha)" = "$candidate" &&
+  test "$(gh api "repos/$repo/compare/$current...$candidate" --jq .merge_base_commit.sha)" = "$current" &&
+  gh workflow run "$workflow" -R "$repo" --ref "$queue_branch" \
+    -f queue_head_sha="$candidate" -f queue_base_ref="$base" -f queue_base_sha="$current"
+```
+
+Monitor manual dispatches yourself. Bot cancellation of obsolete candidates
+and automatic runner recovery exclude human dispatches.
 
 ### Queue failure observations
 
@@ -982,15 +1010,14 @@ OSV findings and security-policy semantics remain unchanged. The hosted
 
 ### Istio prerequisite patch coverage
 
-The release deployment script can select the local
-`manifests/kustomize/third-party/istio/install` overlay to apply compatible Istio
-1.31 image patches without upgrading the prerequisite manifest API surface. Its
-three runtime images, CNI version setting, and injected-sidecar version must
-match. The release inventory retains and hashes the overlay and injector values,
-renders the same local target, and rejects missing inputs or mismatched rendered
-images/injection settings. Existing candidates using the pinned remote base
-remain supported. See the overlay README for the injection-settings refresh
-procedure.
+Both `deploy-kfp.sh` and `upgrade-test.yml` call `apply_ci_istio` to install
+`manifests/kustomize/third-party/istio/install` with the Istio 1.31 image patches.
+
+Release inventory renders the target selected by the captured installer.
+It does not deploy Istio. For this overlay, inventory retains and hashes
+the overlay and injector values and checks agreement among the three
+runtime images, CNI and injected sidecars. Older installers that apply the
+pinned remote `istio-install/base` directly use that URL for inventory.
 
 The bounded Istio qualification overlay requires both injector selectors
 (`global.proxy.image` and `global.proxy_init.image`) to be `proxyv2`, with no

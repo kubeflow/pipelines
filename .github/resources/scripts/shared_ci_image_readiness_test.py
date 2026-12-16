@@ -397,6 +397,98 @@ class ReadinessStateTest(unittest.TestCase):
                 'title=KFP shared image artifact unavailable', errors.getvalue()
             )
 
+    def queue_producer(self) -> tuple[FakeAPI, dict[str, object]]:
+        branch = 'gh-readonly-queue/main/pr-7-candidate'
+        ref = f'refs/heads/{branch}'
+        source = identity()
+        source.update(
+            event='workflow_dispatch',
+            ref=ref,
+            pr=None,
+            merge_group={
+                'head_sha': source['source_sha'],
+                'head_ref': ref,
+                'base_sha': 'd' * 40,
+                'base_ref': 'refs/heads/main',
+            },
+        )
+        api = FakeAPI(source)
+        api.current_run.update(
+            head_branch=branch, status='completed', conclusion='success'
+        )
+        return api, source
+
+    def test_queue_expiry_and_publication_timeout_warn_against_reruns(
+        self,
+    ) -> None:
+        api, source = self.queue_producer()
+        elapsed = 0.0
+
+        def sleep(delay: float) -> None:
+            nonlocal elapsed
+            elapsed += delay
+
+        with self.assertRaisesRegex(shared.InvalidEvidence, 'do not rerun'):
+            shared.resolve(
+                api,
+                dict(source, run_id=20),
+                'amd64',
+                'runtime',
+                self.path,
+                timeout=120,
+                poll=10,
+                clock=lambda: elapsed,
+                sleep=sleep,
+            )
+        self.assertEqual(elapsed, 60)
+        api.runtime(self.directory)
+        artifact = next(
+            a
+            for a in api.items.values()
+            if a['name'].startswith('runtime-base-images')
+        )
+        artifact['expired'] = True
+        with self.assertRaisesRegex(shared.InvalidEvidence, 'do not rerun'):
+            shared.validate_artifact(artifact, source, artifact['name'])
+        with self.assertRaisesRegex(shared.InvalidEvidence, 'do not rerun'):
+            shared.named_artifact(api.items.values(), source, artifact['name'])
+
+    def test_missing_queue_payload_keeps_recovery_advice_after_preflight(
+        self,
+    ) -> None:
+        api, source = self.queue_producer()
+        retry = dict(source, run_id=20, run_attempt=2)
+        elapsed = 0.0
+
+        def sleep(delay: float) -> None:
+            nonlocal elapsed
+            elapsed += delay
+
+        errors = io.StringIO()
+        with (
+            contextlib.redirect_stderr(errors),
+            self.assertRaises(shared.InvalidEvidence) as raised,
+        ):
+            shared.resolve(
+                api,
+                retry,
+                'amd64',
+                'runtime',
+                self.path,
+                timeout=120,
+                poll=10,
+                clock=lambda: elapsed,
+                sleep=sleep,
+            )
+        self.assertIn('Pinned retry artifact', str(raised.exception))
+        self.assertIn('do not rerun', str(raised.exception))
+        self.assertEqual(
+            errors.getvalue().count(
+                'title=KFP shared image artifact unavailable'
+            ),
+            1,
+        )
+
     def test_retried_readiness_classifies_only_payloads_with_validated_source(
         self,
     ):

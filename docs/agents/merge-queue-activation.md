@@ -257,7 +257,11 @@ stop without a retry. When only provisioning steps fail, those steps take
 precedence over the job name, even for a lint or formatting job.
 
 Two other PRs on the same branch with the same failed workflow, job and step
-in runs created within the past hour pause retries until the next healthy sweep.
+in runs created within the past hour pause retries. A pending admission diagnostic
+from the Actions bot lets sweeps skip candidate and peer classification for 15
+minutes for that removal and CI fingerprint. The next sweep after expiry checks
+fresh evidence. An outage on the last attempt defers the stop comment until a
+healthy check, without extending the retry budget.
 Each failed step has its own set of affected PRs. A failed job with no steps
 matches only the same job and workflow with no steps and gets at most one retry.
 The controller samples up to six failed runs and six failed jobs on the candidate.
@@ -267,14 +271,20 @@ deterministic failure, they get one retry after any outage pause.
 Only completed runs with conclusions `failure`, `timed_out`, `startup_failure`
 or `action_required` qualify for a peer job lookup. The controller lists recent
 runs once per workflow per decision, probes up to six such peer runs and pauses
-if more evidence is needed. It rereads the evidence before reserving a retry.
+if more evidence is needed. Reaching this probe limit can also defer a stop
+comment for an exhausted PR until a later sweep has enough evidence, even
+without a confirmed outage. This grants no extra retries. The controller
+rereads the evidence before reserving a retry.
 
 A stop records a pending `merge-queue-admission` diagnostic on the PR head
 before attempting one comment with job links. Check the Actions run if the
 comment could not be posted. This receipt is never evidence of passing CI.
 
-Each retry reserves `queue-admission-retry` before enqueue. Only a subsequent
-bot acknowledgement can unlock the next attempt. A lost enqueue response
+Each retry reserves `queue-admission-retry` before enqueue. The next attempt
+normally requires a subsequent bot acknowledgement. If a queue change races
+with enqueue, the controller can release the reservation after confirming its
+own compensating dequeue is still the latest queue event. Manual removals
+do not qualify. A lost enqueue response
 cannot reset the budget. Once stopped, investigate and rerun PR CI to obtain
 a new verified workflow fingerprint. Restamping success does not reset the
 budget. This is separate from rerunning a failed workflow on a queued candidate.

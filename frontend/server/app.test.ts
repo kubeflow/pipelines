@@ -671,30 +671,35 @@ describe('UIServer apis', () => {
       }
     });
 
+    async function openLogRequest() {
+      kfpApiServer = createServer().listen(0);
+      await waitForListening(kfpApiServer);
+      const upstream = kfpApiServer.address();
+      if (!upstream || typeof upstream === 'string') throw new Error('Expected API port');
+      app = new UIServer(
+        loadConfigs(argv, {
+          ML_PIPELINE_SERVICE_HOST: '127.0.0.1',
+          ML_PIPELINE_SERVICE_PORT: String(upstream.port),
+          STREAM_LOGS_FROM_SERVER_API: 'true',
+          ENABLE_AUTHZ: 'true',
+        }),
+      );
+      const ui = app.start(0);
+      await waitForListening(ui);
+      const address = ui.address();
+      if (!address || typeof address === 'string') throw new Error('Expected UI port');
+
+      const request = once(kfpApiServer, 'request');
+      const client = get(
+        `http://127.0.0.1:${address.port}/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a`,
+      );
+      return { client, request };
+    }
+
     it.each(['before headers', 'after first bytes'])(
       'cancels the upstream log read on browser disconnect %s',
       async (phase) => {
-        kfpApiServer = createServer().listen(0);
-        await waitForListening(kfpApiServer);
-        const upstream = kfpApiServer.address();
-        if (!upstream || typeof upstream === 'string') throw new Error('Expected API port');
-        app = new UIServer(
-          loadConfigs(argv, {
-            ML_PIPELINE_SERVICE_HOST: '127.0.0.1',
-            ML_PIPELINE_SERVICE_PORT: String(upstream.port),
-            STREAM_LOGS_FROM_SERVER_API: 'true',
-            ENABLE_AUTHZ: 'true',
-          }),
-        );
-        const ui = app.start(0);
-        await waitForListening(ui);
-        const address = ui.address();
-        if (!address || typeof address === 'string') throw new Error('Expected UI port');
-
-        const request = once(kfpApiServer, 'request');
-        const client = get(
-          `http://127.0.0.1:${address.port}/pipeline/k8s/pod/logs?runid=run-a&podname=pod-a`,
-        );
+        const { client, request } = await openLogRequest();
         // A client abort before headers emits ECONNRESET on the client socket.
         client.on('error', (error) => {
           expect(error).toMatchObject({ code: 'ECONNRESET' });
@@ -718,6 +723,25 @@ describe('UIServer apis', () => {
         }
       },
     );
+
+    it('aborts the browser response when the API interrupts a log after the first bytes', async () => {
+      const { client, request } = await openLogRequest();
+      try {
+        const [, upstreamResponse] = await request;
+        const response = once(client, 'response');
+        upstreamResponse.write('partial output');
+        const [downstream] = await response;
+        const [chunk] = await once(downstream, 'data');
+        expect(chunk.toString()).toBe('partial output');
+        const closed = new Promise<void>((resolve) => downstream.once('close', resolve));
+        upstreamResponse.destroy();
+        await closed;
+        expect(downstream.complete).toBe(false);
+      } finally {
+        client.destroy();
+        kfpApiServer.closeAllConnections();
+      }
+    });
 
     it('prevents caching of proxy validation errors', async () => {
       app = new UIServer(loadConfigs(argv, { STREAM_LOGS_FROM_SERVER_API: 'true' }));
@@ -759,7 +783,7 @@ describe('UIServer apis', () => {
       expect(response.headers['content-type']).toBe('text/plain; charset=utf-8');
     });
 
-    it.each([200, 403, 404])(
+    it.each([200, 403, 404, 429, 504])(
       'proxies encoded v2 log paths and preserves identity and status %s',
       async (status) => {
         const upstreamRequests: Array<{ path: string; user: string | string[] | undefined }> = [];
@@ -768,6 +792,7 @@ describe('UIServer apis', () => {
             upstreamRequests.push({ path: req.originalUrl, user: req.headers['kubeflow-userid'] });
             res.set('Cache-Control', 'public, max-age=86400');
             if (status === 404) res.set('X-KFP-Log-Source', 'unavailable');
+            if (status === 429) res.set('Retry-After', '2');
             res.status(status).type('text/html').send('upstream response');
           })
           .listen(0);
@@ -799,6 +824,7 @@ describe('UIServer apis', () => {
           },
         ]);
         expect(response.text).toBe('upstream response');
+        expect(response.headers['retry-after']).toBe(status === 429 ? '2' : undefined);
         expect(response.headers['cache-control']).toBe('private, no-store');
         expect(response.headers['x-kfp-log-source']).toBe(
           status === 404 ? 'unavailable' : undefined,
@@ -949,6 +975,31 @@ describe('UIServer apis', () => {
       workflowRead.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    'preserves Retry-After on a busy log context (interrupted body: %s)',
+    async (interrupted) => {
+      app = new UIServer(
+        loadConfigs(argv, {
+          ENABLE_AUTHZ: 'true',
+          STREAM_LOGS_FROM_SERVER_API: 'false',
+          ML_PIPELINE_SERVICE_HOST: 'api.example',
+          ML_PIPELINE_SERVICE_PORT: '8888',
+        }),
+      );
+      const busy = new Response('busy', { status: 429, headers: { 'Retry-After': '25' } });
+      if (interrupted) {
+        if (!busy.body) throw new Error('Expected a response body');
+        vi.spyOn(busy.body, 'cancel').mockRejectedValue(new TypeError('connection reset'));
+      }
+      mockedFetch.mockResolvedValue(busy);
+      const response = await requests(app.app)
+        .get('/k8s/pod/logs?runid=run-a&podname=pod-a')
+        .expect(429);
+      expect(response.headers['retry-after']).toBe('25');
+      expect(response.headers['x-kfp-log-source']).toBeUndefined();
+    },
+  );
 
   it('authorizes the default multi-user log reader through the canonical log-context route', async () => {
     app = new UIServer(
