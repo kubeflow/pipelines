@@ -919,6 +919,25 @@ class SharedImageTests(unittest.TestCase):
                 self.api, state, self.consumer, self.directory, 'flat'
             )
 
+    def test_failed_queue_producer_warns_against_stale_reruns(self):
+        branch = 'gh-readonly-queue/main/pr-7-candidate'
+        source = identity()
+        source.update(
+            event='workflow_dispatch',
+            ref=f'refs/heads/{branch}',
+            pr=None,
+            merge_group={
+                'head_sha': source['source_sha'],
+                'head_ref': f'refs/heads/{branch}',
+                'base_sha': 'd' * 40,
+                'base_ref': 'refs/heads/main',
+            },
+        )
+        run = run_for(source)
+        run.update(head_branch=branch, status='completed', conclusion='failure')
+        with self.assertRaisesRegex(shared.InvalidEvidence, 'do not rerun'):
+            shared.validate_run(run, source)
+
     def test_terminal_failed_producer_rejects_available_artifacts(self):
         self.api.images('amd64', self.directory)
         self.api.current_run.update(status='completed', conclusion='failure')

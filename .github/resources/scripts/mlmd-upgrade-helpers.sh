@@ -2,12 +2,10 @@
 # Copyright 2026 The Kubeflow Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The pinned standalone fixture uses the mysql container and an empty root
-# password. Keep the in-pod client on TCP even if the container uses a socket.
-mysql_connection=(--protocol=TCP --host=127.0.0.1 --port=3306 --user=root)
+source "$(dirname "${BASH_SOURCE[0]}")/ci-mysql.sh"
 
 wait_for_upgrade_mysql() {
-  local namespace="$1" selector result deadline
+  local namespace="$1" selector
   local mysql_kube=(kubectl -n "$namespace")
   timeout -k 5s 130s "${mysql_kube[@]}" rollout status deployment/mysql --timeout=120s
   selector=$(deployment_selector mysql)
@@ -17,18 +15,7 @@ wait_for_upgrade_mysql() {
       and any(.spec.containers[]; .name == "mysql"))] |
       if length == 1 then .[0].metadata.name else error("expected one ready MySQL pod") end')
   mysql_exec=("${mysql_kube[@]}" exec "$mysql_pod" -c mysql)
-  deadline=$((SECONDS + 60))
-  while (( SECONDS < deadline )); do
-    if result=$(timeout -k 2s 8s "${mysql_exec[@]}" -- mysql --no-defaults "${mysql_connection[@]}" \
-      --connect-timeout=3 -N -e 'SELECT 1' 2>&1) && [[ "$result" == 1 ]]; then
-      printf 'MySQL TCP query ready on pod/%s (container mysql)\n' "$mysql_pod"
-      return
-    fi
-    printf 'Waiting for MySQL in pod/%s: %s\n' "$mysql_pod" "$result" >&2
-    sleep 2
-  done
-  echo 'MySQL did not accept the TCP readiness query before fixture replay' >&2
-  return 1
+  wait_for_mysql_tcp "$namespace" "pod/$mysql_pod" 60
 }
 
 mysql_db() {
@@ -82,7 +69,7 @@ stable_fixture_schema() {
 
 verify_fixture_startup_schema() {
   local evidence="$1" table before_id ready_id added_pattern cutover_tables
-  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states)
+  local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states task_log_history)
   added_pattern=$(IFS='|'; printf '%s' "${added_tables[*]}")
   cutover_tables="(tasks|transfer_identities|$added_pattern)"
   # Migration replaces tasks and transfer_identities. Other released tables

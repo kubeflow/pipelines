@@ -2,7 +2,7 @@
 
 Change the image tag in the Deployment to the desired version. You can find the available images [here](https://hub.docker.com/r/chrislusf/seaweedfs).
 
-## Upgrade from 4.54 to 4.57
+## Upgrade from 4.54 to 4.58
 
 Roll out the updated profile controller along with SeaweedFS. On the next
 enabled profile sync (scheduled hourly even on an idle cluster), the controller

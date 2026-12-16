@@ -18,7 +18,9 @@ from shared_ci_images_test import FakeAPI, identity
 ROOT = Path(__file__).resolve().parents[3]
 READY_WORKFLOW = './.github/workflows/shared-ci-images-ready.yml'
 READY_OUTPUT = '${{ needs.image-artifacts-ready.outputs.state }}'
+NESTED_WORKFLOW = './.github/workflows/e2e-nested.yml'
 CONSUMERS = {
+    NESTED_WORKFLOW: 'image_ready_state',
     './.github/actions/deploy': 'image_ready_state',
     './.github/actions/shared-ci-images': 'ready-state',
 }
@@ -395,6 +397,57 @@ class ReadinessStateTest(unittest.TestCase):
                 'title=KFP shared image artifact unavailable', errors.getvalue()
             )
 
+    def test_missing_queue_payload_keeps_recovery_advice_after_preflight(self):
+        branch = 'gh-readonly-queue/main/pr-7-candidate'
+        ref = f'refs/heads/{branch}'
+        source = identity()
+        source.update(
+            event='workflow_dispatch',
+            ref=ref,
+            pr=None,
+            merge_group={
+                'head_sha': source['source_sha'],
+                'head_ref': ref,
+                'base_sha': 'd' * 40,
+                'base_ref': 'refs/heads/main',
+            },
+        )
+        api = FakeAPI(source)
+        api.current_run.update(
+            head_branch=branch, status='completed', conclusion='success'
+        )
+        retry = dict(source, run_id=20, run_attempt=2)
+        elapsed = 0
+
+        def sleep(delay):
+            nonlocal elapsed
+            elapsed += delay
+
+        errors = io.StringIO()
+        with (
+            contextlib.redirect_stderr(errors),
+            self.assertRaises(shared.InvalidEvidence) as raised,
+        ):
+            shared.resolve(
+                api,
+                retry,
+                'amd64',
+                'runtime',
+                self.path,
+                timeout=120,
+                poll=10,
+                clock=lambda: elapsed,
+                sleep=sleep,
+            )
+        self.assertIn('Pinned retry artifact', str(raised.exception))
+        self.assertIn('do not rerun', str(raised.exception))
+        self.assertEqual(
+            errors.getvalue().count(
+                'title=KFP shared image artifact unavailable'
+            ),
+            1,
+        )
+
     def test_retried_readiness_classifies_only_payloads_with_validated_source(
         self,
     ):
@@ -722,7 +775,7 @@ class ReadinessWorkflowTest(unittest.TestCase):
             consuming = {
                 name: [
                     s
-                    for s in job.get('steps', [])
+                    for s in [job, *job.get('steps', [])]
                     if s.get('uses') in CONSUMERS
                 ]
                 for name, job in jobs.items()
@@ -730,6 +783,16 @@ class ReadinessWorkflowTest(unittest.TestCase):
             consuming = {
                 name: steps for name, steps in consuming.items() if steps
             }
+            if f'./{path.relative_to(ROOT)}' == NESTED_WORKFLOW:
+                # Both attempts must use the caller's exact producer state.
+                self.assertEqual(set(consuming), {'initial', 'replacement'})
+                for steps in consuming.values():
+                    self.assertEqual(len(steps), 1)
+                    self.assertEqual(
+                        steps[0]['with']['image_ready_state'],
+                        '${{ inputs.image_ready_state }}',
+                    )
+                continue
             if not consuming:
                 continue
             callers += 1
@@ -760,7 +823,7 @@ class ReadinessWorkflowTest(unittest.TestCase):
                 events['pull_request']['paths'],
             )
         self.assertEqual(callers, 9)
-        self.assertEqual(consumers, 16)
+        self.assertEqual(consumers, 17)
 
     def test_readiness_propagates_failure_and_consumers_keep_safe_default(self):
         workflow = yaml.safe_load(

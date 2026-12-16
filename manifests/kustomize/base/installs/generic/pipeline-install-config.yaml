@@ -114,6 +114,10 @@ data:
   ARCHIVED_RUNS_RETENTION_TIME: ""
   ## RUNS_GC_INTERVAL: Poll interval for the run garbage collector.
   RUNS_GC_INTERVAL: "6h"
+  ## Positive duration per online retention index build.
+  RUNS_GC_INDEX_BUILD_TIMEOUT: "12h"
+  ## Prepare indexes without archiving or deleting runs.
+  RUNS_GC_INDEX_PREPARE_ONLY: "false"
   ## RUNS_GC_BATCH_SIZE: Maximum rows per GC batch (the collector drains all batches per tick).
   RUNS_GC_BATCH_SIZE: "100"
   ## Default security context for customer workload containers.

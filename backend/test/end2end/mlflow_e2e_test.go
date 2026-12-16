@@ -16,8 +16,10 @@ package end2end
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
-	"strconv"
+	"testing"
+	"testing/synctest"
 	"time"
 
 	upload_params "github.com/kubeflow/pipelines/backend/api/v2/go_http_client/pipeline_upload_client/pipeline_upload_service"
@@ -33,6 +35,33 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 )
+
+func newMLflowTestContext(worker int) (*apitests.TestContext, string) {
+	testContext := &apitests.TestContext{
+		TestStartTimeUTC: time.Now(),
+	}
+	suffix := testutil.NewTestResourceNameSuffix(worker)
+	testContext.Pipeline.UploadParams = upload_params.NewUploadPipelineParams()
+	testContext.Pipeline.PipelineGeneratedName = "mlflow-e2e-" + suffix
+	testContext.Pipeline.CreatedPipelines = make([]*pipeline_upload_model.V2Pipeline, 0)
+	testContext.PipelineRun.CreatedRunIds = make([]string, 0)
+	return testContext, suffix
+}
+
+func TestMLflowFixtureNamesAtSameInstant(t *testing.T) {
+	// Freeze time so timestamp-based names collide deterministically, even across workers.
+	synctest.Test(t, func(t *testing.T) {
+		seen := make(map[string]bool)
+		for _, worker := range []int{1, 2, 1} {
+			fixture, _ := newMLflowTestContext(worker)
+			name := fixture.Pipeline.PipelineGeneratedName
+			if seen[name] {
+				t.Fatalf("MLflow worker %d reused pipeline %q", worker, name)
+			}
+			seen[name] = true
+		}
+	})
+}
 
 var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 	var testContext *apitests.TestContext
@@ -51,14 +80,7 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 		mlflowEndpoint = e2e_utils.GetMLflowEndpoint()
 
 		logger.Log("################### Setup before each MLflow test #####################")
-		testContext = &apitests.TestContext{
-			TestStartTimeUTC: time.Now(),
-		}
-		randomName = strconv.FormatInt(time.Now().UnixNano(), 10)
-		testContext.Pipeline.UploadParams = upload_params.NewUploadPipelineParams()
-		testContext.Pipeline.PipelineGeneratedName = "mlflow-e2e-" + randomName
-		testContext.Pipeline.CreatedPipelines = make([]*pipeline_upload_model.V2Pipeline, 0)
-		testContext.PipelineRun.CreatedRunIds = make([]string, 0)
+		testContext, randomName = newMLflowTestContext(GinkgoParallelProcess())
 	})
 
 	ReportAfterEach(func(specReport types.SpecReport) {
@@ -93,7 +115,11 @@ var _ = Describe("MLflow Integration >", Label(MLflow, FullRegression), func() {
 	// uploadPipeline uploads a pipeline from the given dir/file and returns
 	// the pipeline ID and version ID.
 	uploadPipeline := func(dir, file string) (string, string) {
-		pipelineFilePath := filepath.Join(testutil.GetPipelineFilesDir(), dir, file)
+		directory := os.Getenv("KFP_MLFLOW_FIXTURE_DIRECTORY")
+		if directory == "" {
+			directory = testutil.GetPipelineFilesDir()
+		}
+		pipelineFilePath := filepath.Join(directory, dir, file)
 		uploadedPipeline, err := testutil.UploadPipeline(pipelineUploadClient, pipelineFilePath, &testContext.Pipeline.PipelineGeneratedName, nil)
 		Expect(err).To(BeNil(), "Failed to upload pipeline %s", file)
 		testContext.Pipeline.CreatedPipelines = append(testContext.Pipeline.CreatedPipelines, uploadedPipeline)

@@ -362,6 +362,12 @@ func (c *patchCountingScheduledWorkflowClient) Patch(ctx context.Context, name s
 	return c.ScheduledWorkflowInterface.Patch(ctx, name, patchType, data, subresources...)
 }
 
+// Count both mutation forms: synchronized mode changes use a UID/resourceVersion update.
+func (c *patchCountingScheduledWorkflowClient) Update(ctx context.Context, swf *swfapi.ScheduledWorkflow) (*swfapi.ScheduledWorkflow, error) {
+	*c.patchCalls++
+	return c.ScheduledWorkflowInterface.Update(ctx, swf)
+}
+
 func TestReadRunLogFromArchiveStreamsObjectStoreFile(t *testing.T) {
 	logArchive := archive.NewLogArchive("/logs", "main.log")
 	execSpec, err := util.NewExecutionSpecJSON(util.CurrentExecutionType(), []byte(testWorkflow.ToStringForStore()))
@@ -3370,6 +3376,38 @@ func TestRetryRun_ReopensMLflowParentAndFailedNestedRuns(t *testing.T) {
 	assert.Equal(t, "", updatedOutput.StateMessage)
 }
 
+// Present a stale claim to the real reset transaction without relying on timing.
+type staleResetTaskStore struct {
+	storage.TaskStoreInterface
+}
+
+func (s staleResetTaskStore) ResetTasksForRetry(runID string, generation int64, ids []string) error {
+	return s.TaskStoreInterface.ResetTasksForRetry(runID, generation-1, ids)
+}
+
+func TestRetryRun_StaleTaskResetPreservesFailedPrecondition(t *testing.T) {
+	store, manager, run := initWithOneTimeFailedRun(t)
+	defer store.Close()
+	_, err := store.TaskStore().CreateTask(&model.Task{
+		Namespace:   run.Namespace,
+		RunUUID:     run.UUID,
+		Name:        "failed-task",
+		ScopePath:   "root.failed-task",
+		Type:        model.TaskType(apiv2.PipelineTask_RUNTIME),
+		State:       model.TaskStatus(apiv2.PipelineTask_FAILED),
+		Fingerprint: "fp-failed-task",
+		TypeAttrs:   model.JSONData{},
+	})
+	require.NoError(t, err)
+	manager.taskStore = staleResetTaskStore{manager.taskStore}
+
+	err = manager.RetryRun(context.Background(), run.UUID)
+	var userErr *util.UserError
+	require.ErrorAs(t, err, &userErr)
+	require.Equal(t, codes.FailedPrecondition, userErr.ExternalStatusCode())
+	require.ErrorContains(t, err, "Retry task reset is stale")
+}
+
 func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *testing.T) {
 	initEnvVars()
 	store := NewFakeClientManagerOrFatalV2()
@@ -3472,6 +3510,13 @@ func TestRetryRun_ResetsFailedTaskAttemptStateButPreservesSuccessfulSiblings(t *
 	})
 	require.NoError(t, err)
 
+	// A history insert can fail before the workflow resumes. Releasing the
+	// claim must let the same request retry immediately after recovery.
+	_, err = store.DB().Exec("CREATE TRIGGER reject_snapshot BEFORE INSERT ON task_log_history BEGIN SELECT RAISE(ABORT, 'injected history failure'); END")
+	require.NoError(t, err)
+	require.ErrorContains(t, manager.RetryRun(context.Background(), runDetail.UUID), "injected history failure")
+	_, err = store.DB().Exec("DROP TRIGGER reject_snapshot")
+	require.NoError(t, err)
 	err = manager.RetryRun(context.Background(), runDetail.UUID)
 	require.NoError(t, err)
 
@@ -7415,21 +7460,21 @@ func TestSetScheduledWorkflowPipelineNamesMissingReferences(t *testing.T) {
 	swf := &swfapi.ScheduledWorkflow{Spec: swfapi.ScheduledWorkflowSpec{
 		PipelineId: "deleted-pipeline", PipelineVersionId: "deleted-version",
 	}}
-	require.NoError(t, manager.setScheduledWorkflowPipelineNames(swf))
+	require.NoError(t, manager.setScheduledWorkflowPipelineNames(context.Background(), swf))
 	require.Empty(t, swf.Spec.PipelineName)
 	require.Empty(t, swf.Spec.PipelineVersionName)
 
 	require.NoError(t, store.Close())
 	for _, spec := range []swfapi.ScheduledWorkflowSpec{{PipelineId: "p1"}, {PipelineVersionId: "v1"}} {
-		require.Error(t, manager.setScheduledWorkflowPipelineNames(&swfapi.ScheduledWorkflow{Spec: spec}),
+		require.Error(t, manager.setScheduledWorkflowPipelineNames(context.Background(), &swfapi.ScheduledWorkflow{Spec: spec}),
 			"lookup failures other than NotFound must not be ignored")
 	}
 }
 
 type unavailablePipelineStore struct{ storage.PipelineStoreInterface }
 
-func (unavailablePipelineStore) GetPipeline(string) (*model.Pipeline, error) {
-	return nil, util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
+func (unavailablePipelineStore) GetPipelineName(context.Context, string) (string, error) {
+	return "", util.NewInternalServerError(fmt.Errorf("store unavailable"), "Failed to get a pipeline")
 }
 
 func TestCreateJobSucceedsWhenPipelineNameLookupFails(t *testing.T) {

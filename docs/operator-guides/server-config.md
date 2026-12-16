@@ -42,6 +42,48 @@ that installation setting.
 See [Dataset and Model previews](../user-guides/data-handling/artifacts.md#dataset-and-model-previews)
 for supported formats, pipeline/component privacy settings, and the file contract.
 
+## Run retention and index preparation
+
+Retention is disabled unless `RUNS_RETENTION_TIME` (archive) or
+`ARCHIVED_RUNS_RETENTION_TIME` (delete) is configured. When enabled, the API server
+prepares the required database indexes in the background before collection;
+API startup does not wait for these builds. If retention was already configured
+but paused because indexes were missing, upgrading can now start preparation and
+subsequent archival/deletion automatically. Use prepare-only across all replicas
+to review that backlog before allowing catch-up.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `RUNS_GC_INDEX_BUILD_TIMEOUT` | `12h` | Positive Go duration for each sequential online build attempt; metadata-lock waits stay bounded at five seconds. Server cleanup may continue after cancellation. |
+| `RUNS_GC_INDEX_PREPARE_ONLY` | `false` | When true, prepare indexes but never archive/delete runs. Works with retention disabled so indexes can be prepared ahead of activation. |
+| `RUNS_GC_INTERVAL` | `6h` | Collection interval; a new leader, completed build or recovery waits a full interval before catch-up. |
+| `RUNS_GC_BATCH_SIZE` | `100` | Maximum rows per existing collection batch; catch-up may drain many batches. |
+
+On PostgreSQL, the five-second lock timeout also applies while a concurrent
+index build waits for older snapshots, including a long-running transaction
+on an unrelated table. Repeated timeouts can leave an invalid index that the
+next attempt must rebuild. Check for long-lived snapshots before retrying.
+
+A leadership change or a failed index check restarts the full collection
+interval once both indexes are ready. Frequent leadership changes or repeated
+readiness failures can postpone collection indefinitely, even with existing
+indexes. Check leader stability and database connectivity if the backlog grows.
+
+Use prepare-only consistently across all API replicas and installations sharing
+the database. It cannot pause an old leader before its configuration is updated.
+For first adoption, leave retention disabled, prepare the indexes, then enable
+the desired windows and clear prepare-only when ready for catch-up. Invalid
+prepare-only/timeout values fail configuration validation.
+
+Build failures pause GC, not API availability, and retry with bounded backoff.
+Interrupted PostgreSQL builds with the exact managed index definition recover
+automatically using concurrent drop/rebuild. Active DDL defers recovery; conflicting
+definitions require inspection. Coordinate manual changes to managed indexes by
+stopping preparation across all replicas first.
+Online DDL can still consume substantial resources and briefly delay writes at
+metadata locks. Review the [preparation and recovery procedure](https://github.com/kubeflow/pipelines/blob/master/docs/agents/development.md#run-garbage-collection-database-migration)
+for capacity planning, PostgreSQL invalid-index recovery and staged activation.
+
 ## API Server workflow service-account checks
 
 By default, the API server enforces the service-account policy for all identities
@@ -322,11 +364,12 @@ The frontend signs scoped TensorBoard proxy paths with
 `TENSORBOARD_PROXY_SIGNING_SECRET`. The default Kustomize installation initializes
 a dedicated random key in the `ml-pipeline-ui-tensorboard-proxy` Secret and
 injects its `signing-secret` field into every UI replica. The UI uses
-`Recreate` by default so the first upgrade cannot serve requests through old and
-new UI pods with incompatible signing keys. During Deployment upgrades,
-[Kubernetes waits for old pods to terminate before creating replacements](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#recreate-deployment).
-After adopting the shared key, operators can
-[enable rolling UI updates](#enabling-rolling-ui-updates).
+`RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, keeping ready replicas
+serving while a replacement starts. Allow capacity for one additional UI Pod.
+Existing installations must first complete the upgrade through **2.18**, which
+adopts the shared key using `Recreate`; do not upgrade directly from an older
+release to these manifests. See [upgrade prerequisites](installation.md#upgrading-existing-installations)
+and [rolling UI updates](#rolling-ui-updates-and-rollback-options).
 
 A separate initialization Job generates the key only if the field is absent.
 It preserves existing keys, including operator-provided keys, and concurrent
@@ -376,8 +419,8 @@ Do not reuse `MINIO_SECRET_KEY` or another application credential. The frontend
 refuses to start if the configured signing secret is shorter than 32 UTF-8 bytes
 or matches `MINIO_SECRET_KEY`.
 
-**Upgrade and rotation:** the first upgrade from a storage-derived or
-process-local key briefly interrupts the UI and invalidates existing TensorBoard
+**Upgrade and rotation:** the initial upgrade to 2.18 from a storage-derived or
+process-local key interrupts the Pipelines UI and invalidates existing TensorBoard
 proxy URLs. Wait for the upgrade to complete, then reopen TensorBoard from the
 UI to obtain a new URL. Subsequent UI restarts and rolling updates keep URLs
 valid while the shared key remains unchanged. Deliberately replacing or losing
@@ -390,24 +433,46 @@ still generates a process-local key. This supports local development, but URLs
 expire on process restart and replicas cannot share URLs. Configure a shared key
 before enabling multiple replicas or rolling updates in custom deployments.
 
-#### Enabling rolling UI updates
+<a id="enabling-rolling-ui-updates"></a>
 
-Adopt the shared key and enable rolling updates in two separate apply or GitOps
-sync phases. Keep the same shared-key revision throughout both phases.
+#### Rolling UI updates and rollback options
 
-First, remove any existing rolling-update overrides and apply the shared-key
-revision with `Recreate`. If `spec.strategy.rollingUpdate` was explicitly
-configured, remove that field as well or replace the entire strategy with
-`{type: Recreate}`. Wait for the rollout to complete for your installation's UI
-Deployment and namespace; for the default `kubeflow` installation:
+Rolling updates are the default on `main` after the required 2.18 upgrade.
+During first adoption, old and new UI Pods can use different keys and reject
+each other's TensorBoard URLs. The 2.18 manifests retain `Recreate` to avoid that
+mixed-key window; this interrupts all Pipelines pages because the TensorBoard
+proxy runs in the same Deployment. The separate Kubeflow central dashboard is
+not restarted by that change.
+
+Complete the 2.18 rollout before applying the `main` manifests. For the default
+installation, check the Secret, the Deployment template and each UI Pod without
+printing the key material.
 
 ```bash
 kubectl -n kubeflow rollout status deployment/ml-pipeline-ui
+kubectl -n kubeflow get secret ml-pipeline-ui-tensorboard-proxy \
+  -o go-template='{{if and .data (index .data "signing-secret")}}present{{else}}missing{{end}}{{"\n"}}'
+ref='.containers[?(@.name=="ml-pipeline-ui")].env[?(@.name=="TENSORBOARD_PROXY_SIGNING_SECRET")].valueFrom.secretKeyRef'
+kubectl -n kubeflow get deployment ml-pipeline-ui \
+  -o jsonpath="{.spec.template.spec${ref}}{'\n'}"
+kubectl -n kubeflow get pods -l app=ml-pipeline-ui \
+  -o jsonpath="{range .items[*]}{.metadata.name}{' '}{.spec${ref}}{'\n'}{end}"
 ```
 
-Only after that command succeeds and every UI pod uses the shared key, add this
-override to your installation's `kustomization.yaml` and apply the same revision
-again:
+Expect `present` and a reference to key `signing-secret` in Secret
+`ml-pipeline-ui-tensorboard-proxy` for the Deployment and every UI Pod. If a
+reference is missing or differs, resolve it before upgrading. Preserve the
+Secret through the upgrade. Fresh installations initialize the same key for all
+UI Pods and do not need an intermediate 2.18 installation.
+
+Remove any custom `Recreate` override when adopting the `main` default. The
+manifest sets `maxUnavailable: 0` and `maxSurge: 1`, so provide capacity for one
+additional UI Pod. Keep the key unchanged during rolling updates. Replacing it
+requires a coordinated restart and invalidates existing TensorBoard URLs.
+
+To keep `Recreate` and accept UI downtime instead of running mixed versions,
+add this entry to `patches` in your Kustomize overlay. Replace the entire
+strategy because Kubernetes rejects `Recreate` with a `rollingUpdate` block.
 
 ```yaml
 patches:
@@ -420,17 +485,17 @@ patches:
       - op: replace
         path: /spec/strategy
         value:
-          type: RollingUpdate
-          rollingUpdate:
-            maxUnavailable: 0
-            maxSurge: 1
+          type: Recreate
 ```
 
-For GitOps, complete the first sync and wait for the UI rollout before starting
-the second sync with this override. Do not combine the phases or enable rolling
-updates while adoption is in progress: old and shared-key UI pods must not
-overlap during the first migration. Keep the override for future upgrades and
-allow capacity for one additional UI pod.
+While old and new Pods overlap, a browser can load the page HTML from one
+version and request its JavaScript or CSS from the other. Each image serves
+its own build. If the asset names changed, the page can fail to load even
+when both Pods are ready. Wait for the rollout to finish, then reload the page.
+The shared signing key preserves TensorBoard signatures across replicas.
+
+Operators remaining on 2.18 can optionally enable rolling updates after adoption
+using the [2.18 procedure](https://github.com/kubeflow/pipelines/blob/release-2.18/docs/operator-guides/server-config.md#enabling-rolling-ui-updates).
 
 ## Proxy
 
@@ -586,3 +651,70 @@ The write timeout is longer than the read budget because a timed-out write is no
 | Any other error | The server's status, unchanged, after one attempt |
 
 Each retry and each success after a retry is logged at the default (info) level, and every call that ends in a final failure, an exhausted budget or a caller cancellation after it started is logged as a warning. Log lines contain the operation name, attempt count, gRPC status code and elapsed time. Credentials and request payloads are not logged.
+
+## Archived log ownership
+
+Multi-user archived-log reads require run `readLog` authorization and an
+operator-owned namespace/workflow-partitioned storage layout.
+For multi-user runs and imported histories in either deployment mode, set
+`KFP_LOG_ARCHIVE_KEY_FORMAT` on the UI and API server to match the stored layout.
+The default matches the shipped Argo layout.
+
+```text
+private-artifacts/{{workflow.namespace}}/{{workflow.name}}/{{workflow.creationTimestamp.Y}}/{{workflow.creationTimestamp.m}}/{{workflow.creationTimestamp.d}}/{{pod.name}}
+```
+
+The reader appends `/main.log`. Custom formats must retain namespace, workflow,
+and Pod placeholders as separate path segments. This setting does not change
+Argo's write format or migrate stored objects. General artifact endpoint
+allowlisting and tenant ConfigMaps cannot expand log ownership.
+
+### Upgrade checks for custom log archives
+
+For multi-user runs and imported histories, compare a stored log's bucket and
+key with the settings below before upgrading.
+A mismatch can cause HTTP 403 for archived logs even when live logs still work.
+Set these environment variables in your deployment overlay.
+
+| Deployment | Container | Archive bucket | Custom Argo `keyFormat` |
+| --- | --- | --- | --- |
+| `ml-pipeline` | `ml-pipeline-api-server` | `OBJECTSTORECONFIG_BUCKETNAME` from `pipeline-install-config` key `bucketName` | `KFP_LOG_ARCHIVE_KEY_FORMAT` |
+| `ml-pipeline-ui` | `ml-pipeline-ui` | `ARGO_ARCHIVE_BUCKETNAME` defaults to `mlpipeline` | `KFP_LOG_ARCHIVE_KEY_FORMAT` |
+
+Changing `bucketName` alone does not update the UI or the profile controller's
+Argo repository. If Argo writes to a custom bucket, configure both readers for
+that bucket. Keep `ARGO_ARCHIVE_LOGS=true` on the UI for direct archive reads.
+For example, if Argo stores `logs/tenant-a/workflow-a/pod-a/main.log`, set
+`KFP_LOG_ARCHIVE_KEY_FORMAT` to
+`logs/{{workflow.namespace}}/{{workflow.name}}/{{pod.name}}` on both deployments.
+
+Native standalone runs ignore `KFP_LOG_ARCHIVE_KEY_FORMAT`. Choose the reader
+based on where the archive key is available.
+
+- The direct UI reader looks up the live Argo Workflow. After Workflow deletion,
+  a 404 lets the UI try its configured archive fallback when
+  `ARGO_ARCHIVE_LOGS=true` and an archive bucket is set. With
+  `ARGO_ARTIFACT_REPOSITORIES_LOOKUP=true`, the UI looks for a provider's
+  `keyFormat` only in `data.artifact-repositories` of the namespace's
+  `artifact-repositories` ConfigMap. If that lookup yields no format, the UI
+  uses `ARGO_KEYFORMAT`. A format stored only in `data.default-namespaced`
+  has no effect.
+- The API reader uses the Workflow manifest saved with the run. Set
+  `STREAM_LOGS_FROM_SERVER_API=true` on the UI if you need a key retained in
+  that manifest after Workflow deletion. If the manifest has no recorded key,
+  the API constructs `<prefix>/<workflow name>/<node ID>/<log filename>` from
+  its archive configuration.
+
+Upgrade the API first, then the UI. Verify a native run after Pod deletion and
+an imported run if you use shared-storage transfer. For run-bound reads, a
+non-404 Pod error now stops the request without trying an archive or executor
+log artifact. Preserve `Cache-Control: private, no-store` and the
+`X-KFP-Log-Source: unavailable` marker on authorized 404 responses. Only a
+marked 404 allows Run Details to try another source after a failed Pod read.
+
+Imported histories use the same configured archive policy and never access
+live destination Pods. Current `readLog` permission must cover the original
+workflow name in the destination namespace. Missing namespace/workflow scope
+and foreign paths remain denied.
+No re-import or log copying is required for qualifying histories. See the
+[full log compatibility guidance](https://github.com/kubeflow/pipelines/blob/main/frontend/README.md#pod-log-access).

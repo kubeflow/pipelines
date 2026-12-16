@@ -454,7 +454,10 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
             'mlmd_migration_complete': 1138,
             'artifact_write_identities': 1139,
             'recurring_run_report_states': 1140,
+            'task_log_history': 1142,
         }
+        missing_history = ready.copy()
+        del missing_history['task_log_history']
         missing_identity = ready.copy()
         del missing_identity['artifact_write_identities']
         missing_fence = ready.copy()
@@ -472,6 +475,18 @@ patch_upgrade_workflow_status fixture '{"status":{"phase":"Succeeded"}}'
                 ready,
                 {**ready, 'recurring_run_report_states': 1141},
                 '+mlpipeline/recurring_run_report_states\t1141',
+            ),
+            (
+                'missing retry log history table',
+                missing_history,
+                missing_history,
+                'Missing expected native table task_log_history',
+            ),
+            (
+                'rebuilt retry log history table on restart',
+                ready,
+                {**ready, 'task_log_history': 1143},
+                '+mlpipeline/task_log_history\t1143',
             ),
             (
                 'missing native table',
@@ -561,7 +576,7 @@ case "$1" in
     printf '%s\n' '{"items":[{"metadata":{"name":"old","deletionTimestamp":"soon"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}},{"metadata":{"name":"chosen"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"containers":[{"name":"mysql"}]}}]}'
     ;;
   exec)
-    [[ "$2 $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
+    [[ "${2#pod/} $3 $4" == 'chosen -c mysql' && "$*" == *--protocol=TCP* && "$*" == *--host=127.0.0.1* ]]
     if [[ "$*" == *mysqldump* ]]; then
       [[ "$*" != *connect-timeout* ]]
       printf 'backup\n'

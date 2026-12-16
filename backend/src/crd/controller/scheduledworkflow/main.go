@@ -181,6 +181,22 @@ func main() {
 		return controller
 	}
 
+	if multiUser {
+		podName := os.Getenv("POD_NAME")
+		lastReason := ""
+		err = commonutil.WaitForManagedScheduleWriters(shutdownContext, kubeClient, os.Getenv("POD_NAMESPACE"), podName, func(err error) {
+			if err.Error() != lastReason {
+				log.Warnf("Waiting for managed schedule writers: %v", err)
+				lastReason = err.Error()
+			}
+		})
+		if err != nil {
+			if shutdownContext.Err() != nil {
+				return
+			}
+			log.Fatalf("Cannot start managed schedule writer: %v", err)
+		}
+	}
 	// Request both informers so that the factories start them now: with leader
 	// election, the controller is created only when this replica becomes leader.
 	scheduleInformerFactory.Scheduledworkflow().V1beta1().ScheduledWorkflows().Informer()

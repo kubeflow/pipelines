@@ -23,7 +23,7 @@ spec:
       # in sync across all wait-for-* containers in this repo.
       initContainers:
         - name: wait-for-database
-          image: docker.io/alpine:3.23
+          image: docker.io/alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
           securityContext:
             allowPrivilegeEscalation: false
             seccompProfile:
@@ -274,6 +274,18 @@ spec:
                 configMapKeyRef:
                   name: pipeline-install-config
                   key: RUNS_GC_INTERVAL
+                  optional: true
+            - name: RUNS_GC_INDEX_BUILD_TIMEOUT
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: RUNS_GC_INDEX_BUILD_TIMEOUT
+                  optional: true
+            - name: RUNS_GC_INDEX_PREPARE_ONLY
+              valueFrom:
+                configMapKeyRef:
+                  name: pipeline-install-config
+                  key: RUNS_GC_INDEX_PREPARE_ONLY
                   optional: true
             - name: RUNS_GC_BATCH_SIZE
               valueFrom:

@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# This CI overlay for PostgreSQL testing does three things:
+# PostgreSQL CI uses these resources and patches alongside the preloaded Alpine helpers.
 # 1. It uses `platform-agnostic-postgresql` as its base. This is the project's
 #    standard way to deploy KFP with PostgreSQL, which correctly includes both
 #    the KFP core components and the third-party PostgreSQL instance, and
@@ -11,6 +11,9 @@ kind: Kustomization
 #    with the pattern used in other CI overlays like `minio`.
 # 3. It overrides the image names to use the locally built images from the
 #    Kind registry, which is standard practice for all CI tests.
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/platform-agnostic-postgresql

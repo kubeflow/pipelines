@@ -889,11 +889,17 @@ func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resource
 		if resourceAttributes.Name == "" {
 			resourceAttributes.Name = run.K8SName
 		}
+	}
+	return s.authorizeRunScope(ctx, runId, resourceAttributes)
+}
+
+func (s *BaseRunServer) authorizeRunScope(ctx context.Context, runID string, resourceAttributes *authorizationv1.ResourceAttributes) error {
+	if runID != "" {
 		// Bind TokenReview to this run so a projected runtime token for another
 		// run cannot authorize mutations here. Header-authenticated users are
 		// unaffected; base-audience SA tokens still authenticate as broad via
 		// a single multi-audience TokenReview.
-		ctx = auth.WithRequestedRunID(ctx, runId)
+		ctx = auth.WithRequestedRunID(ctx, runID)
 	}
 	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
 		return util.NewInvalidInputError("A run cannot have an empty namespace in multi-user mode")
@@ -904,10 +910,10 @@ func (s *BaseRunServer) canAccessRun(ctx context.Context, runId string, resource
 	resourceAttributes.Resource = common.RbacResourceTypeRuns
 	err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
 	if err != nil {
-		return util.Wrapf(err, "Failed to access run %s. Check if you have access to namespace %s", runId, resourceAttributes.Namespace)
+		return util.Wrapf(err, "Failed to access run %s. Check if you have access to namespace %s", runID, resourceAttributes.Namespace)
 	}
-	if err := auth.EnforceAuthenticatedRunScope(ctx, runId); err != nil {
-		return util.Wrapf(err, "Failed to access run %s", runId)
+	if err := auth.EnforceAuthenticatedRunScope(ctx, runID); err != nil {
+		return util.Wrapf(err, "Failed to access run %s", runID)
 	}
 	return nil
 }
