@@ -33,7 +33,6 @@ import { getAuthorizeFn } from './helpers/auth.js';
 import { getPodLogsHandler } from './handlers/pod-logs.js';
 import { getPodInfoHandlers } from './handlers/pod-info.js';
 import { getClusterNameHandler, getProjectIdHandler } from './handlers/gke-metadata.js';
-import { getAllowCustomVisualizationsHandler } from './handlers/vis.js';
 import { getIndexHTMLHandler } from './handlers/index-html.js';
 
 import { IncomingMessage, Server } from 'http';
@@ -120,7 +119,7 @@ function getInternalApiGuard(
     }
 
     if (isInternal(req.method, segments) || isInternal(req.method, routedSegments)) {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      res.status(403).type('text/plain').send('This endpoint is for internal use only.');
       return;
     }
     next();
@@ -419,13 +418,6 @@ function createUIServer(options: UIConfigs) {
   /** Cluster metadata (GKE only) */
   registerHandler(app.get, '/system/cluster-name', getClusterNameHandler(options.gkeMetadata));
   registerHandler(app.get, '/system/project-id', getProjectIdHandler(options.gkeMetadata));
-
-  /** Visualization */
-  registerHandler(
-    app.get,
-    '/visualizations/allowed',
-    getAllowCustomVisualizationsHandler(options.visualizations.allowCustomVisualizations),
-  );
 
   /** Proxy metadata requests to the Envoy instance which will handle routing to the metadata gRPC server */
   app.all(

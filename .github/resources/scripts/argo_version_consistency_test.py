@@ -40,7 +40,7 @@ class ArgoVersionConsistencyTest(unittest.TestCase):
 
     def test_ci_and_documented_versions_match_version_files(self):
         self.assertEqual(
-            sync_argo_versions.sync(REPOSITORY_ROOT, check=True),
+            sync_argo_versions.sync(REPOSITORY_ROOT, check=True, scope='all'),
             [],
         )
 
@@ -85,8 +85,8 @@ class ArgoVersionConsistencyTest(unittest.TestCase):
                 self.assert_version_matches(relative_path, pattern)
 
     def test_backend_dockerfile_derives_argo_cli_from_go_module(self):
-        contents = (REPOSITORY_ROOT / 'backend/Dockerfile').read_text(
-            encoding='utf-8')
+        contents = (REPOSITORY_ROOT /
+                    'backend/Dockerfile').read_text(encoding='utf-8')
         self.assertIn(
             "go list -mod=readonly -m -f '{{.Version}}' "
             'github.com/argoproj/argo-workflows/v4',
@@ -95,8 +95,8 @@ class ArgoVersionConsistencyTest(unittest.TestCase):
         self.assertIn('ARGO_VERSION="$(cat /tmp/argo-version)"', contents)
 
     def test_argo_install_script_reads_canonical_version_file(self):
-        contents = (REPOSITORY_ROOT / 'test/install-argo-cli.sh').read_text(
-            encoding='utf-8')
+        contents = (REPOSITORY_ROOT /
+                    'test/install-argo-cli.sh').read_text(encoding='utf-8')
         self.assertIn(
             'ARGO_VERSION="$(cat ${REPO_ROOT}/third_party/argo/VERSION)"',
             contents,

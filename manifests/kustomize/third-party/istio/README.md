@@ -1,6 +1,6 @@
 # Istio prerequisite patch
 
-The multi-user deployment script uses this overlay to run Istio 1.31.4 with the
+The multi-user deployment script uses this overlay to run Istio 1.31.5 with the
 pinned community-distribution 1.31 manifests. It preserves the existing CRDs,
 RBAC, mesh configuration, and injection template. The profile prerequisite uses
 the same distribution commit and Dashboard 2.0.1.

@@ -13,5 +13,5 @@ labels:
     kustomize.component: metacontroller
 
 # Update metacontroller CRD:
-# Copy the upstream file to crd.yaml in this folder.
-# Upstream file: https://github.com/metacontroller/metacontroller/blob/master/manifests/production/metacontroller-crds-v1.yaml
+# Copy the upstream file at the controller image tag to crd.yaml.
+# Upstream file: https://github.com/metacontroller/metacontroller/blob/v4.22.7/manifests/production/metacontroller-crds-v1.yaml

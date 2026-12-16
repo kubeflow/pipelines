@@ -31,6 +31,7 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 
 - CI Docker-sensitive paths use retry wrappers for image builds, BuildKit bootstrap, and runtime-image pulls. GitHub-hosted Docker jobs configure `mirror.gcr.io` as a Docker Hub pull-through cache, docker-container builders use the same mirror through `buildkitd.toml`, and uncached images still fall back to Docker Hub. Build jobs explicitly try and locally tag the mirrored BuildKit bootstrap image before falling back to Docker Hub within the shared retry budget.
 - `runtime-base-images.yml` refreshes the shared runtime-image artifact. `image-builds.yml` prefers a matching current-source or trusted-master artifact, but rebuilds locally after a bounded lookup miss or failed download. Both workflows use `build-runtime-base-images.sh` to archive test-task, MySQL, and supported Argo images plus the Modelcar fixture. This keeps release branches and older PR snapshots working after shared artifacts expire without permanent release-specific producer lanes. Generation failures stop the job before upload; opted-in E2E lanes still require the Modelcar archive during deployment.
+- CI overlays use the `preloaded-alpine` component for wait init containers. Keep production and archive acquisition pinned to the same Alpine digest. Kind loads only the version tag from the archive.
 - Runtime base-image pulls and exports select the Docker server's platform in producers. The Kind fallback selects the actual node image platform and imports a temporary platform-scoped archive; its temporary file is removed on success or failure. This avoids incomplete multi-platform indexes that Kind imports with `--all-platforms`. Shared producers and consumers run on the same platform; heterogeneous Kind nodes are rejected. The generation fingerprint includes `helper-functions.sh`, so changes to this export logic invalidate old artifacts and caches.
 - The DRA E2E lane loads its locally built `kfp-dra-sdk:test` component image the same way: `docker save --platform` for the Kind node platform from `runtime_image_platform` to a temporary archive, then `kind load image-archive`; the archive is removed on exit. `kfp component build` uses Docker's classic builder, whose images record no platform on the containerd image store (the default from Docker 29, used by `ubuntu-26.04` runners), so the lane first re-exports the image through BuildKit for that platform.
 - For workflow-only changes, verify referenced working directories, Docker contexts/files, scripts, and local action paths exist.
@@ -84,7 +85,7 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
 
 - The release-2.18 upgrade workflow always upgrades from 2.17.2, including merge-group runs, and fails before target deployment if source preparation fails. The independent readiness schedule lane is off by default. After candidate policy review, activate it with repository variable `KFP_218_READINESS_SCHEDULES=enabled` or the manual `run_readiness_schedules=true` dispatch input, then record live acceptance in #14421. Its preflight rejects missing prerequisites. The isolated fixture verifies source reporting permissions, correlates 2.17.2 runs with their Workflows, verifies automatic adoption of the original legacy schedule IDs before policy observation, and checks successful enforce/audit runs plus scoped audit emission. It then verifies return to enforcement, named controller-grant revocation and restoration, and V1 jobs submitted through the retained V1 API. Each phase uses fresh identity-correlated evidence and a working default-account control; prior runs do not satisfy a later phase. The opt-in lane has a 90-minute ceiling to accommodate controller retry backoff and the additional bounded observation windows. It does not introduce master MLMD-to-native migration.
 - `upgrade-readiness.yml` runs standalone preview tests and conformance against the explicitly pinned proposed scheduling policy; neither substitutes for a populated candidate upgrade run. Python 3.11 and 3.13 tests use synthetic inventories, subprocesses and loopback HTTP servers, never cluster credentials. Slow-header/chunk-framing probes enforce the response deadline, and fake-clock observations cover the final collection interval.
-- CI Scripts Tests installs PyYAML 6.0.3 for Dependabot configuration validation. Argo dependency updates use `third_party/argo/Makefile` and the coordinated updater; update both runtime slots only after checking compatibility, module major version, and manifest downloads.
+- CI Scripts Tests installs PyYAML 6.0.3 for Dependabot configuration validation. For Dependabot proposals, run the [Argo updater](../../third_party/argo/UPGRADE.md#dependabot-proposals) on a maintainer branch from `release-2.18`. Only the API and E2E workflows opt into `read_argo_versions` in `image-builds.yml` for their matrices. Update both runtime slots only after checking compatibility, module major version, and manifest downloads.
 
 - The live readiness fixture installs `tools/upgrade-readiness/requirements.txt`
   and uses its hash for the pip cache. The read-only scanner and unit tests remain
@@ -242,11 +243,18 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   the job; normal Go checksum verification remains enabled. Conformance runs
   once after a successful prefetch, so test failures are never retried.
 
-- Multi-user CI pins Kubeflow Community Distribution at `5f0edd216742560ba205775e17b6b522cee53ae2`
-  (Istio 1.31.2), whose manifests use `docker.io/istio` for control-plane,
-  gateway, CNI and injected sidecar images. Apply the upstream manifests directly.
+- Multi-user CI pins the Kubeflow Community Distribution revision in
+  `.github/resources/scripts/deploy-kfp.sh` for Dashboard v2.0.1 and the Istio
+  1.31.3 base manifests. The local overlay updates the control plane, gateway,
+  CNI and injected sidecars to Istio 1.31.5.
   When advancing this pin, review and render all four consumed paths, including
   the profile controller; the pin selects more than Istio images.
+  When using the local Istio overlay, update the revision in
+  `manifests/kustomize/third-party/istio/install/kustomization.yaml` alongside
+  `KUBEFLOW_MANIFESTS_SHA`. Regenerate `injector-values.json` from the rendered
+  upstream `istio-sidecar-injector` ConfigMap as described in the overlay README.
+  Compare the parsed JSON and verify that only `global.tag` differs. Kustomize
+  replaces the entire `values` key, so a stale copy discards upstream changes.
 
 - The shared deploy action provisions GitHub CLI before image artifact polling. It reuses an installed CLI or downloads a checksum-pinned Linux AMD64/ARM64 release into runner temporary storage and exports its path for later steps. Missing CLI prerequisites fail immediately instead of consuming the artifact wait window.
 
@@ -260,7 +268,7 @@ GitHub Actions workflows are in `.github/workflows/`; reusable composite actions
   that upgrade or change production manifests. The fixture restores its original
   controller template and records results in `reports/handoff-wait.json`.
 
-- `image-builds.yml` loads the built visualization-server and metadata-writer archives and runs their runtime smoke/helper tests in disposable containers before uploading them. It checks that pip and ensurepip are absent. Visualization runs on native AMD64 and ARM64 runners; the ARM64 build uses a separate artifact name. Tests do not run during production Docker builds or write test artifacts into published layers. `make test-backend-visualization` also exercises the dependency-light notebook smoke test.
+- `image-builds.yml` loads the metadata-writer archive and runs its tests in a disposable container before upload. It checks that pip and ensurepip are absent.
 - The legacy cache rolling-upgrade workflow runs helper-image OSV coverage in a separate job so a scanner outage does not skip functional upgrade validation. Keep its scanner version/checksum aligned with `osv-scanner.yml`; the CI-script test checks both. The helper uses the digest-identical Google-hosted Alpine mirror to avoid Docker Hub rate limits (#4099). Coverage derives the Alpine ecosystem from the inspected image and requires BusyBox and musl records.
 
 - Cache rolling-upgrade acceptance pulls published baseline and fixture images directly through the Kind node CRI runtime with bounded retries. Only the locally built candidate uses `kind load docker-image`; exporting published multi-platform images through host Docker can leave missing index content during containerd import.
@@ -282,11 +290,11 @@ shipped PostgreSQL manifests. It does not enable PostgreSQL deployment in the
 The path-filtered PR workflow and manual dispatch use Kind, render the candidate
 manifests, and retain their PVC, PGDATA, service-account and security settings.
 The only initial deployment override is the old same-major database image:
-18.3 for the default database and 14.7 for the legacy metadata overlay, both
-pinned by digest in `PROFILES`. For every later image bump, advance each affected
-baseline to the previously shipped manifest image and digest so this lane tests
-the immediately preceding supported image. Do not refresh baseline digests
-independently of that transition.
+18.7-alpine3.23 for the default database and 14.25-alpine3.23 for the legacy
+metadata overlay, both pinned by digest in `PROFILES`. For every later image
+bump, advance each affected baseline to the previously shipped manifest image
+and digest so this lane tests the immediately preceding supported image.
+Do not refresh baseline digests independently of that transition.
 
 Each lane retains the same PVC and database identity while replacing the image
 with the digest-pinned candidate from the manifest. It checks records, JSONB
@@ -349,8 +357,8 @@ selected native config. Missing, tampered, ambiguous or mismatched chains fail.
 ## Release Python dependency resolution
 
 The release pip inventory is split into four disjoint jobs: SDK (7 projects,
-3 open PRs), runtime (5 projects, 3 PRs), docs/release tooling (3 projects, 2 PRs),
-and tools/samples (5 projects, 2 PRs). Together they cover all 20 maintained
+3 open PRs), runtime (4 projects, 3 PRs), docs/release tooling (3 projects, 2 PRs),
+and tools/samples (5 projects, 2 PRs). Together they cover all 19 maintained
 projects with the existing aggregate limit of ten open PRs. Shared dependencies
 are grouped by name within each job; changes shared across jobs may produce
 separate PRs and still require compatibility review. Parent projects and their
@@ -373,7 +381,7 @@ selector is silently ignored. Dependabot then uses its available patch within
 that minor line. These files select dependency
 and local development tooling, not the package's supported Python range.
 
-The backend, metadata writer and visualization projects select Python 3.11,
+The backend and metadata writer projects select Python 3.11,
 matching their runtime images. SDK and Kubernetes platform development tooling
 also select 3.11. Their dev requirements pin docformatter 1.7.7 to match the
 repository hook and support the SDK formatting lane on Python 3.9.
@@ -396,7 +404,7 @@ with an explicitly supplied Python version bypasses the failure this test guards
 
 ### Release updater audit
 
-All 20 configured projects were checked with uv 0.13.5 against
+All 19 configured projects were checked with uv 0.13.5 against
 `x86_64-manylinux_2_39`. The table records the resolver interpreter, not the
 minimum supported product Python. Pass means the existing requirements resolve;
 it does not guarantee every future proposed upgrade or hosted updater run passes.
@@ -408,7 +416,6 @@ it does not guarantee every future proposed upgrade or hosted updater run passes
 | `api/v2alpha1/python` | 3.14 | Pass |
 | `backend` | 3.11 (explicit) | Pass, including immediate metadata-writer requirements separately |
 | `backend/metadata_writer` | 3.11 (explicit) | Pass |
-| `backend/src/apiserver/visualization` | 3.11 (explicit) | Pass |
 | `backend/src/tensorboard` | 3.14 | Pass |
 | `backend/src/v2/test` | 3.14 | Pass; local SDK path handled separately |
 | `components/google-cloud` | 3.14 | Pass, setup dependencies |

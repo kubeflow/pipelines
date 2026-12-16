@@ -92,6 +92,8 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/image-builds.yml
+    with:
+      read_argo_versions: true
 
   api-test-standalone:
     needs: build
@@ -104,7 +106,7 @@ jobs:
         k8s_version: [ "v1.36.1" ]
         cache_enabled: [ "true", "false" ]
         proxy: [ "true", "false" ]
-        argo_version: [ "v3.7.18", "v4.1.7" ]
+        argo_version: [ "${{ needs.build.outputs.argo_compatibility_version }}", "${{ needs.build.outputs.argo_version }}" ]
         pipeline_store: [ "database" ]
         pod_to_pod_tls_enabled: [ "false" ]
         # PostgreSQL deployments are unsupported in 2.18; see #14353.
@@ -112,11 +114,11 @@ jobs:
         include:
           - k8s_version: "v1.33.12"
             cache_enabled: "true"
-            argo_version: "v3.7.18"
+            argo_version: "${{ needs.build.outputs.argo_compatibility_version }}"
             db_type: "mysql"
           - k8s_version: "v1.33.12"
             cache_enabled: "true"
-            argo_version: "v4.1.7"
+            argo_version: "${{ needs.build.outputs.argo_version }}"
             db_type: "mysql"
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
@@ -125,6 +127,9 @@ jobs:
       fail-fast: false # So that failure in 1 type of parameterized job does not cause other jobs to terminate prematurely
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
 
+    env:
+      # Older Kubernetes include entries omit proxy and TLS. Deployment defaults both to disabled.
+      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' && matrix.pod_to_pod_tls_enabled != 'true' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -195,8 +200,6 @@ jobs:
         uses: ./.github/actions/test-and-report
         if: ${{ steps.configure.outcome == 'success' }}
         id: test-run
-        env:
-          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.1.7' && matrix.k8s_version == 'v1.36.1' && matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
         with:
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
@@ -210,6 +213,14 @@ jobs:
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
 
+      - name: Require KFP Argo compatibility results
+        if: >-
+          env.ARGO_COMPATIBILITY_TESTS == 'true' &&
+          (github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/'))
+        run: >-
+          python3 .github/resources/scripts/verify_migrated_specs.py
+          "${{ env.API_TESTS_DIR }}/reports/api.json" .github/resources/argo-compatibility-specs.json
+
 
   api-test-k8s-native:
     needs: build
@@ -222,7 +233,7 @@ jobs:
         k8s_version: [ "v1.36.1", "v1.33.12" ]
         cache_enabled: [ "true" ]
         uploadPipelinesWithKubernetesClient: [ "true", "false" ]
-        argo_version: [ "v3.7.18", "v4.1.7" ]
+        argo_version: [ "${{ needs.build.outputs.argo_compatibility_version }}", "${{ needs.build.outputs.argo_version }}" ]
         pipeline_store: [ "kubernetes" ]
       fail-fast: false # So that failure in 1 type of parameterized job does not cause other jobs to terminate prematurely
     name: KFP API Server tests K8s Native API - K8sVersion=${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }} uploadPipelinesWithKubernetesClient=${{ matrix.uploadPipelinesWithKubernetesClient }}

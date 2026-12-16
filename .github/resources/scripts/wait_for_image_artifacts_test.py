@@ -32,7 +32,6 @@ ARTIFACTS = (
     'metadata-writer',
     'viewer-crd-controller',
     'profile-controller',
-    'visualization-server',
     'tensorboard',
     'cache-deployer',
     'cache-server',

@@ -55,7 +55,6 @@ class DependabotConfigTest(unittest.TestCase):
         projects = {
             '/backend': '3.11',
             '/backend/metadata_writer': '3.11',
-            '/backend/src/apiserver/visualization': '3.11',
             '/.github/resources/postgresql-upgrade': '3.10',
             '/sdk/python': '3.11',
             '/kubernetes_platform/python': '3.11',
@@ -105,7 +104,7 @@ class DependabotConfigTest(unittest.TestCase):
         jobs = self.ecosystem_updates('pip')
         self.assertGreater(
             len(jobs), 1,
-            'Split the 20-project job before it reaches the hosted timeout')
+            'Split the pip job before it reaches the hosted timeout')
         directories = []
         group_names = []
         for job in jobs:
@@ -120,7 +119,7 @@ class DependabotConfigTest(unittest.TestCase):
                 }])
             directories.extend(job['directories'])
         self.assertEqual(len(group_names), len(set(group_names)))
-        self.assertEqual(len(directories), 20)
+        self.assertEqual(len(directories), 19)
         self.assertEqual(len(directories), len(set(directories)))
         self.assertEqual(
             sum(job['open-pull-requests-limit'] for job in jobs), 10)
