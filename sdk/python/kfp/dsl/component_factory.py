@@ -19,15 +19,20 @@ import inspect
 import io
 import ipaddress
 import itertools
+import json
+import math
 import os
 import pathlib
 import re
 import shlex
+import subprocess
+import sys
 import tarfile
 import textwrap
 import typing
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
+from urllib.parse import urlsplit
 
 import docstring_parser
 
@@ -77,6 +82,7 @@ class ComponentInfo:
     pip_trusted_hosts: Optional[List[str]] = None
     use_venv: bool = False
     task_config_passthroughs: Optional[List[TaskConfigPassthrough]] = None
+    use_local_pip_config: bool = False
 
 
 # A map from function_name to components.  This is always populated when a
@@ -169,24 +175,148 @@ def make_index_url_options(
     if not pip_index_urls:
         return ''
 
-    validate_pip_trusted_hosts(pip_trusted_hosts)
+    options = _make_pip_index_args(
+        pip_index_urls[0], pip_index_urls[1:], pip_trusted_hosts
+    )
+    return shlex.join(options) + ' '
 
-    index_url = pip_index_urls[0]
-    extra_index_urls = pip_index_urls[1:]
 
-    options = [f'--index-url {shlex.quote(index_url)}']
-    options.extend(
-        f'--extra-index-url {shlex.quote(extra_index_url)}'
-        for extra_index_url in extra_index_urls
+def _make_pip_index_args(
+    index_url: Optional[str],
+    extra_index_urls: List[str],
+    trusted_hosts: Optional[List[str]],
+) -> List[str]:
+    validate_pip_trusted_hosts(trusted_hosts)
+    args = ['--index-url', index_url] if index_url is not None else []
+    for url in extra_index_urls:
+        args.extend(['--extra-index-url', url])
+    for host in trusted_hosts or []:
+        args.extend(['--trusted-host', host])
+    return args
+
+
+class LocalPipConfigError(ValueError):
+    """Local pip settings could not be added to the install command."""
+
+
+_PIP_TRUE_VALUES = {'y', 'yes', 't', 'true', 'on', '1'}
+_PIP_FALSE_VALUES = {'n', 'no', 'f', 'false', 'off', '0'}
+
+
+def _read_local_pip_config() -> Dict[str, str]:
+    # Importing pip can change the caller's logging configuration. Use its
+    # file loader in a subprocess so only the selected options are returned.
+    reader = pathlib.Path(__file__).with_name('_pip_config_reader.py')
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-P',
+                '-X',
+                f'utf8={sys.flags.utf8_mode}',
+                str(reader),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        # pip errors can include the contents of a config file.
+        raise LocalPipConfigError(
+            'Could not read local pip configuration. Check that pip is '
+            'installed in the SDK environment and that its config files are valid.'
+        ) from None
+
+
+def _validate_local_pip_index_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme in ('http', 'https')
+            and parsed.hostname
+            and parsed.port != 0
+            and '@' not in parsed.netloc
+            and not re.search(r'[\s\x00-\x1f\x7f?#\\]', url)
+        ):
+            return
+    except ValueError:
+        pass
+    raise LocalPipConfigError(
+        'Local pip index URLs must use HTTP or HTTPS and cannot contain '
+        'credentials, query strings, or fragments. Use a credential-free URL '
+        'or set pip_index_urls explicitly.'
     )
 
-    if pip_trusted_hosts:
-        options.extend(
-            f'--trusted-host {shlex.quote(trusted_host)}'
-            for trusted_host in pip_trusted_hosts
-        )
 
-    return ' '.join(options) + ' '
+def make_local_pip_install_options(
+    pip_index_urls: Optional[List[str]],
+    pip_trusted_hosts: Optional[List[str]],
+    *,
+    include_no_cache_dir: bool = True,
+) -> str:
+    """Render supported local pip settings as shell-quoted install options."""
+    config = _read_local_pip_config()
+    if pip_index_urls is None:
+        index_url = config.get('index-url')
+        extra_index_urls = config.get('extra-index-url', '').split()
+        if index_url is not None:
+            _validate_local_pip_index_url(index_url)
+        for url in extra_index_urls:
+            _validate_local_pip_index_url(url)
+    else:
+        index_url = pip_index_urls[0] if pip_index_urls else None
+        extra_index_urls = pip_index_urls[1:]
+    trusted_hosts = (
+        config.get('trusted-host', '').split()
+        if pip_trusted_hosts is None
+        else pip_trusted_hosts
+    )
+    try:
+        args = _make_pip_index_args(index_url, extra_index_urls, trusted_hosts)
+    except InvalidTrustedHostError:
+        if pip_trusted_hosts is not None:
+            raise
+        raise LocalPipConfigError(
+            'Invalid trusted-host in local pip configuration. Specify hostnames '
+            'or IP addresses with optional ports, or set pip_trusted_hosts explicitly.'
+        ) from None
+
+    for name, value_type in (('timeout', float), ('retries', int)):
+        if name not in config:
+            continue
+        try:
+            number = value_type(config[name])
+        except ValueError:
+            number = None
+        if name == 'timeout':
+            is_valid = (
+                number is not None and number > 0 and math.isfinite(number)
+            )
+            expected = 'a positive finite number'
+        else:
+            is_valid = number is not None and number >= 0
+            expected = 'a nonnegative integer'
+        if not is_valid:
+            raise LocalPipConfigError(
+                f'Invalid {name} in local pip configuration. Specify {expected}.'
+            )
+        args.extend([f'--{name}', str(number)])
+
+    for name in ('no-cache-dir', 'disable-pip-version-check'):
+        if name in config:
+            boolean_value = config[name].lower()
+            if boolean_value not in _PIP_TRUE_VALUES | _PIP_FALSE_VALUES:
+                raise LocalPipConfigError(
+                    f'Invalid {name} in local pip configuration. Specify a boolean.'
+                )
+            # pip disables caching for any valid no-cache-dir value.
+            if name == 'no-cache-dir':
+                if include_no_cache_dir:
+                    args.append('--no-cache-dir')
+            elif boolean_value in _PIP_TRUE_VALUES:
+                args.append('--disable-pip-version-check')
+
+    return shlex.join(args) + ' ' if args else ''
 
 
 def make_pip_install_command(
@@ -225,6 +355,7 @@ def _get_packages_to_install_command(
     target_image: Optional[str] = None,
     pip_trusted_hosts: Optional[List[str]] = None,
     use_venv: bool = False,
+    use_local_pip_config: bool = False,
 ) -> List[str]:
     packages_to_install = packages_to_install or []
     kfp_in_user_pkgs = any(pkg.startswith('kfp') for pkg in packages_to_install)
@@ -237,9 +368,12 @@ def _get_packages_to_install_command(
     if not inject_kfp_install and not packages_to_install:
         return []
     pip_install_strings = []
-    index_url_options = make_index_url_options(
-        pip_index_urls, pip_trusted_hosts
+    make_install_options = (
+        make_local_pip_install_options
+        if use_local_pip_config
+        else make_index_url_options
     )
+    index_url_options = make_install_options(pip_index_urls, pip_trusted_hosts)
 
     # Install explicit user packages before the SDK, which may be installed
     # without dependencies for lightweight component execution.
@@ -859,6 +993,7 @@ def create_notebook_component_from_func(
     pip_trusted_hosts: Optional[List[str]] = None,
     use_venv: bool = False,
     task_config_passthroughs: Optional[List[TaskConfigPassthrough]] = None,
+    use_local_pip_config: bool = False,
 ) -> python_component.PythonComponent:
     """Builds a notebook-based component by delegating to
     create_component_from_func.
@@ -926,6 +1061,7 @@ def create_notebook_component_from_func(
         install_kfp_package=install_kfp_package,
         kfp_package_path=kfp_package_path,
         pip_trusted_hosts=pip_trusted_hosts,
+        use_local_pip_config=use_local_pip_config,
         use_venv=use_venv,
         additional_funcs=None,
         task_config_passthroughs=task_config_passthroughs,
@@ -962,6 +1098,7 @@ def create_component_from_func(
     _helper_source_template: Optional[str] = None,
     artifact_previews: bool = True,
     artifact_preview_rows: bool = True,
+    use_local_pip_config: bool = False,
 ) -> python_component.PythonComponent:
     """Implementation for the @component decorator.
 
@@ -975,6 +1112,9 @@ def create_component_from_func(
         raise TypeError(
             'artifact_previews and artifact_preview_rows must be booleans.'
         )
+    if not isinstance(use_local_pip_config, bool):
+        raise TypeError('use_local_pip_config must be a boolean.')
+
     packages_to_install_command = _get_packages_to_install_command(
         install_kfp_package=install_kfp_package,
         target_image=target_image,
@@ -982,6 +1122,7 @@ def create_component_from_func(
         packages_to_install=packages_to_install,
         pip_index_urls=pip_index_urls,
         pip_trusted_hosts=pip_trusted_hosts,
+        use_local_pip_config=use_local_pip_config,
         use_venv=use_venv,
     )
 
@@ -1045,6 +1186,7 @@ def create_component_from_func(
         packages_to_install=packages_to_install,
         pip_index_urls=pip_index_urls,
         pip_trusted_hosts=pip_trusted_hosts,
+        use_local_pip_config=use_local_pip_config,
         task_config_passthroughs=task_config_passthroughs,
     )
 

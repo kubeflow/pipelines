@@ -17,6 +17,7 @@ import contextlib
 import functools
 import os
 import pathlib
+import shlex
 import subprocess
 import textwrap
 import unittest
@@ -40,6 +41,7 @@ def _make_component(
     output_component_file: Optional[str] = None,
     pip_index_urls: Optional[List[str]] = None,
     pip_trusted_hosts: Optional[List[str]] = None,
+    use_local_pip_config: bool = False,
 ) -> str:
     return textwrap.dedent("""
     from kfp.dsl import *
@@ -50,7 +52,8 @@ def _make_component(
         packages_to_install={packages_to_install},
         output_component_file={output_component_file},
         pip_index_urls={pip_index_urls},
-        pip_trusted_hosts={pip_trusted_hosts})
+        pip_trusted_hosts={pip_trusted_hosts},
+        use_local_pip_config={use_local_pip_config})
     def {func_name}():
         pass
     """).format(
@@ -61,6 +64,7 @@ def _make_component(
         pip_index_urls=repr(pip_index_urls),
         func_name=func_name,
         pip_trusted_hosts=repr(pip_trusted_hosts),
+        use_local_pip_config=repr(use_local_pip_config),
     )
 
 
@@ -1133,6 +1137,97 @@ class Test(unittest.TestCase):
             'local_package-1.2.3-py3-none-any.whl kfp==1.2.3',
             dockerfile,
         )
+
+    def test_shared_dockerfile_inherits_local_pip_settings(self):
+        config_path = self._working_dir / 'pip.conf'
+        config_path.write_text(
+            '[install]\n'
+            'index-url = https://local.example/simple\n'
+            'extra-index-url = https://extra.example/simple\n'
+            'trusted-host = local.example\n'
+            'timeout = 12.5\n'
+            'retries = 4\n'
+            'no-cache-dir = false\n'
+            'disable-pip-version-check = false\n',
+            encoding='utf-8',
+        )
+        _write_components(
+            'components.py',
+            [
+                _make_component(
+                    func_name='preprocess',
+                    target_image='custom-image',
+                    use_local_pip_config=True,
+                ),
+                _make_component(
+                    func_name='train',
+                    target_image='custom-image',
+                    pip_index_urls=['https://explicit.example/simple'],
+                    pip_trusted_hosts=[],
+                ),
+            ],
+        )
+        result = self.runner.invoke(
+            self.cli,
+            ['build', str(self._working_dir), '--no-build-image'],
+            env={'PIP_CONFIG_FILE': str(config_path)},
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+
+        dockerfile = (self._working_dir / 'Dockerfile').read_text()
+        common_args = [
+            'RUN',
+            'pip',
+            'install',
+            '--index-url',
+            'https://explicit.example/simple',
+            '--timeout',
+            '12.5',
+            '--retries',
+            '4',
+            '--no-cache-dir',
+        ]
+        self.assertEqual(
+            [
+                shlex.split(line)
+                for line in dockerfile.splitlines()
+                if line.startswith('RUN ')
+            ],
+            [
+                common_args + ['-r', 'runtime-requirements.txt'],
+                common_args + [f'kfp=={component.kfp.__version__}'],
+            ],
+        )
+
+    def test_unsafe_local_pip_config_stops_build_before_writing_files(self):
+        config_path = self._working_dir / 'pip.conf'
+        config_path.write_text(
+            '[install]\n'
+            'index-url = https://user:synthetic@packages.example/simple\n',
+            encoding='utf-8',
+        )
+        _write_components(
+            'components.py',
+            _make_component(
+                func_name='train',
+                target_image='custom-image',
+                use_local_pip_config=True,
+            ),
+        )
+        result = self.runner.invoke(
+            self.cli,
+            ['build', str(self._working_dir), '--no-build-image'],
+            env={'PIP_CONFIG_FILE': str(config_path)},
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('Local pip index URLs', result.output)
+        self.assertNotIn('synthetic', result.output)
+        self.assertFalse((self._working_dir / 'Dockerfile').exists())
+        self.assertFalse((self._working_dir / 'kfp_config.ini').exists())
+        self.assertFalse(
+            (self._working_dir / 'runtime-requirements.txt').exists()
+        )
+        self.assertFalse((self._working_dir / 'component_metadata').exists())
 
     @mock.patch('kfp.__version__', '1.2.3')
     def test_docker_file_is_created_one_trusted_host(self):

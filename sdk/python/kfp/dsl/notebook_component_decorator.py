@@ -23,6 +23,7 @@ def notebook_component(
     output_component_file: Optional[str] = None,
     pip_index_urls: Optional[List[str]] = None,
     pip_trusted_hosts: Optional[List[str]] = None,
+    use_local_pip_config: bool = False,
     use_venv: bool = False,
     kfp_package_path: Optional[str] = None,
     install_kfp_package: bool = True,
@@ -41,6 +42,8 @@ def notebook_component(
         output_component_file: Optional path to write the component YAML.
         pip_index_urls: Optional pip index URLs for installation.
         pip_trusted_hosts: Optional pip trusted hosts.
+        use_local_pip_config: Inherit supported options from local pip
+            configuration files, as in :func:`~kfp.dsl.component`.
         use_venv: Whether to create and use a venv inside the container.
         kfp_package_path: Optional KFP package path to install.
         install_kfp_package: Whether to auto-install KFP when appropriate.
@@ -80,6 +83,7 @@ def notebook_component(
             output_component_file=output_component_file,
             pip_index_urls=pip_index_urls,
             pip_trusted_hosts=pip_trusted_hosts,
+            use_local_pip_config=use_local_pip_config,
             use_venv=use_venv,
             kfp_package_path=kfp_package_path,
             install_kfp_package=install_kfp_package,
@@ -94,6 +98,7 @@ def notebook_component(
         output_component_file=output_component_file,
         pip_index_urls=pip_index_urls,
         pip_trusted_hosts=pip_trusted_hosts,
+        use_local_pip_config=use_local_pip_config,
         use_venv=use_venv,
         kfp_package_path=kfp_package_path,
         install_kfp_package=install_kfp_package,

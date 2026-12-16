@@ -12,12 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import configparser
+import os
 import pathlib
 import re
+import shlex
+import subprocess
+import sys
 import tarfile
 import unittest
 from tempfile import TemporaryDirectory
 from typing import List
+from unittest import mock
 
 from kfp import dsl
 from kfp.dsl import Input, Output, component_factory, structures
@@ -32,6 +38,252 @@ def strip_kfp_version(command: List[str]) -> List[str]:
         re.sub(r"'kfp==(\d+).(\d+).(\d+)(-[a-z]+.\d+)?'", 'kfp', c)
         for c in command
     ]
+
+
+class TestLocalPipConfig(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.config_path = pathlib.Path(directory) / 'pip.conf'
+        self.enterContext(
+            mock.patch.dict(
+                os.environ,
+                {
+                    'PIP_CONFIG_FILE': str(self.config_path),
+                    'PIP_INDEX_URL': 'https://env.example/simple',
+                    'PIP_RETRIES': '99',
+                },
+            )
+        )
+
+    def _write_config(self, *, global_settings=None, install_settings=None):
+        # Empty entries override the same section of any system or site file
+        # without masking values from another section.
+        defaults = dict.fromkeys(
+            (
+                'index-url',
+                'extra-index-url',
+                'trusted-host',
+                'timeout',
+                'retries',
+                'no-cache-dir',
+                'disable-pip-version-check',
+            ),
+            '',
+        )
+        config = configparser.RawConfigParser()
+        config['global'] = defaults | (global_settings or {})
+        config['install'] = defaults | (install_settings or {})
+        with self.config_path.open('w', encoding='utf-8') as file:
+            config.write(file)
+
+    def test_component_inherits_supported_pip_settings(self):
+        index_url = 'https://packages.example/a%2Fb;mirror/simple'
+        self._write_config(
+            global_settings={
+                'index-url': 'https://global.example/simple',
+                'retries': '4',
+                'no-cache-dir': 'false',
+                'disable-pip-version-check': 'yes',
+            },
+            install_settings={
+                'index-url': index_url,
+                'extra-index-url': (
+                    'https://first.example/simple\nhttps://second.example/simple'
+                ),
+                'trusted-host': 'packages.example',
+                'timeout': '12.5',
+                'proxy': 'https://user:synthetic@proxy.example',
+            },
+        )
+
+        @component(
+            base_image='python:3.11',
+            packages_to_install=['example-package'],
+            install_kfp_package=False,
+            use_local_pip_config=True,
+        )
+        def example():
+            pass
+
+        script = example.component_spec.implementation.container.command[2]
+        install_line = script.strip().splitlines()[-1]
+        tokens = shlex.shlex(install_line, posix=True, punctuation_chars=True)
+        tokens.whitespace_split = True
+        self.assertEqual(
+            list(tokens),
+            [
+                'PIP_DISABLE_PIP_VERSION_CHECK=1',
+                'python3',
+                '-m',
+                'pip',
+                'install',
+                '--quiet',
+                '--no-warn-script-location',
+                '--index-url',
+                index_url,
+                '--extra-index-url',
+                'https://first.example/simple',
+                '--extra-index-url',
+                'https://second.example/simple',
+                '--trusted-host',
+                'packages.example',
+                '--timeout',
+                '12.5',
+                '--retries',
+                '4',
+                '--no-cache-dir',
+                '--disable-pip-version-check',
+                'example-package',
+                '&&',
+                '$0',
+                '$@',
+            ],
+        )
+
+    def test_blank_install_settings_fall_back_to_global(self):
+        self._write_config(
+            global_settings={
+                'index-url': 'https://global.example/simple',
+                'retries': '7',
+                'no-cache-dir': 'false',
+            }
+        )
+        options = component_factory.make_local_pip_install_options(None, None)
+        self.assertEqual(
+            shlex.split(options),
+            [
+                '--index-url',
+                'https://global.example/simple',
+                '--retries',
+                '7',
+                '--no-cache-dir',
+            ],
+        )
+
+    def test_explicit_empty_lists_override_local_index_and_hosts(self):
+        self._write_config(
+            install_settings={
+                'index-url': 'https://user:synthetic@packages.example/simple',
+                'extra-index-url': 'https://extra.example/simple',
+                'trusted-host': 'packages.example',
+                'retries': '7',
+            }
+        )
+        command = component_factory._get_packages_to_install_command(
+            packages_to_install=['example-package'],
+            install_kfp_package=False,
+            pip_index_urls=[],
+            pip_trusted_hosts=[],
+            use_local_pip_config=True,
+        )
+        install_args = shlex.split(command[2].strip().splitlines()[-1])
+        self.assertNotIn('--index-url', install_args)
+        self.assertNotIn('--extra-index-url', install_args)
+        self.assertNotIn('--trusted-host', install_args)
+        self.assertEqual(install_args[install_args.index('--retries') + 1], '7')
+
+    def test_credential_bearing_config_requires_opt_in_and_is_rejected(self):
+        self._write_config(
+            global_settings={
+                'index-url': 'https://user:synthetic@packages.example/simple',
+            }
+        )
+        install_kwargs = dict(
+            packages_to_install=['example-package'], install_kfp_package=False
+        )
+        default_command = component_factory._get_packages_to_install_command(
+            **install_kwargs
+        )
+        self.assertNotIn('packages.example', default_command[2])
+        with self.assertRaisesRegex(
+            component_factory.LocalPipConfigError, 'cannot contain credentials'
+        ) as error:
+            component_factory._get_packages_to_install_command(
+                **install_kwargs, use_local_pip_config=True
+            )
+        self.assertNotIn('synthetic', str(error.exception))
+
+    def test_invalid_local_pip_settings_are_rejected(self):
+        for option, value in (
+            ('timeout', '-5'),
+            ('timeout', '0'),
+            ('timeout', 'inf'),
+            ('timeout', 'nan'),
+            ('retries', '-1'),
+            ('retries', '1.5'),
+            ('no-cache-dir', 'maybe'),
+            ('trusted-host', 'user:synthetic@packages.example'),
+            (
+                'extra-index-url',
+                'https://user:synthetic@packages.example/simple',
+            ),
+        ):
+            message = (
+                'cannot contain credentials'
+                if option == 'extra-index-url'
+                else f'Invalid {option} in local pip configuration'
+            )
+            with (
+                self.subTest(option=option, value=value),
+                mock.patch.object(
+                    component_factory,
+                    '_read_local_pip_config',
+                    return_value={option: value},
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    component_factory.LocalPipConfigError, message
+                ) as error:
+                    component_factory.make_local_pip_install_options(None, None)
+                self.assertNotIn('synthetic', str(error.exception))
+
+    def test_non_boolean_opt_in_is_rejected_before_loading_pip_config(self):
+        def example():
+            pass
+
+        with (
+            mock.patch.object(
+                component_factory, '_read_local_pip_config'
+            ) as read,
+            self.assertRaisesRegex(
+                TypeError, 'use_local_pip_config must be a boolean'
+            ),
+        ):
+            component(base_image='python:3.11', use_local_pip_config='false')(
+                example
+            )
+        read.assert_not_called()
+
+    def test_malformed_pip_file_reports_a_redacted_error(self):
+        self.config_path.write_text(
+            '[global\nsynthetic-config-value\n', encoding='utf-8'
+        )
+        with self.assertRaisesRegex(
+            component_factory.LocalPipConfigError,
+            'Could not read local pip configuration',
+        ) as error:
+            component_factory.make_local_pip_install_options(None, None)
+        self.assertNotIn('synthetic-config-value', str(error.exception))
+
+    def test_pip_config_load_preserves_the_host_logger(self):
+        # Use an interpreter where pip has not already initialized logging.
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-c',
+                (
+                    'import logging, os; '
+                    'from kfp.dsl import component_factory; '
+                    'original = logging.getLoggerClass(); '
+                    'os.environ["PIP_CONFIG_FILE"] = os.devnull; '
+                    'component_factory.make_local_pip_install_options(None, None); '
+                    'assert logging.getLoggerClass() is original'
+                ),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class TestGetPackagesToInstallCommand(unittest.TestCase):

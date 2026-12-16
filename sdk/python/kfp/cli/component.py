@@ -44,9 +44,9 @@ FROM {base_image}
 
 WORKDIR {component_root_dir}
 COPY {requirements_file} {requirements_file}
-RUN pip install {index_urls}--no-cache-dir -r {requirements_file}
+RUN pip install {pip_install_options}--no-cache-dir -r {requirements_file}
 {maybe_copy_packages}
-RUN pip install {index_urls}--no-cache-dir {package_paths}
+RUN pip install {pip_install_options}--no-cache-dir {package_paths}
 COPY . .
 """
 
@@ -92,7 +92,10 @@ def _registered_modules():
     component_factory.REGISTERED_MODULES = registered_modules
     try:
         yield registered_modules
-    except component_factory.InvalidTrustedHostError as error:
+    except (
+        component_factory.InvalidTrustedHostError,
+        component_factory.LocalPipConfigError,
+    ) as error:
         raise click.ClickException(str(error)) from error
     finally:
         component_factory.REGISTERED_MODULES = None
@@ -145,6 +148,7 @@ class ComponentBuilder:
         self._target_image = None
         self._pip_index_urls = None
         self._pip_trusted_hosts = None
+        self._local_pip_install_options = None
         self._load_components()
         self.validate_dependency_urls()
 
@@ -280,8 +284,12 @@ class ComponentBuilder:
             for comp in self._components
             for url in comp.pip_index_urls or []
         ]
-        if pip_index_urls:
+        use_local_pip_config = any(
+            comp.use_local_pip_config for comp in self._components
+        )
+        if any(comp.pip_index_urls is not None for comp in self._components):
             self._pip_index_urls = list(dict.fromkeys(pip_index_urls))
+        if pip_index_urls or use_local_pip_config:
             pip_trusted_hosts = []
             for comp in self._components:
                 try:
@@ -293,7 +301,25 @@ class ComponentBuilder:
                         f'{comp.function_name}: {error}'
                     ) from error
                 pip_trusted_hosts.extend(comp.pip_trusted_hosts or [])
-            self._pip_trusted_hosts = list(dict.fromkeys(pip_trusted_hosts))
+            if any(
+                comp.pip_trusted_hosts is not None for comp in self._components
+            ):
+                self._pip_trusted_hosts = list(dict.fromkeys(pip_trusted_hosts))
+
+        if use_local_pip_config:
+            try:
+                self._local_pip_install_options = (
+                    component_factory.make_local_pip_install_options(
+                        self._pip_index_urls,
+                        self._pip_trusted_hosts,
+                        include_no_cache_dir=False,
+                    )
+                )
+            except (
+                component_factory.InvalidTrustedHostError,
+                component_factory.LocalPipConfigError,
+            ) as error:
+                raise click.ClickException(str(error)) from error
 
     def _maybe_write_file(
         self, filename: str, contents: str, overwrite: bool = False
@@ -374,9 +400,11 @@ class ComponentBuilder:
         config.save()
 
     def maybe_generate_dockerfile(self, overwrite_dockerfile: bool = False):
-        index_urls_options = component_factory.make_index_url_options(
-            self._pip_index_urls, self._pip_trusted_hosts
-        )
+        pip_install_options = self._local_pip_install_options
+        if pip_install_options is None:
+            pip_install_options = component_factory.make_index_url_options(
+                self._pip_index_urls, self._pip_trusted_hosts
+            )
         dockerfile_contents = _DOCKERFILE_TEMPLATE.format(
             base_image=self._base_image,
             maybe_copy_packages='\n'.join(
@@ -396,7 +424,7 @@ class ComponentBuilder:
                 ]
             ),
             requirements_file=_REQUIREMENTS_TXT,
-            index_urls=index_urls_options,
+            pip_install_options=pip_install_options,
         )
 
         self._maybe_write_file(

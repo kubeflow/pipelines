@@ -13,6 +13,7 @@ import tempfile
 import unittest
 import warnings
 from typing import List
+from unittest import mock
 
 from kfp import dsl
 from kfp.dsl import component_factory
@@ -88,6 +89,26 @@ class TestNotebookComponentDecorator(unittest.TestCase):
         second_command = compile_notebook_component()
 
         self.assertEqual(first_command, second_command)
+
+    def test_notebook_component_inherits_local_pip_config(self):
+        nb_path = self._make_temp_notebook('pass\n')
+        with mock.patch.object(
+            component_factory,
+            '_read_local_pip_config',
+            return_value={'retries': '6'},
+        ):
+
+            @dsl.notebook_component(
+                notebook_path=nb_path,
+                base_image='python:3.11',
+                install_kfp_package=False,
+                use_local_pip_config=True,
+            )
+            def my_nb():
+                dsl.run_notebook()
+
+        command = my_nb.component_spec.implementation.container.command
+        self.assertIn("--retries 6 'nbclient", command[2])
 
     def test_notebook_component_no_extra_packages_when_empty_list(self):
         nb_path = self._make_temp_notebook('pass\n')

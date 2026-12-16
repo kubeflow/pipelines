@@ -31,6 +31,7 @@ def component(
     install_kfp_package: bool = True,
     kfp_package_path: Optional[str] = None,
     pip_trusted_hosts: Optional[List[str]] = None,
+    use_local_pip_config: bool = False,
     use_venv: bool = False,
     additional_funcs: Optional[List[Callable]] = None,
     embedded_artifact_path: Optional[str] = None,
@@ -70,6 +71,16 @@ def component(
         pip_index_urls: Python Package Index base URLs from which to
             install ``packages_to_install``. Defaults to installing from only PyPI
             (``'https://pypi.org/simple'``). For more information, see `pip install docs <https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-0>`_.
+        use_local_pip_config: Read pip configuration files discovered by pip,
+            including the file selected by ``PIP_CONFIG_FILE``. Requires pip in
+            the SDK environment and defaults to ``False``. Supported
+            settings are ``index-url``, ``extra-index-url``, ``trusted-host``,
+            ``timeout``, ``retries``, ``no-cache-dir``, and
+            ``disable-pip-version-check``. Explicit ``pip_index_urls`` and
+            ``pip_trusted_hosts`` override the corresponding settings.
+            Imported options appear in generated component commands and
+            Dockerfiles. Only use credential-free HTTP or HTTPS index URLs.
+            URLs with user information, query strings, or fragments are rejected.
         output_component_file: If specified, this function will write a
             shareable/loadable version of the component spec into this file.
 
@@ -177,6 +188,7 @@ def component(
             install_kfp_package=install_kfp_package,
             kfp_package_path=kfp_package_path,
             pip_trusted_hosts=pip_trusted_hosts,
+            use_local_pip_config=use_local_pip_config,
             use_venv=use_venv,
             additional_funcs=additional_funcs,
             artifact_previews=artifact_previews,
@@ -195,6 +207,7 @@ def component(
         install_kfp_package=install_kfp_package,
         kfp_package_path=kfp_package_path,
         pip_trusted_hosts=pip_trusted_hosts,
+        use_local_pip_config=use_local_pip_config,
         use_venv=use_venv,
         additional_funcs=additional_funcs,
         artifact_previews=artifact_previews,
