@@ -48,12 +48,14 @@ class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
 
     def test_profile_qualification_disables_checkout_and_node_defaults(self):
         job = jobs('image-builds-release.yml')['qualify-profile-upgrade']
-        checkout, = (step for step in job['steps']
-                     if step.get('uses', '').startswith('actions/checkout@'))
+        checkout, = (
+            step for step in job['steps']
+            if step.get('uses', '').startswith('actions/checkout@'))
         action = WORKFLOWS.parent / 'actions/profile-upgrade/action.yml'
         steps = yaml.safe_load(action.read_text())['runs']['steps']
-        node, = (step for step in steps
-                 if step.get('uses', '').startswith('actions/setup-node@'))
+        node, = (
+            step for step in steps
+            if step.get('uses', '').startswith('actions/setup-node@'))
         with self.subTest('checkout'):
             self.assertIs(checkout['with'].get('persist-credentials'), False)
         with self.subTest('setup-node'):
