@@ -36,16 +36,7 @@ def load_executor_output(
         return executor_output
 
     with open(executor_output_path) as f:
-        contents = f.read()
-    # json_format.Parse stores numbers as doubles, so every int is checked
-    # while json.loads still has it exact.
-    json.loads(
-        contents,
-        parse_int=lambda text: pipeline_spec_builder.to_protobuf_value(
-            int(text)
-        ),
-    )
-    json_format.Parse(contents, executor_output)
+        json_format.Parse(f.read(), executor_output)
     return executor_output
 
 

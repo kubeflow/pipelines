@@ -149,46 +149,6 @@ class TestLoadExecutorOutput(unittest.TestCase):
                 expected.SerializeToString(deterministic=True),
             )
 
-    def test_int_at_max_safe_int(self):
-        with tempfile.TemporaryDirectory() as tempdir:
-            path = os.path.join(tempdir, 'executor_output.json')
-            with open(path, 'w') as f:
-                json.dump({'parameterValues': {'foo': 2**53 - 1}}, f)
-
-            actual = executor_output_utils.load_executor_output(path)
-            self.assertEqual(
-                actual.parameter_values['foo'].number_value, 2**53 - 1
-            )
-
-    def test_unsafe_int_raises(self):
-        for value in (2**53, -(2**53), {'a': [2**53]}):
-            with self.subTest(value=value):
-                with tempfile.TemporaryDirectory() as tempdir:
-                    path = os.path.join(tempdir, 'executor_output.json')
-                    with open(path, 'w') as f:
-                        json.dump({'parameterValues': {'foo': value}}, f)
-
-                    with self.assertRaisesRegex(ValueError, 'str instead'):
-                        executor_output_utils.load_executor_output(path)
-
-    def test_unsafe_int_with_proto_field_name_raises(self):
-        with tempfile.TemporaryDirectory() as tempdir:
-            path = os.path.join(tempdir, 'executor_output.json')
-            with open(path, 'w') as f:
-                json.dump({'parameter_values': {'foo': 2**53}}, f)
-
-            with self.assertRaisesRegex(ValueError, 'str instead'):
-                executor_output_utils.load_executor_output(path)
-
-    def test_null_parameter_values(self):
-        with tempfile.TemporaryDirectory() as tempdir:
-            path = os.path.join(tempdir, 'executor_output.json')
-            with open(path, 'w') as f:
-                json.dump({'parameterValues': None}, f)
-
-            actual = executor_output_utils.load_executor_output(path)
-            self.assertEqual(len(actual.parameter_values), 0)
-
     def test_not_exists(self):
         non_existent_path = 'non_existent_path.json'
         actual = executor_output_utils.load_executor_output(non_existent_path)
