@@ -18,9 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -2050,62 +2052,223 @@ func TestUploadOutputArtifacts_QueuesValidOutputsBeforeRejectingNonNumericMetric
 	// One error names every rejected value, in a stable order.
 	assert.ErrorIs(t, err, errNonNumericMetric)
 	assert.Contains(t, err.Error(),
-		"metrics.auc (*structpb.Value_NullValue), metrics.converged (*structpb.Value_BoolValue), metrics.model (*structpb.Value_StringValue)")
+		"metrics.auc (null), metrics.converged (bool), metrics.model (string)")
 }
 
-func TestLauncherV2_Execute_NonNumericMetricFailsTaskButKeepsValidOutputs(t *testing.T) {
-	executorInput := &pipelinespec.ExecutorInput{
+const (
+	// Shapes written by the SDK executor for log_metric calls.
+	mixedMetricsOutput = `{
+		"artifacts": {"metrics": {"artifacts": [{"name": "metrics", "metadata": {"accuracy": 0.5, "converged": true}}]}},
+		"parameterValues": {"score": 0.5}
+	}`
+	numericMetricsOutput = `{
+		"artifacts": {"metrics": {"artifacts": [{"name": "metrics", "metadata": {"accuracy": 0.9}}]}},
+		"parameterValues": {"score": 0.9}
+	}`
+)
+
+// newMetricsLauncherInDAG returns a launcher for task "train", whose metrics,
+// dataset and score outputs are all declared as outputs of its parent DAG.
+func newMetricsLauncherInDAG(t *testing.T, outputMetadata string) *LauncherV2 {
+	t.Helper()
+	artifact := func(name, uri, schemaTitle string) *pipelinespec.ArtifactList {
+		return &pipelinespec.ArtifactList{Artifacts: []*pipelinespec.RuntimeArtifact{{
+			Name: name,
+			Uri:  uri,
+			Type: &pipelinespec.ArtifactTypeSchema{Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: schemaTitle}},
+		}}}
+	}
+	launcher := newLauncherForPluginLifecycleTestWithIO(t, &recordingPluginDispatcher{}, nil, &pipelinespec.ExecutorInput{
 		Outputs: &pipelinespec.ExecutorInput_Outputs{
 			OutputFile: "/tmp/kfp_outputs/output_metadata.json",
 			Artifacts: map[string]*pipelinespec.ArtifactList{
-				"metrics": {
-					Artifacts: []*pipelinespec.RuntimeArtifact{{
-						Name: "metrics",
-						Uri:  "s3://bucket/output/metrics",
-						Type: &pipelinespec.ArtifactTypeSchema{
-							Kind: &pipelinespec.ArtifactTypeSchema_SchemaTitle{SchemaTitle: "system.Metrics"},
-						},
-					}},
-				},
+				"metrics": artifact("metrics", "s3://bucket/output/metrics", "system.Metrics"),
+				"dataset": artifact("dataset", "oci://registry.domain.local/org/dataset:v1", "system.Dataset"),
 			},
 		},
+	}, []byte(outputMetadata))
+
+	spec := &structpb.Struct{}
+	require.NoError(t, protojson.Unmarshal([]byte(`{
+		"root": {
+			"dag": {
+				"tasks": {"train": {"taskInfo": {"name": "train"}, "componentRef": {"name": "comp-train"}}},
+				"outputs": {
+					"artifacts": {
+						"metrics": {"artifactSelectors": [{"producerSubtask": "train", "outputArtifactKey": "metrics"}]},
+						"dataset": {"artifactSelectors": [{"producerSubtask": "train", "outputArtifactKey": "dataset"}]}
+					},
+					"parameters": {"score": {"valueFromParameter": {"producerSubtask": "train", "outputParameterKey": "score"}}}
+				}
+			},
+			"outputDefinitions": {
+				"artifacts": {
+					"metrics": {"artifactType": {"schemaTitle": "system.Metrics"}},
+					"dataset": {"artifactType": {"schemaTitle": "system.Dataset"}}
+				},
+				"parameters": {"score": {"parameterType": "NUMBER_DOUBLE"}}
+			}
+		},
+		"components": {"comp-train": {"executorLabel": "exec-train"}}
+	}`), spec))
+	scopePath, err := util.ScopePathFromStringPathWithNewTask(spec, "root", "train")
+	require.NoError(t, err)
+	parent := &apiv2.PipelineTask{
+		TaskId:    "parent-dag",
+		RunId:     launcher.options.Run.GetRunId(),
+		Name:      "root",
+		State:     apiv2.PipelineTask_RUNNING,
+		Type:      apiv2.PipelineTask_DAG,
+		ScopePath: "root",
 	}
-	// Shape written by the SDK executor for log_metric('accuracy', 0.97) and
-	// log_metric('converged', True).
-	outputMetadata := []byte(`{
-		"artifacts": {"metrics": {"artifacts": [{"name": "metrics", "metadata": {"accuracy": 0.97, "converged": true}}]}},
-		"parameterValues": {"score": 0.5}
-	}`)
+	_, err = launcher.clientManager.KFPAPIClient().CreateTask(context.Background(), &apiv2.CreateTaskRequest{
+		Task: parent, RunId: parent.GetRunId(),
+	})
+	require.NoError(t, err)
+	launcher.options.ParentTask = parent
+	launcher.options.ScopePath = scopePath
+	launcher.options.PipelineSpec = spec
+	launcher.pipelineSpec = spec
+	return launcher
+}
 
-	launcher := newLauncherForPluginLifecycleTestWithIO(t, &recordingPluginDispatcher{}, nil, executorInput, outputMetadata)
-	execErr := launcher.Execute(context.Background())
-	require.Error(t, execErr)
-
+func getTaskForTest(t *testing.T, launcher *LauncherV2, taskID string) *apiv2.PipelineTask {
+	t.Helper()
 	task, err := launcher.clientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{
-		TaskId: launcher.options.Task.GetTaskId(),
+		TaskId: taskID,
 		RunId:  launcher.options.Run.GetRunId(),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, apiv2.PipelineTask_FAILED, task.GetState())
-	assert.Contains(t, task.GetStatusMetadata().GetMessage(), "metrics.converged")
+	return task
+}
 
-	persisted := map[string]float64{}
+// outputArtifactValues lists "key/name=value" for every output artifact, so
+// duplicates registered under one key stay visible.
+func outputArtifactValues(task *apiv2.PipelineTask) []string {
+	values := []string{}
 	for _, output := range task.GetOutputs().GetArtifacts() {
 		for _, artifact := range output.GetArtifacts() {
-			persisted[artifact.GetName()] = artifact.GetNumberValue()
+			values = append(values, fmt.Sprintf("%s/%s=%v", output.GetArtifactKey(), artifact.GetName(), artifact.GetNumberValue()))
 		}
 	}
-	assert.Equal(t, map[string]float64{"accuracy": 0.97}, persisted)
+	return values
+}
 
-	params := map[string]*structpb.Value{}
-	for _, param := range task.GetOutputs().GetParameters() {
-		params[param.GetParameterKey()] = param.GetValue()
-	}
-	assert.Contains(t, params, "score")
-	assert.InDelta(t, 0.5, params["score"].GetNumberValue(), 1e-9)
-
+func TestLauncherV2_Execute_NonNumericMetricFailsTaskButKeepsValidOutputs(t *testing.T) {
+	launcher := newMetricsLauncherInDAG(t, mixedMetricsOutput)
+	execErr := launcher.Execute(context.Background())
+	require.Error(t, execErr)
 	assert.ErrorIs(t, execErr, errNonNumericMetric)
-	assert.Contains(t, execErr.Error(), "metrics.converged (*structpb.Value_BoolValue)")
+	assert.Contains(t, execErr.Error(), "metrics.converged (bool)")
+
+	task := getTaskForTest(t, launcher, launcher.options.Task.GetTaskId())
+	assert.Equal(t, apiv2.PipelineTask_FAILED, task.GetState())
+	assert.Contains(t, task.GetStatusMetadata().GetMessage(), "metrics.converged (bool)")
+	assert.ElementsMatch(t, []string{"metrics/accuracy=0.5", "dataset/dataset=0"}, outputArtifactValues(task))
+	require.Len(t, task.GetOutputs().GetParameters(), 1)
+	assert.Equal(t, "score", task.GetOutputs().GetParameters()[0].GetParameterKey())
+	assert.InDelta(t, 0.5, task.GetOutputs().GetParameters()[0].GetValue().GetNumberValue(), 1e-9)
+
+	parent := getTaskForTest(t, launcher, launcher.options.ParentTask.GetTaskId())
+	assert.Empty(t, parent.GetOutputs().GetArtifacts(), "a failed task must not propagate artifacts to its parent DAG")
+	assert.Empty(t, parent.GetOutputs().GetParameters(), "a failed task must not propagate parameters to its parent DAG")
+}
+
+func TestLauncherV2_Execute_RetriedNonNumericMetricLeavesNoStaleOutputs(t *testing.T) {
+	tests := []struct {
+		name          string
+		attempts      []string
+		wantState     apiv2.PipelineTask_TaskState
+		wantArtifacts []string
+		wantScore     float64
+		wantInParent  bool
+	}{
+		{
+			name:          "success after two failed attempts",
+			attempts:      []string{mixedMetricsOutput, mixedMetricsOutput, numericMetricsOutput},
+			wantState:     apiv2.PipelineTask_SUCCEEDED,
+			wantArtifacts: []string{"metrics/accuracy=0.9", "dataset/dataset=0"},
+			wantScore:     0.9,
+			wantInParent:  true,
+		},
+		{
+			name:          "every attempt fails",
+			attempts:      []string{mixedMetricsOutput, mixedMetricsOutput, mixedMetricsOutput},
+			wantState:     apiv2.PipelineTask_FAILED,
+			wantArtifacts: []string{"metrics/accuracy=0.5", "dataset/dataset=0"},
+			wantScore:     0.5,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			first := newMetricsLauncherInDAG(t, test.attempts[0])
+			taskID := first.options.Task.GetTaskId()
+			parentID := first.options.ParentTask.GetTaskId()
+			for index, output := range test.attempts {
+				// Argo starts a new launcher pod for the same KFP task.
+				launcher := newMetricsLauncherInDAG(t, output)
+				launcher.clientManager = first.clientManager
+				launcher.options.Task = getTaskForTest(t, first, taskID)
+				launcher.options.ParentTask = getTaskForTest(t, first, parentID)
+				launcher.options.TaskSpec.RetryPolicy = &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 2}
+				t.Setenv(EnvRetryIndex, strconv.Itoa(index))
+
+				err := launcher.Execute(context.Background())
+				if output == numericMetricsOutput {
+					require.NoError(t, err)
+				} else {
+					assert.ErrorIs(t, err, errNonNumericMetric)
+				}
+				if index < len(test.attempts)-1 {
+					task := getTaskForTest(t, first, taskID)
+					assert.Equal(t, apiv2.PipelineTask_FAILED, task.GetState())
+					assert.Empty(t, outputArtifactValues(task), "attempt %d may be retried", index)
+					assert.Empty(t, task.GetOutputs().GetParameters(), "attempt %d may be retried", index)
+				}
+			}
+
+			task := getTaskForTest(t, first, taskID)
+			assert.Equal(t, test.wantState, task.GetState())
+			assert.ElementsMatch(t, test.wantArtifacts, outputArtifactValues(task))
+			require.NotEmpty(t, task.GetOutputs().GetParameters())
+			for _, param := range task.GetOutputs().GetParameters() {
+				assert.InDelta(t, test.wantScore, param.GetValue().GetNumberValue(), 1e-9)
+			}
+			parent := getTaskForTest(t, first, parentID)
+			if test.wantInParent {
+				assert.ElementsMatch(t, test.wantArtifacts, outputArtifactValues(parent))
+				assert.NotEmpty(t, parent.GetOutputs().GetParameters())
+			} else {
+				assert.Empty(t, outputArtifactValues(parent))
+				assert.Empty(t, parent.GetOutputs().GetParameters())
+			}
+		})
+	}
+}
+
+func TestFailedAttemptMayBeRetried(t *testing.T) {
+	policy := func(limit int32, kind pipelinespec.PipelineTaskSpec_RetryPolicy_Policy) *pipelinespec.PipelineTaskSpec_RetryPolicy {
+		return &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: limit, Policy: kind}
+	}
+	tests := []struct {
+		name   string
+		policy *pipelinespec.PipelineTaskSpec_RetryPolicy
+		index  string
+		want   bool
+	}{
+		{"no set_retry", nil, "", false},
+		{"first attempt", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "0", true},
+		{"one retry left", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), "1", true},
+		{"last attempt", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), "2", false},
+		{"zero retries", policy(0, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "0", false},
+		{"OnError does not retry failures", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR), "0", false},
+		{"unknown index", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, failedAttemptMayBeRetried(test.policy, test.index))
+		})
+	}
 }
 
 func TestUploadOutputArtifacts_DoesNotLetExecutorLogsOverwriteRetryQualifiedURI(t *testing.T) {

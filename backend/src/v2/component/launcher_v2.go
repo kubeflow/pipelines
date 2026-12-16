@@ -47,6 +47,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
+// errNonNumericMetric is returned after a task's valid outputs were queued, so
+// callers can still record them before failing the task.
+var errNonNumericMetric = errors.New("metrics output values must be numbers")
+
 type LauncherV2Options struct {
 	Namespace         string
 	PodName           string
@@ -539,7 +543,11 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	// Upload artifacts from local disk to remote store.
 	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
 	metricErr := err
-	if err != nil && !errors.Is(err, errNonNumericMetric) {
+	if err != nil && (!errors.Is(err, errNonNumericMetric) ||
+		failedAttemptMayBeRetried(l.options.TaskSpec.GetRetryPolicy(), os.Getenv(EnvRetryIndex))) {
+		// A later attempt adds to this task's artifact links instead of
+		// replacing them, so only the last attempt may register outputs.
+		l.batchUpdater.clearArtifacts()
 		return nil, err
 	}
 
@@ -563,12 +571,15 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 		}
 
 		l.options.Task.Outputs = &apiV2.PipelineTask_InputOutputs{Parameters: params}
-		// Queue task update instead of executing immediately
-		l.batchUpdater.QueueTaskUpdate(l.options.Task)
+		// Queue task update instead of executing immediately. After a metric
+		// error finalizeExecution queues this same task, and a second update
+		// would append the parameters twice.
+		if metricErr == nil {
+			l.batchUpdater.QueueTaskUpdate(l.options.Task)
+		}
 	}
 
-	// The valid outputs are queued; finalizeExecution flushes them and marks
-	// the task FAILED.
+	// finalizeExecution persists the valid outputs and marks the task FAILED.
 	if metricErr != nil {
 		return nil, metricErr
 	}
@@ -1055,7 +1066,7 @@ func (l *LauncherV2) uploadOutputArtifacts(
 						// Metrics.log_metric does not validate values. Record the
 						// bad key and keep going so the task's valid outputs are
 						// still registered before the task is failed.
-						nonNumeric = append(nonNumeric, fmt.Sprintf("%s.%s (%T)", artifactKey, key, value.Kind))
+						nonNumeric = append(nonNumeric, fmt.Sprintf("%s.%s (%s)", artifactKey, key, valueKindName(value)))
 						continue
 					}
 					artifact := &apiV2.Artifact{
@@ -1144,9 +1155,35 @@ func (l *LauncherV2) uploadOutputArtifacts(
 	return nil
 }
 
-// errNonNumericMetric is returned after a task's valid outputs were queued, so
-// callers can still record them before failing the task.
-var errNonNumericMetric = errors.New("metrics output values must be numbers")
+// valueKindName names the JSON type of a non-numeric metadata value.
+func valueKindName(value *structpb.Value) string {
+	switch value.GetKind().(type) {
+	case *structpb.Value_StringValue:
+		return "string"
+	case *structpb.Value_BoolValue:
+		return "bool"
+	case *structpb.Value_ListValue:
+		return "list"
+	case *structpb.Value_StructValue:
+		return "dict"
+	default:
+		return "null"
+	}
+}
+
+// failedAttemptMayBeRetried reports whether Argo may rerun a task whose
+// launcher exits with an error on attempt retryIndex. Argo reports such an exit
+// as Failed, which the OnError policy never retries. Without set_retry the
+// deployment default applies, which is OnError in the bundled manifests; the
+// launcher cannot see a deployment that overrides it. With set_retry, an
+// unspecified policy or an unreadable index counts as retryable.
+func failedAttemptMayBeRetried(retryPolicy *pipelinespec.PipelineTaskSpec_RetryPolicy, retryIndex string) bool {
+	if retryPolicy == nil || retryPolicy.GetPolicy() == pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR {
+		return false
+	}
+	attempt, err := strconv.Atoi(retryIndex)
+	return err != nil || attempt < int(retryPolicy.GetMaxRetryCount())
+}
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(
 	ctx context.Context,
