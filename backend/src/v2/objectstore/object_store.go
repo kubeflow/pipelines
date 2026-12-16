@@ -281,7 +281,7 @@ func getGCSTokenClient(ctx context.Context, namespace string, sessionInfo *Sessi
 	}
 	tokenJson, ok := secret.Data[params.TokenKey]
 	if !ok || len(tokenJson) == 0 {
-		return nil, fmt.Errorf("key '%s' not found or is empty", params.TokenKey)
+		return nil, fmt.Errorf("GCS credential secret name=%q namespace=%q has a missing or empty token", params.SecretName, namespace)
 	}
 	creds, err := google.CredentialsFromJSON(ctx, tokenJson, "https://www.googleapis.com/auth/devstorage.read_write")
 	if err != nil {
