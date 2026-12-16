@@ -263,16 +263,32 @@ def kustomization_directories(source: str | os.PathLike[str]) -> list[str]:
 
 
 class _KustomizationLoader(yaml.SafeLoader):
-    """Expand merge keys and read a bare `=` as a string, as kustomize does.
+    """Expand merge keys and read `=` and dates as strings, as kustomize does.
 
     The YAML 1.1 safe loader cannot construct `=`, which the legacy
-    metadata overlay uses as a replacement delimiter.
+    metadata overlay uses as a replacement delimiter, and it turns a
+    path such as `2026-12-16` into a date.
     """
 
 
-_KustomizationLoader.add_constructor(
-    'tag:yaml.org,2002:value', _KustomizationLoader.construct_yaml_str
-)
+for _tag in ('tag:yaml.org,2002:value', 'tag:yaml.org,2002:timestamp'):
+    _KustomizationLoader.add_constructor(
+        _tag, _KustomizationLoader.construct_yaml_str
+    )
+
+
+def _read_inside(source: Path, path: Path) -> str:
+    """Read a kustomization file that resolves inside the source checkout.
+
+    The saved text becomes uploaded evidence, so a symlink must not copy
+    a file from elsewhere on the machine into it.
+    """
+    if not path.resolve().is_relative_to(source.resolve()):
+        raise ValueError(
+            f'Kustomization {path.relative_to(source)} resolves outside '
+            'the source checkout'
+        )
+    return path.read_text()
 
 
 # Fields the inventory reads. kustomize matches field names in any case.
@@ -354,10 +370,9 @@ def kustomization_dependencies(
                 continue
             for file in files:
                 name = str(file.relative_to(source))
-                dependencies[name] = file.read_text()
-            documents[real] = _kustomization(
-                str(files[0].relative_to(source)), files[0].read_text()
-            )
+                dependencies[name] = _read_inside(source, file)
+            first = str(files[0].relative_to(source))
+            documents[real] = _kustomization(first, dependencies[first])
             pending.append(real)
     return dependencies, aliases
 
@@ -576,7 +591,7 @@ def capture(source, kustomize, output):
             {path: (source / path).read_text() for path in ISTIO_INPUTS}
         )
     kustomizations = {
-        str(path.relative_to(source)): path.read_text()
+        str(path.relative_to(source)): _read_inside(source, path)
         for directory in kustomization_directories(source)
         for path in (source / directory).iterdir()
         if path.name in KUSTOMIZATION_FILES

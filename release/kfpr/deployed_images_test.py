@@ -510,6 +510,50 @@ class InventoryTest(unittest.TestCase):
         )
         self.assertIn(profile, inventory.discover(self.path)['profiles'])
 
+    def test_date_shaped_reference_is_a_path(self) -> None:
+        # YAML 1.1 reads a bare 2026-12-16 as a date; kustomize loads it as
+        # a directory.
+        profile = 'manifests/kustomize/env/platform-agnostic'
+        component = profile + '/2026-12-16'
+        self.edit(
+            'inputs.json',
+            lambda data: data['kustomizations'].update(
+                {
+                    profile + '/kustomization.yaml': (
+                        'resources: []\ncomponents:\n- 2026-12-16\n'
+                    ),
+                    component + '/kustomization.yaml': 'kind: Component\n',
+                }
+            ),
+        )
+        self.assertNotIn(component, inventory.discover(self.path)['profiles'])
+
+    def test_kustomization_outside_the_checkout_is_not_read(self) -> None:
+        inputs = json.loads((self.path / 'inputs.json').read_text())
+        outside = self.path / 'outside.yaml'
+        outside.write_text('resources: []\ntoken: not-for-evidence\n')
+        profile = 'manifests/kustomize/env/platform-agnostic/kustomization.yaml'
+        base = 'manifests/kustomize/base/kustomization.yaml'
+        for link, loader in (
+            (profile, None),
+            (base, 'resources:\n- ../../base\n'),
+        ):
+            with self.subTest(link=link):
+                source = self.path / 'source' / Path(link).parent.name
+                files = {**inputs['sources'], **inputs['kustomizations']}
+                if loader:
+                    files[profile] = loader
+                files.pop(link, None)
+                write_source(source, files)
+                (source / link).parent.mkdir(parents=True, exist_ok=True)
+                (source / link).symlink_to(outside)
+                output = self.path / 'captured' / Path(link).parent.name
+                with self.assertRaisesRegex(
+                    ValueError, link + ' resolves outside the source checkout'
+                ):
+                    capture_fixture(source, output)
+                self.assertFalse((output / 'inputs.json').exists())
+
     def test_unincluded_component_fails_after_saving_inputs(self) -> None:
         inputs = json.loads((self.path / 'inputs.json').read_text())
         source = self.path / 'source'
