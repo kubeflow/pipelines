@@ -77,6 +77,7 @@ def write_inventory_fixture(directory, image='example.org/controller:v1'):
             for profile in profiles
         },
         'dependencies': {},
+        'aliases': {},
         'prerequisites': prerequisites,
     }
     rendered = 'spec:\n  containers:\n  - image: ' + image + '\n'
@@ -117,6 +118,23 @@ def write_source(source: Path, files: dict[str, str]) -> None:
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
+
+
+def capture_fixture(
+    source: Path, output: Path
+) -> tuple[dict[str, Any], list[str]]:
+    """Capture a fixture source; return the result and the built paths."""
+    with (
+        mock.patch.object(
+            inventory.subprocess, 'check_output', return_value='kind: Pod'
+        ) as render,
+        mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+    ):
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b'kind: Pod'
+        )
+        result = inventory.capture(source, '/unused/kustomize', output)
+    return result, [call.args[0][-1] for call in render.call_args_list]
 
 
 def checkout_renderer(root: Path) -> Renderer:
@@ -434,6 +452,19 @@ class InventoryTest(unittest.TestCase):
                 write(includes)
                 rendered = inventory.discover(self.path)['profiles']
                 self.assertFalse({shared, nested} & set(rendered))
+        # kustomize keeps one of two spellings of a field by an ordering
+        # the inventory does not reproduce.
+        for includes in (
+            'components: []\nComponents:\n- ../shared\n',
+            '<<: {components: [../shared]}\nComponents: []\n',
+        ):
+            with self.subTest(includes=includes):
+                write(includes)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    'Ambiguous kustomization field components in ' + profile,
+                ):
+                    inventory.discover(self.path)
         write('')
         with self.assertRaisesRegex(
             ValueError,
@@ -537,25 +568,9 @@ class InventoryTest(unittest.TestCase):
                 }
                 write_source(source, files)
                 output = self.path / 'captured' / name
-                with (
-                    mock.patch.object(
-                        inventory.subprocess,
-                        'check_output',
-                        return_value='kind: Deployment',
-                    ) as render,
-                    mock.patch.object(
-                        inventory.urllib.request, 'urlopen'
-                    ) as urlopen,
-                ):
-                    urlopen.return_value.__enter__.return_value.read.return_value = b'kind: Deployment'
-                    result = inventory.capture(
-                        source, '/unused/kustomize', output
-                    )
+                result, built = capture_fixture(source, output)
                 self.assertNotIn(component, result['profiles'])
-                self.assertNotIn(
-                    str(source / component),
-                    [call.args[0][-1] for call in render.call_args_list],
-                )
+                self.assertNotIn(str(source / component), built)
                 captured = json.loads((output / 'inputs.json').read_text())
                 self.assertEqual(
                     captured['dependencies'], {dependency: files[dependency]}
@@ -567,6 +582,36 @@ class InventoryTest(unittest.TestCase):
                     ValueError, 'Component not included'
                 ):
                     inventory.discover(output)
+
+    def test_component_loaded_through_a_symlinked_directory(self) -> None:
+        inputs = json.loads((self.path / 'inputs.json').read_text())
+        source = self.path / 'source'
+        profile = 'manifests/kustomize/env/platform-agnostic/kustomization.yaml'
+        link = 'manifests/kustomize/base/link'
+        component = 'manifests/kustomize/env/shared'
+        write_source(
+            source,
+            {
+                **inputs['sources'],
+                **inputs['kustomizations'],
+                profile: 'components:\n- ../../base/link\n',
+                component + '/kustomization.yaml': 'kind: Component\n',
+            },
+        )
+        (source / link).parent.mkdir(parents=True)
+        (source / link).symlink_to('../env/shared')
+        output = self.path / 'captured'
+        result, built = capture_fixture(source, output)
+        self.assertNotIn(component, result['profiles'])
+        self.assertNotIn(str(source / component), built)
+        captured = json.loads((output / 'inputs.json').read_text())
+        self.assertEqual(captured['aliases'], {link: component})
+        self.assertEqual(captured['dependencies'], {})
+        # Discovery resolves the symlink from the saved inputs alone.
+        captured['aliases'] = {}
+        (output / 'inputs.json').write_text(json.dumps(captured))
+        with self.assertRaisesRegex(ValueError, 'Component not included'):
+            inventory.discover(output)
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())
