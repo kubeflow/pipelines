@@ -489,7 +489,29 @@ func resolveInputParameter(
 				if !ok {
 					return nil, apiv2.IOType_RUNTIME_VALUE_INPUT, fmt.Errorf("pipeline channel %s not found in task %s", paramName, opts.TaskName)
 				}
-				return resolveInputParameter(opts, channelParamSpec, inputParams, index)
+				resolved, ioType, err := resolveInputParameter(opts, channelParamSpec, inputParams, index)
+				if err != nil {
+					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: %w", paramName, opts.TaskName, err)
+				}
+				selector := channelParamSpec.GetParameterExpressionSelector()
+				if selector == "" {
+					return resolved, ioType, nil
+				}
+				expr, err := expression.New()
+				if err != nil {
+					return nil, ioType, err
+				}
+				selected, err := expr.Select(resolved.GetValue(), selector)
+				if err != nil {
+					return nil, ioType, fmt.Errorf("resolving pipeline channel %s in task %s: evaluation of parameter expression selector %q failed: %w", paramName, opts.TaskName, selector, err)
+				}
+				// Build a new parameter, since resolved belongs to the run.
+				return &apiv2.PipelineTask_InputOutputs_IOParameter{
+					Value:        selected,
+					Type:         resolved.GetType(),
+					ParameterKey: resolved.GetParameterKey(),
+					Producer:     resolved.GetProducer(),
+				}, ioType, nil
 			}
 			valStr = v.GetStringValue()
 			isMatch, isPipelineChannel, paramName := common.ParsePipelineParam(valStr)

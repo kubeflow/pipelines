@@ -75,11 +75,22 @@ func TestResolveInputParameter_RuntimePipelineJobTimes(t *testing.T) {
 // The SDK compiles f-strings and str.format() arguments that reference pipeline channels into a
 // constant with embedded placeholders plus a pipelinechannel--* task input for each channel.
 func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T) {
+	listValue, err := structpb.NewValue([]interface{}{"a", "b"})
+	require.NoError(t, err)
+	structValue, err := structpb.NewValue(map[string]interface{}{"a": "heads"})
+	require.NoError(t, err)
+	selected := common.InputParamComponent("item")
+	selected.ParameterExpressionSelector = `parseJson(string_value)["a"]`
+	badSelector := common.InputParamComponent("item")
+	badSelector.ParameterExpressionSelector = `parseJson(string_value)["missing"]`
 	parentTask := &apiv2.PipelineTask{TaskId: "parent-task", Name: "parent"}
 	parentInputs := []*apiv2.PipelineTask_InputOutputs_IOParameter{
 		{ParameterKey: "name", Value: structpb.NewStringValue("world")},
 		{ParameterKey: "other", Value: structpb.NewStringValue("KFP")},
 		{ParameterKey: "num", Value: structpb.NewNumberValue(3)},
+		{ParameterKey: "list", Value: listValue},
+		{ParameterKey: "item", Value: structValue},
+		{ParameterKey: "null", Value: structpb.NewNullValue()},
 	}
 	opts := common.Options{
 		ParentTask: parentTask,
@@ -89,6 +100,11 @@ func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T
 				"pipelinechannel--name":  common.InputParamComponent("name"),
 				"pipelinechannel--other": common.InputParamComponent("other"),
 				"pipelinechannel--num":   common.InputParamComponent("num"),
+				"pipelinechannel--list":  common.InputParamComponent("list"),
+				"pipelinechannel--item":  common.InputParamComponent("item"),
+				"pipelinechannel--null":  common.InputParamComponent("null"),
+				"pipelinechannel--sub":   selected,
+				"pipelinechannel--bad":   badSelector,
 			},
 		}},
 	}
@@ -103,6 +119,10 @@ func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T
 		{"suffix text", channel("name") + ", again.", structpb.NewStringValue("world, again.")},
 		{"two channels", channel("name") + "-" + channel("other"), structpb.NewStringValue("world-KFP")},
 		{"number inside text", "n=" + channel("num"), structpb.NewStringValue("n=3")},
+		{"list inside text", "items=" + channel("list"), structpb.NewStringValue(`items=["a","b"]`)},
+		{"struct inside text", "item=" + channel("item"), structpb.NewStringValue(`item={"a":"heads"}`)},
+		{"selector inside text", "got " + channel("sub"), structpb.NewStringValue("got heads")},
+		{"single channel with selector", channel("sub"), structpb.NewStringValue("heads")},
 		{"non-channel placeholder kept", "{{$.inputs.parameters['x']}} " + channel("name"), structpb.NewStringValue("{{$.inputs.parameters['x']}} world")},
 		{"single channel", channel("name"), structpb.NewStringValue("world")},
 		{"single channel keeps type", channel("num"), structpb.NewNumberValue(3)},
@@ -116,8 +136,15 @@ func TestResolveInputParameter_ConstantWithEmbeddedPipelineChannels(t *testing.T
 		})
 	}
 
-	_, _, err := ResolveInputParameter(opts, common.InputParamConstant("Hello "+channel("missing")), parentInputs)
+	assert.Equal(t, map[string]interface{}{"a": "heads"}, parentInputs[4].GetValue().AsInterface(), "a selector must not modify the stored input")
+
+	_, _, err = ResolveInputParameter(opts, common.InputParamConstant("Hello "+channel("missing")), parentInputs)
 	require.ErrorContains(t, err, "pipelinechannel--missing")
+	_, _, err = ResolveInputParameter(opts, common.InputParamConstant("Hello "+channel("null")), parentInputs)
+	require.ErrorContains(t, err, "pipelinechannel--null")
+	require.ErrorIs(t, err, ErrResolvedParameterNull)
+	_, _, err = ResolveInputParameter(opts, common.InputParamConstant("Hello "+channel("bad")), parentInputs)
+	require.ErrorContains(t, err, "pipelinechannel--bad")
 }
 
 func TestResolveTaskOutputParameter_FindsIterationScopedNonRuntimeProducer(t *testing.T) {
