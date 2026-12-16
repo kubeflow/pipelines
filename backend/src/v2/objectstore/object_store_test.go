@@ -859,14 +859,24 @@ func TestNewS3ClientRetryAttempts(t *testing.T) {
 }
 
 func TestGlobalS3EndpointMatch(t *testing.T) {
-	for _, endpoint := range []string{"s3.amazonaws.com", "https://s3.amazonaws.com:443/"} {
-		client, err := newS3Client(context.Background(), &S3Params{Endpoint: endpoint}, nil)
-		require.NoError(t, err)
-		assert.Nil(t, client.Options().BaseEndpoint)
-	}
-	for _, endpoint := range []string{"https://s3-amazonaws-com", "https://s3.amazonaws.com.example.org"} {
-		client, err := newS3Client(context.Background(), &S3Params{Endpoint: endpoint}, nil)
-		require.NoError(t, err)
-		assert.Equal(t, endpoint, aws.ToString(client.Options().BaseEndpoint))
+	t.Setenv("AWS_REGION", "us-east-1")
+	for _, tc := range []struct {
+		endpoint string
+		global   bool
+	}{
+		{"s3.amazonaws.com", true},
+		{"https://s3.amazonaws.com:443/", true},
+		{"https://s3-amazonaws-com", false},
+		{"https://s3.amazonaws.com.example.org", false},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			client, err := newS3Client(context.Background(), &S3Params{Endpoint: tc.endpoint}, nil)
+			require.NoError(t, err)
+			if tc.global {
+				assert.Nil(t, client.Options().BaseEndpoint)
+			} else {
+				assert.Equal(t, tc.endpoint, aws.ToString(client.Options().BaseEndpoint))
+			}
+		})
 	}
 }
