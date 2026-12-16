@@ -1,0 +1,9 @@
+{
+  "kind": "historical-evidence-reference",
+  "sourceCommit": "63b638917a77d9fbe2804e04bfe21037e92480ba",
+  "sourceTree": "https://github.com/kubeflow/pipelines/tree/63b638917a77d9fbe2804e04bfe21037e92480ba/frontend/docs/ui-modernization",
+  "treeOid": "c2e9160c867156163f055e4de64dc01a97dbd322",
+  "screenshots": 50,
+  "issueComment": "https://github.com/kubeflow/pipelines/issues/14572#issuecomment-6042440286",
+  "originalArchiveSha256": "113a56a3823469496b5db561eb3a82855771cfd3079c862754b663329bd83b28"
+}
