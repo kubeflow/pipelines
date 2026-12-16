@@ -28,20 +28,22 @@ def _artifact_loop_task(channel: str) -> pipeline_spec_pb2.PipelineTaskSpec:
 
 
 class GetArtifactIteratorItemsTest(unittest.TestCase):
-
     def test_nested_pipeline_input_is_found_through_its_binding(self):
         # A nested pipeline looping over its own artifact-list input: the loop
         # reads 'pipelinechannel--models', which is bound to the parent input
         # 'models' (https://github.com/kubeflow/pipelines/issues/16331).
         task_spec = _artifact_loop_task('pipelinechannel--models')
         task_spec.inputs.artifacts[
-            'pipelinechannel--models'].component_input_artifact = 'models'
+            'pipelinechannel--models'
+        ].component_input_artifact = 'models'
         store = io.IOStore()
         store.put_parent_input('models', ['model-a', 'model-b'])
 
         items, item_input, parallelism = (
             task_spec_utils.get_artifact_iterator_items(
-                task_spec, store, 'for-loop-1'))
+                task_spec, store, 'for-loop-1'
+            )
+        )
 
         self.assertEqual(items, ['model-a', 'model-b'])
         self.assertEqual(item_input, 'pipelinechannel--models-loop-item')
@@ -55,7 +57,8 @@ class GetArtifactIteratorItemsTest(unittest.TestCase):
         store.put_task_output('make', 'm', ['model-a'])
 
         items, _, _ = task_spec_utils.get_artifact_iterator_items(
-            task_spec, store, 'for-loop-1')
+            task_spec, store, 'for-loop-1'
+        )
 
         self.assertEqual(items, ['model-a'])
 
