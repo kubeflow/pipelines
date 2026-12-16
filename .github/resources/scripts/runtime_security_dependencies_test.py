@@ -59,6 +59,11 @@ class RuntimeSecurityDependenciesTest(unittest.TestCase):
             )
 
         frontend = (ROOT / 'frontend/Dockerfile').read_text()
+        for package in ('libcrypto3', 'libssl3'):
+            self.assertIn(f"'{package}>=3.5.9-r1'", frontend)
+
+    def test_frontend_node_runtime_matches_build_version(self) -> None:
+        frontend = (ROOT / 'frontend/Dockerfile').read_text()
         version = (
             (ROOT / 'frontend/.nvmrc').read_text().strip().removeprefix('v')
         )
@@ -69,8 +74,6 @@ class RuntimeSecurityDependenciesTest(unittest.TestCase):
         self.assertIn(
             f'ARG CUSTOM_TAG=${{RUNTIME_TAG#{version}-alpine}}', frontend
         )
-        for package in ('libcrypto3', 'libssl3'):
-            self.assertIn(f"'{package}>=3.5.9-r1'", frontend)
 
     def test_cert_manager_install_paths_use_qualified_release(self):
         makefile = (ROOT / 'backend/Makefile').read_text()

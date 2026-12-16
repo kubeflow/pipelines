@@ -59,9 +59,11 @@ def dispatch_and_watch(
         command.extend(['-f', f'{name}={value}'])
     run_command(command, check=True)
     for _ in range(attempts):
-        runs = api(
-            f'actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=100'
-        )['workflow_runs']
+        # GitHub's event-filtered listing can omit a queued run for minutes,
+        # so list every run of the workflow. validate_run checks the event.
+        runs = api(f'actions/workflows/{workflow}/runs?per_page=100')[
+            'workflow_runs'
+        ]
         matches = [
             run for run in runs if run.get('display_title') == identity['title']
         ]

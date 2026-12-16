@@ -238,14 +238,15 @@ def build_nested_dag_arguments(
     io_store: io.IOStore,
 ) -> Dict[str, Any]:
     """Build arguments for a nested DAG task from the current IO store."""
+    # Resolve the task's explicit bindings, including artifacts such as a
+    # static artifact list, even when it binds no parameters.
+    task_arguments = OrchestratorUtils.make_task_arguments(
+        task_spec.inputs, io_store
+    )
     if not task_spec.inputs.parameters:
         task_arguments = OrchestratorUtils.join_user_inputs_and_defaults(
-            dag_arguments={},
+            dag_arguments=task_arguments,
             dag_inputs_spec=component_spec.input_definitions,
-        )
-    else:
-        task_arguments = OrchestratorUtils.make_task_arguments(
-            task_spec.inputs, io_store
         )
 
     for input_name in component_spec.input_definitions.parameters:

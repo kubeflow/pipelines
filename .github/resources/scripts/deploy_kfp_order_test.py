@@ -76,6 +76,41 @@ esac
         self.assertLess(kfp_ready, profile_ready)
         self.assertLess(profile_ready, iam_ready)
 
+    def test_multi_user_artifact_proxy_rejects_cache_disabled(self) -> None:
+        """The multi-user artifact-proxy overlays keep the cache enabled, so
+        the script must reject a request to disable it rather than ignore it.
+
+        A stub kubectl (exit 42) proves the script stops at the guard,
+        before any cluster operation.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            kubectl = Path(directory) / 'kubectl'
+            kubectl.write_text('#!/bin/sh\nexit 42\n')
+            kubectl.chmod(0o755)
+            env = {**os.environ, 'PATH': f'{directory}:{os.environ["PATH"]}'}
+
+            for db_type in ('mysql', 'pgx'):
+                with self.subTest(db_type=db_type):
+                    result = subprocess.run(
+                        [
+                            str(SCRIPT),
+                            '--multi-user',
+                            '--artifact-proxy',
+                            '--cache-disabled',
+                            '--db-type',
+                            db_type,
+                        ],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(
+                        'ARTIFACT_PROXY_ENABLED cannot be combined with '
+                        'CACHE_DISABLED',
+                        result.stderr,
+                    )
+
 
 if __name__ == '__main__':
     unittest.main()

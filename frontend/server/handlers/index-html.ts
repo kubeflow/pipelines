@@ -19,6 +19,7 @@ import { Deployments } from '../configs.js';
 const DEFAULT_FLAG = 'window.KFP_FLAGS.DEPLOYMENT=null';
 const KUBEFLOW_CLIENT_PLACEHOLDER = '<script id="kubeflow-client-placeholder"></script>';
 const DEFAULT_HIDE_SIDENAV_FLAG = 'window.KFP_FLAGS.HIDE_SIDENAV=null';
+const DEFAULT_SHOW_GITHUB_STAR_PROMPT_FLAG = 'window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=null';
 
 /**
  * Returns a handler which retrieve and modify the index.html.
@@ -29,11 +30,13 @@ export function getIndexHTMLHandler(options: {
   staticDir: string;
   deployment: Deployments;
   hideSideNav: boolean;
+  showGitHubStarPrompt: boolean;
 }): Handler {
   const content = replaceRuntimeContent(
     loadIndexHtml(options.staticDir),
     options.deployment,
     options.hideSideNav,
+    options.showGitHubStarPrompt,
   );
 
   return function handleIndexHtml(_, res) {
@@ -65,6 +68,11 @@ function loadIndexHtml(staticDir: string) {
       `Error: cannot find flag: '${DEFAULT_HIDE_SIDENAV_FLAG}' in index html. Its content: '${content}'.`,
     );
   }
+  if (!content.includes(DEFAULT_SHOW_GITHUB_STAR_PROMPT_FLAG)) {
+    throw new Error(
+      `Error: cannot find flag: '${DEFAULT_SHOW_GITHUB_STAR_PROMPT_FLAG}' in index html. Its content: '${content}'.`,
+    );
+  }
   return content;
 }
 
@@ -72,6 +80,7 @@ function replaceRuntimeContent(
   content: string | undefined,
   deployment: Deployments,
   hideSideNav: boolean,
+  showGitHubStarPrompt: boolean,
 ) {
   let contentSafe = content;
   if (contentSafe && deployment === Deployments.KUBEFLOW) {
@@ -86,10 +95,12 @@ function replaceRuntimeContent(
     contentSafe = contentSafe.replace(DEFAULT_FLAG, 'window.KFP_FLAGS.DEPLOYMENT="MARKETPLACE"');
   }
   if (contentSafe) {
-    contentSafe = contentSafe.replace(
-      DEFAULT_HIDE_SIDENAV_FLAG,
-      `window.KFP_FLAGS.HIDE_SIDENAV=${hideSideNav.toString()}`,
-    );
+    contentSafe = contentSafe
+      .replace(DEFAULT_HIDE_SIDENAV_FLAG, `window.KFP_FLAGS.HIDE_SIDENAV=${hideSideNav.toString()}`)
+      .replace(
+        DEFAULT_SHOW_GITHUB_STAR_PROMPT_FLAG,
+        `window.KFP_FLAGS.SHOW_GITHUB_STAR_PROMPT=${showGitHubStarPrompt.toString()}`,
+      );
   }
   return contentSafe;
 }

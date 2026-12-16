@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ButtonHTMLAttributes } from 'react';
-import { ControlButton, Panel, useReactFlow, useStore } from '@xyflow/react';
+import {
+  ControlButton,
+  Panel,
+  useReactFlow,
+  useOptionsStore,
+  useViewportStore,
+} from '@xyflow/react';
 import Tooltip from '@mui/material/Tooltip';
 import AddIcon from '@mui/icons-material/Add';
 import RemoveIcon from '@mui/icons-material/Remove';
@@ -59,8 +65,10 @@ export default function GraphControls({
   onCollapseAll,
 }: GraphControlsProps) {
   const { zoomIn, zoomOut, fitView } = useReactFlow();
-  const maxZoomReached = useStore((state) => state.transform[2] >= state.maxZoom);
-  const minZoomReached = useStore((state) => state.transform[2] <= state.minZoom);
+  const maxZoom = useOptionsStore((state) => state.maxZoom);
+  const minZoom = useOptionsStore((state) => state.minZoom);
+  const maxZoomReached = useViewportStore((state) => state.transform[2] >= maxZoom);
+  const minZoomReached = useViewportStore((state) => state.transform[2] <= minZoom);
   return (
     <Panel
       position='bottom-left'

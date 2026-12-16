@@ -243,6 +243,9 @@ jobs:
       - name: Publish verified release branch findings
         id: publish-summary
         uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # v4
+        env:
+          CI_HTTP_ACCOUNTING_SCOPE: sarif_upload
+          NODE_OPTIONS: --require "${{ github.workspace }}/tooling/.github/resources/scripts/node_http_accounting.cjs"
         with:
           sarif_file: qualified/image-summaries/${{ matrix.name }}.sarif
           category: release-2.18-image-${{ matrix.name }}-${{ matrix.platform == 'linux/arm64' && 'arm64' || 'amd64' }}
@@ -272,6 +275,9 @@ jobs:
       - name: Retire redundant ARM alert category after summary publication
         if: hashFiles(format('qualified/image-summaries/{0}-retire-arm64.sarif', matrix.name)) != ''
         uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # v4
+        env:
+          CI_HTTP_ACCOUNTING_SCOPE: sarif_upload
+          NODE_OPTIONS: --require "${{ github.workspace }}/tooling/.github/resources/scripts/node_http_accounting.cjs"
         with:
           sarif_file: qualified/image-summaries/${{ matrix.name }}-retire-arm64.sarif
           category: release-2.18-image-${{ matrix.name }}-arm64

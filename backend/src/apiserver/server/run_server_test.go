@@ -26,6 +26,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -726,4 +727,67 @@ func TestRunServer_CreateRun_NamespaceResolution(t *testing.T) {
 			assert.Equal(t, "Default", experiment.Name)
 		})
 	}
+}
+
+type countingRunServerStore struct {
+	storage.RunStoreInterface
+	getRunCalls        int
+	hydrateTaskHistory []bool
+}
+
+func (s *countingRunServerStore) GetRun(runID string, hydrateTasks bool) (*model.Run, error) {
+	s.getRunCalls++
+	s.hydrateTaskHistory = append(s.hydrateTaskHistory, hydrateTasks)
+	return s.RunStoreInterface.GetRun(runID, hydrateTasks)
+}
+
+func TestGetRunAndCanAccessRun_MultiUser_SingleLookup(t *testing.T) {
+	initEnvVars()
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	countingStore := &countingRunServerStore{RunStoreInterface: clientManager.RunStore()}
+	clientManager.SetRunStore(countingStore)
+	manager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+
+	exp, err := manager.CreateExperiment(&model.Experiment{Name: "exp", Namespace: "ns1"})
+	require.NoError(t, err)
+	createdRun, err := manager.CreateRun(ctx, &model.Run{
+		DisplayName:  "single-lookup-run",
+		K8SName:      "single-lookup-run",
+		Namespace:    "ns1",
+		ExperimentId: exp.UUID,
+		PipelineSpec: model.PipelineSpec{PipelineSpecManifest: model.LargeText(testIRPipeline)},
+	})
+	require.NoError(t, err)
+
+	server := createRunServer(manager)
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	gotBasic, err := server.GetRun(ctx, &apiv2.GetRunRequest{RunId: createdRun.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, createdRun.UUID, gotBasic.GetRunId())
+	assert.Equal(t, 1, countingStore.getRunCalls, "expected exactly 1 run DB lookup on authorized BASIC GetRun")
+	assert.Equal(t, []bool{false}, countingStore.hydrateTaskHistory, "BASIC GetRun must not hydrate tasks during authorization")
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	fullView := apiv2.GetRunRequest_FULL
+	gotFull, err := server.GetRun(ctx, &apiv2.GetRunRequest{RunId: createdRun.UUID, View: &fullView})
+	require.NoError(t, err)
+	assert.Equal(t, createdRun.UUID, gotFull.GetRunId())
+	assert.Equal(t, 1, countingStore.getRunCalls, "expected exactly 1 run DB lookup on authorized FULL GetRun")
+	assert.Equal(t, []bool{true}, countingStore.hydrateTaskHistory)
+
+	countingStore.getRunCalls = 0
+	countingStore.hydrateTaskHistory = nil
+	require.NoError(t, server.canAccessRun(ctx, createdRun.UUID, &authorizationv1.ResourceAttributes{Verb: common.RbacResourceVerbDelete}))
+	assert.Equal(t, 1, countingStore.getRunCalls)
+	assert.Equal(t, []bool{false}, countingStore.hydrateTaskHistory, "canAccessRun must not hydrate tasks")
 }

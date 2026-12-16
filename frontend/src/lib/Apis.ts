@@ -42,6 +42,10 @@ import { StoragePath, StorageService } from './StoragePath';
 const v2Prefix = 'apis/v2';
 
 export interface ListRequest {
+  /** Whether this request may still update its table after asynchronous work. */
+  isCurrent?: () => boolean;
+  /** Signal a handled request error without confusing it with an empty successful page. */
+  onFailure?: () => void;
   filter?: string;
   orderAscending?: boolean;
   pageSize?: number;
@@ -71,15 +75,40 @@ export type JSONArray = JSONValue[];
 const crossBrowserFetch: FetchAPI = (url, init) =>
   fetch(url, { credentials: 'same-origin', ...init });
 
+/** The run was authorized, but the requested log source was absent. */
+export class LogSourceUnavailableError extends Error {}
+
+export class RateLimitError extends Error {
+  readonly retryAt: number;
+
+  constructor(message: string, retryAfter: string | null) {
+    super(message || 'Too many requests. Retry later.');
+    const now = Date.now();
+    const value = retryAfter?.trim() || '';
+    const until = /^\d+$/.test(value) ? now + Number(value) * 1000 : Date.parse(value);
+    this.retryAt = Number.isFinite(until) ? Math.max(until, now) : now + 10_000;
+  }
+}
+
+async function readResponseText(response: Response): Promise<string> {
+  // The status and retry delay remain authoritative even if the error body is interrupted.
+  if (response.status === 429) {
+    const message = await response.text().catch(() => '');
+    throw new RateLimitError(message, response.headers.get('Retry-After'));
+  }
+  return response.text();
+}
+
 export class Apis {
   /**
    * Get pod logs
    */
-  public static getPodLogs(
+  public static async getPodLogs(
     runId: string,
     podName: string,
     podNamespace: string,
     createdAt: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     let query = `k8s/pod/logs?podname=${encodeURIComponent(podName)}&runid=${encodeURIComponent(
       runId,
@@ -90,7 +119,21 @@ export class Apis {
     if (createdAt) {
       query += `&createdat=${encodeURIComponent(createdAt)}`;
     }
-    return this._fetch(query);
+    // Fetch rejects redirects before returning a response. Keep that failure terminal.
+    const response = await crossBrowserFetch(query, {
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    });
+    const text = await readResponseText(response);
+    if (response.ok) {
+      return text;
+    }
+    // A missing route or a concealed authorization failure can also return 404.
+    if (response.status === 404 && response.headers.get('X-KFP-Log-Source') === 'unavailable') {
+      throw new LogSourceUnavailableError(text);
+    }
+    throw new Error(text);
   }
 
   /**
@@ -205,12 +248,14 @@ export class Apis {
     providerInfo,
     namespace,
     peek,
+    signal,
   }: {
     path: StoragePath;
     artifactUriQuery?: string;
     namespace?: string;
     providerInfo?: string;
     peek?: number;
+    signal?: AbortSignal;
   }): Promise<string> {
     let query = this.buildReadFileUrl({
       path,
@@ -220,7 +265,7 @@ export class Apis {
       peek,
       isDownload: false,
     });
-    return this._fetch(query);
+    return this._fetch(query, undefined, undefined, { signal });
   }
 
   /** Reads only the registered artifact's bounded, producer-generated preview. */
@@ -478,7 +523,7 @@ export class Apis {
   ): Promise<string> {
     init = Object.assign(init || {}, { credentials: 'same-origin' });
     const response = await fetch((apisPrefix || '') + path + (query ? '?' + query : ''), init);
-    const responseText = await response.text();
+    const responseText = await readResponseText(response);
     if (response.ok) {
       return responseText;
     } else {

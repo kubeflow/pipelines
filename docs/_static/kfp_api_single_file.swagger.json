@@ -2537,6 +2537,10 @@
         "reuse_if_exists": {
           "type": "boolean",
           "description": "When true, create the artifact only if no existing artifact in the same\nnamespace matches the stable reuse identity (type, URI, name, description,\nand metadata). Concurrent callers race-safely share one row and each still\nreceive their own artifact-task link. When false (default), always insert a\nnew artifact row so reimport=true and ordinary outputs may intentionally\ncreate duplicates."
+        },
+        "operation_id": {
+          "type": "string",
+          "description": "Optional. A caller-generated operation ID used to make artifact creation\nidempotent across RPC retries. The same operation ID is scoped to the\nnamespace, run, and task."
         }
       }
     },
@@ -3649,6 +3653,10 @@
         "lifecycle_category": {
           "type": "string",
           "description": "Classified category of lifecycle_message.\nOne of image-pull, scheduling, runtime, admission, or unknown.\nEmpty when lifecycle_message is empty."
+        },
+        "cached_task_id": {
+          "type": "string",
+          "description": "ID of the source task whose result this task reused."
         }
       },
       "description": "Runtime information of a task execution used by task APIs and Run.tasks."
