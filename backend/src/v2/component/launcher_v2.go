@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	wfapi "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/golang/glog"
 	"github.com/kubeflow/pipelines/api/v2alpha1/go/pipelinespec"
 	apiV2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -50,6 +51,10 @@ import (
 // errNonNumericMetric is returned after a task's valid outputs were queued, so
 // callers can still record them before failing the task.
 var errNonNumericMetric = errors.New("metrics output values must be numbers")
+
+// argoTemplatePath is where Argo stages the resolved template of the pod, with
+// templateDefaults merged in, before it starts the main container.
+const argoTemplatePath = "/var/run/argo/template"
 
 type LauncherV2Options struct {
 	Namespace         string
@@ -477,6 +482,7 @@ func (o *LauncherV2Options) validate() error {
 // artifacts to object storage, updates the task's recorded outputs, flushes the
 // queued API mutations, and finally propagates the resulting outputs up the DAG.
 func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutput, error) {
+	attemptStart := time.Now()
 	// Parsed once so every pause path - barriers below and finalization -
 	// shares one config; env values cannot change mid-execution anyway.
 	l.debugPauseCfg = NewDebugPauseConfigFromEnv()
@@ -544,7 +550,7 @@ func (l *LauncherV2) executeV2(ctx context.Context) (*pipelinespec.ExecutorOutpu
 	err = l.uploadOutputArtifactsWithRetry(ctx, executorOutput)
 	metricErr := err
 	if err != nil && (!errors.Is(err, errNonNumericMetric) ||
-		failedAttemptMayBeRetried(l.options.TaskSpec.GetRetryPolicy(), os.Getenv(EnvRetryIndex))) {
+		l.failedAttemptMayBeRetried(ctx, attemptStart)) {
 		// A later attempt adds to this task's artifact links instead of
 		// replacing them, so only the last attempt may register outputs.
 		l.batchUpdater.clearArtifacts()
@@ -1171,18 +1177,68 @@ func valueKindName(value *structpb.Value) string {
 	}
 }
 
-// failedAttemptMayBeRetried reports whether Argo may rerun a task whose
-// launcher exits with an error on attempt retryIndex. Argo reports such an exit
-// as Failed, which the OnError policy never retries. Without set_retry the
-// deployment default applies, which is OnError in the bundled manifests; the
-// launcher cannot see a deployment that overrides it. With set_retry, an
-// unspecified policy or an unreadable index counts as retryable.
-func failedAttemptMayBeRetried(retryPolicy *pipelinespec.PipelineTaskSpec_RetryPolicy, retryIndex string) bool {
-	if retryPolicy == nil || retryPolicy.GetPolicy() == pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR {
+// failedAttemptMayBeRetried reports whether Argo may rerun this task after the
+// launcher exits with an error. It reads the retry strategy Argo applies to
+// this pod, which includes deployment defaults that the task spec does not
+// show. Anything it cannot determine counts as retryable.
+func (l *LauncherV2) failedAttemptMayBeRetried(ctx context.Context, attemptStart time.Time) bool {
+	templateJSON, err := l.fileSystem.ReadFile(argoTemplatePath)
+	if err != nil {
+		glog.Warningf("Assuming this attempt may be retried: failed to read the Argo template: %v", err)
+		return true
+	}
+	template := &wfapi.Template{}
+	if err := json.Unmarshal(templateJSON, template); err != nil {
+		glog.Warningf("Assuming this attempt may be retried: failed to parse the Argo template: %v", err)
+		return true
+	}
+
+	strategy := template.RetryStrategy
+	if strategy == nil {
+		// Argo numbers the pod only when some retry strategy applies, so an
+		// index here means a workflow-level strategy that is not visible.
+		_, err := l.retryIndex(ctx)
+		return err == nil
+	}
+	// Argo reports a launcher that exits with an error as Failed, not Error.
+	if strategy.RetryPolicyActual() == wfapi.RetryPolicyOnError {
 		return false
 	}
-	attempt, err := strconv.Atoi(retryIndex)
-	return err != nil || attempt < int(retryPolicy.GetMaxRetryCount())
+	// Argo measures maxDuration from the first attempt, which started no later
+	// than this one.
+	if strategy.Backoff != nil && strategy.Backoff.MaxDuration != "" {
+		maxDuration, err := wfapi.ParseStringToDuration(strategy.Backoff.MaxDuration)
+		if err == nil && time.Since(attemptStart) > maxDuration {
+			return false
+		}
+	}
+	if strategy.Limit == nil {
+		return true
+	}
+	limit, err := strconv.Atoi(strategy.Limit.String())
+	if err != nil {
+		return true
+	}
+	index, err := l.retryIndex(ctx)
+	if err != nil {
+		glog.Warningf("Assuming this attempt may be retried: %v", err)
+		return true
+	}
+	return index < limit
+}
+
+// retryIndex returns the 0-based index of this attempt. KFP_RETRY_INDEX is set
+// only for tasks with set_retry; the pod annotation covers inherited strategies.
+func (l *LauncherV2) retryIndex(ctx context.Context) (int, error) {
+	index := os.Getenv(EnvRetryIndex)
+	if index == "" {
+		var err error
+		index, err = retryIndexFromPodAnnotation(ctx, l.clientManager.K8sClient(), l.options.Namespace, l.options.PodName)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return strconv.Atoi(index)
 }
 
 func (l *LauncherV2) uploadOutputArtifactsWithRetry(

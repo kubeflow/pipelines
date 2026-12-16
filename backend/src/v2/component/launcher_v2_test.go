@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	"github.com/kubeflow/pipelines/backend/src/v2/apiclient/kfpapi"
@@ -37,6 +38,8 @@ import (
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/types/known/structpb"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -2132,6 +2135,13 @@ func newMetricsLauncherInDAG(t *testing.T, outputMetadata string) *LauncherV2 {
 	return launcher
 }
 
+func stageArgoTemplate(t *testing.T, launcher *LauncherV2, template string) {
+	t.Helper()
+	mockFS, ok := launcher.fileSystem.(*MockFileSystem)
+	require.True(t, ok)
+	mockFS.SetFileContent(argoTemplatePath, []byte(template))
+}
+
 func getTaskForTest(t *testing.T, launcher *LauncherV2, taskID string) *apiv2.PipelineTask {
 	t.Helper()
 	task, err := launcher.clientManager.KFPAPIClient().GetTask(context.Background(), &apiv2.GetTaskRequest{
@@ -2156,6 +2166,7 @@ func outputArtifactValues(task *apiv2.PipelineTask) []string {
 
 func TestLauncherV2_Execute_NonNumericMetricFailsTaskButKeepsValidOutputs(t *testing.T) {
 	launcher := newMetricsLauncherInDAG(t, mixedMetricsOutput)
+	stageArgoTemplate(t, launcher, `{"retryStrategy": {"limit": "2", "retryPolicy": "OnError"}}`)
 	execErr := launcher.Execute(context.Background())
 	require.Error(t, execErr)
 	assert.ErrorIs(t, execErr, errNonNumericMetric)
@@ -2210,7 +2221,7 @@ func TestLauncherV2_Execute_RetriedNonNumericMetricLeavesNoStaleOutputs(t *testi
 				launcher.clientManager = first.clientManager
 				launcher.options.Task = getTaskForTest(t, first, taskID)
 				launcher.options.ParentTask = getTaskForTest(t, first, parentID)
-				launcher.options.TaskSpec.RetryPolicy = &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: 2}
+				stageArgoTemplate(t, launcher, `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`)
 				t.Setenv(EnvRetryIndex, strconv.Itoa(index))
 
 				err := launcher.Execute(context.Background())
@@ -2247,26 +2258,46 @@ func TestLauncherV2_Execute_RetriedNonNumericMetricLeavesNoStaleOutputs(t *testi
 }
 
 func TestFailedAttemptMayBeRetried(t *testing.T) {
-	policy := func(limit int32, kind pipelinespec.PipelineTaskSpec_RetryPolicy_Policy) *pipelinespec.PipelineTaskSpec_RetryPolicy {
-		return &pipelinespec.PipelineTaskSpec_RetryPolicy{MaxRetryCount: limit, Policy: kind}
-	}
 	tests := []struct {
-		name   string
-		policy *pipelinespec.PipelineTaskSpec_RetryPolicy
-		index  string
-		want   bool
+		name          string
+		template      string
+		envIndex      string
+		nodeName      string
+		attemptLength time.Duration
+		want          bool
 	}{
-		{"no set_retry", nil, "", false},
-		{"first attempt", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "0", true},
-		{"one retry left", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_FAILURE), "1", true},
-		{"last attempt", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ALWAYS), "2", false},
-		{"zero retries", policy(0, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "0", false},
-		{"OnError does not retry failures", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_ON_ERROR), "0", false},
-		{"unknown index", policy(2, pipelinespec.PipelineTaskSpec_RetryPolicy_POLICY_UNSPECIFIED), "", true},
+		{name: "bundled OnError default", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnError"}}`, nodeName: "run.impl(0)"},
+		{name: "set_retry without policy inherits OnError", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnError", "backoff": {"duration": "0", "factor": "2", "maxDuration": "3600"}}}`, envIndex: "0"},
+		{name: "set_retry without any policy", template: `{"retryStrategy": {"limit": "2"}}`, envIndex: "0", want: true},
+		{name: "OnFailure with a retry left", template: `{"retryStrategy": {"limit": 2, "retryPolicy": "OnFailure"}}`, envIndex: "1", want: true},
+		{name: "OnFailure on the last attempt", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`, envIndex: "2"},
+		{name: "zero retries", template: `{"retryStrategy": {"limit": "0", "retryPolicy": "Always"}}`, envIndex: "0"},
+		{name: "no limit", template: `{"retryStrategy": {"retryPolicy": "Always"}}`, envIndex: "9", want: true},
+		{name: "deployment default retries failures", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`, nodeName: "run.impl(0)", want: true},
+		{name: "deployment default on the last attempt", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`, nodeName: "run.impl(2)"},
+		{name: "within maxDuration", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure", "backoff": {"maxDuration": "3600"}}}`, envIndex: "0", attemptLength: 59 * time.Minute, want: true},
+		{name: "past maxDuration", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure", "backoff": {"maxDuration": "3600"}}}`, envIndex: "0", attemptLength: 61 * time.Minute},
+		{name: "no strategy", template: `{}`, nodeName: "run.impl"},
+		{name: "workflow-level strategy", template: `{}`, nodeName: "run.impl(0)", want: true},
+		{name: "unknown index", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`, nodeName: "run.impl", want: true},
+		{name: "invalid template", template: `{`, want: true},
+		{name: "missing template", want: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.want, failedAttemptMayBeRetried(test.policy, test.index))
+			t.Setenv(EnvRetryIndex, test.envIndex)
+			launcher := newMetricsLauncherInDAG(t, mixedMetricsOutput)
+			if test.template != "" {
+				stageArgoTemplate(t, launcher, test.template)
+			}
+			_, err := launcher.clientManager.K8sClient().CoreV1().Pods("default").Create(context.Background(), &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        launcher.options.PodName,
+					Annotations: map[string]string{"workflows.argoproj.io/node-name": test.nodeName},
+				},
+			}, metav1.CreateOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, test.want, launcher.failedAttemptMayBeRetried(context.Background(), time.Now().Add(-test.attemptLength)))
 		})
 	}
 }
