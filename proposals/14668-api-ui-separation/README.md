@@ -7,26 +7,29 @@
 
 ## Summary
 
-The KFP UI server can read Pod logs, fetch artifacts from object storage and
-manage viewers directly. This requires infrastructure credentials in the UI and
-splits access checks between the UI and the API server.
+The KFP UI server calls Kubernetes and object storage directly to inspect Pods,
+retrieve artifacts and manage TensorBoard viewers. Operators must grant the UI
+infrastructure access, and developers must keep authorization rules consistent
+across the UI and API server.
 
 Move these operations behind authenticated KFP APIs. Users should still be able
-to open a run, read logs, inspect artifacts and launch a viewer when the UI
-has no Kubernetes permissions, storage credentials or direct network access
-to either service.
+to inspect runs, preview artifacts, launch viewers and read logs when the UI has
+no Kubernetes workload permissions, storage credentials or direct network access
+to Kubernetes or object storage.
 
 ## Contents
 
 <details>
 <summary>Jump to a section</summary>
 
-- [Motivation](#motivation) · [Proposal](#proposal) · [Design details](#design-details)
+- [Motivation](#motivation) · [Security examples](#recent-security-examples) ·
+  [Proposal](#proposal) · [Design details](#design-details)
 - [API changes](#api-change-inventory) · [Compatibility](#transport-and-compatibility) ·
   [Permissions](#shared-identity-authorization-and-error-contracts) ·
-  [Diagnostics](#task-diagnostics-and-events) · [Logs](#logs-and-source-identity) ·
+  [Diagnostics](#task-diagnostics-and-events) ·
   [Artifacts](#artifact-content-api-and-storage-authority) ·
-  [Viewers](#viewer-lifecycle-and-proxy-sessions) · [Deployment](#bootstrap-capabilities-and-rollout)
+  [Viewers](#viewer-lifecycle-and-proxy-sessions) · [Logs](#logs-and-source-identity) ·
+  [Deployment](#bootstrap-capabilities-and-rollout)
 - [Ownership and dependencies](#implementation-ownership-and-dependencies) ·
   [Migration](#migration-strategy) · [Frontend](#frontend-considerations) ·
   [Route replacements](#frontend-route-replacement-matrix) · [KFP Local](#kfp-local-considerations)
@@ -39,14 +42,15 @@ to either service.
 
 ## Motivation
 
-When a user opens **Logs** in Run Details, the [Node server][routes] can read
-the logs itself or forward the request to the API. The two readers can give
-different answers for the same run. For example, in a standalone installation,
-Node can use the live Workflow to locate an archive while the API uses the
-saved manifest. Deleting the Workflow can change what the user sees.
+A user wants to preview a model. The API can decide whether the user may see
+the artifact's metadata, but the [UI server][routes] can fetch the file itself.
+The component opening the file must also establish that the caller may read its
+contents and that the object belongs to that artifact. A storage location alone
+cannot answer either question.
 
-A single backend reader gives the UI, SDK and HTTP clients the same rules for
-access, source selection and fallback.
+The same distinction applies to a viewer session or a Pod read. Each operation
+needs a backend that checks the caller's permission against the exact resource
+it will use, regardless of which client made the request.
 
 ### Goals
 
@@ -63,9 +67,14 @@ keeps the existing UI framework and leaves multi-cluster orchestration out of sc
 
 ## Proposal
 
-The browser renders results. The Node/Express server serves assets and forwards
-requests with the caller's identity. Only an authenticated backend operation
-can authorize the request, resolve the resource and use infrastructure credentials.
+The browser renders results. Node serves the application and forwards requests
+with the caller's identity. The backend authorizes the operation, resolves the
+resource and uses its own scoped credentials to reach Kubernetes or storage.
+The UI, SDK and HTTP clients use the same backend policy.
+
+For a registered preview, the UI sends an artifact ID. The backend checks content
+access, verifies which preview file belongs to the artifact and returns the
+preview. Node never needs the storage key or credentials.
 
 ```mermaid
 flowchart LR
@@ -74,24 +83,18 @@ flowchart LR
     B1[Browser] --> UI1[Node UI server]
     UI1 -->|Forward| API1[KFP API]
     SDK1[SDK] --> API1
-    UI1 -->|Direct| K1[Kubernetes]
-    UI1 -->|Direct| S1[Object storage]
-    API1 --> R1[Logs]
-    R1 --> K1
-    R1 --> S1
+    UI1 -->|Pod and viewer operations| K1[Kubernetes]
+    UI1 -->|Artifact and archive reads| S1[Object storage]
+    API1 --> K1
+    API1 --> S1
   end
   subgraph target["Target"]
     direction TB
     B2[Browser] --> UI2[Node UI server]
     UI2 -->|Forward| API2[KFP API]
     SDK2[SDK] --> API2
-    API2 --> V[Viewers]
-    API2 --> L[Logs]
-    API2 --> C[Artifacts]
-    L --> K2[Kubernetes]
-    L --> S2[Object storage]
-    C --> S2
-    V --> K2
+    API2 -->|Diagnostics, viewers and live logs| K2[Kubernetes]
+    API2 -->|Artifacts and archived logs| S2[Object storage]
   end
   before ~~~ target
 ```
@@ -102,25 +105,49 @@ UI route to its replacement.
 
 ### User Stories
 
-- A run viewer can read available executor logs and tell when only driver logs remain.
-- An artifact reader can preview an authorized output without learning storage credentials.
-- An operator can upgrade one capability, test it with the UI's access denied and recover
-  from a failed rollout without reopening an unauthorized path.
+- A pipeline author can preview and download an authorized output without storage credentials.
+- A user can open TensorBoard for permitted sources and loses access when permission expires.
+- A run viewer can inspect task warnings, read executor logs and recognize driver output.
+- An operator can remove UI privileges as each route migrates and verify the feature still works.
 
 ### Risks and Mitigations
 
-An API with broad credentials can expose unrelated resources. Check the actual target,
-limit each service account and credential, and test a second tenant with similar names.
-A mixed-version rollout can restore an old reader. Switch explicitly per deployment or
-namespace, preserve the previous configuration for recovery and fail closed after activation.
+A backend with broad credentials can still expose unrelated resources. Check the
+exact target, scope each service account and test a second tenant with similar
+resource names. During a mixed-version rollout, verify the same decision on
+legacy and current routes. A failed request must never reactivate a direct UI path.
+
+### Recent security examples
+
+KFP advisories from October and November 2026 show what can go wrong when
+different components decide who may access a resource and which resource to serve.
+
+- **Artifact content.** [CVE-2026-118760][artifact-advisory] documented cross-tenant
+  reads because frontend artifact routes omitted namespace authorization. In a
+  [separate case][path-advisory], the frontend checked one path and the HTTP
+  client fetched another. Authorize the same canonical object that the reader opens.
+- **Shared metadata.** In KFP 2.18.0, the [frontend proxy and gateway][metadata-advisory]
+  exposed shared ML Metadata operations without tenant checks. Tenants could read
+  or change another profile's metadata. Blocking both routes also broke UI views,
+  so [2.18.2 reverted that restriction][metadata-revert].
+  A replacement must preserve authorized views while enforcing tenant scope.
+- **TensorBoard.** [CVE-2026-88979][viewer-advisory] documented a proxy signing flaw
+  that allowed requests to reach unintended services. Bind each session to the
+  authenticated caller and an authorized viewer selected by the backend.
+- **Run logs.** [CVE-2026-118759][logs-advisory] affected the older API server
+  handler itself. It omitted run authorization and did not verify that a live Pod
+  belonged to the run. The backend must check both before reading live logs.
+
+Moving a handler into the API server only helps if the backend checks the
+original caller and the exact target on every supported path.
 
 ## Design Details
 
 ### API change inventory
 
-Reuse the run log API, extend artifact reads and add viewer lifecycle and session
-operations. Add diagnostics or deployment information only when existing APIs
-cannot serve a supported client.
+Extend artifact reads, add viewer lifecycle and session operations and reuse
+the existing run log API. Add diagnostics or deployment information only when
+existing APIs cannot serve a supported client.
 
 Paths are relative to `/apis/v2`. New names and field sketches are provisional.
 
@@ -213,23 +240,18 @@ internal call. A namespace-local receiver must authenticate the calling service
 and enforce the original caller's authorized operation and resource scope.
 Moving the receiver to a separate image alone does not enforce these checks.
 
-Resolve three facts independently on the backend.
+For each operation, determine what the caller may do and which resource the
+backend will access. Verify the relevant bindings before using service credentials.
 
-- **Ownership.** Authenticate the caller and check current tenant and resource permissions.
-- **Execution.** Resolve a live source from the persisted run and trusted evidence
-  for that operation. Check namespace, workflow and Pod membership. Require a verified
-  attempt for attempt-specific reads. A name supplied by the client cannot establish
-  ownership. Never redirect a failed read to another installation.
-- **Storage.** Resolve durable outputs through a separately authorized allocation.
+- **Caller.** Authenticate the caller and check current tenant and resource permissions.
+- **Storage.** Check access to the exact object within an authorized allocation.
   Recheck current access even when the original execution infrastructure is gone.
-
-Keep the run/node route for existing clients. Prefer run, task and optional attempt IDs
-for new APIs. The backend resolves the source in either case. No new task log route,
-public attempt ID or source discovery API is required to migrate existing reads.
-
-For retained diagnostics, preserve existing warnings. Report missing or stale data
-separately from a failed task. Include observation time when known. A failed lookup
-cannot establish a task outcome. Keep Kubernetes details optional on new interfaces.
+- **Viewers.** Bind each session to the caller, viewer and permitted sources.
+  A viewer ID alone grants no access.
+- **Execution.** Verify namespace, workflow and Pod membership from the persisted
+  run and trusted execution evidence. Require a verified attempt for attempt-specific
+  reads. A client-supplied name cannot establish ownership. Never redirect a failed
+  read to another installation.
 
 #### Caller permissions
 
@@ -274,6 +296,10 @@ Cancel stalled I/O and discard queued data on denial or expiry.
 
 ### Task diagnostics and events
 
+Preserve existing warnings. Report missing or stale data separately from a failed
+task. Include observation time when known. A failed lookup cannot establish a task
+outcome. Keep Kubernetes details optional on new interfaces.
+
 If retained, accept `run_id`, `task_id` and optional `task_attempt_id`. An explicit
 attempt must match verified evidence. Without a filter, select the current accepted
 attempt or report unavailable identity. Never guess from a Pod name.
@@ -286,127 +312,6 @@ attempt or report unavailable identity. Never guess from a Pod name.
 Distinguish current, stale and unavailable observations. Bind page tokens to caller,
 task, attempt and filters. Verify access on every page. An empty event list means
 the authorized query succeeded. Report a failed query separately.
-
-### Logs and source identity
-
-#### From run authorization to backend log delivery
-
-KFP added the [run log API in 2020][log-api-origin] for [CLI and SDK clients][log-request].
-The [Go reader][reader] already served live and archived logs. The [rollout plan][log-rollout]
-kept UI forwarding opt-in until the API could replace the direct reader.
-
-Run Details sends a run ID and Pod name to `/k8s/pod/logs`. With
-[`STREAM_LOGS_FROM_SERVER_API=false`][log-default] (the default), Node reads the
-source directly. With `true`, Node forwards the request to
-`GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. A failed API request never
-switches back to the direct reader.
-
-**[#15553] unified authorization.** Previously, namespace access alone could let
-the direct reader open logs without checking the run. Both readers now use the
-API's run authorization. In direct mode Node requests verified run context with
-`archive_context=true` and still reads the bytes itself. The [browser][browser-logs]
-also distinguishes an authorized missing source from a denial.
-
-To complete [Milestone 1](#implementation-ownership-and-dependencies), the backend
-must serve live and archived logs with direct UI access denied. Retire the
-temporary context exchange with the last Node reader.
-
-#### Source checks and fallback
-
-In multi-user mode, check `runs.readLog` against the run's persisted namespace
-and workflow. A live Pod must carry the run's `pipeline/runid` label. Imported
-history goes straight to its authorized archive, even if a local Pod has the
-same name.
-
-Keep `node_id` compatible with the verified Pod name. Retain plain text and
-`follow=false` by default. Preserve configured container selection and timestamps.
-A non-main stream cannot fall back to the main archive. Inventory callers without
-`runid` and migrate them to a verified binding or document retirement. A namespace
-and Pod name alone cannot authorize an alternate log path.
-
-For multi-user and imported reads without a recorded key, [#16476] uses the
-persisted Workflow creation time in UTC to reconstruct dated paths. A browser
-timestamp cannot replace it. Native standalone readers still differ. The direct
-reader consults the live Workflow, while the API uses the saved manifest.
-Verify both fallbacks after Workflow deletion before switching custom layouts.
-
-In multi-user mode, a missing run or missing workflow name fails closed before
-the access review. With a healthy authorizer, missing and denied runs both
-return 403. A review outage can return 500 or 503 for a run that reached the
-authorizer. Keep the response generic and never treat an outage as permission
-to try another source.
-
-1. Verify the original caller's `runs.readLog`, persisted workflow and namespace, and
-   trusted live Pod identity. Bind archive keys to the operator-approved run scope.
-   Imported history must never resolve a live Pod in the destination cluster. Exercise
-   remapped IDs, reused names, missing Pods and custom archive layouts in two tenants.
-2. Treat the archive-context response and direct Node reader as transitional.
-   Have the backend serve bytes through the existing run/node route. Keep archive policy
-   in one backend implementation. Test standalone and multi-user modes, configured
-   container names, Workflow and configured archive fallback, and legacy URL prefixes.
-3. For an attempted Pod read, return HTTP 404 with
-   `X-KFP-Log-Source: unavailable` for an authorized miss. Preserve that marker through
-   the proxy. An unmarked 404, denial, outage, cancellation or partial transfer stops
-   the sequence. If the executor has no Pod or its source is explicitly missing, try
-   an independently authorized log artifact. If no artifact is recorded or the content
-   API confirms an authorized object miss before sending bytes, authorize the driver
-   separately and label its logs. Require the same explicit unavailable marker on the
-   log artifact response. Stop on every other artifact error, including an unknown
-   bucket or an unmarked 404. Test both outcomes with direct UI access denied.
-4. Deny direct UI Pod, Workflow and archive access for this flow. Prove successful
-   live and archived reads, denied cross-tenant reads and cancellation from the browser.
-   Record any shared privileges still needed elsewhere. Follow the
-   [rollout order](#implementation-ownership-and-dependencies) before removal.
-
-The first milestone covers the live and archived run/node route, including the
-browser checks that failures stop the sequence. Test successful log-artifact fallback
-with [#14031] and [#15520] when the content reader serves those bytes. A registered
-preview alone cannot satisfy that test. Keep alternatives present in denial tests
-so an unexpected request fails the test. Require parity before switching the complete
-Run Details flow.
-
-Keep [archived JSON handling][json-fix] and backpressure tests.
-If trusted execution evidence is insufficient, restrict that path until the required
-binding exists. [#15516] owns accepted attempt identity and early executor publication.
-New source discovery, history and tail-and-follow can follow the existing read path.
-Never infer an accepted attempt from a retry claim. Imported history may lack attempt IDs.
-
-For runs still active during a 2.18 upgrade, [#15516] must reconcile the persisted
-run and task with trusted execution records before adopting an attempt. Do not assume
-an attempt ID exists. Keep the verified run/node read available where the existing
-binding suffices. If the binding is ambiguous, report live logs unavailable and do
-not treat that result as a source miss. If the run finishes before reconciliation,
-allow only independently verified archive reads. Rehearse both outcomes before cutover.
-
-#### Protect API capacity
-
-Run Details [polls active task logs][log-poll] every ten seconds and the browser
-[reads the full response][log-text]. With 100 viewers each fetching 10 MiB every
-ten seconds, the API would send about 100 MiB/s before compression. A follow
-avoids repeated downloads but holds an upstream connection even while idle.
-
-Under [#15517], bound concurrent log streams per replica. In multi-user mode,
-also enforce per-caller and per-namespace limits. Reserve capacity for finite
-reads so long follows cannot starve them. Start testing with 32 active streams
-per replica, 30 minutes per stream and 10 MiB of decoded output per read.
-These are candidate limits.
-Choose the split and fair shares from measured capacity. Apply backpressure and
-stop upstream work on cancellation, timeout or revocation. Report an interrupted
-response if a limit is hit after bytes have been sent.
-
-Apply admission limits before expensive run lookups, access reviews and Pod reads.
-Bound pending work as well as active transfers. Preserve capacity for other API calls
-in the Kubernetes clients and database pool. Propagate cancellation through queued
-work and measure how long it takes to drain. Keep authorization mandatory. Distinguish
-a dependency outage from an actual denial without exposing resource existence.
-Neither condition permits another source.
-
-Reject excess requests promptly with HTTP 429 and `Retry-After`. Under [#15520],
-respect that delay with jitter, cancel abandoned reads and avoid overlapping
-refreshes. A 429 never permits fallback. Track active reads by type, time to first
-byte, duration, bytes, rejected requests and cancellations per replica. Evaluate
-scaling against active streams and latency as well as CPU. Keep the API contract
-stable if measurements justify routing log traffic to separate replicas.
 
 ### Artifact content API and storage authority
 
@@ -507,6 +412,131 @@ adoption through 2.18. Fresh installations are exempt. Preserve the Secret and v
 rollback, rotation and mixed replicas. Move the signing-key Job and its scoped permissions
 out of the frontend image before pruning dependencies.
 
+### Logs and source identity
+
+#### From run authorization to backend log delivery
+
+KFP added the [run log API in 2020][log-api-origin] for [CLI and SDK clients][log-request].
+The [Go reader][reader] already served live and archived logs. The [rollout plan][log-rollout]
+kept UI forwarding opt-in until the API could replace the direct reader.
+
+Run Details sends a run ID and Pod name to `/k8s/pod/logs`. With
+[`STREAM_LOGS_FROM_SERVER_API=false`][log-default] (the default), Node reads the
+source directly. With `true`, Node forwards the request to
+`GET /apis/v2/runs/{run_id}/nodes/{node_id}/log`. A failed API request never
+switches back to the direct reader.
+
+**[#15553] unified authorization.** Previously, namespace access alone could let
+the direct reader open logs without checking the run. Both readers now use the
+API's run authorization. In direct mode Node requests verified run context with
+`archive_context=true` and still reads the bytes itself. The [browser][browser-logs]
+also distinguishes an authorized missing source from a denial.
+
+To complete [Milestone 1](#implementation-ownership-and-dependencies), the backend
+must serve live and archived logs with direct UI access denied. Retire the
+temporary context exchange with the last Node reader.
+
+#### Source checks and fallback
+
+Keep the run/node route for existing clients. Prefer run, task and optional attempt
+IDs for new APIs. No new task log route, public attempt ID or source discovery API
+is required to migrate existing reads.
+
+In multi-user mode, check `runs.readLog` against the run's persisted namespace
+and workflow. A live Pod must carry the run's `pipeline/runid` label. Imported
+history goes straight to its authorized archive, even if a local Pod has the
+same name.
+
+Keep `node_id` compatible with the verified Pod name. Retain plain text and
+`follow=false` by default. Preserve configured container selection and timestamps.
+A non-main stream cannot fall back to the main archive. Inventory callers without
+`runid` and migrate them to a verified binding or document retirement. A namespace
+and Pod name alone cannot authorize an alternate log path.
+
+For multi-user and imported reads without a recorded key, [#16476] uses the
+persisted Workflow creation time in UTC to reconstruct dated paths. A browser
+timestamp cannot replace it. Native standalone readers still differ. The direct
+reader consults the live Workflow, while the API uses the saved manifest.
+Verify both fallbacks after Workflow deletion before switching custom layouts.
+
+In multi-user mode, a missing run or missing workflow name fails closed before
+the access review. With a healthy authorizer, missing and denied runs both
+return 403. A review outage can return 500 or 503 for a run that reached the
+authorizer. Keep the response generic and never treat an outage as permission
+to try another source.
+
+1. Verify the original caller's `runs.readLog`, persisted workflow and namespace, and
+   trusted live Pod identity. Bind archive keys to the operator-approved run scope.
+   Imported history must never resolve a live Pod in the destination cluster. Exercise
+   remapped IDs, reused names, missing Pods and custom archive layouts in two tenants.
+2. Treat the archive-context response and direct Node reader as transitional.
+   Have the backend serve bytes through the existing run/node route. Keep archive policy
+   in one backend implementation. Test standalone and multi-user modes, configured
+   container names, Workflow and configured archive fallback, and legacy URL prefixes.
+3. For an attempted Pod read, return HTTP 404 with
+   `X-KFP-Log-Source: unavailable` for an authorized miss. Preserve that marker through
+   the proxy. An unmarked 404, denial, outage, cancellation or partial transfer stops
+   the sequence. If the executor has no Pod or its source is explicitly missing, try
+   an independently authorized log artifact. If no artifact is recorded or the content
+   API confirms an authorized object miss before sending bytes, authorize the driver
+   separately and label its logs. Require the same explicit unavailable marker on the
+   log artifact response. Stop on every other artifact error, including an unknown
+   bucket or an unmarked 404. Test both outcomes with direct UI access denied.
+4. Deny direct UI Pod, Workflow and archive access for this flow. Prove successful
+   live and archived reads, denied cross-tenant reads and cancellation from the browser.
+   Record any shared privileges still needed elsewhere. Follow the
+   [rollout order](#implementation-ownership-and-dependencies) before removal.
+
+The first milestone covers the live and archived run/node route, including the
+browser checks that failures stop the sequence. Test successful log-artifact fallback
+with [#14031] and [#15520] when the content reader serves those bytes. A registered
+preview alone cannot satisfy that test. Keep alternatives present in denial tests
+so an unexpected request fails the test. Require parity before switching the complete
+Run Details flow.
+
+Keep [archived JSON handling][json-fix] and backpressure tests.
+If trusted execution evidence is insufficient, restrict that path until the required
+binding exists. [#15516] owns accepted attempt identity and early executor publication.
+New source discovery, history and tail-and-follow can follow the existing read path.
+Never infer an accepted attempt from a retry claim. Imported history may lack attempt IDs.
+
+For runs still active during a 2.18 upgrade, [#15516] must reconcile the persisted
+run and task with trusted execution records before adopting an attempt. Do not assume
+an attempt ID exists. Keep the verified run/node read available where the existing
+binding suffices. If the binding is ambiguous, report live logs unavailable and do
+not treat that result as a source miss. If the run finishes before reconciliation,
+allow only independently verified archive reads. Rehearse both outcomes before cutover.
+
+#### Protect API capacity
+
+Run Details [polls active task logs][log-poll] every ten seconds and the browser
+[reads the full response][log-text]. With 100 viewers each fetching 10 MiB every
+ten seconds, the API would send about 100 MiB/s before compression. A follow
+avoids repeated downloads but holds an upstream connection even while idle.
+
+Under [#15517], bound concurrent log streams per replica. In multi-user mode,
+also enforce per-caller and per-namespace limits. Reserve capacity for finite
+reads so long follows cannot starve them. Start testing with 32 active streams
+per replica, 30 minutes per stream and 10 MiB of decoded output per read.
+These are candidate limits.
+Choose the split and fair shares from measured capacity. Apply backpressure and
+stop upstream work on cancellation, timeout or revocation. Report an interrupted
+response if a limit is hit after bytes have been sent.
+
+Apply admission limits before expensive run lookups, access reviews and Pod reads.
+Bound pending work as well as active transfers. Preserve capacity for other API calls
+in the Kubernetes clients and database pool. Propagate cancellation through queued
+work and measure how long it takes to drain. Keep authorization mandatory. Distinguish
+a dependency outage from an actual denial without exposing resource existence.
+Neither condition permits another source.
+
+Reject excess requests promptly with HTTP 429 and `Retry-After`. Under [#15520],
+respect that delay with jitter, cancel abandoned reads and avoid overlapping
+refreshes. A 429 never permits fallback. Track active reads by type, time to first
+byte, duration, bytes, rejected requests and cancellations per replica. Evaluate
+scaling against active streams and latency as well as CPU. Keep the API contract
+stable if measurements justify routing log traffic to separate replicas.
+
 ### Bootstrap, capabilities and rollout
 
 Reuse `commit_sha`, `tag_name`, `multi_user` and optional `pipeline_store` from
@@ -514,24 +544,26 @@ the current health response where sufficient. If approved, `GetSystemInfo` takes
 a namespace and requested operation names. Return only the authorized operation
 versions, effective limits and safe availability reasons. Treat an absent capability
 as unknown. Use explicit deployment configuration for a compatible older server
-or disable the feature. Test the first log migration without discovery.
+or disable the feature.
 
 Replace optional cluster and project metadata with operator-supplied display values.
 Omit unavailable values. Expose backend version, mode and only the capability information
 a client needs to choose a supported path. Scope hints to the caller and namespace.
 Enforce access at the operation. Keep process liveness separate from feature availability.
 Allow configuration or an authenticated backend response to supply these values
-without cluster-local DNS, metadata services or Kubernetes discovery. The first log
-test needs no registry.
+without cluster-local DNS, metadata services or Kubernetes discovery.
 
 ## Implementation ownership and dependencies
 
-[Log delivery](#from-run-authorization-to-backend-log-delivery) is the first
-implementation example. Other capabilities can migrate independently. Test each
-route with direct UI access denied in standalone and multi-user installations.
+Each capability can migrate independently. Pair its backend operation with the
+browser and Node changes in [#15520] and denied-access tests in [#15521]. Verify
+standalone and multi-user installations before removing each direct dependency.
+Artifact, viewer, diagnostics and deployment work can start alongside log delivery.
 
-**Milestone 1. Prove the API boundary.** Carry the run authorization and fallback
-rules from [#15553] through backend delivery ([#15517]) and Run Details ([#15520]).
+**Milestone 1. Demonstrate the boundary with run logs.** Use the
+[existing API](#from-run-authorization-to-backend-log-delivery) without requiring
+a discovery service. Preserve [#15553] authorization and fallback rules in the
+backend ([#15517]) and Run Details ([#15520]).
 Use [#15521] to deny the UI direct access to Pods, Workflows and archive storage.
 Verify live and archived bytes and cancellation in both deployment modes, plus
 cross-tenant denial in multi-user mode. [#15521] must also publish passing
@@ -539,8 +571,7 @@ cross-tenant denial in multi-user mode. [#15521] must also publish passing
 changes the default. After the switch, verify the rollout, remove the direct Node
 log reader and `archive_context` exchange, then repeat the checks.
 
-**Milestone 2. Migrate the remaining capabilities in parallel.** Pair each change
-with its browser and Node tests in [#15520].
+**Milestone 2. Migrate the other UI routes in parallel.**
 
 - [#14031] starts with a registered preview and expands to supported reads and downloads,
   including log artifacts. Test the fallback paths before enabling them.
@@ -550,11 +581,12 @@ with its browser and Node tests in [#15520].
 - [#15520] migrates retained diagnostics and events or documents retirement. Record
   the disposition and remaining privileges of every route.
 
-**Milestone 3. Remove infrastructure dependencies.** The log, content, viewer and
-metadata issues gate completion of [#15520]. Run [#15521] tests throughout the
-migration. After the last consumer moves, remove shared privileges, credentials,
-libraries and infrastructure egress. Repeat the combined tests on the final images
-and meet the graduation criteria before closing [#14668].
+**Milestone 3. Remove infrastructure dependencies.** Complete [#15520] once
+artifact, viewer, deployment information and log migrations are complete and all
+diagnostic routes have a replacement or documented retirement. Run [#15521]
+tests throughout the migration. After the last consumer moves, remove shared
+privileges, credentials, libraries and infrastructure egress. Repeat the combined
+tests on the final images and meet the graduation criteria before closing [#14668].
 
 ## Migration Strategy
 
@@ -610,6 +642,11 @@ uses the remote API and follows the same authorization checks.
 
 ## Test Plan
 
+For every supported operation, compare the UI and direct API responses for the
+same caller and resource. Then deny the UI direct Kubernetes and storage access
+and repeat the test. Verify both the user-visible result and the absence of
+direct infrastructure requests. A successful log read covers only that route.
+
 ### Prerequisite testing updates
 
 Capture a route matrix with the caller, namespace, expected response, fallback and
@@ -622,6 +659,11 @@ mapping, cache headers, cancellation and bounded reads. Verify legacy clients an
 generated controls against reviewed schemas.
 
 ### Integration tests
+
+Use the [security examples](#recent-security-examples) to choose regression cases.
+Verify that a tenant cannot read another tenant's artifact or metadata, a viewer
+session cannot reach a different viewer and a Pod outside the run cannot supply
+its logs. Confirm that legitimate requests still work in every case.
 
 Run two namespaces with similar resource names. Test revoked access, recreated namespaces,
 missing sources, forged metadata, stale credentials and failed renewals. Verify backend
@@ -703,8 +745,6 @@ current default in place. Rerun after material changes to the serving path or li
 
 ## Graduation Criteria
 
-- The log default changed only after both deployment modes passed the published
-  [capacity checks](#load-testing-before-changing-the-log-default).
 - Each supported operation passes equivalent allow, deny and recovery tests through
   both the UI and backend. Retired routes have a documented disposition.
 - The production UI has no Kubernetes workload privileges, mounted storage secrets,
@@ -712,12 +752,14 @@ current default in place. Rerun after material changes to the serving path or li
   forwarding token is restricted to the backend audience.
 - Both installation modes pass denied-access tests, upgrade rehearsal and rollback.
   Publish supported versions, residual service permissions and recovery instructions.
+- The log default changed only after both deployment modes passed the published
+  [capacity checks](#load-testing-before-changing-the-log-default).
 
 ## Decisions Required Before Implementation
 
 | Reviewers | Decision |
 | --- | --- |
-| [Backend](../../backend/OWNERS) and [frontend](../../frontend/OWNERS) | Agree on backend ownership, the log milestone and the availability results that allow fallback. |
+| [Backend](../../backend/OWNERS) and [frontend](../../frontend/OWNERS) | Agree on the backend owner for each operation, the exact resource it authorizes and which results permit fallback. |
 | Backend, frontend and [SDK](../../sdk/OWNERS) | Review the proposed bindings, response shapes, transport tests and generated clients with the first consumer of each operation. |
 | Backend and [manifests](../../manifests/OWNERS) | Evaluate grant representations using the preview and approve per-operation permissions before deployment. |
 | Frontend and deployment owners | Confirm route consumers, retirement notices, supported versions and upgrade evidence before each cutover. |
@@ -739,12 +781,13 @@ current default in place. Rerun after material changes to the serving path or li
 - 2026-12-14: [#16479] added the load harness. [#16476] aligned archive dates and
   distinguished lookup outages from access denials. [#16475] cancels pending reads
   when users leave Run Details. [#16478] lets users retry failed saved task log reads.
+- 2026-12-15: Documented authorization failures across UI, gateway and API routes.
 
 ## Drawbacks
 
-Backend services take on streaming load and deployment complexity. Parallel readers
-temporarily increase the test surface. Put a retirement condition on each adapter
-and measure backend resource use before enabling it widely.
+Backend services take on storage traffic, viewer sessions and streaming load.
+During migration each adapter adds a compatibility path to test. Define when
+each adapter can be retired and measure the cost of each operation before rollout.
 
 ## Alternatives
 
@@ -763,6 +806,12 @@ delivery schedules. The [November design notes][notes] retain candidate schemas 
 numerical defaults for comparison. The current issue for each operation owns its
 implementation decisions.
 
+[path-advisory]: https://github.com/kubeflow/pipelines/security/advisories/GHSA-9gj7-33j5-r3v3
+[artifact-advisory]: https://github.com/kubeflow/pipelines/security/advisories/GHSA-vjhf-6c8f-qhwj
+[metadata-advisory]: https://github.com/kubeflow/pipelines/security/advisories/GHSA-j53r-x5f5-j4hr
+[metadata-revert]: https://github.com/kubeflow/pipelines/releases/tag/2.18.2
+[viewer-advisory]: https://github.com/kubeflow/pipelines/security/advisories/GHSA-j429-j7xw-8j9h
+[logs-advisory]: https://github.com/kubeflow/pipelines/security/advisories/GHSA-wg5q-x4j9-qm54
 [http-handlers]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/main.go#L642-L650
 [artifact-api]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/api/v2/artifact.proto
 [compat]: https://github.com/kubeflow/pipelines/blob/b1a5ba6c0207c4a186175dc42a89257f7ab79786/backend/src/apiserver/api_compat.go
