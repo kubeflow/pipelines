@@ -46,6 +46,19 @@ class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertNotIn('cache-mode', job)
 
+    def test_profile_qualification_disables_checkout_and_node_defaults(self):
+        job = jobs('image-builds-release.yml')['qualify-profile-upgrade']
+        checkout, = (step for step in job['steps']
+                     if step.get('uses', '').startswith('actions/checkout@'))
+        action = WORKFLOWS.parent / 'actions/profile-upgrade/action.yml'
+        steps = yaml.safe_load(action.read_text())['runs']['steps']
+        node, = (step for step in steps
+                 if step.get('uses', '').startswith('actions/setup-node@'))
+        with self.subTest('checkout'):
+            self.assertIs(checkout['with'].get('persist-credentials'), False)
+        with self.subTest('setup-node'):
+            self.assertIs(node['with'].get('package-manager-cache'), False)
+
     def test_reusable_callers_grant_only_required_permissions(self):
         release_jobs = jobs('image-builds-release.yml')
         build = release_jobs['build-images-for-release']
