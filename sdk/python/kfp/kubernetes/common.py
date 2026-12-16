@@ -56,6 +56,22 @@ def parse_k8s_parameter_input(
     param_spec = pipeline_spec_pb2.TaskInputsSpec.InputParameterSpec()
 
     if isinstance(input_param, (str, dict)):
+        # Kubernetes platform constants are passed to the pod spec as is, so
+        # channels embedded by f-strings or str.format() would never resolve.
+        embedded_channels = pipeline_channel.extract_pipeline_channels_from_any(
+            input_param
+        )
+        if embedded_channels:
+            names = ', '.join(
+                sorted(repr(channel.full_name) for channel in embedded_channels)
+            )
+            raise ValueError(
+                f'Kubernetes platform values do not support pipeline channels '
+                f'embedded in strings, such as f-strings or str.format(). '
+                f'Found {names} in {input_param!r}. Pass the pipeline input '
+                f'or task output directly, or build the full value in an '
+                f'upstream component and pass its output.'
+            )
         param_spec.runtime_value.constant.CopyFrom(
             to_protobuf_value(input_param)
         )
