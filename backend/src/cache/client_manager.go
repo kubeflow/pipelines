@@ -256,7 +256,10 @@ func NewClientManager(params WhSvrDBParameters, clientParams util.ClientParamete
 	return clientManager
 }
 
-func parsePostgreSQLPort(value string) (uint16, error) {
+func parsePostgreSQLPort(value string) (int, error) {
 	port, err := strconv.ParseUint(value, 10, 16)
-	return uint16(port), err
+	if err == nil && port == 0 {
+		return 0, fmt.Errorf("PostgreSQL port must be positive")
+	}
+	return int(port), err
 }
