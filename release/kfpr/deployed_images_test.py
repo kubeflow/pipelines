@@ -505,50 +505,68 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Component not included'):
             inventory.discover(output)
 
-    def test_component_loaded_through_a_base_outside_the_catalog(
-        self,
-    ) -> None:
+    def test_component_loaded_from_outside_the_catalog(self) -> None:
         inputs = json.loads((self.path / 'inputs.json').read_text())
-        source = self.path / 'source'
         profile = 'manifests/kustomize/env/platform-agnostic/kustomization.yaml'
-        base = 'manifests/kustomize/base/installs/generic/kustomization.yaml'
         component = 'manifests/kustomize/env/shared'
-        files = {
-            **inputs['sources'],
-            **inputs['kustomizations'],
-            profile: (
+        # A base, or a Component outside the catalog, can load an
+        # inventoried Component.
+        for outside, loader, text in (
+            (
+                'manifests/kustomize/base/installs/generic',
                 'resources:\n- ../../base/installs/generic\n'
-                '- deployment.yaml\n- https://github.com/example/remote\n'
+                '- deployment.yaml\n- https://github.com/example/remote\n',
+                'components:\n- ../../../env/shared\n',
             ),
-            base: 'components:\n- ../../../env/shared\n',
-            component + '/kustomization.yaml': 'kind: Component\n',
-        }
-        write_source(source, files)
-        output = self.path / 'captured'
-        with (
-            mock.patch.object(
-                inventory.subprocess,
-                'check_output',
-                return_value='kind: Deployment',
-            ) as render,
-            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+            (
+                'manifests/kustomize/components/outer',
+                'components:\n- ../../components/outer\n',
+                'kind: Component\ncomponents:\n- ../../env/shared\n',
+            ),
         ):
-            urlopen.return_value.__enter__.return_value.read.return_value = (
-                b'kind: Deployment'
-            )
-            result = inventory.capture(source, '/unused/kustomize', output)
-        self.assertNotIn(component, result['profiles'])
-        self.assertNotIn(
-            str(source / component),
-            [call.args[0][-1] for call in render.call_args_list],
-        )
-        captured = json.loads((output / 'inputs.json').read_text())
-        self.assertEqual(captured['dependencies'], {base: files[base]})
-        # Discovery follows the base from the saved inputs alone.
-        captured['dependencies'] = {}
-        (output / 'inputs.json').write_text(json.dumps(captured))
-        with self.assertRaisesRegex(ValueError, 'Component not included'):
-            inventory.discover(output)
+            with self.subTest(outside=outside):
+                name = Path(outside).name
+                source = self.path / 'source' / name
+                dependency = outside + '/kustomization.yaml'
+                files = {
+                    **inputs['sources'],
+                    **inputs['kustomizations'],
+                    profile: loader,
+                    dependency: text,
+                    component + '/kustomization.yaml': 'kind: Component\n',
+                }
+                write_source(source, files)
+                output = self.path / 'captured' / name
+                with (
+                    mock.patch.object(
+                        inventory.subprocess,
+                        'check_output',
+                        return_value='kind: Deployment',
+                    ) as render,
+                    mock.patch.object(
+                        inventory.urllib.request, 'urlopen'
+                    ) as urlopen,
+                ):
+                    urlopen.return_value.__enter__.return_value.read.return_value = b'kind: Deployment'
+                    result = inventory.capture(
+                        source, '/unused/kustomize', output
+                    )
+                self.assertNotIn(component, result['profiles'])
+                self.assertNotIn(
+                    str(source / component),
+                    [call.args[0][-1] for call in render.call_args_list],
+                )
+                captured = json.loads((output / 'inputs.json').read_text())
+                self.assertEqual(
+                    captured['dependencies'], {dependency: files[dependency]}
+                )
+                # Discovery follows it from the saved inputs alone.
+                captured['dependencies'] = {}
+                (output / 'inputs.json').write_text(json.dumps(captured))
+                with self.assertRaisesRegex(
+                    ValueError, 'Component not included'
+                ):
+                    inventory.discover(output)
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())
