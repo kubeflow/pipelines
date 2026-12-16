@@ -2828,6 +2828,22 @@ class AutomaticRetryTest(unittest.TestCase):
         )
         self.assertIn('enqueue', [w['route'] for w in result['writes']])
 
+    def test_legacy_pause_marker_is_honored(self) -> None:
+        fixture = self.outage_fixture()
+        marker = self.pause_marker(fixture)
+        self.assertLessEqual(len(marker['description']), 140)
+        marker['description'] = marker['description'].replace(
+            'Possible shared CI outage, retries paused until ',
+            'Shared CI outage paused retries until ',
+        )
+        fixture['statuses'][0].insert(0, marker)
+        fixture['recent'].clear()
+        result = run_case(
+            **fixture, diagnosticStatuses=[marker], now='2026-11-13T13:14:59Z'
+        )
+        self.assertNotIn('error', result)
+        self.assertEqual(result['writes'], [])
+
     def test_pause_skips_candidate_and_peer_reads_until_expiry(self) -> None:
         fixture = self.outage_fixture()
         marker = self.pause_marker(fixture)

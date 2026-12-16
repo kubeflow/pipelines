@@ -44,6 +44,7 @@ mysql_connection=(--protocol=TCP --host=127.0.0.1 --port=3306 --user=root)
 
 wait_for_mysql_tcp() {
   local namespace="$1" target="$2" wait_seconds="$3" result deadline
+  local retry_allowed=yes timeout_context=""
   local bootstrap=${4:-} previous current log line code reported=" "
   deadline=$((SECONDS + wait_seconds))
   while (( SECONDS < deadline )); do
@@ -72,15 +73,16 @@ wait_for_mysql_tcp() {
           echo "MySQL startup aborted with error code: $code" >&2
         done <<< "$log"
       done
-      if [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
+      if [[ $retry_allowed == yes ]] && [[ "$previous" == *'[ERROR] [MY-010457]'* || "$current" == *'[ERROR] [MY-010457]'* ]]; then
         retry_ci_mysql_init "$bootstrap" || return 1
-        bootstrap=""
+        retry_allowed=no
+        timeout_context=" after recovery"
         deadline=$((SECONDS + wait_seconds))
         continue
       fi
     fi
     sleep 2
   done
-  echo "MySQL did not accept the TCP readiness query within $wait_seconds seconds" >&2
+  echo "MySQL did not accept the TCP readiness query within $wait_seconds seconds$timeout_context" >&2
   return 1
 }

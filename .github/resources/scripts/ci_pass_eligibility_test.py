@@ -1606,6 +1606,23 @@ async function run(liveTip) {
                         result, 'pending' if recent else 'failure'
                     )
 
+    def test_check_clock_skew(self) -> None:
+        for timestamp, state in (
+            ('2026-09-07T12:00:01Z', 'pending'),
+            ('2026-09-07T12:01:01Z', 'failure'),
+            ('invalid', 'failure'),
+        ):
+            with self.subTest(timestamp=timestamp):
+                result = exercise(
+                    {
+                        'actionsCheck': {'started_at': timestamp},
+                        'now': '2026-09-07T12:00:00.500Z',
+                    }
+                )
+                self.assert_last_status(result, state)
+                if state == 'failure':
+                    self.assertIn('start time', result['descriptions'][-1])
+
     def test_registration_expires_during_status_lookup(self) -> None:
         result = exercise(
             {
