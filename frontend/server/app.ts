@@ -119,7 +119,7 @@ function getInternalApiGuard(
     }
 
     if (isInternal(req.method, segments) || isInternal(req.method, routedSegments)) {
-      res.status(403).send(`${req.originalUrl} endpoint is not meant for external usage.`);
+      res.status(403).type('text/plain').send('This endpoint is for internal use only.');
       return;
     }
     next();

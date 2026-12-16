@@ -200,7 +200,7 @@ func initDBDriver(params WhSvrDBParameters, initConnectionTimeout time.Duration)
 		mysqlConfig.ClientFoundRows = true
 		return mysqlConfig.FormatDSN()
 	case "pgx":
-		port, err := strconv.Atoi(params.dbPort)
+		port, err := parsePostgreSQLPort(params.dbPort)
 		if err != nil {
 			glog.Fatalf("Invalid port for PostgreSQL: %v", err)
 		}
@@ -209,7 +209,7 @@ func initDBDriver(params WhSvrDBParameters, initConnectionTimeout time.Duration)
 			glog.Fatalf("Failed to parse PostgreSQL extra params: %v", err)
 		}
 		// Connect without target DB first
-		cfgNoDB, _, err := commonsql.CreatePostgreSQLConfig(params.dbUser, params.dbPwd, params.dbHost, "postgres", uint16(port), pgxExtraParams)
+		cfgNoDB, _, err := commonsql.CreatePostgreSQLConfig(params.dbUser, params.dbPwd, params.dbHost, "postgres", port, pgxExtraParams)
 		if err != nil {
 			glog.Fatalf("Failed to create PostgreSQL config: %v", err)
 		}
@@ -238,7 +238,7 @@ func initDBDriver(params WhSvrDBParameters, initConnectionTimeout time.Duration)
 		db.Close()
 
 		// Return DSN with target DB
-		cfg, _, err := commonsql.CreatePostgreSQLConfig(params.dbUser, params.dbPwd, params.dbHost, params.dbName, uint16(port), pgxExtraParams)
+		cfg, _, err := commonsql.CreatePostgreSQLConfig(params.dbUser, params.dbPwd, params.dbHost, params.dbName, port, pgxExtraParams)
 		if err != nil {
 			glog.Fatalf("Failed to create PostgreSQL config: %v", err)
 		}
@@ -254,4 +254,9 @@ func NewClientManager(params WhSvrDBParameters, clientParams util.ClientParamete
 	clientManager.init(params, clientParams)
 
 	return clientManager
+}
+
+func parsePostgreSQLPort(value string) (uint16, error) {
+	port, err := strconv.ParseUint(value, 10, 16)
+	return uint16(port), err
 }

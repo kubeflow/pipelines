@@ -1108,15 +1108,28 @@ export const namedPipelines = {
 };
 // tslint:enable:object-literal-sort-keys
 
-export const v2PipelineSpecMap: Map<string, string> = new Map([
-  [PIPELINE_ID_V2_PYTHON_TWO_STEPS, `./mock-backend/${v2_lightweight_python_pipeline_path}`],
+// Load the fixed templates once, alongside the other mock pipeline data.
+export const v1Templates = {
+  conditional: fs.readFileSync(
+    `${__dirname}/data/v1/template/mock-conditional-template.yaml`,
+    'utf8',
+  ),
+  recursive: fs.readFileSync(`${__dirname}/data/v1/template/mock-recursive-template.yaml`, 'utf8'),
+  default: fs.readFileSync(`${__dirname}/data/v1/template/mock-template.yaml`, 'utf8'),
+};
+
+export const v2PipelineTemplates = new Map([
+  [PIPELINE_ID_V2_PYTHON_TWO_STEPS, v2_lightweight_python_pipeline_file],
   [
     PIPELINE_ID_V2_PYTHON_TWO_STEPS_REV,
-    `./mock-backend/${v2_lightweight_python_pipeline_rev_path}`,
+    fs.readFileSync(`${__dirname}/${v2_lightweight_python_pipeline_rev_path}`, 'utf8'),
   ],
-  [PIPELINE_ID_V2_LOOPS_CONDITIONS, `./mock-backend/${pipeline_with_loops_and_conditions_path}`],
-  [PIPELINE_ID_V2_XGBOOST, `./mock-backend/${xgboost_sample_pipeline_path}`],
-  [PIPELINE_ID_V2_PROTOBUF_PARAMS, `./mock-backend/${pipeline_with_various_io_types_path}`],
+  [
+    PIPELINE_ID_V2_LOOPS_CONDITIONS,
+    fs.readFileSync(`${__dirname}/${pipeline_with_loops_and_conditions_path}`, 'utf8'),
+  ],
+  [PIPELINE_ID_V2_XGBOOST, xgboost_sample_pipeline_file],
+  [PIPELINE_ID_V2_PROTOBUF_PARAMS, pipeline_with_various_io_types_file],
 ]);
 
 // Kubeflow versions
