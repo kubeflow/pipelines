@@ -878,6 +878,7 @@ func TestGetGCSTokenClientOmitsConfiguredTokenKeyFromErrors(t *testing.T) {
 			assert.NotContains(t, err.Error(), key)
 			assert.Contains(t, err.Error(), `name="gcs-provider"`)
 			assert.Contains(t, err.Error(), `namespace="testnamespace"`)
+			assert.Contains(t, err.Error(), "missing or empty token")
 		})
 	}
 }
