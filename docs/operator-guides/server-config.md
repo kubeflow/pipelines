@@ -660,7 +660,12 @@ follow live logs. A slow follow occupies its slot until the handler returns.
 The request context expires after 30 minutes. Clients should treat interrupted
 streams as incomplete.
 
-In multi-user mode, each authenticated caller can hold eight requests, up
+In multi-user mode, at most eight log requests per replica can wait for
+TokenReview at once. These requests count toward the global limit. Requests
+authenticated by the configured identity header do not need a TokenReview
+slot. The slot is released before the run lookup and access review.
+
+Each authenticated caller in multi-user mode can hold eight requests, up
 to four of which can follow. Each authorized namespace can hold 16 requests
 including up to eight follows. A full caller share rejects before a run lookup.
 The namespace check uses the persisted namespace after authorization. These

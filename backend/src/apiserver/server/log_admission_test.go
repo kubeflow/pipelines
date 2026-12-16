@@ -24,12 +24,14 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/kubeflow/pipelines/backend/src/apiserver/auth"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/resource"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/storage"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+	authv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -346,4 +348,60 @@ func TestRunLogCallerAndNamespaceShares(t *testing.T) {
 		require.Equal(t, http.StatusOK, read(caller, run.UUID))
 		require.Empty(t, tc.share.used)
 	}
+}
+
+type stalledLogTokenReview struct{ entered chan struct{} }
+
+func (s stalledLogTokenReview) Create(ctx context.Context, _ *authv1.TokenReview, _ metav1.CreateOptions) (*authv1.TokenReview, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestLogTokenReviewHeadroom(t *testing.T) {
+	previous := viper.Get(common.MultiUserMode)
+	viper.Set(common.MultiUserMode, true)
+	t.Cleanup(func() { viper.Set(common.MultiUserMode, previous) })
+	clients, _, run := initWithOneTimeRun(t)
+	defer clients.Close()
+	tokens := stalledLogTokenReview{entered: make(chan struct{}, 9)}
+	authenticators := []auth.Authenticator{
+		auth.NewHTTPHeaderAuthenticator(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix),
+		auth.NewTokenReviewAuthenticator(common.AuthorizationBearerTokenHeader, common.AuthorizationBearerTokenPrefix, []string{common.GetTokenReviewAudience()}, tokens),
+	}
+	server := NewRunLogServer(resource.NewLogResourceManager(clients, nil, clients.SubjectAccessReviewClient(), authenticators))
+	read := func(ctx context.Context, header bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/log?archive_context=true", nil)
+		req.Header.Set(common.AuthorizationBearerTokenHeader, common.AuthorizationBearerTokenPrefix+"fixture")
+		if header {
+			req.Header.Set(common.GoogleIAPUserIdentityHeader, common.GoogleIAPUserIdentityPrefix+"user@google.com")
+		}
+		rec := httptest.NewRecorder()
+		server.ReadRunLog(rec, mux.SetURLVars(req, map[string]string{RunKey: run.UUID, NodeKey: "pod-a"}))
+		return rec
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{}, 8)
+	for range 8 {
+		go func() { read(ctx, false); done <- struct{}{} }()
+		select {
+		case <-tokens.entered:
+		case <-time.After(time.Second):
+			t.Fatal("token review did not start")
+		}
+	}
+	limited, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	rejected := read(limited, false)
+	accepted := read(t.Context(), true)
+	cancel()
+	for range 8 {
+		<-done
+	}
+	require.Equal(t, http.StatusTooManyRequests, rejected.Code)
+	require.Equal(t, "2", rejected.Header().Get("Retry-After"))
+	require.Empty(t, tokens.entered)
+	require.Equal(t, http.StatusOK, accepted.Code)
+	require.Zero(t, server.admission.active)
 }

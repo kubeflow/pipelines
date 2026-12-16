@@ -161,6 +161,7 @@ type ResourceManagerOptions struct {
 
 type ResourceManager struct {
 	logLookups                chan struct{}
+	logTokenReviews           chan struct{}
 	experimentStore           storage.ExperimentStoreInterface
 	pipelineStore             storage.PipelineStoreInterface
 	jobStore                  storage.JobStoreInterface
@@ -309,11 +310,15 @@ func (c *storedWorkflowIdentityCache) delete(runID string) {
 	c.recency.Remove(entry.element)
 }
 
+// Reserve headroom for header-authenticated log requests while TokenReview stalls.
+const maxLogTokenReviews = 8
+
 // NewLogResourceManager shares storage with the main API but uses dedicated
 // client-go rate limiters for log traffic, including authentication.
 func NewLogResourceManager(c ClientManagerInterface, core client.KubernetesCoreInterface, sar client.SubjectAccessReviewInterface, authenticators []kfpauth.Authenticator) *ResourceManager {
 	return &ResourceManager{
 		logLookups:                make(chan struct{}, maxLogLookups),
+		logTokenReviews:           make(chan struct{}, maxLogTokenReviews),
 		experimentStore:           c.ExperimentStore(),
 		resourceReferenceStore:    c.ResourceReferenceStore(),
 		runStore:                  c.RunStore(),
@@ -4212,6 +4217,16 @@ func (r *ResourceManager) authenticate(ctx context.Context) (string, error) {
 	errlist := make([]error, 0)
 	userIdentity := ""
 	for _, auth := range r.authenticators {
+		// The log manager tries the configured identity header first. Bound only
+		// the remote authentication step, before a caller can be charged.
+		if _, token := auth.(*kfpauth.TokenReviewAuthenticator); token && r.logTokenReviews != nil {
+			select {
+			case r.logTokenReviews <- struct{}{}:
+				defer func() { <-r.logTokenReviews }()
+			default:
+				return "", ErrLogCapacity
+			}
+		}
 		identity, err := auth.GetUserIdentity(ctx)
 		if err == nil {
 			userIdentity = identity
