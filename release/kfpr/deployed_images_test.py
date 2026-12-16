@@ -76,6 +76,7 @@ def write_inventory_fixture(directory, image='example.org/controller:v1'):
             profile + '/kustomization.yaml': 'resources: []'
             for profile in profiles
         },
+        'dependencies': {},
         'prerequisites': prerequisites,
     }
     rendered = 'spec:\n  containers:\n  - image: ' + image + '\n'
@@ -109,6 +110,13 @@ def use_sourced_helper(sources, *statements):
 
 
 Renderer = Callable[..., str]
+
+
+def write_source(source: Path, files: dict[str, str]) -> None:
+    for relative, content in files.items():
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
 
 
 def checkout_renderer(root: Path) -> Renderer:
@@ -397,7 +405,6 @@ class InventoryTest(unittest.TestCase):
         profile = 'manifests/kustomize/env/platform-agnostic'
         shared = 'manifests/kustomize/env/shared'
         nested = 'manifests/kustomize/env/shared/nested'
-        component = 'kind: Component\n'
         original = json.loads((self.path / 'inputs.json').read_text())
 
         def write(
@@ -409,16 +416,24 @@ class InventoryTest(unittest.TestCase):
                 {
                     profile + '/kustomization.yaml': 'resources: []\n'
                     + includes,
-                    shared + '/kustomization.yaml': component
-                    + 'components:\n- nested/\n',
-                    nested + '/kustomization.yaml': component,
+                    shared + '/kustomization.yaml': (
+                        'Kind: Component\ncomponents:\n- nested/\n'
+                    ),
+                    nested + '/kustomization.yaml': 'kind: Component\n',
                 }
             )
             (self.path / 'inputs.json').write_text(json.dumps(inputs))
 
-        write('components:\n- ../shared\n')
-        rendered = inventory.discover(self.path)['profiles']
-        self.assertFalse({shared, nested} & set(rendered))
+        # kustomize matches field names in any case and expands merge keys.
+        for includes in (
+            'components:\n- ../shared\n',
+            'Components:\n- ../shared\n',
+            '<<: {components: [../shared]}\n',
+        ):
+            with self.subTest(includes=includes):
+                write(includes)
+                rendered = inventory.discover(self.path)['profiles']
+                self.assertFalse({shared, nested} & set(rendered))
         write('')
         with self.assertRaisesRegex(
             ValueError,
@@ -464,29 +479,76 @@ class InventoryTest(unittest.TestCase):
         )
         self.assertIn(profile, inventory.discover(self.path)['profiles'])
 
-    def test_capture_rejects_unincluded_component_before_rendering(
-        self,
-    ) -> None:
+    def test_unincluded_component_fails_after_saving_inputs(self) -> None:
         inputs = json.loads((self.path / 'inputs.json').read_text())
         source = self.path / 'source'
-        for relative, content in {
-            **inputs['sources'],
-            **inputs['kustomizations'],
-            'manifests/kustomize/env/shared/kustomization.yaml': (
-                'kind: Component\n'
-            ),
-        }.items():
-            path = source / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+        write_source(
+            source,
+            {
+                **inputs['sources'],
+                **inputs['kustomizations'],
+                'manifests/kustomize/env/shared/kustomization.yaml': (
+                    'kind: Component\n'
+                ),
+            },
+        )
+        output = self.path / 'captured'
         with (
             mock.patch.object(inventory.subprocess, 'check_output') as render,
             mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
         ):
             with self.assertRaisesRegex(ValueError, 'Component not included'):
-                inventory.capture(source, '/unused/kustomize', self.path / 'o')
+                inventory.capture(source, '/unused/kustomize', output)
         render.assert_not_called()
         urlopen.assert_not_called()
+        self.assertEqual(json.loads((output / 'rendered.json').read_text()), {})
+        with self.assertRaisesRegex(ValueError, 'Component not included'):
+            inventory.discover(output)
+
+    def test_component_loaded_through_a_base_outside_the_catalog(
+        self,
+    ) -> None:
+        inputs = json.loads((self.path / 'inputs.json').read_text())
+        source = self.path / 'source'
+        profile = 'manifests/kustomize/env/platform-agnostic/kustomization.yaml'
+        base = 'manifests/kustomize/base/installs/generic/kustomization.yaml'
+        component = 'manifests/kustomize/env/shared'
+        files = {
+            **inputs['sources'],
+            **inputs['kustomizations'],
+            profile: (
+                'resources:\n- ../../base/installs/generic\n'
+                '- deployment.yaml\n- https://github.com/example/remote\n'
+            ),
+            base: 'components:\n- ../../../env/shared\n',
+            component + '/kustomization.yaml': 'kind: Component\n',
+        }
+        write_source(source, files)
+        output = self.path / 'captured'
+        with (
+            mock.patch.object(
+                inventory.subprocess,
+                'check_output',
+                return_value='kind: Deployment',
+            ) as render,
+            mock.patch.object(inventory.urllib.request, 'urlopen') as urlopen,
+        ):
+            urlopen.return_value.__enter__.return_value.read.return_value = (
+                b'kind: Deployment'
+            )
+            result = inventory.capture(source, '/unused/kustomize', output)
+        self.assertNotIn(component, result['profiles'])
+        self.assertNotIn(
+            str(source / component),
+            [call.args[0][-1] for call in render.call_args_list],
+        )
+        captured = json.loads((output / 'inputs.json').read_text())
+        self.assertEqual(captured['dependencies'], {base: files[base]})
+        # Discovery follows the base from the saved inputs alone.
+        captured['dependencies'] = {}
+        (output / 'inputs.json').write_text(json.dumps(captured))
+        with self.assertRaisesRegex(ValueError, 'Component not included'):
+            inventory.discover(output)
 
     def test_failed_render_preserves_partial_evidence_but_cannot_qualify(self):
         inputs = json.loads((self.path / 'inputs.json').read_text())

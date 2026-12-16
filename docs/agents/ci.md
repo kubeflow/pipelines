@@ -650,8 +650,8 @@ shared source-derived inventory: all Kustomize environment and legacy metadata
 profiles, configured executor/cache images where present, UI/controller
 TensorBoard defaults, and pinned
 cluster prerequisites. Kustomize Components are rendered through the profiles
-that include them, not built alone; a Component that no profile includes fails
-the inventory. Prerequisites and legacy/runtime roles remain separately
+that include them, directly or through a base, not built alone; a Component
+that no profile includes fails the inventory after its inputs are saved. Prerequisites and legacy/runtime roles remain separately
 identified. Arbitrary workloads, operator overrides and non-default TensorBoard
 menu choices are outside this inventory. It scans each distinct external image
 on Linux AMD64, retaining both JSON and SARIF reports from
