@@ -265,8 +265,10 @@ function TaskNodeDetail({
       }
       if (task.state === PipelineTaskTaskState.CACHED) return getLogsInfo(task);
       if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
-      return logReads(client).run(signal, (active, checkCooldown) =>
-        getLogsInfo(task, runId, namespace, active, checkCooldown),
+      return logReads(client).run(
+        signal,
+        (active, checkCooldown) => getLogsInfo(task, runId, namespace, active, checkCooldown),
+        !live,
       );
     },
     enabled: !!task && selectedTab === 2,
@@ -307,10 +309,14 @@ function TaskNodeDetail({
         throw new Error('No driver log URI is found.');
       }
       if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
-      return logReads(client).run(signal, (active, checkCooldown) => {
-        checkCooldown(namespace || '');
-        return getDriverLogsInfo(driverLogUri, namespace, active);
-      });
+      return logReads(client).run(
+        signal,
+        (active, checkCooldown) => {
+          checkCooldown(namespace || '');
+          return getDriverLogsInfo(driverLogUri, namespace, active);
+        },
+        !live,
+      );
     },
     enabled: !!task && !!driverLogUri && selectedTab === 3,
     subscribed: selectedTab === 3,
@@ -320,7 +326,12 @@ function TaskNodeDetail({
   const logsDetails = logsInfo?.get(LOGS_DETAILS);
   const logsBannerMessage = logsQueryFailed
     ? logsDetails
-      ? 'Could not refresh logs. Showing the last successful read.'
+      ? [
+          'Could not refresh logs. Showing the last successful read.',
+          logsInfo?.get(LOGS_BANNER_MESSAGE),
+        ]
+          .filter(Boolean)
+          .join(' ')
       : 'Failed to retrieve pod logs.'
     : logsInfo?.get(LOGS_BANNER_MESSAGE);
   const logsBannerAdditionalInfo =
@@ -680,6 +691,7 @@ export async function getDriverLogsInfo(
   try {
     logsInfo.set(LOGS_DETAILS, await readArtifactFile({ uri: driverLogUri }, namespace, signal));
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof RateLimitError) throw error;
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve system logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
@@ -716,6 +728,7 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
       if (!(error instanceof LogSourceUnavailableError)) {
         logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
@@ -739,6 +752,7 @@ export async function getLogsInfo(
       logsInfo.set(LOGS_DETAILS, await readArtifactFile(executorLogsArtifact, namespace, signal));
       return logsInfo;
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
       artifactLogsError = error;
     }
@@ -755,6 +769,7 @@ export async function getLogsInfo(
       );
       return logsInfo;
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof RateLimitError) throw error;
       driverLogsError = error;
     }

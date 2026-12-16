@@ -65,6 +65,7 @@ describe('artifact request rate limiting', () => {
         .get(path.replace('team-a', 'team-b'))
         .set('x-kubeflow-user', 'reader')
         .expect(429);
+      expect(response.headers['x-kfp-artifact-limit']).toBe('shared');
       expect(response.headers['retry-after']).toBe('60');
       expect(response.headers['ratelimit']).toContain('r=0');
       expect(response.headers['cache-control']).toBe('no-store');
