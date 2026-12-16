@@ -509,8 +509,10 @@ allow only independently verified archive reads. Rehearse both outcomes before c
 
 #### Protect API capacity
 
-Run Details [polls active task logs][log-poll] every ten seconds and the browser
-[reads the full response][log-text]. With 100 viewers each fetching 10 MiB every
+Run Details [staggers active task reads][log-poll] at intervals of 10 to 12 seconds.
+The browser [reads the full response][log-text]. Each [query client][log-scheduler]
+allows four active and 16 pending reads. Separate tabs can still open together.
+At the benchmark rate of 100 viewers each fetching 10 MiB every
 ten seconds, the API would send about 100 MiB/s before compression. A follow
 avoids repeated downloads but holds an upstream connection even while idle.
 
@@ -683,6 +685,24 @@ and denied egress in both installation modes.
 the direct reader.** This applies to the existing run/node route. Opt-in testing
 and independent work can proceed while the report is pending.
 
+#### Current rollout status
+
+**API delivery remains opt-in.** On `main`, [#16516] bounds and coalesces Run Details
+reads per browser query client and honors retry delays. [#16517] preserves diagnostic
+causes for log access checks. [#16519] adds isolation, follow recovery and submission
+tests. The saturation checks require an API image with admission controls.
+
+The [paired reader comparison][reader-results] used a candidate build with earlier
+versions of the changes in [#16518]. All 12,480 finite reads matched the expected
+bytes. API delivery started sooner, but 256 KiB archived logs took about 2.5 times
+as long to finish in both modes. Some unrelated operations exceeded the 10% p95
+budget against their own no-log baselines. This run does not qualify a release.
+
+Before switching, investigate archive completion separately from startup and repeat
+the write workload on the proposed release images. Track backend admission and
+plain-read diagnostics in [#15517], refresh timeout behavior in [#15520] and the
+full rollout checks in [#15521]. Keep the other capability migrations independent.
+
 #### What the first measurements exposed
 
 The [local comparison in PR #16479][log-load] on [bbd4d3180][load-source] failed
@@ -782,6 +802,8 @@ current default in place. Rerun after material changes to the serving path or li
   distinguished lookup outages from access denials. [#16475] cancels pending reads
   when users leave Run Details. [#16478] lets users retry failed saved task log reads.
 - 2026-12-15: Documented authorization failures across UI, gateway and API routes.
+- 2026-12-16: [#16516], [#16517] and [#16519] merged. Recorded the
+  [paired reader results][reader-results] and remaining rollout checks.
 
 ## Drawbacks
 
@@ -831,6 +853,7 @@ implementation decisions.
 [#14031]: https://github.com/kubeflow/pipelines/issues/14031
 [#14668]: https://github.com/kubeflow/pipelines/issues/14668
 [#15516]: https://github.com/kubeflow/pipelines/issues/15516
+[reader-results]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/2f4ceb407257a23fff10b346d50a9646e7d4daf9/test/frontend-integration-test/log-load/results/2026-12-16/README.md
 [log-load]: https://github.com/kubeflow/pipelines/pull/16479#baseline-results
 [load-source]: https://github.com/kubeflow/pipelines/commit/bbd4d3180a2d251dcee19bdab8185b0365c8d158
 [#15517]: https://github.com/kubeflow/pipelines/issues/15517
@@ -842,7 +865,8 @@ implementation decisions.
 [log-api-origin]: https://github.com/kubeflow/pipelines/pull/4493
 [log-rollout]: https://github.com/kubeflow/pipelines/pull/4493#pullrequestreview-509168011
 [log-merge]: https://github.com/kubeflow/pipelines/commit/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659
-[log-poll]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L238-L263
+[log-scheduler]: https://github.com/kubeflow/pipelines/blob/b5179097a76de2ce8b0985044272741fe34f62c9/frontend/src/lib/LogReadScheduler.ts#L20-L45
+[log-poll]: https://github.com/kubeflow/pipelines/blob/b5179097a76de2ce8b0985044272741fe34f62c9/frontend/src/components/tabs/RuntimeNodeDetailsV2.tsx#L236-L247
 [log-text]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/src/lib/Apis.ts#L85-L108
 [log-default]: https://github.com/kubeflow/pipelines/blob/bce0a54b6f4ee0c144e9fe3c4d8c8a2be5e41659/frontend/server/configs.ts#L244
 [#16475]: https://github.com/kubeflow/pipelines/pull/16475
@@ -850,3 +874,7 @@ implementation decisions.
 [#16478]: https://github.com/kubeflow/pipelines/pull/16478
 [#16479]: https://github.com/kubeflow/pipelines/pull/16479
 [#15553]: https://github.com/kubeflow/pipelines/pull/15553
+[#16516]: https://github.com/kubeflow/pipelines/pull/16516
+[#16517]: https://github.com/kubeflow/pipelines/pull/16517
+[#16518]: https://github.com/kubeflow/pipelines/pull/16518
+[#16519]: https://github.com/kubeflow/pipelines/pull/16519
