@@ -13,11 +13,12 @@
 
 const {publishedAttempts} = require('./ci_workflow_attempts');
 
-const {verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_workflows');
+const {REGISTRATION_GRACE_MS, verifyExpectedWorkflows, loadBaseInventory} = require('./ci_expected_workflows');
 const {hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns} = require('./ci_check_runs');
 const {readRecoveryStatuses} = require('./ci_recovery_statuses');
-const {recoveryPreflight} = require('./ci_recovery_preflight');
-const {queueEnabled} = require('./merge_queue_policy');
+const {recoveryPreflight, idleFailedHead} = require('./ci_recovery_preflight');
+const {discoveryPolicy, queueEnabled} = require('./merge_queue_policy');
+const {withConditionalRequests} = require('./github_conditional_requests');
 
 async function settleAll(promises) {
   // Keep the request-accounting scope alive until sibling reads and their
@@ -102,14 +103,25 @@ function successDescription(pr, baseSha, queueAdmission = false) {
   return `${queueAdmission ? `Queue admission ${pr.base.ref} CI passed` : 'Expected CI and all checks passed'}; base policy ${stamp}.`;
 }
 
-async function recoveryCandidates({github, context, root = process.env.GITHUB_WORKSPACE}) {
+async function recoveryCandidates({github, context, root = process.env.GITHUB_WORKSPACE, now = Date.now()}) {
   const prs = await github.paginate(github.rest.pulls.list, {
     ...context.repo, state: 'open', per_page: 100,
   });
   const unblockedPRs = prs.filter(pr => !blocked(pr));
-  const statuses = await readRecoveryStatuses({github, ...context.repo,
-    heads: unblockedPRs.map(pr => pr.head.sha)});
+  const heads = unblockedPRs.map(pr => pr.head.sha);
+  const narrow = context.eventName === 'schedule' && context.payload?.schedule === '22,37,52 * * * *';
+  const options = {github, ...context.repo, heads};
+  let statuses;
+  if (narrow) {
+    try {
+      statuses = await readRecoveryStatuses({...options, includeActivity: true});
+    } catch (_) {
+      // An unavailable check summary must not prevent ordinary status discovery.
+    }
+  }
+  statuses ??= await readRecoveryStatuses(options);
   const candidates = [];
+  const discovery = discoveryPolicy({github, context, root});
   const remainsBlocked = recoveryPreflight({github, context, root});
   for (const pr of unblockedPRs) {
     // Revisit green heads when their trusted base policy changes, including
@@ -117,7 +129,7 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
     const status = statuses.get(pr.head.sha);
     let queueAdmission;
     try {
-      queueAdmission = await queueEnabled({github, context, branch: pr.base.ref, root});
+      queueAdmission = await queueEnabled({github, context, branch: pr.base.ref, root, discovery});
     } catch (_) {
       // Reconciliation invalidates green and fails closed when enforcement is
       // missing or unreadable; discovery must not strand a prior queue green.
@@ -127,7 +139,11 @@ async function recoveryCandidates({github, context, root = process.env.GITHUB_WO
     if (status?.state === 'success' &&
         status.description === successDescription(pr, await baseRevision(github, context, pr, queueAdmission), queueAdmission) &&
         (!queueAdmission || publishedAttempts(status, `${context.repo.owner}/${context.repo.repo}`))) continue;
-    if (await remainsBlocked(pr, status, queueAdmission)) continue;
+    // Narrow slots can defer an unchanged PR with an old failure and only
+    // terminal checks. A base advance or missed completion can make that
+    // failure obsolete; the hourly full slot always runs the ordinary preflight.
+    const deferIdle = narrow && idleFailedHead(pr, status, now);
+    if (await remainsBlocked(pr, status, queueAdmission, deferIdle)) continue;
     candidates.push({number: pr.number, head: pr.head.sha});
   }
   if (candidates.length > 256) throw new Error('Recovery exceeds matrix limit; inspect CI Check.');
@@ -297,7 +313,7 @@ async function freshAfter(github, context, pr) {
   return cutoff;
 }
 
-async function evidence(github, context, pr, root) {
+async function evidence(github, context, pr, root, registration) {
   const queuedAdmission = await queueEnabled({github, context, branch: pr.base.ref, root});
   const baseSha = await baseRevision(github, context, pr, queuedAdmission);
   // Unqueued release branches retain their existing freshness behavior.
@@ -306,7 +322,7 @@ async function evidence(github, context, pr, root) {
   // admission still checks current-head CI, trusted policy, and retarget history.
   const liveBase = isDevelopmentBranch(pr.base.ref) && !queuedAdmission;
   const result = await workflowEvidence(github, context, pr, root, {
-    baseSha, liveBase, bindAttempts: queuedAdmission,
+    baseSha, liveBase, bindAttempts: queuedAdmission, registration,
   });
   return {...result, queueAdmission: queuedAdmission};
 }
@@ -319,26 +335,54 @@ function mergedWorkflowEvidence(github, context, boundPR, root) {
   });
 }
 
-async function workflowEvidence(github, context, pr, root, {baseSha, liveBase, bindAttempts}) {
+async function registrationStart(github, context, pr, cutoff) {
+  // The earliest publication on this SHA starts the registration grace.
+  // Labels, retries, and changing explanations cannot restart that clock.
+  const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
+    ...context.repo, ref: pr.head.sha, per_page: 100,
+  });
+  const times = statuses.filter(status => status.context === 'ci-passed').map(status => {
+    const time = Date.parse(status.created_at);
+    if (!Number.isFinite(time)) throw new Error('CI status has no registration timestamp');
+    return time;
+  });
+  return times.length ? Math.max(Math.min(...times), cutoff ? Date.parse(cutoff) : 0) : null;
+}
+
+// Share reads within one assessment only. After publication, read fresh
+// evidence so a retarget or a new attempt can invalidate the result.
+function registrationWindow(github, context, pr) {
+  let timeline;
+  let history;
+  const cutoff = () => timeline ??= freshAfter(github, context, pr);
+  const start = () => history ??= cutoff().then(value => registrationStart(github, context, pr, value));
+  async function open(startedAt) {
+    if (startedAt == null) {
+      const first = await start();
+      return first === null || Date.now() - first < REGISTRATION_GRACE_MS;
+    }
+    if (typeof startedAt !== 'string') return false;
+    const time = Date.parse(startedAt);
+    if (!Number.isFinite(time)) return false;
+    // A label or approval can start a new check long after the SHA arrived.
+    const retarget = await cutoff();
+    const now = Date.now();
+    return time <= now && now - Math.max(time, retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
+  }
+  return {cutoff, start, open};
+}
+
+async function workflowEvidence(github, context, pr, root, {baseSha, liveBase, bindAttempts,
+  registration = registrationWindow(github, context, pr)}) {
   const [inventory, cutoff] = await settleAll([
     loadBaseInventory({github, ...context.repo, pullRequest: pr, baseSha, root, cacheRunId: context.runId}),
-    freshAfter(github, context, pr),
+    registration.cutoff(),
   ]);
   const args = {github, ...context.repo, pullRequest: pr, baseSha, liveBase, ...inventory, freshAfter: cutoff, bindAttempts};
   let result = await verifyExpectedWorkflows(args);
   if (result.missing.length) {
-    // The earliest publication on this SHA starts the registration grace.
-    // Labels, retries, and changing explanations cannot restart that clock.
-    const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-      ...context.repo, ref: pr.head.sha, per_page: 100,
-    });
-    const times = statuses.filter(status => status.context === 'ci-passed').map(status => {
-      const time = Date.parse(status.created_at);
-      if (!Number.isFinite(time)) throw new Error('CI status has no registration timestamp');
-      return time;
-    });
-    if (times.length) {
-      const start = Math.max(Math.min(...times), cutoff ? Date.parse(cutoff) : 0);
+    const start = await registration.start();
+    if (start !== null) {
       result = await verifyExpectedWorkflows({...args, registrationStartedAt: new Date(start).toISOString()});
     }
   }
@@ -547,9 +591,10 @@ async function finalize({github, context, core, number, head, before, preparatio
       // A prior negative assessment can delay green, but can never authorize it.
       // A verified failure already wins over every check state. Pending results
       // still require a fresh check scan so an external failure takes precedence.
+      const registration = registrationWindow(github, context, pr);
       const [workflows, checks] = await settleAll([
-        prepared || evidence(github, context, pr, root),
-        prepared?.state === 'failure' ? null : verifyCheckRuns({github, ...context.repo, sha: head}),
+        prepared || evidence(github, context, pr, root, registration),
+        prepared?.state === 'failure' ? null : verifyCheckRuns({github, ...context.repo, sha: pr.head.sha, registrationOpen: registration.open}),
       ]);
       validatedBaseSha = workflows.baseSha;
       validatedQueueAdmission = workflows.queueAdmission === true;
@@ -588,9 +633,10 @@ async function finalize({github, context, core, number, head, before, preparatio
         errorReason = 'PR changed during publication; rerun CI on the current head.';
         await publish(github, context, original, 'failure', errorReason);
       } else {
+        const fresh = registrationWindow(github, context, after);
         const results = await settleAll([
-          evidence(github, context, after, root),
-          verifyCheckRuns({github, ...context.repo, sha: head}),
+          evidence(github, context, after, root, fresh),
+          verifyCheckRuns({github, ...context.repo, sha: after.head.sha, registrationOpen: fresh.open}),
         ]);
         const changed = results.find(result => result.state === 'failure') ||
           results.find(result => result.state === 'pending');
@@ -766,4 +812,10 @@ async function finalizeMergedRecovery({github, context, core, number, head, befo
   }
 }
 
-module.exports = {prepareMergedRecovery, finalizeMergedRecovery, recoveryCandidates, revokeStaleGreens, snapshot, resolve, freshAfter, prepare, finalize};
+// Discovery and both publisher steps repeat reads of resources that rarely
+// change between them. Each read still reaches GitHub at its boundary; an
+// unchanged answer is a 304 and is not charged to the hourly request limit.
+const revalidating = operation => options => withConditionalRequests(options.github, () => operation(options));
+
+module.exports = {prepareMergedRecovery, finalizeMergedRecovery, revokeStaleGreens, snapshot, resolve, freshAfter,
+  recoveryCandidates: revalidating(recoveryCandidates), prepare: revalidating(prepare), finalize: revalidating(finalize)};

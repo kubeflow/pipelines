@@ -14,6 +14,7 @@
 
 'use strict';
 
+const {REGISTRATION_GRACE_MS} = require('./ci_expected_workflows');
 const EXCLUDED = /^(?:check_ci_status(?: \(.*\))?|queue_admission|Cleanup artifacts|Upload results|Agent|Prepare)$/;
 const OWN_WORKFLOW_PATH = '.github/workflows/ci-checks.yml';
 const ACTIVE = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -136,6 +137,16 @@ async function currentWorkflowRuns({github, owner, repo, sha, event}) {
   return [...latestRuns.values()].filter(run => run.path !== OWN_WORKFLOW_PATH);
 }
 
+// Check runs may still describe an older attempt while its rerun is queued.
+async function allWorkflowRunsCompleted({github, owner, repo, sha}) {
+  const runs = await readPages(options => github.rest.actions.listWorkflowRunsForRepo(options),
+    'workflow_runs', {owner, repo, head_sha: sha});
+  return runs.length > 0 && runs.every(run => {
+    validateRun(run, sha);
+    return run.repository?.full_name === `${owner}/${repo}` && run.status === 'completed';
+  });
+}
+
 // These probes can establish only non-success. Both use the same validated
 // attempt ordering as full check verification; malformed data must fall back.
 async function hasActiveWorkflowRuns(options) {
@@ -150,7 +161,7 @@ async function workflowFailures(options) {
     `Workflow run ${run.id}, attempt ${run.run_attempt}: ${run.conclusion}`);
 }
 
-async function verifyCheckRuns({github, owner, repo, sha}) {
+async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
   const failures = [];
   const pending = [];
   const addState = (item, label) => {
@@ -178,6 +189,7 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
   const {bySuite, latestRuns} = selected;
   failures.push(...selected.failures);
 
+  const unmatched = [];
   const candidates = [];
   for (const check of checks) {
     try {
@@ -190,7 +202,14 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
       validateState(check, `Check ${check.name}`);
       if (check.app.slug === 'github-actions') {
         const run = bySuite.get(check.check_suite.id);
-        if (!run) throw new Error(`Check ${check.name}: workflow run metadata is missing`);
+        if (!run) {
+          // The publisher can cancel its own redundant jobs. Only a matched
+          // workflow can identify them as excluded. Other failures win now.
+          if (FAILED.has(check.conclusion) && check.conclusion !== 'cancelled') {
+            addState(check, `Check ${check.name}`);
+          } else unmatched.push(check);
+          continue;
+        }
         if (run.path === OWN_WORKFLOW_PATH) continue;
         if (latestRuns.get(run.workflow_id)?.id !== run.id) continue;
       }
@@ -252,9 +271,16 @@ async function verifyCheckRuns({github, owner, repo, sha}) {
     if (!latestChecks.has(key) || latestChecks.get(key).id < check.id) latestChecks.set(key, check);
   }
   for (const check of latestChecks.values()) addState(check, `Check ${check.name} (app ${check.app.id})`);
+  if (unmatched.length && !failures.length) {
+    for (const {name, started_at: startedAt} of unmatched) {
+      if (registrationOpen && await registrationOpen(startedAt)) pending.push(`Check ${name}: waiting for workflow run metadata`);
+      else failures.push(`Check ${name}: workflow run metadata is missing` +
+        (registrationOpen ? ` after ${REGISTRATION_GRACE_MS / 60000} minutes` : ''));
+    }
+  }
   if (latestChecks.size === 0) pending.push('No eligible check runs have registered');
   const reasons = [...new Set(failures.length ? failures.concat(pending) : pending)];
   return {state: failures.length ? 'failure' : pending.length ? 'pending' : 'success', reasons};
 }
 
-module.exports = {currentWorkflowRuns, hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns};
+module.exports = {allWorkflowRunsCompleted, currentWorkflowRuns, hasActiveWorkflowRuns, workflowFailures, verifyCheckRuns};

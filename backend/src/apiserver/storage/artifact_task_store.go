@@ -22,7 +22,6 @@ import (
 
 	sq "github.com/Masterminds/squirrel"
 	"github.com/golang/glog"
-	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/common/sql/dialect"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/list"
 	"github.com/kubeflow/pipelines/backend/src/apiserver/model"
@@ -58,13 +57,6 @@ type ArtifactTaskStoreInterface interface {
 	// It returns the current page of artifact-task rows, the total count across all pages,
 	// the next page token, and an error.
 	ListArtifactTasks(filterContexts []*model.FilterContext, ioType *model.IOType, opts *list.Options) ([]*model.ArtifactTask, int, string, error)
-
-	// DeleteOutputArtifactTasksByTaskIDs deletes attempt-local output links for the given tasks.
-	DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error
-
-	// DeleteInputArtifactTasksByTaskIDs deletes attempt-local input links for the given tasks.
-	// Required on retry so CreateArtifactTasks can recreate UniqueLink rows for the new attempt.
-	DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error
 }
 
 type ArtifactTaskStore struct {
@@ -151,6 +143,18 @@ func (s *ArtifactTaskStore) CreateArtifactTasks(artifactTasks []*model.ArtifactT
 			glog.Warningf("Failed to rollback artifact-task create transaction: %v", rbErr)
 		}
 	}()
+
+	// Lock the runs of a multi-run batch in the order artifact batches use,
+	// before the inserts take foreign-key locks in request order.
+	runUUIDs := map[string]struct{}{}
+	for _, artifactTask := range artifactTasks {
+		runUUIDs[artifactTask.RunUUID] = struct{}{}
+	}
+	if len(runUUIDs) > 1 {
+		if err := lockRunsInSortedOrder(tx, s.dbDialect, runUUIDs); err != nil {
+			return nil, err
+		}
+	}
 
 	var newArtifactTasks []*model.ArtifactTask
 	for _, artifactTask := range artifactTasks {
@@ -434,59 +438,4 @@ func (s *ArtifactTaskStore) GetArtifactTask(id string) (*model.ArtifactTask, err
 	}
 
 	return artifactTasks[0], nil
-}
-
-func (s *ArtifactTaskStore) DeleteOutputArtifactTasksByTaskIDs(taskIDs []string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	outputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_OUTPUT),
-		model.IOType(apiv2.IOType_ITERATOR_OUTPUT),
-		model.IOType(apiv2.IOType_ONE_OF_OUTPUT),
-		model.IOType(apiv2.IOType_TASK_FINAL_STATUS_OUTPUT),
-	}
-	sql, args, err := qb.
-		Delete(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): outputLinkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete output artifact-tasks: %v", err.Error())
-	}
-	if _, err := s.db.Exec(sql, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete output artifact-tasks: %v", err.Error())
-	}
-	return nil
-}
-
-func (s *ArtifactTaskStore) DeleteInputArtifactTasksByTaskIDs(taskIDs []string) error {
-	q := s.dbDialect.QuoteIdentifier
-	qb := s.dbDialect.QueryBuilder()
-	if len(taskIDs) == 0 {
-		return nil
-	}
-	inputLinkTypes := []model.IOType{
-		model.IOType(apiv2.IOType_COMPONENT_INPUT),
-		model.IOType(apiv2.IOType_COLLECTED_INPUTS),
-		model.IOType(apiv2.IOType_TASK_OUTPUT_INPUT),
-		model.IOType(apiv2.IOType_RUNTIME_VALUE_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT),
-		model.IOType(apiv2.IOType_ITERATOR_INPUT_RAW),
-		model.IOType(apiv2.IOType_COMPONENT_DEFAULT_INPUT),
-	}
-	sql, args, err := qb.
-		Delete(q(artifactTaskTableName)).
-		Where(sq.Eq{q("TaskID"): taskIDs}).
-		Where(sq.Eq{q("Type"): inputLinkTypes}).
-		ToSql()
-	if err != nil {
-		return util.NewInternalServerError(err, "Failed to create query to delete input artifact-tasks: %v", err.Error())
-	}
-	if _, err := s.db.Exec(sql, args...); err != nil {
-		return util.NewInternalServerError(err, "Failed to delete input artifact-tasks: %v", err.Error())
-	}
-	return nil
 }

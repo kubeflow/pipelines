@@ -4,6 +4,10 @@ Changelog
 
 ### Upgrade notes
 
+- **SDK component builds:** When using `pip_index_urls`, supply each
+  `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
+  IPv6 with a port. The CLI rejects malformed entries before writing build files.
+
 - **Artifact compatibility reset (3.0 development):** matching native Artifact
   records permit existing custom roots without a mandatory namespace prefix.
   HTTP proxy mode again uses namespace receivers and their local credentials;
@@ -16,16 +20,26 @@ Changelog
   3.0 adoption is claimed. No prior 2.18 artifact approval/readiness rollout is
   assumed. See [compatibility and remaining limits](frontend/README.md#multi-user-artifact-ownership).
 
-- **Recurring-run security:** multi-user recurring runs created before API-owned
-  scheduling state must be reviewed and recreated through the API. Otherwise they
-  stop submitting executions, even when shown as enabled. API startup logs now
-  enumerate affected jobs. See the [migration inventory and procedure](docs/operator-guides/scheduled-service-accounts.md#inventory-before-completing-the-upgrade).
-  Upgrade the API and controller together and apply the multi-user RBAC; generic
-  schedules alone do not replace an upgraded controller in multi-user mode.
-  Block recurring-run creation and recreation until all old API replicas and their
-  in-flight reports have drained. Schedules created during mixed-version API
-  operation also require review and recreation, even if they have scheduling
-  state and are omitted from the migration inventory.
+
+- **Run retention:** required indexes are now prepared automatically in the
+  background when retention is enabled; no ordinary manual SQL step is needed.
+  Previously configured retention that was paused by missing indexes can now
+  begin archiving/deleting after preparation and a full GC interval. Set
+  `RUNS_GC_INDEX_PREPARE_ONLY=true` consistently across API replicas to build
+  indexes without catch-up, then clear it when ready. Retention remains disabled
+  by default. `RUNS_GC_INDEX_BUILD_TIMEOUT` defaults to `12h` per index attempt;
+  metadata-lock waits stay bounded to five seconds. Builds consume database
+  resources and server cleanup may outlast cancellation. Interrupted PostgreSQL
+  builds with matching managed definitions recover automatically; conflicting
+  definitions still require inspection. See
+  [retention configuration](docs/operator-guides/server-config.md#run-retention-and-index-preparation).
+- **Recurring-run security:** Before upgrading a multi-user installation to
+  3.0, complete SQL adoption of all recurring runs, including disabled ones,
+  on a 2.18 build with the schedule recovery fix. The 3.0 API checks adoption
+  before database migrations and stops startup if trusted scheduling state is
+  missing or an adoption receipt is invalid. Healthy schedules do not need to
+  be recreated. Apply the complete API and controller manifests together.
+  See the [3.0 recurring-run prerequisite](docs/operator-guides/upgrade-3.0-schedules.md).
 - **Recurring-run parameters:** API-path schedules now expand scheduling macros
   inside nested list/struct parameters and support `[[Index]]`, matching embedded
   workflow scheduling. Review nested values containing literal `[[…]]` or

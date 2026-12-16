@@ -92,7 +92,8 @@ jobs:
           retention-days: 7
 
   report:
-    if: always()
+    # Report scan failures when a complete inventory is available.
+    if: ${{ !cancelled() && needs.inventory.result == 'success' }}
     needs: [inventory, scan]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -134,10 +135,7 @@ jobs:
       - name: Report verified counts and explicit coverage gaps
         env:
           PYTHONPATH: release
-          INVENTORY_RESULT: ${{ needs.inventory.result }}
-          SCAN_RESULT: ${{ needs.scan.result }}
         run: |
-          test "$INVENTORY_RESULT" = success
           python .github/resources/scripts/third_party_image_report.py \
             --inventory inventory/inventory.json --evidence evidence --output report
           cat report/summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -225,6 +223,9 @@ jobs:
           persist-credentials: false
       - name: Publish third-party findings to GitHub Security
         uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # v4
+        env:
+          CI_HTTP_ACCOUNTING_SCOPE: sarif_upload
+          NODE_OPTIONS: --require "${{ github.workspace }}/.github/resources/scripts/node_http_accounting.cjs"
         with:
           sarif_file: findings.sarif
           category: ${{ matrix.category }}

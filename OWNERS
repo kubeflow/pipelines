@@ -4,8 +4,10 @@
 # https://github.com/kubeflow/community/blob/master/wgs.yaml#L354
 
 approvers:
+  - alyssacgoins
   - chensun
   - droctothorpe
+  - hbelmiro
   - HumairAK
   - jeffspahr
   - mprahl

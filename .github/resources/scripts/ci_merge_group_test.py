@@ -93,13 +93,29 @@ const github = {{
       if (sha === null) throw Object.assign(new Error('Ref not found'), {{status: 404}});
       return {{data: {{ref: 'refs/' + options.ref, object: {{type: 'commit', sha}}}}}};
     }}}},
-    actions: {{listWorkflowRunsForRepo: 'runs', getWorkflowRun: async options => {{
+    actions: {{listWorkflowRunsForRepo: 'runs',
+      getWorkflowRunAttempt: async options => {{
+        if (fixture.writerError) throw new Error('Writer API unavailable');
+        if (options.run_id !== 456 || options.attempt_number !== 2) throw new Error('Wrong writer');
+        return {{data:fixture.writer}};
+      }},
+      listJobsForWorkflowRunAttempt: async () => {{
+        if (fixture.jobsError) throw new Error('Jobs API unavailable');
+        return {{data: {{jobs: fixture.jobs, total_count: fixture.jobs.length}}}};
+      }},
+      getWorkflowRun: async options => {{
       requests.push({{route: 'trigger', options}});
       if (fixture.triggerError) throw new Error('Trigger API unavailable');
+      if (queueCount && fixture.afterQueueRuns?.[options.run_id]) {{
+        return {{data: fixture.afterQueueRuns[options.run_id]}};
+      }}
+      if (fixture.liveRuns && options.run_id in fixture.liveRuns) {{
+        return {{data: fixture.liveRuns[options.run_id]}};
+      }}
       const snapshots = fixture.triggerSnapshots || [fixture.context.payload.workflow_run];
       return {{data: snapshots[Math.min(triggerCount++, snapshots.length - 1)]}};
     }}}},
-    repos: {{get: async options => {{
+    repos: {{listCommitStatusesForRef: 'receipts', get: async options => {{
       requests.push({{route: 'repository', options}});
       const defaults = fixture.defaultBranches || ['master'];
       return {{data: {{full_name: 'owner/repo',
@@ -116,6 +132,10 @@ const github = {{
       if (fixture.rulesError) throw new Error('Rules API unavailable');
       return fixture.rules || [{{type: 'merge_queue'}}];
     }}
+    if (route === 'receipts') {{
+      if (options.ref !== {json.dumps(HEAD)}) throw new Error('Wrong candidate');
+      return fixture.receipts || [];
+    }}
     if (route !== 'runs') throw new Error('Unexpected API route: ' + route);
     if (fixture.runsError) throw new Error('API unavailable');
     if (fixture.runSnapshots) {{
@@ -124,6 +144,7 @@ const github = {{
     return fixture.runs;
   }},
   graphql: async (query, options) => {{
+    requests.push({{route: 'graphql'}});
     if (query.includes('query RecoveryStatuses')) {{
       if (options.sha0 !== {json.dumps(HEAD)}) throw new Error('Wrong candidate SHA');
       return {{repository: {{nameWithOwner: 'owner/repo', head0: {{__typename: 'Commit', oid: options.sha0, status: {{context: fixture.priorStatus || null}}}}}}}};
@@ -154,7 +175,8 @@ const loadInventory = async options => {{
 const core = {{info: value => infos.push(value), warning: value => infos.push(value),
   setOutput: () => {{}}, error: value => infos.push(value)}};
 gate.reconcile({{github, context: fixture.context, core, loadInventory,
-  root: fixture.policyRoot || process.argv[2], group: fixture.group}})
+  root: fixture.policyRoot || process.argv[2], group: fixture.group,
+  now: () => Date.parse(fixture.now || '2026-11-01T12:00:00Z')}})
   .then(result => console.log(JSON.stringify({{result, writes, requests, inventoryRequests, infos}})))
   .catch(error => console.log(JSON.stringify({{error: error.message, writes, requests, inventoryRequests, infos}})));
 """
@@ -163,7 +185,14 @@ gate.reconcile({{github, context: fixture.context, core, loadInventory,
     with tempfile.TemporaryDirectory() as directory:
         policy = Path(directory) / '.github/merge-queue-policy.json'
         policy.parent.mkdir()
-        policy.write_text(json.dumps({'version': 1, 'enabled_branches': []}))
+        policy.write_text(
+            json.dumps(
+                {
+                    'version': 1,
+                    'enabled_branches': fixture.get('enabledBranches', []),
+                }
+            )
+        )
         completed = subprocess.run(
             ['node', '-', directory],
             input=script,
@@ -322,6 +351,125 @@ class MergeGroupTest(unittest.TestCase):
         self.assertNotEqual(
             initial['target_url'], completed['writes'][-1]['target_url']
         )
+
+    def test_intermediate_pending_queue_events_skip_membership_and_status_write(
+        self,
+    ):
+        from merge_queue_admission_test import entry, pr, queue
+
+        prior = {
+            'context': 'ci-passed',
+            'state': 'PENDING',
+            'description': 'Merge-group CI evidence is being revalidated.',
+            'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+        }
+        second = '.github/workflows/second.yml'
+        active = good_run(
+            id=101, path=second, status='in_progress', conclusion=None
+        )
+        done = good_run()
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / '.github/merge-queue-policy.json'
+            policy.parent.mkdir()
+            policy.write_text(
+                json.dumps(
+                    {'version': 1, 'enabled_branches': ['~DEFAULT_BRANCH']}
+                )
+            )
+            options = dict(
+                priorStatus=prior,
+                policyRoot=directory,
+                queues=[queue([entry(headCommit={'oid': HEAD})])],
+                queuePRs=[pr()],
+                lanes=[lane(), lane(second)],
+                runs=[done, active],
+            )
+            for event in [done, active]:
+                with self.subTest(event=event['status']):
+                    result = reconcile(
+                        event=event, liveRuns={101: active}, **options
+                    )
+                    self.assertNotIn('error', result)
+                    self.assertEqual([], result['writes'], result)
+                    self.assertEqual(
+                        10 if event is active else 11,
+                        len(result['requests']),
+                        result,
+                    )
+                    # Only the initial queue-enabled rule check is needed.
+                    self.assertEqual(
+                        1,
+                        sum(
+                            '/rules/branches/' in req['route']
+                            for req in result['requests']
+                        ),
+                    )
+
+            # A start or completion may displace the last completion in Actions'
+            # concurrency group. Reconcile a listing that lags the direct lookup.
+            finished = good_run(id=101, path=second)
+            for event in [done, active]:
+                with self.subTest(delayed=event['status']):
+                    opts = dict(
+                        options,
+                        runs=[done, finished],
+                        runSnapshots=[[done, active], [], [done, finished]]
+                        if event is done
+                        else None,
+                    )
+                    result = reconcile(
+                        event=event, liveRuns={101: finished}, **opts
+                    )
+                    self.assertEqual(
+                        'success', result['writes'][-1]['state'], result
+                    )
+            # A failed or cancelled completion must take the full path even
+            # while another required lane is still running.
+            failed = good_run(conclusion='failure')
+            result = reconcile(
+                event=failed,
+                liveRuns={101: active},
+                **dict(options, runs=[failed, active]),
+            )
+            self.assertEqual('failure', result['writes'][-1]['state'], result)
+
+    def test_late_active_run_cannot_mask_newer_dispatch_or_finished_required_lane(
+        self,
+    ):
+        from merge_queue_admission_test import entry, pr, queue
+
+        active = good_run(status='in_progress', conclusion=None)
+        newer = good_run(
+            id=101, event='workflow_dispatch', created_at='2026-11-01T12:01:00Z'
+        )
+        options = dict(
+            enabledBranches=['master'],
+            priorStatus={
+                'context': 'ci-passed',
+                'state': 'PENDING',
+                'description': '',
+                'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+            },
+            queues=[queue([entry(headCommit={'oid': HEAD})])],
+            queuePRs=[pr()],
+        )
+        for event in [
+            active,
+            {**active, 'path': '.github/workflows/extra.yml'},
+        ]:
+            for conclusion in ['success', 'failure']:
+                with self.subTest(path=event['path'], conclusion=conclusion):
+                    result = reconcile(
+                        event=event,
+                        runs=[event, {**newer, 'conclusion': conclusion}],
+                        liveRuns={101: {**newer, 'conclusion': conclusion}},
+                        **options,
+                    )
+                    self.assertEqual(
+                        [conclusion],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
 
     def test_existing_success_requires_current_attempts_and_trusted_writer(
         self,
@@ -493,10 +641,299 @@ class MergeGroupTest(unittest.TestCase):
                     run_started_at='2026-11-01T12:01:00Z',
                     conclusion='failure',
                 )
-                result = reconcile(runs=[dispatch, newer], **options)
+                result = reconcile(
+                    runs=[dispatch, newer], liveRuns={101: newer}, **options
+                )
                 self.assertEqual(
                     result['writes'][-1]['state'], 'failure', result
                 )
+
+    def test_sibling_publisher_rechecks_failure_after_queue_inspection(
+        self,
+    ) -> None:
+        from merge_queue_admission_test import entry, pr, queue
+
+        failed = good_run(
+            id=101,
+            path='.github/workflows/e2e-test.yml',
+            event='workflow_dispatch',
+            conclusion='failure',
+        )
+        # Position 2 alone also exercises the unsettled queue fallback.
+        for position in [1, 2]:
+            candidate = entry(position=position, headCommit={'oid': HEAD})
+            for attempt, status, conclusion, verdict in [
+                (1, 'completed', 'failure', 'failure'),
+                (2, 'queued', None, 'pending'),
+                (2, 'in_progress', None, 'pending'),
+                (2, 'completed', 'success', 'pending'),
+                (2, 'completed', 'failure', 'failure'),
+            ]:
+                with self.subTest(
+                    position=position, status=status, conclusion=conclusion
+                ):
+                    latest = dict(
+                        failed,
+                        run_attempt=attempt,
+                        status=status,
+                        conclusion=conclusion,
+                    )
+                    result = reconcile(
+                        enabledBranches=['master'],
+                        event=good_run(),
+                        lanes=[lane(), lane(path=failed['path'])],
+                        runs=[good_run(), failed],
+                        # The retry starts during the queue policy lookup.
+                        liveRuns={101: failed},
+                        afterQueueRuns={101: latest},
+                        queues=[queue([candidate])],
+                        queuePRs=[pr()],
+                    )
+                    self.assertNotIn('error', result)
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+
+    def test_runner_retry_handoff_is_bounded_by_job_completion(self) -> None:
+        from merge_queue_admission_test import entry, pr, queue
+
+        run = good_run(
+            event='workflow_dispatch',
+            path='.github/workflows/e2e-test-frontend.yml',
+            actor={
+                'id': 41898282,
+                'login': 'github-actions[bot]',
+                'type': 'Bot',
+            },
+            conclusion='failure',
+        )
+        job = dict(
+            id=741,
+            run_id=run['id'],
+            run_attempt=1,
+            head_sha=HEAD,
+            status='completed',
+            conclusion='failure',
+            completed_at='2026-11-01T12:00:00Z',
+            runner_name='GitHub Actions 123',
+            steps=[dict(status='in_progress', conclusion=None)],
+        )
+        slow = dict(
+            job,
+            id=742,
+            conclusion='success',
+            completed_at='2026-11-01T12:25:00Z',
+        )
+        sibling = good_run(id=102, path='.github/workflows/kfp-sdk-tests.yml')
+        options = dict(
+            enabledBranches=['master'],
+            lanes=[lane(path=run['path']), lane(path=sibling['path'])],
+            runs=[run, sibling],
+            jobs=[job],
+            event=sibling,
+            liveRuns={100: run},
+            queues=[queue([entry(headCommit={'oid': HEAD})])],
+            queuePRs=[pr()],
+        )
+        scheduled = dict(
+            context={
+                'eventName': 'schedule',
+                'repo': {'owner': 'owner', 'repo': 'repo'},
+                'runId': 123,
+                'payload': {},
+            },
+            group={'head': HEAD, 'branch': BRANCH, 'baseRef': 'master'},
+        )
+        # The last read can still show attempt 1 just as the writer requests
+        # a retry. Neither publisher should emit a transient failure then.
+        for source in [{}, scheduled]:
+            for changes, verdict in [
+                (dict(jobs=[job, slow], now='2026-11-01T12:40:59Z'), 'pending'),
+                (dict(jobs=[job, slow], now='2026-11-01T12:41:00Z'), 'failure'),
+                (dict(jobs=[job, dict(slow, completed_at=None)]), 'failure'),
+                (dict(now='2026-11-01T12:14:59Z'), 'pending'),
+                (dict(now='2026-11-01T12:15:59Z'), 'pending'),
+                (dict(now='2026-11-01T12:16:00Z'), 'failure'),
+                (dict(jobs=[dict(job, completed_at='invalid')]), 'failure'),
+                (dict(jobs=[dict(job, completed_at=None)]), 'failure'),
+                (dict(jobs=[dict(job, runner_name='self-hosted')]), 'failure'),
+                (dict(liveRuns={100: dict(run, run_attempt=2)}), 'failure'),
+            ]:
+                with self.subTest(scheduled=bool(source), changes=changes):
+                    result = reconcile(**{**options, **source, **changes})
+                    self.assertNotIn('error', result)
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+
+        # The retry POST started before the deadline and is still in flight
+        # after the nominal handoff. Both publishers still see attempt 1.
+        receipt = dict(
+            context='ci-queue-runner-recovery',
+            creator=run['actor'],
+            state='pending',
+            description='Reserved recovery for job 741 by run 456 attempt 2.',
+        )
+        writer = dict(
+            id=456,
+            run_attempt=2,
+            event='schedule',
+            path='.github/workflows/merge-queue-recovery.yml',
+            repository={'full_name': 'owner/repo'},
+            status='in_progress',
+        )
+        wrong_job = dict(
+            receipt, description=receipt['description'].replace('741', '999')
+        )
+        for source in [{}, scheduled]:
+            for changes, verdict in [
+                ({}, 'pending'),
+                (dict(writer=dict(writer, run_attempt=3)), 'failure'),
+                (dict(writer=dict(writer, event='push')), 'failure'),
+                (
+                    dict(
+                        writer=dict(writer, path='.github/workflows/other.yml')
+                    ),
+                    'failure',
+                ),
+                (
+                    dict(
+                        writer=dict(
+                            writer, repository={'full_name': 'other/repo'}
+                        )
+                    ),
+                    'failure',
+                ),
+                (dict(receipts=[wrong_job]), 'failure'),
+                (dict(writer=dict(writer, status='completed')), 'failure'),
+                (
+                    dict(
+                        writer=dict(
+                            writer, path='.github/workflows/ci-checks.yml'
+                        )
+                    ),
+                    'pending',
+                ),
+                (
+                    dict(receipts=[dict(receipt, creator={'login': 'other'})]),
+                    'failure',
+                ),
+                (dict(liveRuns={100: dict(run, run_attempt=2)}), 'failure'),
+                (dict(writerError=True), 'pending'),
+                (
+                    dict(
+                        writer=dict(writer, status='completed'),
+                        liveRuns={
+                            100: dict(run, run_attempt=2, conclusion='success')
+                        },
+                    ),
+                    'pending',
+                ),
+            ]:
+                with self.subTest(publisher=bool(source), case=changes):
+                    result = reconcile(
+                        **{
+                            **options,
+                            **source,
+                            'now': '2026-11-01T12:17:30Z',
+                            'receipts': [receipt],
+                            'writer': writer,
+                            **changes,
+                        }
+                    )
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+                    self.assertNotIn('error', result)
+
+    def test_current_retry_takes_precedence_over_unavailable_jobs(self) -> None:
+        from merge_queue_admission_test import entry, pr, queue
+
+        run = good_run(
+            event='workflow_dispatch',
+            path='.github/workflows/e2e-test.yml',
+            actor={
+                'id': 41898282,
+                'login': 'github-actions[bot]',
+                'type': 'Bot',
+            },
+            conclusion='failure',
+        )
+        # A lone entry at position 2 exercises the unsettled queue fallback.
+        for position in [1, 2]:
+            candidate = entry(position=position, headCommit={'oid': HEAD})
+            for attempt, status, conclusion, verdict in [
+                (1, 'completed', 'failure', 'failure'),
+                (2, 'in_progress', None, 'pending'),
+                (2, 'completed', 'success', 'pending'),
+                (2, 'completed', 'failure', 'failure'),
+            ]:
+                with self.subTest(
+                    position=position,
+                    status=status,
+                    attempt=attempt,
+                    conclusion=conclusion,
+                ):
+                    latest = dict(
+                        run,
+                        run_attempt=attempt,
+                        status=status,
+                        conclusion=conclusion,
+                    )
+                    result = reconcile(
+                        enabledBranches=['master'],
+                        event=good_run(id=102),
+                        lanes=[lane(), lane(path=run['path'])],
+                        runs=[good_run(id=102), run],
+                        afterQueueRuns={run['id']: latest},
+                        jobsError=True,
+                        queues=[queue([candidate])],
+                        queuePRs=[pr()],
+                    )
+                    self.assertEqual(
+                        [verdict],
+                        [w['state'] for w in result['writes']],
+                        result,
+                    )
+                    if attempt == 1:
+                        self.assertEqual(
+                            result.get('error'), 'Jobs API unavailable'
+                        )
+                    else:
+                        self.assertNotIn('error', result)
+
+    def test_unsettled_queue_lookup_error_revokes_trusted_success(self) -> None:
+        from merge_queue_admission_test import entry, queue
+
+        green = reconcile()['writes'][-1]
+        result = reconcile(
+            enabledBranches=['master'],
+            context={
+                'eventName': 'schedule',
+                'repo': {'owner': 'owner', 'repo': 'repo'},
+                'runId': 123,
+                'payload': {},
+            },
+            group={'head': HEAD, 'branch': BRANCH, 'baseRef': 'master'},
+            priorStatus={
+                'context': 'ci-passed',
+                'state': 'SUCCESS',
+                'description': green['description'],
+                'targetUrl': green['target_url'],
+                'creator': {'__typename': 'Bot', 'login': 'github-actions'},
+            },
+            queues=[queue([entry(position=2, headCommit={'oid': HEAD})])],
+            runs=[good_run(event='workflow_dispatch', conclusion='failure')],
+            triggerError=True,
+        )
+        self.assertEqual(result.get('error'), 'Trigger API unavailable', result)
+        self.assertEqual(['failure'], [w['state'] for w in result['writes']])
 
     def test_triggering_rerun_cannot_reuse_stale_list_success(self):
         for status, conclusion in [

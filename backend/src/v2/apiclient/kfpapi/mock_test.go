@@ -165,3 +165,31 @@ func TestMockAPI_CreateArtifact_IteratorCreateHydrateParity(t *testing.T) {
 func strPtr(value string) *string {
 	return &value
 }
+
+func TestMockAPI_UpdateTask_KeepsOmittedIdentity(t *testing.T) {
+	api := NewMockAPI()
+	iteration := int64(0)
+	created, err := api.CreateTask(context.Background(), &apiv2.CreateTaskRequest{
+		RunId: "run-1",
+		Task: &apiv2.PipelineTask{
+			RunId:          "run-1",
+			Name:           "child",
+			Type:           apiv2.PipelineTask_RUNTIME,
+			TypeAttributes: &apiv2.PipelineTask_TypeAttributes{IterationIndex: &iteration},
+		},
+	})
+	require.NoError(t, err)
+
+	updated, err := api.UpdateTask(context.Background(), &apiv2.UpdateTaskRequest{
+		TaskId: created.GetTaskId(),
+		Task:   &apiv2.PipelineTask{State: apiv2.PipelineTask_SUCCEEDED},
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, "child", updated.GetName())
+	require.Equal(t, "run-1", updated.GetRunId())
+	require.Equal(t, apiv2.PipelineTask_RUNTIME, updated.GetType())
+	require.NotNil(t, updated.GetTypeAttributes().IterationIndex)
+	require.Equal(t, iteration, updated.GetTypeAttributes().GetIterationIndex())
+	require.Equal(t, apiv2.PipelineTask_SUCCEEDED, updated.GetState())
+}

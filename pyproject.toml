@@ -64,12 +64,12 @@ test = [
   "docker",
   # Older 1.x releases import removed kfp.dsl internals. Do not let dependency
   # resolution backtrack to them when a newer protobuf is incompatible.
-  "google-cloud-pipeline-components>=2.23.0",
+  "google-cloud-pipeline-components>=2.23.1",
   "kfp[notebooks]",
   "kubernetes",
   "nbformat",
   "pip",
-  "pydantic>=2.14.3",
+  "pydantic>=2.14.4",
   # pytest 9.0.3 contains the tmpdir handling fix.
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",

@@ -1,6 +1,8 @@
 # This workflow runs tests to verify all the API Server REST Endpoints
 name: API Server Tests
 env:
+  # Allow the in-cluster URL import fixture on the first API server rollout.
+  KFP_API_URL_FIXTURES: 'true'
   API_TESTS_DIR: "./backend/test/v2/api"
   TESTS_LABEL: "ApiServerTests"
   NUMBER_OF_PARALLEL_NODES: 5
@@ -136,7 +138,6 @@ jobs:
           pipeline_store: database
           cache_enabled: 'true'
           db_type: mysql
-          # The test action forwards after URL fixture setup rolls the API pod.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -166,38 +167,43 @@ jobs:
         k8s_version: [ "v1.36.1" ]
         cache_enabled: [ "true", "false" ]
         proxy: [ "true", "false" ]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
         pipeline_store: [ "database" ]
         pod_to_pod_tls_enabled: [ "false" ]
         db_type: [ "mysql", "pgx" ]
         include:
           - k8s_version: "v1.33.12"
             cache_enabled: "true"
-            argo_version: "v4.0.13"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             db_type: "mysql"
           - k8s_version: "v1.33.12"
             cache_enabled: "true"
-            argo_version: "v4.1.6"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_version }}"
             db_type: "mysql"
           - k8s_version: "v1.36.1"
             cache_enabled: "true"
             pod_to_pod_tls_enabled: "true"
             db_type: "mysql"
+          - k8s_version: "v1.36.1"
+            cache_enabled: "true"
+            pod_to_pod_tls_enabled: "true"
+            db_type: "pgx"
         exclude:
-          # PostgreSQL is intentionally scoped to the core path in this PR
-          # (cache_enabled=true, proxy=false, TLS off). The combinations below
-          # have no kustomize overlay yet and are rejected at deploy time by
-          # deploy-kfp.sh (see the pgx guard-rails), so they are unreachable
-          # rather than silently untested.
-          # TODO: add these overlays + matrix entries once PostgreSQL support
-          # is expanded beyond the core path.
+          # PostgreSQL runs its cache-disabled and proxy variants on one Argo
+          # version only: the database is what these lanes add, and the MySQL
+          # lanes already cover both Argo versions.
           - db_type: "pgx"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             proxy: "true"
           - db_type: "pgx"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
             cache_enabled: "false"
       fail-fast: false # So that failure in 1 type of parameterized job does not cause other jobs to terminate prematurely
     name: KFP API Server tests Standalone - K8sVersion=${{ matrix.k8s_version }} argo_version=${{ matrix.argo_version }} cacheEnabled=${{ matrix.cache_enabled }} proxyEnabled=${{ matrix.proxy }} pod_to_pod_tls_enabled=${{ matrix.pod_to_pod_tls_enabled }} dbType=${{ matrix.db_type }}
 
+    env:
+      # Older Kubernetes include entries omit proxy and TLS. Deployment defaults both to disabled.
+      ARGO_COMPATIBILITY_TESTS: ${{ matrix.cache_enabled == 'true' && matrix.proxy != 'true' && matrix.pod_to_pod_tls_enabled != 'true' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -223,7 +229,6 @@ jobs:
           argo_version: ${{ matrix.argo_version }}
           pod_to_pod_tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           db_type: ${{ matrix.db_type }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -277,7 +282,6 @@ jobs:
         if: ${{ steps.configure.outcome == 'success' }}
         id: test-run
         env:
-          ARGO_COMPATIBILITY_TESTS: ${{ matrix.argo_version == 'v4.1.6' && matrix.k8s_version == 'v1.36.1' && matrix.cache_enabled == 'true' && matrix.proxy == 'false' && matrix.pod_to_pod_tls_enabled == 'false' }}
           # deploy-kfp.sh selects the standalone `default` overlay for exactly
           # these inputs (`include` entries leave proxy and TLS unset, which the
           # script treats as false). That overlay opts into image pull failure
@@ -301,11 +305,19 @@ jobs:
 
       - name: Verify retained native API writes during the pipeline-reference backfill
         if: >-
-          matrix.k8s_version == 'v1.36.1' && matrix.argo_version == 'v4.0.13' &&
+          matrix.k8s_version == 'v1.36.1' && matrix.argo_version == needs.image-artifacts-ready.outputs.argo_compatibility_version &&
           matrix.cache_enabled == 'true' && matrix.proxy == 'false' &&
           matrix.pod_to_pod_tls_enabled == 'false' && matrix.db_type == 'mysql'
         timeout-minutes: 12
         run: bash .github/resources/scripts/native-backfill-rollout.sh
+
+      - name: Require KFP Argo compatibility results
+        if: >-
+          env.ARGO_COMPATIBILITY_TESTS == 'true' &&
+          (github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/'))
+        run: >-
+          python3 .github/resources/scripts/verify_migrated_specs.py
+          "${{ env.API_TESTS_DIR }}/reports/api.json" .github/resources/argo-compatibility-specs.json
 
 
   api-test-k8s-native:
@@ -319,7 +331,7 @@ jobs:
         k8s_version: [ "v1.36.1", "v1.33.12" ]
         cache_enabled: [ "true" ]
         uploadPipelinesWithKubernetesClient: [ "true", "false" ]
-        argo_version: [ "v4.0.13", "v4.1.6" ]
+        argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
         pipeline_store: [ "kubernetes" ]
         # Manual runs retain the full native suite in every configuration.
         test_shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["all"]' || '["A", "B"]') }}
@@ -348,7 +360,6 @@ jobs:
           pipeline_store: ${{ matrix.pipeline_store }}
           cache_enabled: ${{ matrix.cache_enabled }}
           argo_version: ${{ matrix.argo_version }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest
@@ -402,9 +413,6 @@ jobs:
         # Manual dispatch retains one user-selected suite per deployment.
         test_shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["all"]' || '["A", "B", "C"]') }}
         exclude:
-          # No cache-disabled PostgreSQL multi-user overlay exists yet.
-          - db_type: "pgx"
-            cache_enabled: "false"
           # Only cache-enabled B needs migration/fixture isolation.
           - cache_enabled: "false"
             test_shard: "C"
@@ -439,7 +447,6 @@ jobs:
           cache_enabled: ${{ matrix.cache_enabled }}
           multi_user: ${{ matrix.multi_user }}
           db_type: ${{ matrix.db_type }}
-          # The fixture rollout precedes the test action's supervised forward.
           forward_port: 'false'
           image_path: images_${{ github.run_id }}
           image_tag: latest

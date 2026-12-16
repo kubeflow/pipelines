@@ -486,6 +486,20 @@ describe('/apps/tensorboard', () => {
         .expect(400, 'missing required argument: tfversion (tensorflow version) or image');
     });
 
+    it('rejects malformed pod templates without reflecting parser details', async () => {
+      app = new UIServer(loadConfigs(argv, {}));
+      await requests(app.app)
+        .post('/apps/tensorboard')
+        .query({
+          logdir: 'logs',
+          namespace: 'test-ns',
+          tfversion: '2.0.0',
+          podtemplatespec: 'invalid',
+        })
+        .expect('Content-Type', /^text\/plain\b/)
+        .expect(400, 'podtemplatespec is not valid JSON');
+    });
+
     it('creates tensorboard viewer custom object and waits for it', async () => {
       let getRequestCount = 0;
       k8sGetCustomObjectSpy.mockImplementation(() => {

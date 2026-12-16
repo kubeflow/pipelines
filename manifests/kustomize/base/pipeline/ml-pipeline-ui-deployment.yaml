@@ -5,10 +5,13 @@ metadata:
     app: ml-pipeline-ui
   name: ml-pipeline-ui
 spec:
-  # First adoption must stop pods using old keys before starting shared-key pods.
-  # Enable rolling updates after migration; see the server configuration guide.
+  # Existing installations must adopt the shared signing key on 2.18 first.
+  # Keep ready UI replicas serving while a replacement starts.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: ml-pipeline-ui
@@ -136,6 +139,12 @@ spec:
               configMapKeyRef:
                 name: pipeline-install-config
                 key: ALLOWED_ARTIFACT_ENDPOINTS
+                optional: true
+          - name: ALLOWED_ARTIFACT_REDIRECT_ORIGINS
+            valueFrom:
+              configMapKeyRef:
+                name: pipeline-install-config
+                key: ALLOWED_ARTIFACT_REDIRECT_ORIGINS
                 optional: true
           # Comma-separated exact GCS universe domains the UI artifact reader may contact.
           # Keep the default restricted to public Google APIs; add GDC or air-gapped domains only
