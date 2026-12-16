@@ -2278,7 +2278,9 @@ func TestFailedAttemptMayBeRetried(t *testing.T) {
 		{name: "within maxDuration", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure", "backoff": {"maxDuration": "3600"}}}`, envIndex: "0", attemptLength: 59 * time.Minute, want: true},
 		{name: "past maxDuration", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure", "backoff": {"maxDuration": "3600"}}}`, envIndex: "0", attemptLength: 61 * time.Minute},
 		{name: "no strategy", template: `{}`, nodeName: "run.impl"},
+		{name: "no strategy below a numbered DAG", template: `{}`, nodeName: "run(0).impl"},
 		{name: "workflow-level strategy", template: `{}`, nodeName: "run.impl(0)", want: true},
+		{name: "no strategy and failed pod lookup", template: `{}`, want: true},
 		{name: "unknown index", template: `{"retryStrategy": {"limit": "2", "retryPolicy": "OnFailure"}}`, nodeName: "run.impl", want: true},
 		{name: "invalid template", template: `{`, want: true},
 		{name: "missing template", want: true},
@@ -2290,13 +2292,15 @@ func TestFailedAttemptMayBeRetried(t *testing.T) {
 			if test.template != "" {
 				stageArgoTemplate(t, launcher, test.template)
 			}
-			_, err := launcher.clientManager.K8sClient().CoreV1().Pods("default").Create(context.Background(), &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        launcher.options.PodName,
-					Annotations: map[string]string{"workflows.argoproj.io/node-name": test.nodeName},
-				},
-			}, metav1.CreateOptions{})
-			require.NoError(t, err)
+			if test.nodeName != "" {
+				_, err := launcher.clientManager.K8sClient().CoreV1().Pods("default").Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        launcher.options.PodName,
+						Annotations: map[string]string{"workflows.argoproj.io/node-name": test.nodeName},
+					},
+				}, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
 			assert.Equal(t, test.want, launcher.failedAttemptMayBeRetried(context.Background(), time.Now().Add(-test.attemptLength)))
 		})
 	}

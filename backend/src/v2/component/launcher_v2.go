@@ -52,6 +52,9 @@ import (
 // callers can still record them before failing the task.
 var errNonNumericMetric = errors.New("metrics output values must be numbers")
 
+// errNoRetryIndex means Argo did not number this pod as a retry attempt.
+var errNoRetryIndex = errors.New("no retry index suffix")
+
 // argoTemplatePath is where Argo stages the resolved template of the pod, with
 // templateDefaults merged in, before it starts the main container.
 const argoTemplatePath = "/var/run/argo/template"
@@ -751,9 +754,11 @@ func retryIndexFromPodAnnotation(ctx context.Context, k8sClient kubernetes.Inter
 		return "", fmt.Errorf("pod %s/%s has no argo node-name annotation", namespace, podName)
 	}
 	open := strings.LastIndex(nodeName, "(")
-	close := strings.LastIndex(nodeName, ")")
-	if open < 0 || close <= open {
-		return "", fmt.Errorf("argo node-name %q has no retry index suffix", nodeName)
+	close := len(nodeName) - 1
+	// A numbered parent DAG also leaves an index in the name, so only a
+	// trailing one belongs to this pod.
+	if open < 0 || !strings.HasSuffix(nodeName, ")") {
+		return "", fmt.Errorf("argo node-name %q: %w", nodeName, errNoRetryIndex)
 	}
 	index := nodeName[open+1 : close]
 	if _, err := strconv.Atoi(index); err != nil {
@@ -1198,7 +1203,7 @@ func (l *LauncherV2) failedAttemptMayBeRetried(ctx context.Context, attemptStart
 		// Argo numbers the pod only when some retry strategy applies, so an
 		// index here means a workflow-level strategy that is not visible.
 		_, err := l.retryIndex(ctx)
-		return err == nil
+		return !errors.Is(err, errNoRetryIndex)
 	}
 	// Argo reports a launcher that exits with an error as Failed, not Error.
 	if strategy.RetryPolicyActual() == wfapi.RetryPolicyOnError {
