@@ -171,6 +171,24 @@ class TestLoadExecutorOutput(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'str instead'):
                         executor_output_utils.load_executor_output(path)
 
+    def test_unsafe_int_with_proto_field_name_raises(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = os.path.join(tempdir, 'executor_output.json')
+            with open(path, 'w') as f:
+                json.dump({'parameter_values': {'foo': 2**53}}, f)
+
+            with self.assertRaisesRegex(ValueError, 'str instead'):
+                executor_output_utils.load_executor_output(path)
+
+    def test_null_parameter_values(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = os.path.join(tempdir, 'executor_output.json')
+            with open(path, 'w') as f:
+                json.dump({'parameterValues': None}, f)
+
+            actual = executor_output_utils.load_executor_output(path)
+            self.assertEqual(len(actual.parameter_values), 0)
+
     def test_not_exists(self):
         non_existent_path = 'non_existent_path.json'
         actual = executor_output_utils.load_executor_output(non_existent_path)
