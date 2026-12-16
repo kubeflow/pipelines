@@ -809,17 +809,19 @@ it('records cleanup failures and proceeds with later routes', async () => {
   expect(manifest.results[0].error).toContain('cleanup failed');
 });
 
-it.each(['text=Input Artifacts', 'text=mock-dataset', "pre:has-text('/mock-run/mock-dataset')"])(
-  'rejects the default run-task tab without %s',
-  async (selector) => {
-    saveRoutes([baselineRoutes.find((route) => route.name === 'run-task')]);
-    const { browserType, pages } = fakeBrowser({ missingSelectors: [selector] });
-    await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
-      '1 screenshot capture(s) failed',
-    );
-    expect(pages[0].screenshot).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  '.react-flow__node.selected[data-id="task.convert-csv-to-apache-parquet"]',
+  'text=Input Artifacts',
+  'text=mock-dataset',
+  "pre:has-text('/mock-run/mock-dataset')",
+])('rejects the default run-task tab without %s', async (selector) => {
+  saveRoutes([baselineRoutes.find((route) => route.name === 'run-task')]);
+  const { browserType, pages } = fakeBrowser({ missingSelectors: [selector] });
+  await expect(captureScreenshots(captureOptions(browserType))).rejects.toThrow(
+    '1 screenshot capture(s) failed',
+  );
+  expect(pages[0].screenshot).not.toHaveBeenCalled();
+});
 
 it('fails the default run-task capture on a task API error', async () => {
   const task = baselineRoutes.find((route) => route.name === 'run-task');
