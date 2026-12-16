@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import postgresql_image_upgrade as upgrade
+import yaml
 
 
 class PostgreSQLImageUpgradeTest(unittest.TestCase):
@@ -56,6 +57,19 @@ class PostgreSQLImageUpgradeTest(unittest.TestCase):
             },
         }
 
+    def test_workflow_runs_only_the_postgresql_18_profile(self):
+        workflow = upgrade.ROOT / '.github/workflows/postgresql-image-upgrade.yml'
+        job = yaml.safe_load(workflow.read_text())['jobs']['upgrade']
+        self.assertNotIn('matrix', job.get('strategy', {}))
+        commands = [
+            step['run']
+            for step in job['steps']
+            if 'postgresql_image_upgrade.py' in step.get('run', '')
+        ]
+        self.assertEqual(set(upgrade.PROFILES), {'18'})
+        self.assertEqual(len(commands), 1)
+        self.assertRegex(commands[0], r'--lane\s+18\b')
+
     def test_candidate_comes_from_rendered_manifest_without_security_changes(
             self):
         image = 'docker.io/postgres:18.6-alpine3.23@sha256:' + 'a' * 64
@@ -70,7 +84,8 @@ class PostgreSQLImageUpgradeTest(unittest.TestCase):
         self.assertEqual('isolated', resources[0]['metadata']['namespace'])
 
     def test_wrong_major_or_unpinned_candidate_is_rejected(self):
-        for image in ('postgres:18.6', 'postgres:19.0@sha256:' + 'b' * 64):
+        for image in ('postgres:18.6', 'postgres:14.25@sha256:' + 'a' * 64,
+                      'postgres:19.0@sha256:' + 'b' * 64):
             with self.subTest(image=image), self.assertRaisesRegex(
                     ValueError, 'digest-pinned same-major'):
                 upgrade.select_resources([self.deployment(image)], '18', 'test')

@@ -72,6 +72,7 @@ on:
       - '.github/workflows/kfp-kubernetes-native-migration-tests.yaml'
       - '.github/workflows/kfp-webhooks.yml'
       - '.github/workflows/legacy-v2-api-integration-tests.yml'
+      - '.github/workflows/image-builds-master.yml'
       - '.github/workflows/image-builds-release.yml'
       - '.github/workflows/validate-generated-files.yml'
       - '.github/workflows/osv-scanner.yml'

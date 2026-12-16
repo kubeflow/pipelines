@@ -12,49 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from manifest_test_utils import render
+from manifest_test_utils import REPO_ROOT
+from manifest_test_utils import resource
+
 PIPELINE = REPO_ROOT / 'manifests/kustomize/base/pipeline'
 SECRET = 'ml-pipeline-ui-tensorboard-proxy'
 INIT = 'ml-pipeline-ui-signing-key-init'
-
-
-def render(path, allow_external_patches=False):
-    command = ['kustomize', 'build', str(path)]
-    if allow_external_patches:
-        command.append('--load-restrictor=LoadRestrictionsNone')
-    yaml = subprocess.check_output(command, text=True)
-    encoded = subprocess.check_output(['yq', 'eval', '-o=json', '.', '-'],
-                                      input=yaml,
-                                      text=True)
-    decoder = json.JSONDecoder()
-    resources = []
-    while encoded.strip():
-        resource, end = decoder.raw_decode(encoded.lstrip())
-        resources.append(resource)
-        encoded = encoded.lstrip()[end:]
-    return resources
-
-
-def resource(resources, kind, prefix):
-    exact = [
-        item for item in resources
-        if item['kind'] == kind and item['metadata']['name'] == prefix
-    ]
-    if exact:
-        return exact[0]
-    matches = [
-        item for item in resources
-        if item['kind'] == kind and item['metadata']['name'].startswith(prefix)
-    ]
-    assert len(matches) == 1, (kind, prefix, len(matches))
-    return matches[0]
 
 
 class TensorboardSigningKeyTest(unittest.TestCase):

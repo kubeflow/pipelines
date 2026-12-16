@@ -329,6 +329,10 @@ def main() -> int:
             print(
                 f'Argo version reference is out of date: {path.relative_to(repo_root)}'
             )
+        if args.scope == 'docs':
+            print(
+                'Run make -C third_party/argo update_docs and review the changes.'
+            )
         return 1
     return 0
 
