@@ -111,7 +111,8 @@ The driver opens long-lived follows through the HTTP API because the UI
 adapter issues finite reads. Hold an active reader, a slow reader and idle
 streams, verify 429 and retry guidance at saturation, and read the other
 tenant's logs and metadata through repeated probes. Abort streams and check
-that a new batch can acquire all slots after one second. A nonzero exit
+that a new batch can refill both callers up to the global limit after one
+second. The slow reader does not guarantee socket backpressure. A nonzero exit
 fails the smoke check. This exercises a reader restart, not a rolling
 deployment. It does not establish p95 or supported capacity.
 
@@ -119,7 +120,7 @@ deployment. It does not establish p95 or supported capacity.
 
 Use `SUBMIT=1 "$suite/run.sh" >submit.jsonl 2>submit.log` on the disposable
 fixture. Then run `node "$suite/report.mjs" <submit.jsonl >submit.md`.
-This profile installs Argo CRDs and grants each fixture tenant permission
+This profile downloads Argo CRDs from GitHub at runtime and grants each fixture tenant permission
 to create runs and experiments in its namespace. It measures real inline
 pipeline submission through API acceptance, Workflow creation and SQL
 persistence. No Workflow controller runs, so no submitted task executes.
