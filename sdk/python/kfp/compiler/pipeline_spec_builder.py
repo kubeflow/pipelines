@@ -52,6 +52,20 @@ group_type_to_dsl_class = {
     tasks_group.TasksGroupType.EXIT_HANDLER: tasks_group.ExitHandler,
 }
 
+# Protobuf Value stores numbers as doubles, so integers outside
+# ±(2**53 - 1) are not guaranteed to be represented exactly.
+_MAX_SAFE_INTEGER = 2**53 - 1
+
+
+def _check_int_precision(value: Any) -> None:
+    """Raises ValueError if an integer exceeds the safe integer range."""
+    if isinstance(value, int) and abs(value) > _MAX_SAFE_INTEGER:
+        raise ValueError(
+            f'Integer value {value} is outside the safe integer range '
+            f'±(2**53 - 1) (±{_MAX_SAFE_INTEGER}). '
+            'To preserve precision, pass it as a str instead.'
+        )
+
 
 def to_protobuf_value(
     value: Optional[type_utils.PARAMETER_TYPES],
@@ -67,6 +81,8 @@ def to_protobuf_value(
 
     Raises:
         ValueError if the given value is not one of the parameter types.
+        ValueError if an int is outside ±(2**53 - 1), since exact
+        representation is not guaranteed.
     """
     if value is None:
         return struct_pb2.Value(null_value=struct_pb2.NULL_VALUE)
@@ -76,6 +92,7 @@ def to_protobuf_value(
     elif isinstance(value, str):
         return struct_pb2.Value(string_value=value)
     elif isinstance(value, (int, float)):
+        _check_int_precision(value)
         return struct_pb2.Value(number_value=value)
     elif isinstance(value, dict):
         return struct_pb2.Value(
@@ -1092,6 +1109,7 @@ def _fill_in_component_input_default_value(
         input_name
     ].parameter_type
     if pipeline_spec_pb2.ParameterType.NUMBER_INTEGER == parameter_type:
+        _check_int_precision(default_value)
         component_spec.input_definitions.parameters[
             input_name
         ].default_value.number_value = default_value
