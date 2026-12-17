@@ -55,6 +55,12 @@ select the new runtime, while existing deployments default to Argo. Each worker 
 its executor, and the selected backend is persisted for the run so a configuration change cannot
 silently reroute unfinished work.
 
+Two settings of the API server make the selection. `Runtime.Engine` names what executes runs:
+`argo`, which is also what an unset value means, or `kfp` for the new runtime. `Runtime.Executor`
+names the executor of the new runtime, such as `docker`. It is required with `kfp` and refused
+without it, so that one setting never says two things. A server does not start on an engine or an
+executor it does not know, or on a combination that contradicts itself.
+
 ### Phase 1: Local Execution
 
 #### Architecture
