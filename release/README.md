@@ -1127,6 +1127,10 @@ Thus 2.17.3 can become latest after 2.17.2, but cannot replace stable 2.18.0 or 
 Malformed or unavailable discovery stops publication; dry runs perform no query.
 SDK GitHub releases always use `--latest=false` to preserve the shared backend designation.
 
+For major and minor releases, `sync-master` updates the backend version on the
+development branch. When the release includes the SDK, it also updates the SDK
+version and the SDK documentation version menu.
+
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published
 backend release when GitHub marks it Latest. A patch on an older maintenance line

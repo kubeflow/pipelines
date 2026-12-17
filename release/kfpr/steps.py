@@ -1289,6 +1289,16 @@ def _refresh_uv_release_packages(
         )
 
 
+def _set_sdk_version(root: Path, version: str) -> None:
+    """Set the SDK package version and list it in the SDK docs version menu."""
+    _replace(
+        root / 'sdk/python/kfp/version.py',
+        r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{version}'",
+    )
+    _update_sdk_docs_versions(root / 'docs/sdk/versions.json', version)
+
+
 def _update_sdk_version_files(
     context: ReleaseContext, selected: ReleaseRange | None = None
 ) -> None:
@@ -1308,11 +1318,7 @@ def _update_sdk_version_files(
     if context.runner.dry_run:
         print(f'[dry-run] would update SDK version files to {metadata.tag}')
     else:
-        _replace(
-            root / 'sdk/python/kfp/version.py',
-            r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
-            f"__version__ = '{metadata.tag}'",
-        )
+        _set_sdk_version(root, metadata.tag)
         if not consolidated:
             _replace(
                 root / 'kubernetes_platform/python/kfp/kubernetes/__init__.py',
@@ -1354,7 +1360,6 @@ def _update_sdk_version_files(
                 r'kfp>=[^,\n]+,<\d+',
                 f'kfp>={metadata.tag},<{next_major}',
             )
-        _update_sdk_docs_versions(root / 'docs/sdk/versions.json', metadata.tag)
         if not consolidated:
             _update_kfp_kubernetes_docs_versions(
                 root / 'kubernetes_platform/python/docs/conf.py', metadata.tag
@@ -2150,6 +2155,14 @@ def step_sync_master(context: ReleaseContext) -> None:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
         (root / 'VERSION').write_text(metadata.tag + '\n')
+
+    # The version bump below generates the Python API client, which takes its
+    # package version from the SDK, so the SDK version has to change first.
+    if context.include_sdk:
+        if context.runner.dry_run:
+            print(f'[dry-run] would set the SDK version: {metadata.tag}')
+        else:
+            _set_sdk_version(root, metadata.tag)
 
     release_image_tag = (
         'master'
