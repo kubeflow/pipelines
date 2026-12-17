@@ -4,6 +4,8 @@ The existing screenshot harness captures fixture routes with loaded-data checks,
 
 Keep these workflows complementary: this harness checks layout and styling against mock data without a cluster. The smoke harness checks seeded runtime resources; its default comparison shares the base runtime, while `--full-stack` uses separate revision-matched deployments. Neither substitutes for component tests or certifies upgrades. Their capture manifests and report directories are separate formats and must not be interchanged.
 
+The run-task capture waits for the selected consumer in the DOM and the loaded preview. The task panel can cover the selected node in the screenshot. Use the preview to check the panel visually.
+
 ## Retained historical evidence
 
 The [historical baseline in the jeffspahr/jeffspahr-pipelines fork](https://github.com/jeffspahr/jeffspahr-pipelines/tree/63b638917a77d9fbe2804e04bfe21037e92480ba/frontend/docs/ui-modernization) contains 50 screenshots, capture manifests, traces, inventories and measurements. See [issue #14572](https://github.com/kubeflow/pipelines/issues/14572) for the scope of the original qualification.

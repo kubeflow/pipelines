@@ -61,6 +61,7 @@ function fakeBrowser({ events = [], closeEvents = [], missingSelectors = [] } = 
       const fitButton = { click: vi.fn() };
       const page = {
         fitButton,
+        mouse: { move: vi.fn() },
         locator: vi.fn(() => fitButton),
         waitForFunction: vi.fn(),
         fields,
@@ -213,9 +214,14 @@ describe('route-specific baseline assertions', () => {
     expect(pages[0].waitForFunction.mock.invocationCallOrder[0]).toBeLessThan(
       pages[0].fitButton.click.mock.invocationCallOrder[0],
     );
+    expect(pages[0].mouse.move).toHaveBeenCalledWith(0, 0);
     expect(pages[0].fitButton.click.mock.invocationCallOrder[0]).toBeLessThan(
+      pages[0].mouse.move.mock.invocationCallOrder[0],
+    );
+    expect(pages[0].mouse.move.mock.invocationCallOrder[0]).toBeLessThan(
       pages[0].screenshot.mock.invocationCallOrder[0],
     );
+    expect(pages[1].mouse.move).not.toHaveBeenCalled();
     expect(results[0].fitGraph).toBe(true);
     expect(pages[1].fitButton.click).not.toHaveBeenCalled();
 

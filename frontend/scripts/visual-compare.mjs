@@ -458,6 +458,7 @@ export async function captureScreenshots({
               { timeout: 60000 },
             );
             await page.locator('[data-testid="DagCanvas"] .react-flow__controls-fitview').click();
+            await page.mouse.move(0, 0);
           }
           if (waitForTimeoutMs) {
             await page.waitForTimeout(waitForTimeoutMs);
@@ -833,7 +834,6 @@ export function runDiff({
   }
 
   writeReport({ reportPath, baselineDir, currentDir, diffDir, results });
-
   console.log(`Report written to ${reportPath}`);
 
   if (results.some((result) => result.error) || (failOnDiff && mismatchFound)) {
