@@ -288,6 +288,17 @@ not replace an already selected failure explanation.
 The structured reader paginates check runs and head-scoped Actions runs, matches
 GitHub Actions checks to workflow suite IDs, and ignores superseded executions.
 Latest workflow states count even before their first check record registers.
+
+While jobs register, a page can report a new total or repeat a record from
+an earlier page. The reader discards that collection and starts at page one
+again, up to three retries per collection (checks, workflow runs or attempt
+jobs). Randomized exponential backoff adds less than 3.5 seconds of sleep
+per collection across all retries. Other collections keep their own results.
+The initial gate stays pending during these reads. Persistent drift fails
+closed. API errors, malformed pages, duplicate IDs within a page and the
+1,000-record boundary do not trigger these retries.
+
+
 The publisher is excluded by its exact workflow path and associated suite, so
 its own execution cannot hold the aggregate pending.
 For reruns, it reads the current attempt's job check IDs and retains successful
@@ -304,8 +315,8 @@ was interrupted, no success is possible. A prepared non-success result remains
 non-success until a later reconciliation, even if workflows recover between steps.
 Both expected workflows and external check evidence are reread after publication
 to revoke a success that raced with a rerun. This adds API reads, including one
-paginated jobs lookup per relevant rerun attempt; it adds no waiting loop or runner
-held for the suite's duration. A queued candidate that is now successful is still
+paginated jobs lookup per relevant rerun attempt. The runner does not wait
+for the suite to finish. A queued candidate that is now successful is still
 invalidated before revalidation. Status lookup traverses all combined-status pages.
 
 GitHub can delay or drop scheduled executions, so 15 minutes is a requested

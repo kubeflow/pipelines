@@ -184,7 +184,7 @@ jobs:
       conclusion: 'failure', ...options.priorRun,
     }};
   }},
-  checks: {listForRef: async () => {
+  checks: {listForRef: async ({page}) => {
     requestCounts.checks++;
     if (options.checkApiFailure || (published && options.postCheckFailure)) throw Error('Checks API unavailable');
     const status = published && options.drift === 'external-rerun' ? 'in_progress' :
@@ -196,6 +196,11 @@ jobs:
       head_sha: HEAD, app: {id: 1861, slug: 'dco'}, status, conclusion,
       started_at: '2026-09-07T11:00:00Z', completed_at: status === 'completed' ? '2026-09-07T12:00:00Z' : null,
       check_suite: {id: 900}}];
+    if (options.changingCheckCount && requestCounts.checks <= 2) {
+      const records = Array.from({length: page === 1 ? 100 : 2},
+        (_, i) => ({...checks[0], id: 100 * page + i}));
+      return {data: {total_count: 100 + page, check_runs: records}};
+    }
     if (options.actionsCheck && (!options.onlyAfterGreen || published)) {
       checks.push({id: 701, name: 'Unit tests', head_sha: HEAD,
         app: {id: 15368, slug: 'github-actions'}, check_suite: {id: 901},
@@ -930,6 +935,13 @@ class CIPassedTest(unittest.TestCase):
         result = exercise()
         self.assertEqual(result['calls'][0], ['status', 'pending', 'head'])
         self.assert_last_status(result, 'success')
+
+    def test_changing_check_count_keeps_gate_pending_until_retry(self) -> None:
+        result = exercise({'changingCheckCount': True})
+        self.assertEqual(
+            [call[1] for call in result['calls'] if call[0] == 'status'],
+            ['pending', 'success'],
+        )
 
     def test_verified_ci_does_not_require_approval_label(self):
         for schedule in [False, True]:
