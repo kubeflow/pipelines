@@ -3,6 +3,7 @@ kind: Kustomization
 
 components:
   - ../../components/preloaded-alpine
+  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../../../../manifests/kustomize/env/platform-agnostic
@@ -97,6 +98,3 @@ replacements:
           name: cache-server
         fieldPaths:
           - spec.template.spec.dnsConfig.searches.[=NAMESPACE.svc.cluster.local]
-
-components:
-  - ../../components/preloaded-storage-bootstrap
