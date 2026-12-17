@@ -352,6 +352,7 @@ async function registrationStart(github, context, pr, cutoff) {
 // Share reads within one assessment only. After publication, read fresh
 // evidence so a retarget or a new attempt can invalidate the result.
 function registrationWindow(github, context, pr) {
+  const maxClockSkewMs = 60_000;
   let timeline;
   let history;
   const cutoff = () => timeline ??= freshAfter(github, context, pr);
@@ -361,12 +362,12 @@ function registrationWindow(github, context, pr) {
       const first = await start();
       return first === null || Date.now() - first < REGISTRATION_GRACE_MS;
     }
-    if (typeof startedAt !== 'string') return false;
-    const time = Date.parse(startedAt);
-    if (!Number.isFinite(time)) return false;
+    // null distinguishes invalid timestamps from expired windows.
+    const time = typeof startedAt === 'string' ? Date.parse(startedAt) : NaN;
     // A label or approval can start a new check long after the SHA arrived.
     const retarget = await cutoff();
     const now = Date.now();
+    if (!Number.isFinite(time) || time > now + maxClockSkewMs) return null;
     return now - Math.max(Math.min(time, now), retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
   }
   return {cutoff, start, open};

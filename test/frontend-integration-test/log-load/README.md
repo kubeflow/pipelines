@@ -111,8 +111,9 @@ The driver opens long-lived follows through the HTTP API because the UI
 adapter issues finite reads. Hold an active reader, a slow reader and idle
 streams, verify 429 and retry guidance at saturation, and read the other
 tenant's logs and metadata through repeated probes. Abort streams and check
-that a new batch can refill both callers up to the global limit after one
-second. The slow reader does not guarantee socket backpressure. A nonzero exit
+that a new batch can refill tenant A after one second. Tenant B then
+opens up to the same number within the remaining global capacity. With
+`LOG_FOLLOW_LIMIT=4` this checks eight of sixteen slots (four per tenant). The slow reader does not guarantee socket backpressure. A nonzero exit
 fails the smoke check. This exercises a reader restart, not a rolling
 deployment. It does not establish p95 or supported capacity.
 

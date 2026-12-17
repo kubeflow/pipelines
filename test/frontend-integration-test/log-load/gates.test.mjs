@@ -88,3 +88,16 @@ test('recovery detects a retained slot in the other tenant', async (t) => {
   await assert.rejects(refillFollows(api, 4, AbortSignal.timeout(5000)), /run-b/);
   assert.equal(tenantB, 4);
 });
+
+test('recovery limits tenant B to the remaining global slots', async (t) => {
+  const counts = { a: 0, b: 0 };
+  const server = createServer((req, res) => {
+    const tenant = req.headers['kubeflow-userid'].split('@')[0];
+    counts[tenant]++;
+    res.end('live-' + tenant + '-live-pod');
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  await refillFollows('http://127.0.0.1:' + server.address().port, 10, AbortSignal.timeout(5000));
+  assert.deepEqual(counts, { a: 10, b: 6 });
+});

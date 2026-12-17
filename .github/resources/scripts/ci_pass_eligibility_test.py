@@ -1621,7 +1621,8 @@ async function run(liveTip) {
     def test_check_clock_skew(self) -> None:
         for timestamp, state in (
             ('2026-09-07T12:00:01Z', 'pending'),
-            ('2026-09-07T12:01:01Z', 'failure'),
+            ('2026-09-07T12:01:00.500Z', 'pending'),
+            ('2026-09-07T12:01:00.501Z', 'failure'),
             ('invalid', 'failure'),
         ):
             with self.subTest(timestamp=timestamp):

@@ -687,6 +687,19 @@ func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName strin
 	return nil
 }
 
+func configuredPostgresPort() (int, error) {
+	// Viper's GetInt interprets leading zeros as octal. Ports are decimal.
+	value := common.GetStringConfigWithDefault(postgresPort, "5432")
+	port, err := strconv.ParseUint(value, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("invalid PostgreSQL port: %w", err)
+	}
+	if port == 0 {
+		return 0, fmt.Errorf("PostgreSQL port %q must be between 1 and 65535", value)
+	}
+	return int(port), nil
+}
+
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
 // 1) "mysql" for MySQL
 // 2) "pgx" for PostgreSQL
@@ -694,6 +707,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 	var sqlConfig, dbName string
 	var mysqlConfig *mysqlStd.Config
 	var pgxConfig *pgxStd.ConnConfig
+	var port int
 	switch driverName {
 	case "mysql":
 		mysqlConfig = commonsql.CreateMySQLConfig(
@@ -709,12 +723,16 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 		dbName = common.GetStringConfig(mysqlDBName)
 	case "pgx":
 		var pgxConfigErr error
+		port, pgxConfigErr = configuredPostgresPort()
+		if pgxConfigErr != nil {
+			glog.Fatalf("Failed to create PostgreSQL config: %v", pgxConfigErr)
+		}
 		pgxConfig, _, pgxConfigErr = commonsql.CreatePostgreSQLConfig(
 			common.GetStringConfigWithDefault(postgresUser, "user"),
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			"postgres",
-			common.GetIntConfigWithDefault(postgresPort, 5432),
+			port,
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxConfigErr != nil {
@@ -779,7 +797,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			dbName,
-			common.GetIntConfigWithDefault(postgresPort, 5432),
+			port,
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxCfgErr != nil {
@@ -821,7 +839,11 @@ func initDBDriverWithProvider(driverName string, settings dbcreds.Settings, init
 	case dbcreds.DriverPostgreSQL:
 		dbName = common.GetStringConfig(postgresDBName)
 		password = common.GetStringConfigWithDefault(postgresPassword, "password")
-		target = postgresTargetFromConfig(settings)
+		var err error
+		target, err = postgresTargetFromConfig(settings)
+		if err != nil {
+			glog.Fatalf("Failed to create PostgreSQL config: %v", err)
+		}
 	default:
 		glog.Fatalf("Driver %v is not supported, use \"mysql\" for MySQL, or \"pgx\" for PostgreSQL", driverName)
 		return nil
@@ -873,7 +895,11 @@ func mysqlTargetFromConfig(settings dbcreds.Settings) dbcreds.Target {
 }
 
 // postgresTargetFromConfig describes the PostgreSQL endpoint to connect to.
-func postgresTargetFromConfig(settings dbcreds.Settings) dbcreds.Target {
+func postgresTargetFromConfig(settings dbcreds.Settings) (dbcreds.Target, error) {
+	port, err := configuredPostgresPort()
+	if err != nil {
+		return dbcreds.Target{}, err
+	}
 	params := map[string]string{}
 	for key, value := range common.GetMapConfig(postgresExtraParams) {
 		params[key] = value
@@ -882,11 +908,11 @@ func postgresTargetFromConfig(settings dbcreds.Settings) dbcreds.Target {
 	return dbcreds.Target{
 		Driver: dbcreds.DriverPostgreSQL,
 		Host:   common.GetStringConfigWithDefault(postgresHost, "postgresql"),
-		Port:   strconv.Itoa(common.GetIntConfigWithDefault(postgresPort, 5432)),
+		Port:   strconv.Itoa(port),
 		User:   common.GetStringConfigWithDefault(postgresUser, "user"),
 		Params: params,
 		TLS:    settings.TLSOptions(),
-	}
+	}, nil
 }
 
 // newDBCredentialProvider builds the configured provider and reports a password

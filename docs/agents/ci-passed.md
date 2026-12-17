@@ -66,7 +66,7 @@ failed producer or another required check.
 | Any author, membership, or bot status; no `ok-to-test` | Assess the same current-head CI evidence | Author-independent publisher and recovery |
 | Expected workflow queued, running, or waiting | Pending; no success label | Trusted PR base workflow definitions and current Actions run state |
 | Expected workflow absent | Pending for 15 minutes from the first status on this SHA (or a later base retarget), then failure | Durable status history and PR timeline |
-| Open PR check visible before its GitHub Actions workflow | Pending for up to 15 minutes from check start or a later base retarget, then failure. An explicit failure still wins immediately. | Match the check suite ID against workflow runs on the exact head SHA |
+| Open PR check visible before its GitHub Actions workflow | Pending for up to 15 minutes from check start or a later base retarget, then failure. Start times up to 60 seconds ahead of the runner clock count as now. Malformed timestamps, larger clock skew and explicit check failures fail immediately. | Match the check suite ID against workflow runs on the exact head SHA |
 | Expected workflow cancelled or unsuccessful | Failure, even while other work is pending | Current Actions run state |
 | Other discovered check pending or unsuccessful | Pending or failure respectively; known failures take precedence | Structured check-run assessment and Tide contexts |
 | API or malformed evidence | Failure; no inferred success | Strict evidence validation |

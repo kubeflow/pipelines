@@ -581,20 +581,29 @@ func TestRunLogAuthorizationOutage(t *testing.T) {
 // Capture glog in a child process without redirecting the whole test suite's stderr.
 func TestRunLogDatabaseDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
-		pattern, cause string
-		count          int
+		name, pattern, cause string
+		count                int
 	}{
-		{"^TestRunLogArchiveContextDatabaseFailure$/^multiUser=false$", "database is closed", 2},
-		{"^TestRunLogArchiveContextDatabaseFailure$/^multiUser=true$", "database is closed", 1},
-		{"^TestRunLogAuthorizationOutage$/^timeout$", "context deadline exceeded", 1},
+		{"standalone", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=false$", "database is closed", 2},
+		{"multi_user", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=true$", "database is closed", 1},
+		{"review_timeout", "^TestRunLogAuthorizationOutage$/^timeout$", "context deadline exceeded", 1},
+		{"missing_run", "^TestRunLogAuthorizationOutage$/^timeout$", "Run log denied: NotFound", 1},
+		{"pod_ownership", "^TestReadRunLog_PodNotFromRun$", "Run log denied: PermissionDenied", 1},
 	} {
-		t.Run(tc.pattern, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+tc.pattern, "-logtostderr")
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", output)
 			count := 0
 			for _, line := range strings.Split(string(output), "\n") {
-				if strings.Contains(line, "Failed to read run log. Error:") && strings.Contains(line, tc.cause) {
+				denied := strings.Contains(line, "Run log denied:")
+				if denied {
+					require.True(t, strings.HasPrefix(line, "I"), line)
+					for _, private := range []string{"user@google.com", "missing-run", "victim-pod", "ns1"} {
+						require.NotContains(t, line, private)
+					}
+				}
+				if (denied || strings.Contains(line, "Failed to read run log. Error:")) && strings.Contains(line, tc.cause) {
 					count++
 				}
 			}
