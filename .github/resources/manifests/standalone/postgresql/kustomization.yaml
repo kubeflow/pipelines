@@ -13,6 +13,7 @@ kind: Kustomization
 #    Kind registry, which is standard practice for all CI tests.
 components:
   - ../../components/preloaded-alpine
+  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../base
@@ -115,6 +116,3 @@ replacements:
           name: cache-server
         fieldPaths:
           - spec.template.spec.dnsConfig.searches.[=NAMESPACE.svc.cluster.local]
-
-components:
-  - ../../components/preloaded-storage-bootstrap

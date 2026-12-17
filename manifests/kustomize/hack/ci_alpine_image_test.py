@@ -52,6 +52,20 @@ class CiAlpineImageTest(unittest.TestCase):
             with self.subTest(overlay=overlay):
                 self.check_helpers(resources, pin)
 
+    def test_storage_preload_coexists_with_alpine(self) -> None:
+        for overlays, expected in ((self.ci_resources, 'IfNotPresent'),
+                                   (self.production_resources, 'Always')):
+            for overlay, resources in overlays.items():
+                with self.subTest(overlay=overlay):
+                    policies = [
+                        container.get('imagePullPolicy') for obj in resources
+                        if obj['kind'] == 'Deployment'
+                        for container in obj['spec']['template']['spec'].get(
+                            'initContainers', [])
+                        if container['name'] == 'prepare-storage-credentials'
+                    ]
+                    self.assertEqual(policies, [expected])
+
     def check_helpers(self, resources: list[dict], expected: str) -> None:
         helpers = [
             container for obj in resources if obj['kind'] == 'Deployment'
