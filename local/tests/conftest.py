@@ -95,6 +95,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 print('fake API server on', port, flush=True)
+print('engine', os.environ.get('RUNTIME_ENGINE'), flush=True)
 print('executor', os.environ.get('RUNTIME_EXECUTOR'), os.environ.get('RUNTIME_SUBPROCESS_PYTHON'), flush=True)
 http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
 """

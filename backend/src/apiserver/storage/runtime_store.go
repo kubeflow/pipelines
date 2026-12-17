@@ -29,11 +29,12 @@ import (
 // RuntimeStore persists the coordination state of the KFP-owned runtime:
 // which executor runs a run, and the attempts in flight.
 //
-// The runtime is the engine that executes runs when the server does not use
-// Argo Workflows. KFP then interprets the pipeline itself and starts each
-// task through the executor named by Runtime.Executor: "docker" runs a task
-// as a container, "subprocess" as a process of the host. Runs that Argo
-// Workflows executes have nothing in this store.
+// The runtime is the engine that executes runs when the server is configured
+// with Runtime.Engine=kfp in place of Argo Workflows. KFP then interprets the
+// pipeline itself and starts each task through the executor named by
+// Runtime.Executor: "docker" runs a task as a container, "subprocess" as a
+// process of the host. Runs that Argo Workflows executes have nothing in this
+// store.
 type RuntimeStore struct {
 	db *gorm.DB
 }

@@ -16,6 +16,7 @@ package common
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -230,26 +231,52 @@ func GetDurationConfigWithDefault(configName string, value time.Duration) time.D
 	return duration
 }
 
+// RuntimeEngine names what executes runs: RuntimeEngineArgo, which is also
+// what an unset or empty value means, or RuntimeEngineKFP.
+const RuntimeEngine = "Runtime.Engine"
+
+const (
+	// RuntimeEngineArgo executes runs as Argo Workflows on a cluster.
+	RuntimeEngineArgo = "argo"
+	// RuntimeEngineKFP executes runs on the KFP-owned runtime, which needs
+	// neither Kubernetes nor Argo Workflows.
+	RuntimeEngineKFP = "kfp"
+)
+
 // RuntimeExecutor names the workload executor of the KFP-owned runtime, such
-// as "docker". When it is empty, runs execute on Argo Workflows.
+// as "docker". It is required with RuntimeEngineKFP and refused without it.
 const RuntimeExecutor = "Runtime.Executor"
 
-// startedWithRuntimeExecutor is the executor the server started with, once
-// FixRuntimeExecutor was called.
-var startedWithRuntimeExecutor atomic.Pointer[string]
+// runtimeSelection is the engine a server executes runs on and, for the KFP
+// runtime, its executor.
+type runtimeSelection struct {
+	engine, executor string
+}
 
-// FixRuntimeExecutor makes the runtime the server starts with the one it
-// keeps until it exits, and returns its executor.
+// startedWithRuntime is what the server started with, once FixRuntime was
+// called.
+var startedWithRuntime atomic.Pointer[runtimeSelection]
+
+// FixRuntime makes the engine and the executor the server starts with the
+// ones it keeps until it exits.
 //
 // The configuration file is watched and reloaded, but the clients, the
-// interceptors and the worker of a runtime are only set up at startup. If
+// interceptors and the worker of an engine are only set up at startup. If
 // request handling followed a reloaded value, a server that started for Argo
 // Workflows would accept runs for a runtime that has no worker, and the other
-// way around. Changing the runtime therefore takes a restart.
-func FixRuntimeExecutor() string {
-	executor := ConfiguredRuntimeExecutor()
-	startedWithRuntimeExecutor.Store(&executor)
-	return executor
+// way around. Changing either therefore takes a restart.
+func FixRuntime() {
+	startedWithRuntime.Store(&runtimeSelection{engine: ConfiguredRuntimeEngine(), executor: ConfiguredRuntimeExecutor()})
+}
+
+// ConfiguredRuntimeEngine returns the engine the configuration names right
+// now, which differs from GetRuntimeEngine after the configuration was
+// changed under a running server.
+func ConfiguredRuntimeEngine() string {
+	if engine := GetStringConfigWithDefault(RuntimeEngine, ""); engine != "" {
+		return engine
+	}
+	return RuntimeEngineArgo
 }
 
 // ConfiguredRuntimeExecutor returns the executor the configuration names
@@ -259,19 +286,51 @@ func ConfiguredRuntimeExecutor() string {
 	return GetStringConfigWithDefault(RuntimeExecutor, "")
 }
 
+// GetRuntimeEngine returns the engine this server executes runs on.
+func GetRuntimeEngine() string {
+	if started := startedWithRuntime.Load(); started != nil {
+		return started.engine
+	}
+	return ConfiguredRuntimeEngine()
+}
+
 // GetRuntimeExecutor returns the KFP runtime executor this server runs with,
 // or "" for an Argo Workflows deployment.
 func GetRuntimeExecutor() string {
-	if started := startedWithRuntimeExecutor.Load(); started != nil {
-		return *started
+	if started := startedWithRuntime.Load(); started != nil {
+		return started.executor
 	}
 	return ConfiguredRuntimeExecutor()
+}
+
+// ValidateRuntime reports why the server cannot start on the engine and the
+// executor it runs with. executors are the executors of the KFP runtime.
+func ValidateRuntime(executors []string) error {
+	engine, executor := GetRuntimeEngine(), GetRuntimeExecutor()
+	known := strings.Join(executors, ", ")
+	switch engine {
+	case RuntimeEngineArgo:
+		if executor != "" {
+			return fmt.Errorf("%s=%q is set, and the engine is %s, which has no executor; set %s=%s to execute runs with it, or unset %s",
+				RuntimeExecutor, executor, RuntimeEngineArgo, RuntimeEngine, RuntimeEngineKFP, RuntimeExecutor)
+		}
+	case RuntimeEngineKFP:
+		if executor == "" {
+			return fmt.Errorf("%s=%s needs %s; use one of: %s", RuntimeEngine, RuntimeEngineKFP, RuntimeExecutor, known)
+		}
+		if !slices.Contains(executors, executor) {
+			return fmt.Errorf("%s=%q is not a supported executor; use one of: %s", RuntimeExecutor, executor, known)
+		}
+	default:
+		return fmt.Errorf("%s=%q is not a supported engine; use one of: %s, %s", RuntimeEngine, engine, RuntimeEngineArgo, RuntimeEngineKFP)
+	}
+	return nil
 }
 
 // UsesKFPRuntime reports whether runs execute on the KFP-owned runtime, which
 // needs neither Kubernetes nor Argo Workflows.
 func UsesKFPRuntime() bool {
-	return GetRuntimeExecutor() != ""
+	return GetRuntimeEngine() == RuntimeEngineKFP
 }
 
 func IsMultiUserMode() bool {

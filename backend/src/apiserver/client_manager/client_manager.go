@@ -465,10 +465,10 @@ func validateKFPRuntimeOptions(options *Options) error {
 		return nil
 	}
 	if common.IsMultiUserMode() {
-		return fmt.Errorf("%s=%q does not support multi-user mode; disable multi-user mode or unset %s", common.RuntimeExecutor, common.GetRuntimeExecutor(), common.RuntimeExecutor)
+		return fmt.Errorf("%s=%s does not support multi-user mode; disable multi-user mode or unset %s", common.RuntimeEngine, common.RuntimeEngineKFP, common.RuntimeEngine)
 	}
 	if options.UsePipelineKubernetesStorage || options.GlobalKubernetesWebhookMode {
-		return fmt.Errorf("%s=%q cannot store pipelines in Kubernetes or serve Kubernetes webhooks; use the database pipeline store", common.RuntimeExecutor, common.GetRuntimeExecutor())
+		return fmt.Errorf("%s=%s cannot store pipelines in Kubernetes or serve Kubernetes webhooks; use the database pipeline store", common.RuntimeEngine, common.RuntimeEngineKFP)
 	}
 	return nil
 }

@@ -235,6 +235,7 @@ func (s *server) environment() []string {
 		"DBDRIVERNAME=sqlite",
 		"DBCONFIG_SQLITECONFIG_PATH=" + filepath.Join(s.data, "metadata.sqlite"),
 		"OBJECTSTORECONFIG_LOCALROOT=" + s.artifactRoot(),
+		"RUNTIME_ENGINE=kfp",
 		"RUNTIME_EXECUTOR=" + s.executor,
 		"POD_NAMESPACE=local",
 	}, s.extraEnvironment...)

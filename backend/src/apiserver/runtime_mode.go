@@ -152,9 +152,17 @@ func kfpRuntimeRejection(fullMethod string) string {
 	return notPortedYet
 }
 
+// validateRuntime reports why this server cannot start on the engine and the
+// executor it is configured with. It is asked before anything is set up, so
+// that a server which executes no runs itself (Runtime.Worker=external)
+// refuses an executor nobody knows as well.
+func validateRuntime() error {
+	return common.ValidateRuntime(executors.Types())
+}
+
 func kfpRuntimeMessage(operation, reason string) string {
 	return fmt.Sprintf("%s is not available on this deployment, which runs pipelines on the KFP runtime (%s=%s). %s",
-		operation, common.RuntimeExecutor, common.GetRuntimeExecutor(), reason)
+		operation, common.RuntimeEngine, common.RuntimeEngineKFP, reason)
 }
 
 // kfpRuntimeInterceptor rejects methods that need Kubernetes.
@@ -481,7 +489,7 @@ func collectGarbageHandler(collector garbageCollector) http.HandlerFunc {
 // from executing the same run.
 func runIndependentWorker(ctx context.Context, clients *cm.ClientManager, tlsCfg *tls.Config, held *kfpruntime.WorkerLock) error {
 	if !common.UsesKFPRuntime() {
-		return fmt.Errorf("-runtimeWorkerOnly needs the KFP runtime; set %s", common.RuntimeExecutor)
+		return fmt.Errorf("-runtimeWorkerOnly needs the KFP runtime; set %s=%s and %s", common.RuntimeEngine, common.RuntimeEngineKFP, common.RuntimeExecutor)
 	}
 	layout, err := kfpRuntimeWorkerLayout()
 	if err != nil {

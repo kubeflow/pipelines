@@ -72,7 +72,7 @@ func TestValidateKFPRuntimeOptions(t *testing.T) {
 	require.NoError(t, validateKFPRuntimeOptions(&Options{UsePipelineKubernetesStorage: true}),
 		"Argo deployments are not restricted")
 
-	setConfig(t, map[string]interface{}{common.RuntimeExecutor: "docker", common.MultiUserMode: false})
+	setConfig(t, map[string]interface{}{common.RuntimeEngine: common.RuntimeEngineKFP, common.RuntimeExecutor: "docker", common.MultiUserMode: false})
 	require.NoError(t, validateKFPRuntimeOptions(&Options{}))
 	require.ErrorContains(t, validateKFPRuntimeOptions(&Options{UsePipelineKubernetesStorage: true}), "cannot store pipelines in Kubernetes")
 	require.ErrorContains(t, validateKFPRuntimeOptions(&Options{GlobalKubernetesWebhookMode: true}), "cannot store pipelines in Kubernetes")

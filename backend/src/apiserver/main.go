@@ -229,9 +229,12 @@ func main() {
 	if err := initConfig(); err != nil {
 		glog.Fatalf("Failed to initialize config: %v", err)
 	}
-	// Everything below is set up for one runtime. A configuration reloaded
+	// Everything below is set up for one engine. A configuration reloaded
 	// later must not make request handling follow another.
-	common.FixRuntimeExecutor()
+	common.FixRuntime()
+	if err := validateRuntime(); err != nil {
+		refuseToStart("Failed to select the engine that executes runs: %v", err)
+	}
 	if _, err := common.GetPipelineSizeLimits(); err != nil {
 		glog.Fatalf("Failed to initialize pipeline size limits: %v", err)
 	}
@@ -957,9 +960,14 @@ func initConfig() error {
 		if err := viper.ReadInConfig(); err != nil {
 			glog.Errorf("Failed to reload config: %v", err)
 		}
-		if configured, running := common.ConfiguredRuntimeExecutor(), common.GetRuntimeExecutor(); configured != running {
-			glog.Errorf("%s was changed from %q to %q. The server keeps running with %q: restart it for the change to take effect",
-				common.RuntimeExecutor, running, configured, running)
+		for setting, values := range map[string][2]string{
+			common.RuntimeEngine:   {common.GetRuntimeEngine(), common.ConfiguredRuntimeEngine()},
+			common.RuntimeExecutor: {common.GetRuntimeExecutor(), common.ConfiguredRuntimeExecutor()},
+		} {
+			if running, configured := values[0], values[1]; configured != running {
+				glog.Errorf("%s was changed from %q to %q. The server keeps running with %q: restart it for the change to take effect",
+					setting, running, configured, running)
+			}
 		}
 		if err := common.InitializeWorkflowIdentityMode(); err != nil {
 			glog.Fatalf("Invalid workflow identity configuration: %v", err)

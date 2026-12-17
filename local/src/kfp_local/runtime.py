@@ -177,6 +177,9 @@ def api_server_process(
             # user's shell would leave that to a worker which nothing here
             # starts, and every run pending.
             'RUNTIME_WORKER': 'embedded',
+            # The KFP runtime in place of Argo Workflows, which is what the
+            # server executes runs on when nothing is set.
+            'RUNTIME_ENGINE': 'kfp',
             'RUNTIME_EXECUTOR': executor,
             # Set also when it is empty, so that a list of the user's shell
             # does not let other pages in.

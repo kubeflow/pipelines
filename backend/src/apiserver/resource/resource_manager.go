@@ -473,7 +473,7 @@ func (r *ResourceManager) ArchiveExperiment(ctx context.Context, experimentId st
 			return util.NewFailedPreconditionError(
 				fmt.Errorf("experiment %s has recurring runs", experimentId),
 				"Failed to archive experiment %v: it has recurring runs, such as %v, which were created for Argo Workflows and have to be disabled with it. This server runs pipelines on the KFP runtime (%s=%s) and cannot reach them. Use a server without that setting to archive the experiment",
-				experimentId, jobs[0].UUID, common.RuntimeExecutor, common.GetRuntimeExecutor())
+				experimentId, jobs[0].UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 		}
 		for _, job := range jobs {
 			k8sNamespace := job.Namespace

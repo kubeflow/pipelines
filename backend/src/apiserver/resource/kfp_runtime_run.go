@@ -114,11 +114,11 @@ func (r *ResourceManager) runEngine(run *model.Run, operation string) (bool, err
 	case owned && !common.UsesKFPRuntime():
 		return false, util.NewFailedPreconditionError(
 			fmt.Errorf("run %s belongs to the KFP runtime", run.UUID),
-			"Failed to %s run %s: it was created on the KFP runtime, and this server runs pipelines on Argo Workflows. Use a server configured with %s", operation, run.UUID, common.RuntimeExecutor)
+			"Failed to %s run %s: it was created on the KFP runtime, and this server runs pipelines on Argo Workflows. Use a server configured with %s=%s", operation, run.UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 	case !owned && common.UsesKFPRuntime():
 		return false, util.NewFailedPreconditionError(
 			fmt.Errorf("run %s does not belong to the KFP runtime", run.UUID),
-			"Failed to %s run %s: it was created for Argo Workflows, and this server runs pipelines on the KFP runtime (%s=%s). Use a server without that setting", operation, run.UUID, common.RuntimeExecutor, common.GetRuntimeExecutor())
+			"Failed to %s run %s: it was created for Argo Workflows, and this server runs pipelines on the KFP runtime (%s=%s). Use a server without that setting", operation, run.UUID, common.RuntimeEngine, common.RuntimeEngineKFP)
 	}
 	return owned, nil
 }

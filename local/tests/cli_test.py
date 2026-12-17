@@ -411,6 +411,7 @@ def test_subprocess_executor_needs_no_docker(
     launcher.start('server', '--executor', 'subprocess')
     log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
     # Tasks get virtual environments of the Python that runs the command.
+    assert 'engine kfp' in log
     assert f'executor subprocess {sys.executable}' in log
     assert launcher.interrupt() == 0
 
@@ -418,6 +419,7 @@ def test_subprocess_executor_needs_no_docker(
 def test_docker_is_the_default_executor(launcher: Launcher) -> None:
     launcher.start('server')
     log = (launcher.data_dir / instance.LOGS / 'apiserver.log').read_text()
+    assert 'engine kfp' in log
     assert 'executor docker None' in log
     assert launcher.interrupt() == 0
 

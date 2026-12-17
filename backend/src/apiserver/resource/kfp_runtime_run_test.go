@@ -37,8 +37,12 @@ import (
 // useKFPRuntime selects the KFP runtime for one test.
 func useKFPRuntime(t *testing.T) {
 	t.Helper()
-	previous := viper.Get(common.RuntimeExecutor)
-	t.Cleanup(func() { viper.Set(common.RuntimeExecutor, previous) })
+	previousEngine, previousExecutor := viper.Get(common.RuntimeEngine), viper.Get(common.RuntimeExecutor)
+	t.Cleanup(func() {
+		viper.Set(common.RuntimeEngine, previousEngine)
+		viper.Set(common.RuntimeExecutor, previousExecutor)
+	})
+	viper.Set(common.RuntimeEngine, common.RuntimeEngineKFP)
 	viper.Set(common.RuntimeExecutor, "docker")
 }
 
@@ -224,10 +228,14 @@ func TestDeleteExperiment_AServerOnArgoKeepsAnExperimentWithUnfinishedKFPRuntime
 	store, manager, experiment := initWithExperiment(t)
 	defer store.Close()
 	ctx := context.Background()
-	previous := viper.Get(common.RuntimeExecutor)
-	t.Cleanup(func() { viper.Set(common.RuntimeExecutor, previous) })
+	previousEngine, previousExecutor := viper.Get(common.RuntimeEngine), viper.Get(common.RuntimeExecutor)
+	t.Cleanup(func() {
+		viper.Set(common.RuntimeEngine, previousEngine)
+		viper.Set(common.RuntimeExecutor, previousExecutor)
+	})
 
 	// Accepted by a server on the KFP runtime, and still pending.
+	viper.Set(common.RuntimeEngine, common.RuntimeEngineKFP)
 	viper.Set(common.RuntimeExecutor, "docker")
 	created, err := manager.CreateRun(ctx, &model.Run{
 		DisplayName:  "run1",
@@ -238,6 +246,7 @@ func TestDeleteExperiment_AServerOnArgoKeepsAnExperimentWithUnfinishedKFPRuntime
 
 	// The request to delete its experiment reaches a server on Argo
 	// Workflows.
+	viper.Set(common.RuntimeEngine, common.RuntimeEngineArgo)
 	viper.Set(common.RuntimeExecutor, "")
 	require.False(t, common.UsesKFPRuntime())
 	err = manager.DeleteExperiment(experiment.UUID)
@@ -421,6 +430,7 @@ func TestRuns_AreStoppedAndDeletedOnlyByTheirOwnEngine(t *testing.T) {
 	assert.NotEqual(t, model.RuntimeStateCancelling, stored.State, "no stop request is recorded for a run this server cannot stop")
 
 	// And after the server was restarted for Argo, it leaves the runtime's.
+	viper.Set(common.RuntimeEngine, common.RuntimeEngineArgo)
 	viper.Set(common.RuntimeExecutor, "")
 	refused(manager.TerminateRun(ctx, onRuntime.UUID), "created on the KFP runtime")
 	refused(manager.DeleteRun(ctx, onRuntime.UUID), "created on the KFP runtime")
@@ -430,6 +440,7 @@ func TestRuns_AreStoppedAndDeletedOnlyByTheirOwnEngine(t *testing.T) {
 
 	// Each engine still handles its own.
 	require.NoError(t, manager.TerminateRun(ctx, onArgo.UUID))
+	viper.Set(common.RuntimeEngine, common.RuntimeEngineKFP)
 	viper.Set(common.RuntimeExecutor, "docker")
 	require.NoError(t, manager.TerminateRun(ctx, onRuntime.UUID))
 }

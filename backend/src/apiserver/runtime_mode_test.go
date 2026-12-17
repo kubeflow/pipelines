@@ -38,11 +38,20 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// useKFPRuntime selects the KFP runtime for one test.
+// useKFPRuntime selects the KFP runtime with an executor for one test, or
+// Argo Workflows when no executor is named.
 func useKFPRuntime(t *testing.T, executor string) {
 	t.Helper()
-	previous := viper.Get(common.RuntimeExecutor)
-	t.Cleanup(func() { viper.Set(common.RuntimeExecutor, previous) })
+	previousEngine, previousExecutor := viper.Get(common.RuntimeEngine), viper.Get(common.RuntimeExecutor)
+	t.Cleanup(func() {
+		viper.Set(common.RuntimeEngine, previousEngine)
+		viper.Set(common.RuntimeExecutor, previousExecutor)
+	})
+	engine := common.RuntimeEngineKFP
+	if executor == "" {
+		engine = common.RuntimeEngineArgo
+	}
+	viper.Set(common.RuntimeEngine, engine)
 	viper.Set(common.RuntimeExecutor, executor)
 }
 
@@ -75,6 +84,19 @@ func TestKFPRuntimeClassifiesEveryAPIMethod(t *testing.T) {
 	}
 }
 
+// The server knows the executors of the runtime when it starts, whether or
+// not it is the one that executes the runs.
+func TestValidateRuntime_KnowsTheExecutorsOfTheRuntime(t *testing.T) {
+	for _, executor := range []string{"docker", "subprocess"} {
+		useKFPRuntime(t, executor)
+		require.NoError(t, validateRuntime(), executor)
+	}
+	useKFPRuntime(t, "podman")
+	require.ErrorContains(t, validateRuntime(), `Runtime.Executor="podman" is not a supported executor; use one of: docker, subprocess`)
+	useKFPRuntime(t, "")
+	require.NoError(t, validateRuntime(), "Argo Workflows needs no executor")
+}
+
 func TestKFPRuntimeInterceptor(t *testing.T) {
 	useKFPRuntime(t, "docker")
 	called := false
@@ -102,7 +124,7 @@ func TestKFPRuntimeInterceptor(t *testing.T) {
 		assert.False(t, called, method)
 		assert.Equal(t, codes.Unimplemented, status.Code(err), method)
 		assert.Contains(t, err.Error(), wantReason, method)
-		assert.Contains(t, err.Error(), "Runtime.Executor=docker", method)
+		assert.Contains(t, err.Error(), "Runtime.Engine=kfp", method)
 	}
 }
 
