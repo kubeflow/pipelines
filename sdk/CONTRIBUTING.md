@@ -133,5 +133,13 @@ Note: `kfp` is not currently fully mypy-compliant. Consider substituting the pat
 #### Pre-commit [Recommended]
 Consider using [`pre-commit`](https://github.com/pre-commit/pre-commit) with the provided [`.pre-commit-config.yaml`](https://github.com/kubeflow/pipelines/blob/master/.pre-commit-config.yaml) to implement the above changes:
 ```sh
+# Install the git hook scripts (runs automatically on git commit)
 uv run pre-commit install
+
+# Run manually on staged files
+uv run pre-commit run
+
+# Run manually on specific files
+uv run pre-commit run --files <path/to/file>
+
 ```
