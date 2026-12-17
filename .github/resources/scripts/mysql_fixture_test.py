@@ -214,8 +214,20 @@ retry() { :; }
         self.assertNotIn('MY-010021', result.stderr)
         self.assertNotIn('detail', result.stderr)
 
+    def test_repeated_abort_codes_reported_once_per_attempt(self) -> None:
+        result = self.deploy(READY='no')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('PATCH '), 1)
+        for code in ('MY-010457', 'MY-010119'):
+            self.assertEqual(result.stderr.count(code), 2)
+
     def test_failed_recovery_rollout_stops_before_sql_retry(self) -> None:
-        result = self.deploy(ROLLOUT_ERROR='yes')
+        result = self.deploy(
+            ROLLOUT_ERROR='yes',
+            REPLACEMENT_LOG='[ERROR] [MY-012345] private\n[ERROR] [MY-010119] Aborting',
+        )
+        self.assertEqual(result.stderr.count('MY-012345'), 1)
+        self.assertNotIn('private', result.stderr)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.count('PATCH '), 1)
         self.assertNotIn('MySQL TCP query ready', result.stdout)
