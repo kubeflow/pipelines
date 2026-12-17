@@ -31,7 +31,8 @@ The existing log reader switch stays opt-in until the rollout checks pass.
 - [Motivation](#motivation) · [Security examples](#recent-security-examples) ·
   [Proposal](#proposal) · [Design details](#design-details)
 - [API changes](#api-change-inventory) · [Compatibility](#transport-and-compatibility) ·
-  [Content delivery](#content-delivery) · [Permissions](#shared-identity-authorization-and-error-contracts) ·
+  [Content delivery](#content-delivery) ·
+  [Permissions](#shared-identity-authorization-and-error-contracts) ·
   [Diagnostics](#task-diagnostics-and-events) ·
   [Artifacts](#artifact-content-api-and-storage-authority) ·
   [Viewers](#viewer-lifecycle-and-proxy-sessions) · [Logs](#logs-and-source-identity) ·
@@ -257,7 +258,9 @@ turning on `STREAM_LOGS_FROM_SERVER_API` in the UI. That change still requires
 **Optional path.** A future extension could let a client request a short-lived
 download from an approved storage endpoint or transfer service. Require explicit
 operator enablement and client opt-in. Review the separate grant operation with its
-first consumer. Neither delegation nor a transfer service is required for 3.0,
+first consumer. A client must confirm support before requesting a grant. Do not
+interpret an error on the normal read route as support for another transport.
+Neither delegation nor a transfer service is required for 3.0,
 UI separation or retirement of the direct Node reader.
 
 - The backend selects the destination and representation. Verify the caller, tenant,
@@ -750,10 +753,11 @@ reads per browser query client and honors retry delays. [#16517] preserves diagn
 causes for log access checks. [#16519] adds isolation, follow recovery and submission
 tests. The saturation checks require an API image with admission controls.
 
-The [paired reader comparison][reader-results] used an earlier build of [#16518]. All 12,480 finite reads matched the expected
-bytes. API delivery started sooner, but 256 KiB archived logs took about 2.5 times
-as long to finish in both modes. Some unrelated operations exceeded the 10% p95
-budget against their own no-log baselines. This run does not qualify a release.
+The [paired reader comparison][reader-results] used an earlier build of [#16518].
+All 12,480 finite reads matched the expected bytes. API delivery started sooner,
+but 256 KiB archived logs took about 2.5 times as long to finish in both modes.
+Some unrelated operations exceeded the 10% p95 budget against their own no-log
+baselines. This run does not qualify a release.
 
 Before switching, investigate archive completion separately from startup and repeat
 the write workload on the proposed release images. Track admission verification and
