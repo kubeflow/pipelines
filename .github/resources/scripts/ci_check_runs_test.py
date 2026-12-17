@@ -581,6 +581,36 @@ class CheckRunsTest(unittest.TestCase):
             {'data': {'total_count': 100 + len(second), 'check_runs': second}},
         ]
 
+    def test_invalid_page_fails_before_retrying_drift(self) -> None:
+        first = [external(id=i + 1, name=f'DCO {i}') for i in range(100)]
+        for initial_total in (101, 102):
+            for ids in [(100, 100), (100, None), (101, 0), (101, 101)]:
+                with self.subTest(initial_total=initial_total, ids=ids):
+                    second = [external(id=value) for value in ids]
+                    pages = [
+                        {
+                            'data': {
+                                'total_count': initial_total,
+                                'check_runs': first,
+                            }
+                        },
+                        {'data': {'total_count': 102, 'check_runs': second}},
+                        # A clean retry must never mask a malformed page.
+                        {
+                            'data': {
+                                'total_count': 1,
+                                'check_runs': [external()],
+                            }
+                        },
+                    ]
+                    result = verify(runs=[], responses={'check_runs': pages})
+                    self.assertEqual(result['state'], 'failure')
+                    self.assertIn(
+                        'missing or duplicate record ID', result['reasons'][0]
+                    )
+                    self.assertEqual(self.check_pages(result), [1, 2])
+                    self.assertEqual(result['delays'], [])
+
     def test_restart_changed_collection_uses_only_fresh_checks(self) -> None:
         for duplicate, fresh, expected in [
             (False, external(), 'success'),

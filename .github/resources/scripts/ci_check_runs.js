@@ -65,14 +65,19 @@ async function readSnapshot(route, field, options) {
         data.total_count >= 1000 || !Array.isArray(data[field]) || data[field].length > 100) {
       throw new Error(`${field}: incomplete API collection`);
     }
+    // Validate the entire page before drift can trigger a retry.
+    const pageIds = new Set();
+    for (const record of data[field]) {
+      if (!positiveId(record?.id) || pageIds.has(record.id)) {
+        throw new Error(`${field}: missing or duplicate record ID`);
+      }
+      pageIds.add(record.id);
+    }
     if (total !== null && total !== data.total_count) {
       throw new CollectionChanged(`${field}: total changed from ${total} to ${data.total_count} on page ${page}`);
     }
     total = data.total_count;
     for (const record of data[field]) {
-      if (!positiveId(record?.id) || firstPage.get(record.id) === page) {
-        throw new Error(`${field}: missing or duplicate record ID`);
-      }
       if (firstPage.has(record.id)) {
         throw new CollectionChanged(`${field}: duplicate record across pages ${firstPage.get(record.id)} and ${page}`);
       }
