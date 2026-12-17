@@ -207,6 +207,69 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
         steps._update_changelog(self.context, selected)
         self.assertEqual(path.read_text(), text)
 
+    def test_sync_removes_only_published_guidance_after_preparation(
+        self,
+    ) -> None:
+        path = self.root / 'CHANGELOG.md'
+        header = 'Changelog\n\n## Unreleased\n\n'
+        history = '## 2.1.0\n\nReviewed history.\n'
+        published = (
+            '### Migration\n\nBack up the database.\n\n'
+            '### Upgrade notes\n\n- Read [the guide](docs/upgrade.md).\n'
+            '- Restart the server.\n\n'
+        )
+        path.write_text(header + published + history)
+        self.context.runner.dry_run = False
+        selected = steps._notes_range(self.context, 'backend')
+        self.context.metadata = core.ReleaseMetadata.from_version(
+            'minor', '2.2.0'
+        )
+        steps._update_changelog(self.context, selected)
+        tagged = path.read_text()
+
+        path.write_text(header + published + history)
+        steps._sync_changelog(path, tagged, '2.2.0')
+        self.assertEqual(path.read_text().split('## 2.2.0', 1)[0], header)
+
+        # New and edited notes landed on main while the release was in flight.
+        development = published.replace(
+            '- Restart the server.',
+            '- Restart the new worker.\n- Keep this new note.',
+        )
+        path.write_text(header + development + history)
+        steps._sync_changelog(path, tagged, '2.2.0')
+        result = path.read_text()
+        self.assertEqual(
+            result.split('## 2.2.0', 1)[0],
+            header
+            + '### Upgrade notes\n\n- Restart the new worker.\n- Keep this new note.\n\n',
+        )
+        self.assertEqual(result.count('Back up the database.'), 1)
+        self.assertEqual(result.count('Read [the guide]'), 1)
+        self.assertTrue(result.endswith(history))
+        steps._sync_changelog(path, tagged, '2.2.0')
+        self.assertEqual(path.read_text(), result)
+
+    def test_sync_pins_only_release_links_to_the_tag(self) -> None:
+        path = self.root / 'CHANGELOG.md'
+        original = 'Changelog\n\n## Unreleased\n\n[Future](docs/future.md)\n\n'
+        path.write_text(original)
+        tagged = (
+            '## 2.2.0 (2026-10-27)\n\n'
+            '[Upgrade](docs/upgrade.md#steps) and [SDK](./sdk/README.md "SDK").\n'
+            '[External](https://example.org/) [Here](#notes) [Mail](mailto:a@example.org)\n'
+            'Example: `[code](docs/example.md)`\n\n'
+            '```md\n## Example\n[example](docs/example.md)\n```\n\n'
+            '[guide]: docs/guide.md\n\n## 2.1.0\n'
+        )
+        steps._sync_changelog(path, tagged, '2.2.0')
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        expected = tagged.split('## 2.1.0')[0].rstrip() + '\n'
+        expected = expected.replace('docs/upgrade.md', base + 'docs/upgrade.md')
+        expected = expected.replace('./sdk/README.md', base + 'sdk/README.md')
+        expected = expected.replace('docs/guide.md', base + 'docs/guide.md')
+        self.assertEqual(path.read_text(), original + expected)
+
     def test_backend_preparation_retries_after_interrupted_write(self):
         path = self.root / 'CHANGELOG.md'
         original = (

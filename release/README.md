@@ -1134,9 +1134,11 @@ and build the SDK tag on Read the Docs. Sync checks that the exact
 `https://kubeflow-pipelines.readthedocs.io/en/sdk-<version>/` URL returns HTTP
 200 without redirecting before promoting the stable and latest aliases.
 
-Sync inserts the tagged release
-section below `## Unreleased` in `CHANGELOG.md`, preserving development notes,
-earlier history and any existing section for that version. Start or resume sync
+Sync inserts the tagged section below `## Unreleased` in `CHANGELOG.md`.
+It removes already published paragraphs and list items from the same headings
+under `Unreleased`, keeping new or edited guidance. Relative Markdown links in
+the imported section point to files at the release tag. Earlier history and
+any existing section for that version stay untouched. Start or resume sync
 with a clean working tree.
 
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
