@@ -282,7 +282,19 @@ func (s *RunLogServer) writeErrorToResponse(w http.ResponseWriter, code int, err
 }
 
 func writeRunLogError(w http.ResponseWriter, code int, cause error, publicMessage string) {
-	if code != http.StatusTooManyRequests {
+	switch code {
+	case http.StatusForbidden:
+		// The cause may include caller identity, namespace or resource names.
+		// Keep only the reason code in routine denial diagnostics.
+		reason := codes.Unknown
+		var userErr *util.UserError
+		if errors.As(cause, &userErr) {
+			reason = userErr.ExternalStatusCode()
+		}
+		glog.Infof("Run log denied: %s", reason)
+	case http.StatusTooManyRequests:
+		// Already counted by the log rejection metric.
+	default:
 		glog.Errorf("Failed to read run log. Error: %v", cause)
 	}
 	w.Header().Set("Content-Type", "application/json")
