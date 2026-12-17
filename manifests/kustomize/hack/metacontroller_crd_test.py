@@ -71,7 +71,9 @@ class MetacontrollerCrdTest(unittest.TestCase):
         crd = BASE / 'crd.yaml'
         self.assertEqual(
             hashlib.sha256(crd.read_bytes()).hexdigest(),
-            '4acc1b4899fcc7321ab7b2deff76a11a8ea6858877fc5e79df344eb57e35da45')
+            '4acc1b4899fcc7321ab7b2deff76a11a8ea6858877fc5e79df344eb57e35da45',
+            'Verify crd.yaml against the upstream release, then refresh the '
+            'vendored CRDs and their SHA-256 digest together.')
 
 
 if __name__ == "__main__":
