@@ -21,7 +21,7 @@ import { ThemeProvider, StyledEngineProvider } from '@mui/material/styles';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HashRouter } from 'react-router';
-import { cssRule } from 'typestyle';
+import { cssRule, forceRenderStyles } from 'typestyle';
 import { NavigationErrorBoundary } from './atoms/NavigationErrorBoundary';
 import Router from './components/Router';
 import { fonts, theme } from './Css';
@@ -49,6 +49,9 @@ cssRule('html, body, #root', {
   height: '100%',
   width: '100%',
 });
+
+// DagCanvas measures the root font on mount. Apply its styles before React can render.
+forceRenderStyles();
 
 initFeatures();
 

@@ -6,7 +6,7 @@ Keep these workflows complementary: this harness checks layout and styling again
 
 ## Retained historical evidence
 
-The [historical baseline in kubeflow/pipelines](https://github.com/kubeflow/pipelines/tree/63b638917a77d9fbe2804e04bfe21037e92480ba/frontend/docs/ui-modernization) contains 50 screenshots, capture manifests, traces, inventories and measurements. See [issue #14572](https://github.com/kubeflow/pipelines/issues/14572) for the scope of the original qualification.
+The [historical baseline in the jeffspahr/jeffspahr-pipelines fork](https://github.com/jeffspahr/jeffspahr-pipelines/tree/63b638917a77d9fbe2804e04bfe21037e92480ba/frontend/docs/ui-modernization) contains 50 screenshots, capture manifests, traces, inventories and measurements. See [issue #14572](https://github.com/kubeflow/pipelines/issues/14572) for the scope of the original qualification.
 
 [evidence-archive.json](evidence-archive.json) identifies the source commit and Git tree. The checksum applies only to the original downloadable archive. Use the pinned source tree to inspect the files. These measurements apply to the historical revision only.
 
