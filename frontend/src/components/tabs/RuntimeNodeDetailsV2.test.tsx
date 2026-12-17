@@ -348,6 +348,19 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['Logs', 'System Logs'])('clears retained %s on a forbidden refresh', async (tab) => {
+      const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
+      const view = renderTask(task);
+      vi.spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response('live output'))
+        .mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+      fireEvent.click(screen.getByText(tab));
+      expect(await screen.findByText('live output')).toBeVisible();
+      view.rerender(taskView({ ...task, state: PipelineTaskTaskState.SUCCEEDED }));
+      expect(await screen.findByText(/Failed to retrieve (pod|system) logs/)).toBeVisible();
+      expect(screen.queryByText('live output')).toBeNull();
+    });
+
     it.each(['Logs', 'System Logs'])(
       'gives terminal %s 120 seconds and retains the live output on timeout',
       async (tab) => {
