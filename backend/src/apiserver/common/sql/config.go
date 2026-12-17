@@ -53,7 +53,7 @@ func CreatePostgreSQLConfig(user, password, postgresHost, dbName string, postgre
 	extraParams map[string]string,
 ) (*pgx.ConnConfig, string, error) {
 	if postgresPort < 1 || postgresPort > 65535 {
-		return nil, "", fmt.Errorf("PostgreSQL port must be between 1 and 65535")
+		return nil, "", fmt.Errorf("PostgreSQL port %d must be between 1 and 65535", postgresPort)
 	}
 	// Require sslmode to be set explicitly rather than defaulting to a value.
 	// Defaulting to "disable" would silently send database traffic without
