@@ -608,8 +608,16 @@ func TestCopyLogFromArchiveReaderStopsOnSourceError(t *testing.T) {
 	src := io.MultiReader(strings.NewReader("first\nsecond\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
 	var dst bytes.Buffer
 	err := NewLogArchive("", "").CopyLogFromArchiveReader(src, &dst, ExtractLogOptions{LogFormat: LogFormatText})
-	require.ErrorContains(t, err, io.ErrUnexpectedEOF.Error())
-	assert.Equal(t, "first\n", dst.String())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, "first\nsecond\n", dst.String())
+}
+
+func TestCopyLogFromArchiveReaderSourceErrorTakesPrecedence(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("first\nsecond\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	dst := &archiveWriter{failAt: 2}
+	err := NewLogArchive("", "").CopyLogFromArchiveReader(src, dst, ExtractLogOptions{LogFormat: LogFormatText})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, 2, dst.writes)
 }
 
 func TestCopyLogFromArchiveReaderMixedRecords(t *testing.T) {

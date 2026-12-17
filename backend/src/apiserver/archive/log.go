@@ -299,11 +299,14 @@ func (a *LogArchive) CopyLogFromArchiveReader(logReader io.Reader, dst io.Writer
 			}
 		}
 	}
+	// Deliver processed records even on a read failure. Preserve the source
+	// error if flushing the buffered tail also fails.
+	flushErr := out.Flush()
 	if err := scanner.Err(); err != nil {
 		return util.NewInternalServerError(err, "error in scanning the log lines")
 	}
-	if err := out.Flush(); err != nil {
-		return util.NewInternalServerError(err, "error flushing archived log")
+	if flushErr != nil {
+		return util.NewInternalServerError(flushErr, "error flushing archived log")
 	}
 	return nil
 }
