@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,9 +57,11 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
+	"github.com/kubeflow/pipelines/backend/src/v2/objectstore"
 	"github.com/spf13/viper"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -203,6 +207,11 @@ func (c *ClientManager) DefaultExperimentStore() storage.DefaultExperimentStoreI
 	return c.defaultExperimentStore
 }
 
+// RuntimeStore returns the coordination state of the KFP runtime.
+func (c *ClientManager) RuntimeStore() *storage.RuntimeStore {
+	return storage.NewRuntimeStore(c.backfillDB)
+}
+
 func (c *ClientManager) ObjectStore() storage.ObjectStore {
 	return c.objectStore
 }
@@ -251,6 +260,10 @@ func (c *ClientManager) init(options *Options) error {
 	c.uuid = util.NewUUIDGenerator()
 
 	var pipelineStoreForRef storage.PipelineStoreInterface
+
+	if err := validateKFPRuntimeOptions(options); err != nil {
+		return err
+	}
 
 	if options.UsePipelineKubernetesStorage || options.GlobalKubernetesWebhookMode {
 		glog.Info("Initializing controller client...")
@@ -352,11 +365,16 @@ func (c *ClientManager) init(options *Options) error {
 	// insufficient for highly parallel workloads.
 	clientParams := kubernetesClientParameters()
 
-	c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
+	// The KFP runtime needs no cluster. Its Argo Workflows, ScheduledWorkflow
+	// and Kubernetes clients stay nil; the API server rejects every operation
+	// that would use them before it reaches the resource manager.
+	if !common.UsesKFPRuntime() {
+		c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
 
-	c.swfClient = client.NewScheduledWorkflowClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+		c.swfClient = client.NewScheduledWorkflowClientOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
 
-	c.k8sCoreClient = client.CreateKubernetesCoreOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+		c.k8sCoreClient = client.CreateKubernetesCoreOrFatal(common.GetDurationConfig(initConnectionTimeout), clientParams)
+	}
 
 	glog.Info("Initializing Object store client...")
 	objectStore, err := initBlobObjectStore(options.Context, common.GetDurationConfig(initConnectionTimeout))
@@ -419,7 +437,12 @@ func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
 	if err != nil {
 		glog.Fatalf("Invalid log Pod client configuration: %v", err)
 	}
-	core := client.CreateKubernetesCoreOrFatal(timeout, podParams)
+	// The KFP runtime needs no cluster: like the server's other Kubernetes
+	// clients, the one that reads logs stays nil.
+	var core client.KubernetesCoreInterface
+	if !common.UsesKFPRuntime() {
+		core = client.CreateKubernetesCoreOrFatal(timeout, podParams)
+	}
 	var sar client.SubjectAccessReviewInterface
 	var authenticators []auth.Authenticator
 	if common.IsMultiUserMode() {
@@ -433,6 +456,21 @@ func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
 	manager := resource.NewLogResourceManager(c, core, sar, authenticators)
 	manager.SetLogPoolBudget(c.db.Stats().MaxOpenConnections)
 	return manager
+}
+
+// validateKFPRuntimeOptions rejects settings that need a cluster before any
+// database migration runs.
+func validateKFPRuntimeOptions(options *Options) error {
+	if !common.UsesKFPRuntime() {
+		return nil
+	}
+	if common.IsMultiUserMode() {
+		return fmt.Errorf("%s=%s does not support multi-user mode; disable multi-user mode or unset %s", common.RuntimeEngine, common.RuntimeEngineKFP, common.RuntimeEngine)
+	}
+	if options.UsePipelineKubernetesStorage || options.GlobalKubernetesWebhookMode {
+		return fmt.Errorf("%s=%s cannot store pipelines in Kubernetes or serve Kubernetes webhooks; use the database pipeline store", common.RuntimeEngine, common.RuntimeEngineKFP)
+	}
+	return nil
 }
 
 func (c *ClientManager) Close() {
@@ -587,6 +625,7 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	// Allowed driverName values:
 	// 1) To use MySQL, use `mysql`
 	// 2) To use PostgreSQL, use `pgx`
+	// 3) To use a SQLite file on a single host, use `sqlite`
 	driverName := common.GetStringConfig("DBDriverName")
 
 	settings := dbSettings()
@@ -600,9 +639,17 @@ func initDBClientWithMigration(ctx context.Context, initConnectionTimeout time.D
 	glog.Info(settings.Describe(driverName))
 
 	var dialector gorm.Dialector
-	if settings.Enabled {
+	switch {
+	case driverName == sqliteDriverName:
+		if settings.Enabled {
+			glog.Fatalf("The database credential provider is not supported with the %q driver; disable it or use \"mysql\" or \"pgx\"", sqliteDriverName)
+		}
+		dataSourceName, err := sqliteDataSourceName(common.GetStringConfigWithDefault(sqlitePath, ""))
+		util.TerminateIfError(err)
+		dialector = sqlite.Open(dataSourceName)
+	case settings.Enabled:
 		dialector = initDBDriverWithProvider(driverName, settings, initConnectionTimeout)
-	} else {
+	default:
 		arg := initDBDriver(driverName, initConnectionTimeout)
 		switch driverName {
 		case "mysql":
@@ -662,9 +709,21 @@ func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName strin
 	if err != nil {
 		return err
 	}
-	bootstrapped, err := bootstrapNativeSchema(ctx, db, driverName)
-	if err != nil {
-		return err
+	bootstrapped := false
+	if driverName == sqliteDriverName {
+		// No SQLite database has a legacy schema to convert, and the
+		// steps below that initialize or convert one need a server's
+		// advisory lock and information_schema. The current schema is
+		// created and kept up to date directly.
+		if err := migrateSQLiteSchema(db); err != nil {
+			return err
+		}
+		bootstrapped = true
+	} else {
+		bootstrapped, err = bootstrapNativeSchema(ctx, db, driverName)
+		if err != nil {
+			return err
+		}
 	}
 	if !bootstrapped {
 		if err := migrateMLMDOnStartup(ctx, sqlDB, driverName, allowCutover); err != nil {
@@ -685,6 +744,35 @@ func migrateDatabaseOnStartup(ctx context.Context, db *gorm.DB, driverName strin
 	}
 	createExpressionIndexes(db, dbDialect)
 	return nil
+}
+
+const (
+	sqliteDriverName = "sqlite"
+	sqlitePath       = "DBConfig.SQLiteConfig.Path"
+	// sqliteBusyTimeout bounds how long a connection waits for another
+	// connection's write lock before failing.
+	sqliteBusyTimeout = 10 * time.Second
+)
+
+// sqliteDataSourceName returns the connection string for the database file at
+// path, creating its directory if needed.
+func sqliteDataSourceName(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s %q is not an absolute path; specify the absolute path of the database file", sqlitePath, path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("failed to create the directory of %s %q; check its permissions: %w", sqlitePath, path, err)
+	}
+	parameters := url.Values{}
+	// WAL lets readers proceed while one connection writes.
+	parameters.Set("_journal_mode", "WAL")
+	parameters.Set("_busy_timeout", strconv.FormatInt(sqliteBusyTimeout.Milliseconds(), 10))
+	parameters.Set("_foreign_keys", "on")
+	// A transaction that starts as a reader and then writes fails immediately
+	// if another writer is active, ignoring the busy timeout. Taking the write
+	// lock at BEGIN makes it wait instead.
+	parameters.Set("_txlock", "immediate")
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: parameters.Encode()}).String(), nil
 }
 
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
@@ -994,6 +1082,16 @@ func runLegacyUpgradeFlow(db *gorm.DB, dialect sqldrv.DBDialect) error {
 	}
 
 	return nil
+}
+
+// migrateSQLiteSchema creates the schema in a SQLite database, or brings it
+// up to date, as one transaction. A transaction on SQLite takes the file's
+// write lock when it begins (see sqliteDataSourceName), so a second process
+// that starts on the same database, such as a worker beside a server, waits
+// here and then finds the tables made. Without it, both can find a table
+// missing, and the one that creates it second fails.
+func migrateSQLiteSchema(db *gorm.DB) error {
+	return db.Transaction(autoMigrate)
 }
 
 // autoMigrate runs the standard reconciliation for non-legacy schemas:
@@ -1436,8 +1534,8 @@ var expressionIndexes = []expressionIndexSpec{
 }
 
 // createExpressionIndexes ensures the LOWER(Name) expression indexes (plain
-// and unique) exist. Only runs on PostgreSQL (pgx); other dialects are
-// no-ops.
+// and unique) exist. Only runs on PostgreSQL (pgx) and SQLite; MySQL's default
+// collation already compares names case-insensitively.
 //
 // Unlike the run GC indexes (garbageCollectorRequiredIndexes), which are built
 // separately in the background because run_details can be a very large,
@@ -1449,11 +1547,20 @@ var expressionIndexes = []expressionIndexSpec{
 // case-sensitive-only uniqueness gap in place rather than blocking apiserver
 // startup; see ensureExpressionIndex.
 func createExpressionIndexes(db *gorm.DB, dialect sqldrv.DBDialect) {
-	if dialect.Name() != "pgx" {
-		return
-	}
-	for _, spec := range expressionIndexes {
-		ensureExpressionIndex(db, dialect, spec)
+	switch dialect.Name() {
+	case "pgx":
+		for _, spec := range expressionIndexes {
+			ensureExpressionIndex(db, dialect, spec)
+		}
+	case sqliteDriverName:
+		// SQLite compares names case-sensitively too. Its databases never
+		// predate these indexes, so a failed build is not a legacy duplicate
+		// to tolerate.
+		for _, spec := range expressionIndexes {
+			if err := db.Exec(expressionIndexCreateStmt(dialect, spec)).Error; err != nil {
+				glog.Fatalf("Failed to build expression index %s: %v", spec.name, err)
+			}
+		}
 	}
 }
 
@@ -1534,9 +1641,14 @@ func expressionIndexCreateStmt(dialect sqldrv.DBDialect, spec expressionIndexSpe
 	if spec.unique {
 		uniqueKeyword = "UNIQUE "
 	}
+	concurrentlyKeyword := "CONCURRENTLY "
+	if dialect.Name() == sqliteDriverName {
+		// SQLite has no concurrent builds; its tables are local and small.
+		concurrentlyKeyword = ""
+	}
 	return fmt.Sprintf(
-		"CREATE %sINDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s)",
-		uniqueKeyword, q(spec.name), q(spec.table), cols,
+		"CREATE %sINDEX %sIF NOT EXISTS %s ON %s (%s)",
+		uniqueKeyword, concurrentlyKeyword, q(spec.name), q(spec.table), cols,
 	)
 }
 
@@ -1569,6 +1681,10 @@ func isPostgresIndexValid(db *gorm.DB, indexName string) (bool, error) {
 func initBlobObjectStore(ctx context.Context, initConnectionTimeout time.Duration) (storage.ObjectStore, error) {
 	pipelinePath := common.GetStringConfigWithDefault("ObjectStoreConfig.PipelinePath", "")
 
+	if localRoot := common.GetStringConfigWithDefault(objectStoreLocalRoot, ""); localRoot != "" {
+		return initLocalObjectStore(localRoot, pipelinePath)
+	}
+
 	blobConfig, err := buildConfigFromEnvVars()
 	if err != nil {
 		return nil, fmt.Errorf("failed to build config from environment variables: %w", err)
@@ -1586,6 +1702,26 @@ func initBlobObjectStore(ctx context.Context, initConnectionTimeout time.Duratio
 	}
 
 	glog.Infof("Successfully initialized blob storage for bucket: %s", blobConfig.bucketName)
+	return storage.NewBlobObjectStore(bucket, pipelinePath), nil
+}
+
+// objectStoreLocalRoot names a directory that replaces the S3-compatible
+// object store. Setting it takes precedence over the other ObjectStoreConfig
+// connection settings.
+const objectStoreLocalRoot = "ObjectStoreConfig.LocalRoot"
+
+// initLocalObjectStore stores objects in directory and permits file://
+// pipeline roots inside it for this process.
+func initLocalObjectStore(directory, pipelinePath string) (storage.ObjectStore, error) {
+	root, err := objectstore.SetLocalRoot(directory)
+	if err != nil {
+		return nil, fmt.Errorf("%s is invalid: %w", objectStoreLocalRoot, err)
+	}
+	bucket, err := objectstore.OpenLocalBucket(root)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open %s %q; check that the directory is writable: %w", objectStoreLocalRoot, root, err)
+	}
+	glog.Infof("Successfully initialized local blob storage in directory: %s", root)
 	return storage.NewBlobObjectStore(bucket, pipelinePath), nil
 }
 

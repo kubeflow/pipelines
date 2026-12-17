@@ -5,6 +5,7 @@ Documentation for users of Kubeflow Pipelines.
 ```{toctree}
 :maxdepth: 2
 
+run-locally
 migration
 data-transfer
 troubleshoot-pod-failures

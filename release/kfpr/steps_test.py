@@ -1137,6 +1137,12 @@ class PublishSdksStepTest(QualifiedPublicationTest):
         )
         layout.start()
         self.addCleanup(layout.stop)
+        # Tags with kfp-local are covered by sdk_publication_test.
+        kfp_local = mock.patch.object(
+            steps, '_sdk_release_has_kfp_local', return_value=False
+        )
+        kfp_local.start()
+        self.addCleanup(kfp_local.stop)
         published = mock.patch.object(
             steps, '_is_pypi_version_published', return_value=False
         )
@@ -1392,6 +1398,100 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 ['git', 'status', '--short'], context.runner.commands
             )
             input_mock.assert_not_called()
+
+    def sync_with_sdk_files(self, include_sdk):
+        """Runs the sync in a checkout whose SDK and kfp-local are at
+        2.17.0, and returns that checkout's files."""
+        files = {
+            'sdk/python/kfp/version.py': "__version__ = '2.17.0'\n",
+            'sdk/python/pyproject.toml': (
+                '[project.optional-dependencies]\n'
+                'local = ["kfp-local==2.17.0"]\n'
+            ),
+            'local/pyproject.toml': (
+                '[project]\nname = "kfp-local"\n'
+                'dependencies = ["click>=8.1,<9", "kfp==2.17.0"]\n'
+            ),
+            'local/src/kfp_local/__init__.py': (
+                "CLI_PROTOCOL = 1\n__version__ = '2.17.0'\n"
+            ),
+        }
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for relative, content in files.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            state = core.ReleaseState(root / 'state.json')
+            state.answers['skip_local_review'] = True
+
+            class SyncMasterRunner(core.CommandRunner):
+                def run(self, command, cwd=None, check=True):
+                    self.commands.append(command)
+                    return subprocess.CompletedProcess(command, 0, '', '')
+
+                def capture(self, command, cwd=None):
+                    self.commands.append(command)
+                    if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
+                        return json.dumps({'default_branch': 'main'})
+                    return 'https://github.com/kubeflow/pipelines/pull/123'
+
+            context = core.ReleaseContext(
+                root=root,
+                state=state,
+                runner=SyncMasterRunner(dry_run=False),
+                metadata=core.ReleaseMetadata.from_version('minor', '3.2.0'),
+                fork_remote='git@github.com:testuser/pipelines.git',
+                include_backend=True,
+                include_sdk=include_sdk,
+            )
+            with (
+                mock.patch.object(steps, 'watch_pr_ci'),
+                mock.patch.object(steps, 'wait_for_pr_merge'),
+            ):
+                steps.step_sync_master(context)
+            written = {
+                relative: (root / relative).read_text() for relative in files
+            }
+            # Changed before the commit that the sync PR is opened from.
+            commit = next(
+                index
+                for index, command in enumerate(context.runner.commands)
+                if command[:2] == ['git', 'commit']
+            )
+            self.assertIn(
+                ['git', 'add', '-A'], context.runner.commands[:commit]
+            )
+        return files, written
+
+    def test_sync_master_carries_the_sdk_and_kfp_local_versions(self):
+        # The release branch has the SDK and kfp-local at the released
+        # version. Left at the old one on the default branch, the next
+        # release branch would start from it, and the two would not be
+        # the pair that the default branch's own build installs.
+        _, written = self.sync_with_sdk_files(include_sdk=True)
+        self.assertEqual(
+            written,
+            {
+                'sdk/python/kfp/version.py': "__version__ = '3.2.0'\n",
+                'sdk/python/pyproject.toml': (
+                    '[project.optional-dependencies]\n'
+                    'local = ["kfp-local==3.2.0"]\n'
+                ),
+                'local/pyproject.toml': (
+                    '[project]\nname = "kfp-local"\n'
+                    'dependencies = ["click>=8.1,<9", "kfp==3.2.0"]\n'
+                ),
+                'local/src/kfp_local/__init__.py': (
+                    "CLI_PROTOCOL = 1\n__version__ = '3.2.0'\n"
+                ),
+            },
+        )
+
+    def test_sync_master_of_a_backend_release_leaves_the_sdk_version(self):
+        # A release without the SDK released no SDK at this version.
+        files, written = self.sync_with_sdk_files(include_sdk=False)
+        self.assertEqual(written, files)
 
 
 class PrepareReleaseBranchStepTest(unittest.TestCase):
@@ -2393,6 +2493,20 @@ class UvReleasePackagesTest(unittest.TestCase):
                 'sdk/python/kfp/server_api/__init__.py': 'from kfp.version import __version__\n',
                 'sdk/python/kfp/kubernetes/__init__.py': 'from kfp.version import __version__\n',
                 '.github/resources/scripts/export_python_requirements.sh': '#!/bin/bash\n',
+                # kfp-local is released with the SDK, and each pins the
+                # other exactly.
+                'sdk/python/pyproject.toml': (
+                    '[project.optional-dependencies]\n'
+                    'kubernetes = []\n'
+                    'local = ["kfp-local==2.17.0"]\n'
+                ),
+                'local/pyproject.toml': (
+                    '[project]\nname = "kfp-local"\n'
+                    'dependencies = ["click>=8.1,<9", "kfp==2.17.0"]\n'
+                ),
+                'local/src/kfp_local/__init__.py': (
+                    "CLI_PROTOCOL = 1\n__version__ = '2.17.0'\n"
+                ),
             }
             for relative, content in files.items():
                 path = root / relative
@@ -2416,6 +2530,20 @@ class UvReleasePackagesTest(unittest.TestCase):
             self.assertEqual((root / 'VERSION').read_text(), '2.18.0\n')
             self.assertIn(
                 '3.0.0', (root / 'sdk/python/kfp/version.py').read_text()
+            )
+            # Left behind, the extra of the new SDK would ask for a
+            # kfp-local that asks for the old SDK.
+            self.assertIn(
+                'local = ["kfp-local==3.0.0"]',
+                (root / 'sdk/python/pyproject.toml').read_text(),
+            )
+            self.assertIn(
+                '"click>=8.1,<9", "kfp==3.0.0"',
+                (root / 'local/pyproject.toml').read_text(),
+            )
+            self.assertEqual(
+                (root / 'local/src/kfp_local/__init__.py').read_text(),
+                "CLI_PROTOCOL = 1\n__version__ = '3.0.0'\n",
             )
             self.assertEqual(
                 runner.run.call_args_list[:2],

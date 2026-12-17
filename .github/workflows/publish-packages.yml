@@ -9,10 +9,11 @@ on:
       packages:
         type: choice
         required: true
-        description: "Publish kfp; separate packages are supported only for legacy tags"
+        description: "Publish kfp and, where the tag has it, kfp-local; the other packages are supported only for legacy tags"
         options:
           - all
           - kfp
+          - kfp-local
           - kfp-pipeline-spec
           - kfp-server-api
           - kfp-kubernetes
@@ -57,6 +58,36 @@ jobs:
                   {"name": "kfp-server-api", "path": "backend/api/v2beta1/python_http_client"},
                   {"name": "kfp-kubernetes", "path": "kubernetes_platform/python"},
               ])
+          for package in packages:
+              package["artifact"] = package["name"]
+          if Path("local/pyproject.toml").is_file():
+              # kfp-local carries a compiled API server, so it is one wheel
+              # for each platform, built on that platform. The Linux ones are
+              # built in the manylinux image of the oldest glibc they are to
+              # run with.
+              packages.extend(
+                  {
+                      "name": "kfp-local",
+                      "path": "local",
+                      "artifact": f"kfp-local-{platform}",
+                      "runner": runner,
+                      "container": container,
+                  }
+                  for platform, runner, container in (
+                      (
+                          "linux-x86_64",
+                          "ubuntu-24.04",
+                          "quay.io/pypa/manylinux_2_28_x86_64:2026.12.11-1@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e",
+                      ),
+                      (
+                          "linux-aarch64",
+                          "ubuntu-24.04-arm",
+                          "quay.io/pypa/manylinux_2_28_aarch64:2026.12.11-1@sha256:daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96",
+                      ),
+                      ("macos-x86_64", "macos-15-intel", ""),
+                      ("macos-arm64", "macos-15", ""),
+                  )
+              )
           selected = os.environ["SELECTED_PACKAGE"]
           if selected != "all":
               packages = [package for package in packages if package["name"] == selected]
@@ -68,7 +99,9 @@ jobs:
 
   build:
     needs: select-packages
-    runs-on: ubuntu-latest
+    # Only kfp-local names a runner and a container: see select-packages.
+    runs-on: ${{ matrix.package.runner || 'ubuntu-latest' }}
+    container: ${{ matrix.package.container }}
     strategy:
       fail-fast: false
       matrix:
@@ -82,12 +115,26 @@ jobs:
           persist-credentials: false
 
       # A selected legacy tag need not contain local actions or uv metadata.
+      # In a manylinux container, uv supplies the Python.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: ${{ !matrix.package.container }}
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
+
+      # kfp-local compiles the API server and builds the UI. A tag that has
+      # kfp-local has this action; for any other tag the step is skipped.
+      - name: Set up Go
+        if: ${{ matrix.package.name == 'kfp-local' }}
+        uses: ./.github/actions/setup-go
+      - name: Set up Node.js
+        if: ${{ matrix.package.name == 'kfp-local' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
 
       - name: Build selected distribution
         env:
@@ -101,6 +148,14 @@ jobs:
             kfp-server-api)
               uv build "$PACKAGE_PATH" --out-dir "$PACKAGE_PATH/dist"
               ;;
+            kfp-local)
+              # In a container the checkout belongs to another user. Git
+              # refuses it then, and the Go build, which records the commit
+              # in the server, fails.
+              git config --global --add safe.directory "$PWD"
+              export GOPROXY="${GOPROXY:-https://proxy.golang.org|direct}"
+              uv run --no-project --python "${PYTHON_VERSION}" local/build.py
+              ;;
             *) echo "Unsupported distribution: $PACKAGE_NAME" >&2; exit 1 ;;
           esac
           uvx --python "${TWINE_PYTHON_VERSION}" --from "twine==${TWINE_VERSION}" \
@@ -109,6 +164,7 @@ jobs:
       - name: Prepare distributions for publication
         if: ${{ github.event.inputs.dry_run == 'false' }}
         env:
+          PACKAGE_NAME: ${{ matrix.package.name }}
           PACKAGE_PATH: ${{ matrix.package.path }}
         run: |
           python3 -I - <<'PY'
@@ -125,7 +181,12 @@ jobs:
               if path.name == '.gitignore' and path.is_file() and not path.is_symlink():
                   continue
               files.append(path)
-          if not any(path.name.endswith('.whl') for path in files) or not any(
+          if os.environ['PACKAGE_NAME'] == 'kfp-local':
+              # A source distribution could not be built into a wheel: the
+              # wheel is the server and the UI built for one platform.
+              if len(files) != 1 or not files[0].name.endswith('.whl'):
+                  raise SystemExit('Publication of kfp-local requires one wheel and nothing else.')
+          elif not any(path.name.endswith('.whl') for path in files) or not any(
               path.name.endswith(('.tar.gz', '.zip')) for path in files
           ):
               raise SystemExit('Publication requires both a wheel and a source distribution.')
@@ -148,7 +209,7 @@ jobs:
         if: ${{ github.event.inputs.dry_run == 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.package.name }}-publish-dist
+          name: ${{ matrix.package.artifact }}-publish-dist
           path: ${{ runner.temp }}/package-artifact/
           if-no-files-found: error
           overwrite: true
@@ -157,7 +218,7 @@ jobs:
         if: ${{ github.event.inputs.dry_run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.package.name }}-dist
+          name: ${{ matrix.package.artifact }}-dist
           path: ${{ matrix.package.path }}/dist/
           if-no-files-found: error
 
@@ -177,13 +238,16 @@ jobs:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: ${{ matrix.package.name }}-publish-dist
+          name: ${{ matrix.package.artifact }}-publish-dist
           path: package-artifact/
       - name: Verify distributions before publishing
+        env:
+          PACKAGE_NAME: ${{ matrix.package.name }}
         run: |
           python3 -I - <<'PY'
           import hashlib
           import json
+          import os
           from pathlib import Path
 
           artifact = Path('package-artifact')
@@ -201,7 +265,10 @@ jobs:
           files = list(distributions.iterdir())
           if {path.name for path in files} != set(manifest):
               raise SystemExit('Distribution inventory differs from the build manifest.')
-          if not any(path.name.endswith('.whl') for path in files) or not any(
+          if os.environ['PACKAGE_NAME'] == 'kfp-local':
+              if len(files) != 1 or not files[0].name.endswith('.whl'):
+                  raise SystemExit('Publication of kfp-local requires one wheel and nothing else.')
+          elif not any(path.name.endswith('.whl') for path in files) or not any(
               path.name.endswith(('.tar.gz', '.zip')) for path in files
           ):
               raise SystemExit('Publication requires both a wheel and a source distribution.')

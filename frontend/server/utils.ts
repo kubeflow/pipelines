@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { constants as fsConstants, promises as fsPromises, readFileSync } from 'fs';
+import type { Dirent } from 'fs';
 import type { FileHandle } from 'fs/promises';
 import { Transform, TransformOptions } from 'stream';
 import { posix as path } from 'path';
@@ -232,7 +233,12 @@ export async function openFileWithinRoot(
       ];
     }
 
-    fileHandle = await fsPromises.open(realFilePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    fileHandle = await fsPromises.open(
+      realFilePath,
+      // O_NONBLOCK returns at once from a named pipe, which would otherwise be
+      // waited on until something opens it for writing.
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const openedFilePath = await resolveOpenedFilePath(fileHandle, realFilePath, filePath);
     if (!isPathWithinRoot(openedFilePath, realRootPath)) {
       await fileHandle.close();
@@ -278,6 +284,72 @@ async function resolveOpenedFilePath(
     throw new Error(`File ${requestedFilePath} changed while it was being opened`);
   }
   return currentRealFilePath;
+}
+
+/**
+ * Returns a path that names the directory an open handle refers to.
+ *
+ * Node.js reads a directory by path only. Reading the path that a handle was
+ * opened from resolves that path a second time, and whoever can write under it
+ * can make it lead somewhere else in between. The paths returned here name the
+ * open directory itself, so they lead to it whatever its original path has
+ * become: Linux resolves /proc/self/fd/<fd> to the open file, and macOS
+ * resolves /.vol/<device>/<inode> to the inode, which cannot be reused while
+ * the handle is open.
+ */
+async function getPathOfOpenDirectory(directory: FileHandle): Promise<string> {
+  const opened = await directory.stat({ bigint: true });
+  if (!opened.isDirectory()) {
+    throw new Error('The open handle does not refer to a directory');
+  }
+  let directoryPath: string;
+  if (process.platform === 'linux') {
+    directoryPath = `/proc/self/fd/${directory.fd}`;
+  } else if (process.platform === 'darwin') {
+    directoryPath = `/.vol/${opened.dev}/${opened.ino}`;
+  } else {
+    throw new Error(`Cannot read a directory through its open handle on ${process.platform}`);
+  }
+  // Refuse rather than read something else where the path does not resolve as
+  // expected, such as a filesystem that macOS cannot address by inode.
+  const named = await fsPromises.stat(directoryPath, { bigint: true });
+  if (named.dev !== opened.dev || named.ino !== opened.ino) {
+    throw new Error(`${directoryPath} does not lead to the open directory`);
+  }
+  return directoryPath;
+}
+
+/**
+ * Lists the directory that an open handle refers to. Use it for a handle that
+ * passed a containment check, instead of listing the path it was opened from.
+ *
+ * Names are the bytes that the filesystem holds. A name need not be UTF-8, and
+ * one that is not no longer names its entry once it has been decoded.
+ */
+export async function readDirectoryOfHandle(directory: FileHandle): Promise<Dirent<Buffer>[]> {
+  return fsPromises.readdir(await getPathOfOpenDirectory(directory), {
+    encoding: 'buffer',
+    withFileTypes: true,
+  });
+}
+
+/**
+ * Opens an entry of the directory that an open handle refers to. The entry is
+ * looked up in that directory, wherever the directory's path leads now, and a
+ * symbolic link is refused rather than followed.
+ */
+export async function openEntryOfDirectoryHandle(
+  directory: FileHandle,
+  name: string,
+): Promise<FileHandle> {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+    throw new Error(`${JSON.stringify(name)} is not the name of a directory entry`);
+  }
+  return fsPromises.open(
+    `${await getPathOfOpenDirectory(directory)}/${name}`,
+    // O_NONBLOCK returns at once from an entry that has become a named pipe.
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
 }
 
 function isPathWithinRoot(filePath: string, rootPath: string): boolean {

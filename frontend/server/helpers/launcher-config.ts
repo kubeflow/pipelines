@@ -14,6 +14,7 @@
 
 import { defineScalarTag, JSON_SCHEMA, load, mergeTag, NOT_RESOLVED, nullYaml11Tag } from 'js-yaml';
 import { getConfigMap, K8sError } from '../k8s-helper.js';
+import { kubernetesEnabled } from './kubernetes-mode.js';
 import { parseGoBoolean } from './provider-options.js';
 import {
   ArtifactCoordinates,
@@ -325,6 +326,12 @@ function evictLauncherConfigurationCacheOverflow(): void {
 }
 
 async function loadLauncherConfiguration(namespace: string): Promise<LauncherConfiguration> {
+  if (!kubernetesEnabled()) {
+    // A server without a cluster has no ConfigMap to read. It is in the place of a
+    // cluster where the ConfigMap is absent: an object store is read with the
+    // credentials of the server's own environment.
+    return { configMapPresent: false, defaultPipelineRoot: DEFAULT_PIPELINE_ROOT, providers: {} };
+  }
   const [configMap, configMapError] = await getConfigMap(LAUNCHER_CONFIG_MAP, namespace);
   if (configMapError && !isNotFoundError(configMapError)) {
     throw new LauncherConfigReadError(

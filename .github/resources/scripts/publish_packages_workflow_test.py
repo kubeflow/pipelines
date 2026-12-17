@@ -14,6 +14,7 @@
 # limitations under the License.
 """Keep package builds outside the PyPI publisher's OIDC identity."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -106,9 +107,11 @@ class PublishPackagesWorkflowTest(unittest.TestCase):
                 ]
                 self.assertEqual(len(selected), 1)
                 upload = selected[0]['with']
-                expected = '${{ matrix.package.name }}-dist'
+                # The artifact and not the name: kfp-local is one
+                # distribution of several builds, one for each platform.
+                expected = '${{ matrix.package.artifact }}-dist'
                 if dry_run == 'false':
-                    expected = '${{ matrix.package.name }}-publish-dist'
+                    expected = '${{ matrix.package.artifact }}-publish-dist'
                     self.assertIs(upload['overwrite'], True)
                 else:
                     self.assertNotIn('overwrite', upload)
@@ -139,7 +142,7 @@ class PublishPackagesWorkflowTest(unittest.TestCase):
             'with'
         ]
         self.assertEqual(
-            download['name'], '${{ matrix.package.name }}-publish-dist'
+            download['name'], '${{ matrix.package.artifact }}-publish-dist'
         )
         for cross_run_input in (
             'github-token',
@@ -173,12 +176,13 @@ class PublishPackagesWorkflowTest(unittest.TestCase):
             self.assertNotIn('continue-on-error', step)
             self.assertNotIn('if', step)
 
-    def run_step(self, step, root):
+    def run_step(self, step, root, package='kfp'):
         return subprocess.run(
             ['bash', '-e', '-o', 'pipefail', '-c', step['run']],
             cwd=root,
             env={
                 'PATH': f'{Path(sys.executable).parent}{os.pathsep}{os.environ["PATH"]}',
+                'PACKAGE_NAME': package,
                 'PACKAGE_PATH': 'source',
                 'RUNNER_TEMP': str(root),
             },
@@ -227,6 +231,86 @@ class PublishPackagesWorkflowTest(unittest.TestCase):
                         (artifact / 'dist' / path.name).read_bytes(),
                         path.read_bytes(),
                     )
+
+    def test_both_steps_are_told_which_distribution_they_handle(self):
+        for step in (self.prepare, self.verify):
+            self.assertEqual(
+                step['env']['PACKAGE_NAME'], '${{ matrix.package.name }}'
+            )
+
+    def test_only_the_build_runs_where_the_selection_says(self):
+        # kfp-local is built on the platform of each wheel. The publisher
+        # runs nothing of the tag and stays where it was.
+        self.assertEqual(
+            self.build['runs-on'],
+            "${{ matrix.package.runner || 'ubuntu-latest' }}",
+        )
+        self.assertEqual(
+            self.build['container'], '${{ matrix.package.container }}'
+        )
+        self.assertEqual(self.publish['runs-on'], 'ubuntu-latest')
+        self.assertNotIn('container', self.publish)
+
+    def kfp_local_wheel(self, root):
+        distributions = root / 'source/dist'
+        distributions.mkdir(parents=True)
+        wheel = distributions / 'kfp_local-1.0-py3-none-macosx_13_0_arm64.whl'
+        wheel.write_bytes(b'wheel fixture')
+        return wheel
+
+    def test_kfp_local_is_published_as_one_wheel_and_no_sdist(self):
+        # Its wheel is the server and the UI built for one platform, which
+        # a source distribution could not be built into.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wheel = self.kfp_local_wheel(root)
+            prepared = self.run_step(self.prepare, root, 'kfp-local')
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            verified = self.run_step(self.verify, root, 'kfp-local')
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            published = root / 'package-artifact/dist'
+            self.assertEqual(
+                {path.name: path.read_bytes() for path in published.iterdir()},
+                {wheel.name: b'wheel fixture'},
+            )
+
+    def test_kfp_local_rejects_anything_but_its_one_wheel(self):
+        for invalid in ('with-sdist', 'two-wheels', 'no-wheel'):
+            with (
+                self.subTest(invalid=invalid),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                wheel = self.kfp_local_wheel(root)
+                extra = {
+                    'with-sdist': 'kfp_local-1.0.tar.gz',
+                    'two-wheels': 'kfp_local-1.0-py3-none-macosx_13_0_x86_64.whl',
+                }.get(invalid)
+                if extra:
+                    (wheel.parent / extra).write_bytes(b'unexpected')
+                else:
+                    wheel.rename(wheel.parent / 'kfp_local-1.0.tar.gz')
+                result = self.run_step(self.prepare, root, 'kfp-local')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('requires one wheel', result.stderr)
+
+    def test_publisher_rejects_a_kfp_local_artifact_with_more_than_its_wheel(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.kfp_local_wheel(root)
+            prepared = self.run_step(self.prepare, root, 'kfp-local')
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            artifact = root / 'package-artifact'
+            extra = artifact / 'dist/kfp_local-1.0.tar.gz'
+            extra.write_bytes(b'unexpected')
+            manifest = json.loads((artifact / 'manifest.json').read_text())
+            manifest[extra.name] = hashlib.sha256(b'unexpected').hexdigest()
+            (artifact / 'manifest.json').write_text(json.dumps(manifest))
+            result = self.run_step(self.verify, root, 'kfp-local')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('requires one wheel', result.stderr)
 
     def test_uv_gitignore_stays_outside_publication_artifact(self):
         for name in (

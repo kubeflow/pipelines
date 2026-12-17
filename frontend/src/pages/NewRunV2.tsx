@@ -24,7 +24,7 @@ import {
   Radio,
   Checkbox,
 } from '@mui/material';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { V2Experiment, V2ExperimentStorageState } from 'src/apisv2/experiment';
@@ -44,6 +44,7 @@ import Trigger from 'src/components/Trigger';
 import { color, commonCss, padding } from 'src/Css';
 import { loadYaml } from 'src/lib/YamlLoad';
 import { Apis, ExperimentSortKeys, PipelineSortKeys, PipelineVersionSortKeys } from 'src/lib/Apis';
+import { BuildInfoContext, Capabilities, getCapability } from 'src/lib/BuildInfo';
 import { useKeyedState } from 'src/hooks/useKeyedState';
 import {
   getInitialParameterState,
@@ -258,9 +259,14 @@ function NewRunV2(props: NewRunV2Props) {
   const [serviceAccount, setServiceAccount] = useState('');
   const [isStartingNewRun, setIsStartingNewRun] = useState(false);
   const [openNewExperiment, setOpenNewExperiment] = useState(false);
-  const [isRecurringRun, setIsRecurringRun] = useState(
+  const recurringRuns = getCapability(useContext(BuildInfoContext), Capabilities.RECURRING_RUNS);
+  const [isRecurringRunRequested, setIsRecurringRun] = useState(
     urlParser.get(QUERY_PARAMS.isRecurring) === '1' || cloneOrigin.isRecurring,
   );
+  // A deployment without recurring runs starts one-off runs only. The request for a recurring
+  // run can come from a link or a clone, or be made before the capability has loaded, so the
+  // form follows this value, not the request: what it shows is what Start submits.
+  const isRecurringRun = isRecurringRunRequested && recurringRuns.supported;
   const initialTrigger = cloneOrigin.recurringRun?.trigger
     ? cloneOrigin.recurringRun.trigger
     : undefined;
@@ -276,7 +282,9 @@ function NewRunV2(props: NewRunV2Props) {
       ? !cloneOrigin.recurringRun.no_catchup
       : true;
   const [needCatchup, setNeedCatchup] = useState(initialCatchup);
-  const [useLatestVersion, setUseLatestVersion] = useState(false);
+  const [isLatestVersionRequested, setUseLatestVersion] = useState(false);
+  // Only a recurring run can follow the latest version, and only its form has the checkbox.
+  const useLatestVersion = isRecurringRun && isLatestVersionRequested;
   const existingRunDisplayName = existingRun?.display_name;
   const existingRecurringRunDisplayName = existingRecurringRun?.display_name;
   const existingPipelineVersionDisplayName = existingPipelineVersion?.display_name;
@@ -359,7 +367,11 @@ function NewRunV2(props: NewRunV2Props) {
     isTemplatePullSuccess,
   );
   const isStartButtonEnabled =
-    !!templateString && !validationErrorMessage && isParameterValid && isMaxConcurrentRunValid;
+    !!templateString &&
+    !validationErrorMessage &&
+    isParameterValid &&
+    // Max concurrency is an input of the trigger controls, which only a recurring run has.
+    (!isRecurringRun || isMaxConcurrentRunValid);
 
   const titleVerb = cloneOrigin.isClone ? 'Clone' : 'Start';
   const titleAdjective = cloneOrigin.isClone ? '' : 'new';
@@ -695,8 +707,16 @@ function NewRunV2(props: NewRunV2Props) {
               control={<Radio color='primary' />}
               onChange={() => setIsRecurringRun(true)}
               checked={isRecurringRun}
+              disabled={!recurringRuns.supported}
             />
           </>
+        )}
+        {/* Also for a clone of a recurring run, which has no toggle to explain the run type. */}
+        {!recurringRuns.supported && (cloneOrigin.isClone === false || cloneOrigin.isRecurring) && (
+          <div id='recurringUnsupported'>
+            Recurring runs are not available on this deployment.
+            {recurringRuns.reason ? ` ${recurringRuns.reason}` : ''}
+          </div>
         )}
 
         {/* Recurring run controls */}

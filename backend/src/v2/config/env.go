@@ -72,6 +72,12 @@ type ServerConfig struct {
 	Port    string
 }
 
+// NewLocalConfig returns a launcher config for a deployment without a
+// kfp-launcher ConfigMap, such as the KFP runtime on a single host.
+func NewLocalConfig(defaultPipelineRoot string) *Config {
+	return &Config{data: map[string]string{configKeyDefaultPipelineRoot: defaultPipelineRoot}}
+}
+
 // DefaultPipelineRoot gets the configured default pipeline root.
 func (c *Config) DefaultPipelineRoot() string {
 	// The key defaultPipelineRoot is optional in launcher config.
@@ -98,6 +104,9 @@ func (c *Config) GetStoreSessionInfo(path string) (objectstore.SessionInfo, erro
 	var sessProvider SessionInfoProvider
 
 	switch provider {
+	case "file":
+		// Local roots have no credentials or provider overrides.
+		return objectstore.SessionInfo{Provider: provider}, nil
 	case "minio":
 		if bucketProviders == nil || bucketProviders.Minio == nil {
 			sessProvider = &MinioProviderConfig{}
@@ -144,6 +153,8 @@ func (c *Config) HasExplicitBucketOverride(path string) (bool, error) {
 	}
 
 	switch provider {
+	case "file":
+		return false, nil
 	case "minio":
 		if bucketProviders.Minio == nil {
 			return false, nil

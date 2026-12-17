@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kfp-local"
+dynamic = ["version"]
+description = "Run Kubeflow Pipelines on one machine, without Kubernetes."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "The Kubeflow Authors" }]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+]
+# kfp-local is what the SDK's "local" extra installs: users run
+# pip install "kfp[local]" and never name this package. It is released with
+# the SDK under the same version, and each pins the other exactly, so that
+# the "kfp local" command and the server it starts always come from the same
+# sources. tests/packaging_test.py fails when the numbers drift apart.
+dependencies = ["click>=8.1,<9", "kfp==2.17.0"]
+
+[project.urls]
+Documentation = "https://www.kubeflow.org/docs/components/pipelines/"
+Source = "https://github.com/kubeflow/pipelines"
+
+[tool.hatch.version]
+path = "src/kfp_local/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kfp_local"]
+
+# Adds the native server and the UI to the wheel and tags it for the platform
+# they were built for. See hatch_build.py.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "hatch_build.py", "build.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["*_test.py"]

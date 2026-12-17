@@ -28,6 +28,7 @@ from absl.testing import parameterized
 from click import testing
 
 from kfp.cli import cli, compile_, output, pipeline
+from kfp.client import local_installation
 from kfp.dsl import pipeline_context
 
 
@@ -288,6 +289,33 @@ class TestCliVersion(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         matches = re.match(r'^kfp \d+\.\d+\.\d+.*', result.output)
         self.assertTrue(matches)
+
+
+class TestCliOfTheLocalInstallation(unittest.TestCase):
+    """Tests ``kfp --endpoint local``, which names the installation that ``kfp
+    local`` runs on this machine."""
+
+    def setUp(self):
+        runner = testing.CliRunner()
+        self.invoke = functools.partial(runner.invoke, cli=cli.cli, obj={})
+
+    def test_says_why_there_is_nothing_to_connect_to(self):
+        with mock.patch(
+            'kfp.client.local_installation.endpoints',
+            side_effect=local_installation.LocalInstallationError(
+                'No local installation is running. Start one with '
+                '"kfp local ui" or "kfp local server".'
+            ),
+        ):
+            result = self.invoke(args=['--endpoint', 'local', 'run', 'list'])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn('No local installation is running', result.output)
+        self.assertIn('kfp local ui', result.output)
+        # A reason to act on, not a failure of the command.
+        self.assertNotIn('Traceback', result.output)
+        self.assertNotIsInstance(
+            result.exception, local_installation.LocalInstallationError
+        )
 
 
 class TestPipelineVersionCommands(unittest.TestCase):

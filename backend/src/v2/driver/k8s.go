@@ -47,6 +47,14 @@ var accessModeMap = map[string]k8score.PersistentVolumeAccessMode{
 	"ReadWriteOncePod": k8score.ReadWriteOncePod,
 }
 
+// IsKubernetesPlatformOp reports whether a container image is the placeholder
+// of an operation the driver performs against the Kubernetes API, such as
+// creating a PVC, rather than a workload to run.
+func IsKubernetesPlatformOp(image string) bool {
+	_, ok := dummyImages[image]
+	return ok
+}
+
 var dummyImages = map[string]string{
 	"argostub/createpvc": "create PVC",
 	"argostub/deletepvc": "delete PVC",

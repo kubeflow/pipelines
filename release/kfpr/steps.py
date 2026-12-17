@@ -1207,6 +1207,41 @@ def _update_uv_package_versions(root: Path, sdk_version: str) -> None:
     )
 
 
+def _update_sdk_version(root: Path, sdk_version: str) -> None:
+    """Move the SDK, and kfp-local with it, to the version."""
+    _replace(
+        root / 'sdk/python/kfp/version.py',
+        r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{sdk_version}'",
+    )
+    _update_kfp_local_versions(root, sdk_version)
+
+
+def _update_kfp_local_versions(root: Path, sdk_version: str) -> None:
+    """Move kfp-local, the package behind the SDK's "local" extra, to the SDK's
+    version.
+
+    The two are released together and pin each other exactly. An extra
+    left at the old version would ask for a kfp-local that asks for the
+    old SDK. Checkouts from before kfp-local have none of these files.
+    """
+    _replace(
+        root / 'local/src/kfp_local/__init__.py',
+        r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{sdk_version}'",
+    )
+    _replace(
+        root / 'local/pyproject.toml',
+        r'"kfp==[^"]+"',
+        f'"kfp=={sdk_version}"',
+    )
+    _replace(
+        root / 'sdk/python/pyproject.toml',
+        r'"kfp-local==[^"]+"',
+        f'"kfp-local=={sdk_version}"',
+    )
+
+
 def _refresh_uv_release_packages(
     context: ReleaseContext, verify_pins: Callable[[], None] | None = None
 ) -> None:
@@ -1308,11 +1343,7 @@ def _update_sdk_version_files(
     if context.runner.dry_run:
         print(f'[dry-run] would update SDK version files to {metadata.tag}')
     else:
-        _replace(
-            root / 'sdk/python/kfp/version.py',
-            r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
-            f"__version__ = '{metadata.tag}'",
-        )
+        _update_sdk_version(root, metadata.tag)
         if not consolidated:
             _replace(
                 root / 'kubernetes_platform/python/kfp/kubernetes/__init__.py',
@@ -1784,6 +1815,8 @@ def step_create_sdk_release(context: ReleaseContext) -> None:
 
 
 def _is_pypi_version_published(package: str, version: str) -> bool:
+    if package == 'kfp-local':
+        return not _missing_kfp_local_wheels(version)
     request = urllib.request.Request(
         f'https://pypi.org/pypi/{package}/{version}/json'
     )
@@ -1794,6 +1827,65 @@ def _is_pypi_version_published(package: str, version: str) -> bool:
             return False
         raise
     return response.status == 200
+
+
+# The platforms kfp-local is published for, by what the platform tag of each
+# one's wheel starts and ends with. publish-packages.yml builds one wheel for
+# each of them.
+KFP_LOCAL_PLATFORMS = {
+    'Linux x86_64': ('manylinux', 'x86_64'),
+    'Linux aarch64': ('manylinux', 'aarch64'),
+    'macOS x86_64': ('macosx', 'x86_64'),
+    'macOS arm64': ('macosx', 'arm64'),
+}
+
+
+def _missing_kfp_local_wheels(version: str) -> list[str]:
+    """Names the platforms whose kfp-local wheel of the version is not on PyPI.
+
+    kfp-local is one wheel for each platform, each uploaded by a job of
+    its own, so a version can be on PyPI without all of them.
+    """
+    request = urllib.request.Request(
+        f'https://pypi.org/pypi/kfp-local/{version}/json'
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return list(KFP_LOCAL_PLATFORMS)
+        raise
+    tags = [
+        file['filename'].removesuffix('.whl').rsplit('-', 1)[-1]
+        for file in json.load(response)['urls']
+        if file['filename'].endswith('.whl')
+    ]
+    return [
+        platform
+        for platform, (system, machine) in KFP_LOCAL_PLATFORMS.items()
+        if not any(
+            tag.startswith(system) and tag.endswith('_' + machine)
+            for tag in tags
+        )
+    ]
+
+
+def _sdk_release_has_kfp_local(context: ReleaseContext) -> bool:
+    """Inspect the published SDK tag for kfp-local, the package behind the
+    SDK's "local" extra, which tags from before it do not have."""
+    return (
+        'local'
+        in context.runner.capture(
+            [
+                'gh',
+                'api',
+                f'repos/{REPO}/contents?ref={context.metadata.sdk_tag}',
+                '--jq',
+                '.[].name',
+            ],
+            cwd=context.root,
+        ).splitlines()
+    )
 
 
 def _wait_for_pypi_packages(
@@ -1835,6 +1927,22 @@ def step_publish_sdks(context: ReleaseContext) -> None:
         if _sdk_release_is_consolidated(context)
         else ['kfp-pipeline-spec', 'kfp-server-api', 'kfp', 'kfp-kubernetes']
     )
+    if _sdk_release_has_kfp_local(context):
+        # Before the SDK, whose "local" extra asks for exactly this version
+        # of kfp-local: an SDK that is public first has an extra that cannot
+        # be installed. Nobody installs kfp-local by its name, so the
+        # reverse is not seen.
+        packages.insert(packages.index('kfp'), 'kfp-local')
+        absent = _missing_kfp_local_wheels(context.metadata.tag)
+        if absent and len(absent) < len(KFP_LOCAL_PLATFORMS):
+            # Another dispatch would build and upload every platform, and
+            # PyPI refuses a file it already has.
+            raise RuntimeError(
+                f'kfp-local {context.metadata.tag} is on PyPI without its '
+                f'wheels for: {", ".join(absent)}. Rerun the failed jobs of '
+                'its publish-packages.yml run, which upload what that run '
+                'built, then resume publish-sdks.'
+            )
     missing = [
         package
         for package in packages
@@ -2165,6 +2273,18 @@ def step_sync_master(context: ReleaseContext) -> None:
     context.runner.run(
         ['git', 'checkout', metadata.tag, '--', 'CHANGELOG.md'], cwd=root
     )
+    if context.include_sdk:
+        # The release branch has the SDK, and kfp-local with it, at the
+        # released version. The next release branch starts from this one,
+        # and the two pin each other exactly, so both move here as well. A
+        # release without the SDK released no SDK at this version.
+        if context.runner.dry_run:
+            print(
+                '[dry-run] would write the version of the SDK and of '
+                f'kfp-local: {metadata.tag}'
+            )
+        else:
+            _update_sdk_version(root, metadata.tag)
     context.runner.run(['git', 'add', '-A'], cwd=root)
     _run_reviewed_commit(
         context,
