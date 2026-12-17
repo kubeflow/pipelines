@@ -28,6 +28,21 @@ def jobs(name: str) -> dict:
 
 class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
 
+    def test_master_jobs_require_explicit_permissions(self):
+        workflow = yaml.safe_load(
+            (WORKFLOWS / 'image-builds-master.yml').read_text())
+        self.assertEqual(workflow.get('permissions'), {})
+
+    def test_ci_scripts_cover_upgrade_inputs(self):
+        workflow = yaml.load(
+            (WORKFLOWS / 'ci-scripts-tests.yml').read_text(),
+            Loader=yaml.BaseLoader)
+        paths = workflow['on']['pull_request']['paths']
+        for path in ('.github/workflows/postgresql-image-upgrade.yml',
+                     '.github/actions/profile-upgrade/**'):
+            with self.subTest(path=path):
+                self.assertIn(path, paths)
+
     def test_ci_scripts_run_when_release_permission_contract_changes(self):
         workflow = yaml.load(
             (WORKFLOWS / 'ci-scripts-tests.yml').read_text(encoding='utf-8'),
@@ -164,6 +179,10 @@ class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
     def test_pr_and_release_use_the_same_upgrade_harness(self):
         profile = jobs('upgrade-test.yml')['profile-upgrade']
         self.assertIn('build', profile['needs'])
+        checkout = profile['steps'][0]
+        self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
+        self.assertIs(
+            checkout.get('with', {}).get('persist-credentials'), False)
         self.assertEqual(profile['steps'][1]['uses'],
                          './.github/actions/profile-upgrade')
         self.assertNotIn('continue-on-error', profile)

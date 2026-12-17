@@ -13,6 +13,7 @@
 # limitations under the License.
 """Guard the served Metacontroller schema against accidental downgrades."""
 
+import hashlib
 import unittest
 
 from manifest_test_utils import render
@@ -62,6 +63,15 @@ class MetacontrollerCrdTest(unittest.TestCase):
         self.assertTrue(
             any("ignoreStatusChanges" in check["rule"]
                 for check in child["x-kubernetes-validations"]))
+
+    def test_vendored_crds_match_upstream(self) -> None:
+        # SHA-256 of manifests/production/metacontroller-crds-v1.yaml from
+        # metacontroller/metacontroller v4.22.7. Verify against the release
+        # file, not the local copy, when updating this digest.
+        crd = BASE / 'crd.yaml'
+        self.assertEqual(
+            hashlib.sha256(crd.read_bytes()).hexdigest(),
+            '4acc1b4899fcc7321ab7b2deff76a11a8ea6858877fc5e79df344eb57e35da45')
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - master
+permissions: {}
 jobs:
   build-images-for-master:
     permissions:
