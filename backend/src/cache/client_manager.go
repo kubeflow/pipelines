@@ -18,7 +18,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 
@@ -200,9 +199,9 @@ func initDBDriver(params WhSvrDBParameters, initConnectionTimeout time.Duration)
 		mysqlConfig.ClientFoundRows = true
 		return mysqlConfig.FormatDSN()
 	case "pgx":
-		port, err := parsePostgreSQLPort(params.dbPort)
+		port, err := commonsql.ParsePostgreSQLPort(params.dbPort)
 		if err != nil {
-			glog.Fatalf("Invalid port for PostgreSQL: %v", err)
+			glog.Fatal(err)
 		}
 		pgxExtraParams, err := parseDBExtraParams(params.dbExtraParams)
 		if err != nil {
@@ -254,12 +253,4 @@ func NewClientManager(params WhSvrDBParameters, clientParams util.ClientParamete
 	clientManager.init(params, clientParams)
 
 	return clientManager
-}
-
-func parsePostgreSQLPort(value string) (int, error) {
-	port, err := strconv.ParseUint(value, 10, 16)
-	if err == nil && port == 0 {
-		return 0, fmt.Errorf("PostgreSQL port must be positive")
-	}
-	return int(port), err
 }

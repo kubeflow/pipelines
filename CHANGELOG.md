@@ -12,6 +12,11 @@ leaves the server running. Follow the [cleanup commands](https://github.com/kube
 including the Istio step where applicable. V2 artifact viewers and TensorBoard
 continue to work independently. [#16390](https://github.com/kubeflow/pipelines/pull/16390)
 
+For PostgreSQL preview deployments, set the database port to decimal digits
+between 1 and 65535. The API server now reads `05432` as 5432 and `08080` as 8080.
+Replace strings such as `5432.0` or `0x1538` with `5432` before upgrading or
+the API server will fail to start. [#16559](https://github.com/kubeflow/pipelines/pull/16559)
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance

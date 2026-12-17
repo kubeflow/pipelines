@@ -19,6 +19,7 @@ package sql
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/go-sql-driver/mysql"
 	pgx "github.com/jackc/pgx/v5"
@@ -47,6 +48,18 @@ func CreateMySQLConfig(user, password, mysqlServiceHost, mysqlServicePort,
 		DBName:               dbName,
 		AllowNativePasswords: true,
 	}
+}
+
+// ParsePostgreSQLPort reads decimal digits even when the port has leading zeros.
+func ParsePostgreSQLPort(value string) (int, error) {
+	port, err := strconv.ParseUint(value, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("invalid PostgreSQL port: %w", err)
+	}
+	if port == 0 {
+		return 0, fmt.Errorf("PostgreSQL port %q must be between 1 and 65535", value)
+	}
+	return int(port), nil
 }
 
 func CreatePostgreSQLConfig(user, password, postgresHost, dbName string, postgresPort int,
