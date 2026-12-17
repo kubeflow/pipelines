@@ -77,6 +77,38 @@ class ReportsTest(unittest.TestCase):
                 self.assertEqual(finding['fixed_versions'], ['2.0'])
                 self.assertEqual(finding['aliases'], ['CVE-2026-1234'])
 
+    def test_alpine_other_release_retains_advisory_without_borrowing_fix(self):
+        data = report('busybox', 'Alpine:v3.24')
+        vuln = data['results'][0]['packages'][0]['vulnerabilities'][0]
+        vuln['id'] = 'ALPINE-CVE-2025-60876'
+        same = copy.deepcopy(vuln['affected'][0])
+        other = vuln['affected'][0]
+        other['package']['ecosystem'] = 'Alpine:v3.25'
+        other['ranges'][0]['events'][1]['fixed'] = '1.38.0-r11'
+        (finding,) = osv_reports.findings(data)
+        self.assertEqual(finding['id'], vuln['id'])
+        self.assertEqual(finding['fixed_versions'], [])
+        self.assertFalse(finding['fixable'])
+        self.assertNotIn('support_channel_evidence', finding)
+
+        vuln['affected'].append(same)
+        self.assertEqual(
+            osv_reports.findings(data)[0]['fixed_versions'], ['2.0']
+        )
+        vuln['affected'].pop()
+        for key, value in [('name', 'other'), ('ecosystem', 'Debian:12')]:
+            with self.subTest(key=key):
+                invalid = copy.deepcopy(data)
+                item = invalid['results'][0]['packages'][0]['vulnerabilities'][
+                    0
+                ]
+                item['affected'][0]['package'][key] = value
+                with self.assertRaises(ValueError):
+                    osv_reports.findings(invalid)
+        other['ranges'] = []
+        with self.assertRaises(ValueError):
+            osv_reports.findings(data)
+
     def test_ubuntu_lts_alias_retains_release_and_support_channel(self):
         data = report('util-linux', 'Ubuntu:22.04')
         affected = data['results'][0]['packages'][0]['vulnerabilities'][0][

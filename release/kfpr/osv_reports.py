@@ -120,7 +120,15 @@ def _fixed_versions(vulnerability, name, ecosystem):
         ) and affected_channel == scanned_channel.replace(
             'Ubuntu:', 'Ubuntu:Pro:', 1
         )
-        if not same_channel and not pro_channel:
+        # OSV can return an Alpine advisory with ranges only for another
+        # release of the same package. Validate and retain the advisory,
+        # but only the scanned release can supply a fix.
+        alpine_release = (
+            vulnerability.get('id', '').startswith('ALPINE-')
+            and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', scanned_channel)
+            and re.fullmatch(r'Alpine:v[0-9]+\.[0-9]+', affected_channel)
+        )
+        if not same_channel and not pro_channel and not alpine_release:
             continue
         matched = True
         entry_fixes = set()
@@ -161,7 +169,7 @@ def _fixed_versions(vulnerability, name, ecosystem):
                 raise ValueError('OSV range is missing its introduction event')
         if same_channel:
             fixed.update(entry_fixes)
-        else:
+        elif pro_channel:
             support_channels.setdefault(affected_channel, set()).update(
                 entry_fixes
             )
