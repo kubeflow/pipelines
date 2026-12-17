@@ -1137,6 +1137,12 @@ class PublishSdksStepTest(QualifiedPublicationTest):
         )
         layout.start()
         self.addCleanup(layout.stop)
+        # Tags with kfp-local are covered by sdk_publication_test.
+        kfp_local = mock.patch.object(
+            steps, '_sdk_release_has_kfp_local', return_value=False
+        )
+        kfp_local.start()
+        self.addCleanup(kfp_local.stop)
         published = mock.patch.object(
             steps, '_is_pypi_version_published', return_value=False
         )

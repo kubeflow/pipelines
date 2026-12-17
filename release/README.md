@@ -99,7 +99,9 @@ and review Markdown from the actual release range.
 | Kubernetes integration docs | Included in the unified SDK; separate for split-package maintenance releases | SDK docs, or legacy `kfp-kubernetes-MAJOR.MINOR` |
 
 For major releases the release branch is `release-MAJOR.0`. Current SDK releases
-publish the unified `kfp` distribution. Split-package maintenance branches publish
+publish the unified `kfp` distribution and, from the release that has it, `kfp-local`:
+the package behind the SDK's `local` extra, which is released with the SDK at the
+SDK's version. Split-package maintenance branches publish
 `kfp`, `kfp-pipeline-spec`, `kfp-server-api`, and `kfp-kubernetes` at the SDK version. A combined run uses one version for both backend and SDK;
 when the versions differ, use separate runs and checkpoints.
 
@@ -1142,8 +1144,14 @@ leaves the installation version at the newer release.
 SDK publication checks PyPI before each upload. Split SDK releases publish missing
 packages in dependency order: pipeline spec, server API, KFP, then Kubernetes.
 Each package must become available before its dependents are dispatched. Unified
-SDK releases publish only KFP. After a workflow failure, resume `publish-sdks`;
+SDK releases publish only KFP, after `kfp-local` when the tag has it: the SDK's
+`local` extra asks for exactly that version of `kfp-local`, so the SDK is not
+public before all four wheels are. After a workflow failure, resume `publish-sdks`;
 versions already available on PyPI are skipped rather than uploaded again.
+When only some of the `kfp-local` wheels are on PyPI, `publish-sdks` stops and
+names the platforms that are missing: rerun the failed jobs of that
+`publish-packages.yml` run, which upload what the run built, and resume. A new
+dispatch would build every platform again, and PyPI refuses a file it already has.
 
 ### Promote an already published release
 
