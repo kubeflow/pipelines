@@ -16,7 +16,7 @@ DIAGNOSTICS = '.github/resources/scripts/diagnose-api-deploy.sh'
 
 
 class ApiDeployTest(unittest.TestCase):
-    def test_bound_deployment_and_diagnose_before_tests(self):
+    def test_bound_deployment_and_diagnose_before_tests(self) -> None:
         jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
         deploys = [
             (steps, i)
@@ -48,7 +48,9 @@ class ApiDeployTest(unittest.TestCase):
                     expected,
                 )
 
-    def test_missing_images_and_unreachable_cluster_are_best_effort(self):
+    def test_missing_images_and_unreachable_cluster_are_best_effort(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             kubectl = Path(directory) / 'kubectl'
             kubectl.write_text('#!/bin/sh\necho "$@"\nexit 1\n')
