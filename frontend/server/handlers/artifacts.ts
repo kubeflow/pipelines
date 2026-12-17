@@ -226,6 +226,7 @@ export function getArtifactsRateLimiter({
     },
     handler: (_request, response) => {
       response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('X-KFP-Artifact-Limit', 'shared');
       sendArtifactError(response, 429, TOO_MANY_ARTIFACT_REQUESTS_MESSAGE);
     },
   });

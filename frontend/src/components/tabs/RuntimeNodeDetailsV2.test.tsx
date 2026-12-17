@@ -348,6 +348,37 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a throttle when the deadline interrupts its response body', async () => {
+      const controller = new AbortController();
+      const throttle = new RateLimitError('busy', '60');
+      vi.spyOn(Apis, 'readFile').mockImplementationOnce(async () => {
+        controller.abort();
+        throw throttle;
+      });
+      await expect(getDriverLogsInfo(driverLogUri, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+        throttle,
+      );
+    });
+
+    it.each(['Logs', 'System Logs'])('keeps %s visible after a refresh timeout', async (tab) => {
+      vi.useFakeTimers();
+      renderTask(createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING }));
+      vi.spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response('last complete output'))
+        .mockImplementation(
+          (_url, init) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            }),
+        );
+      fireEvent.click(screen.getByText(tab));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(42_000));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      expect(screen.getByText(/Showing the last successful read/)).toBeVisible();
+    });
+
     it.each(['Logs', 'System Logs'])(
       'keeps the last complete %s visible through throttled refreshes',
       async (tab) => {
