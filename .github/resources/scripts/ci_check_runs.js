@@ -273,14 +273,12 @@ async function verifyCheckRuns({github, owner, repo, sha, registrationOpen}) {
   for (const check of latestChecks.values()) addState(check, `Check ${check.name} (app ${check.app.id})`);
   if (unmatched.length && !failures.length) {
     for (const {name, started_at: startedAt} of unmatched) {
-      // Allow one minute of skew between GitHub and the runner clock.
-      if (registrationOpen && startedAt != null &&
-          (typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt)) ||
-           Date.parse(startedAt) > Date.now() + 60_000)) {
+      const open = await registrationOpen?.(startedAt);
+      if (open === null) {
         failures.push(`Check ${name}: invalid or future start time`);
         continue;
       }
-      if (registrationOpen && await registrationOpen(startedAt)) pending.push(`Check ${name}: waiting for workflow run metadata`);
+      if (open) pending.push(`Check ${name}: waiting for workflow run metadata`);
       else failures.push(`Check ${name}: workflow run metadata is missing` +
         (registrationOpen ? ` after ${REGISTRATION_GRACE_MS / 60000} minutes` : ''));
     }
