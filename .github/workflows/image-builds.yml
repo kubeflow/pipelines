@@ -343,6 +343,21 @@ jobs:
             ${{ env.REGISTRY }}/${{ matrix.image }}:ci
           outputs: type=docker,dest=${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.tar
 
+      - name: Verify Node version in the exported frontend image
+        id: verify-frontend
+        if: ${{ matrix.image == 'frontend' }}
+        timeout-minutes: 2
+        env:
+          NODE_VERSION: ${{ steps.frontend_node.outputs.version }}
+        run: |
+          docker load --input "$ARTIFACTS_PATH/$ARTIFACT_NAME.tar"
+          actual=$(docker run --rm --pull=never --network=none --platform "linux/$TARGET_ARCH" \
+            "$REGISTRY/frontend:ci" node --version)
+          if [[ "$actual" != "v$NODE_VERSION" ]]; then
+            echo "Expected Node v$NODE_VERSION in frontend image, got $actual" >&2
+            exit 1
+          fi
+
       - name: Verify native Go image provenance
         id: verify-go
         if: ${{ matrix.image != 'frontend' && matrix.image != 'tensorboard' && matrix.image != 'profile-controller' && (steps.save-image.outcome == 'success' || steps.rebuild.outcome == 'success') }}
