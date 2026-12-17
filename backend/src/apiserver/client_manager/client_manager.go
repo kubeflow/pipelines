@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -554,6 +555,19 @@ func InitDBClient(initConnectionTimeout time.Duration) (*sql.DB, sqldrv.DBDialec
 	return newdb, dbDialect, gcIndexChecker
 }
 
+func configuredPostgresPort() (int, error) {
+	// Viper's GetInt interprets leading zeros as octal. Ports are decimal.
+	value := common.GetStringConfigWithDefault(postgresPort, "5432")
+	port, err := strconv.ParseUint(value, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("invalid PostgreSQL port: %w", err)
+	}
+	if port == 0 {
+		return 0, fmt.Errorf("PostgreSQL port %q must be between 1 and 65535", value)
+	}
+	return int(port), nil
+}
+
 // Initializes Database driver. Use `driverName` to indicate which type of DB to use:
 // 1) "mysql" for MySQL
 // 2) "pgx" for PostgreSQL
@@ -561,6 +575,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 	var sqlConfig, dbName string
 	var mysqlConfig *mysqlStd.Config
 	var pgxConfig *pgxStd.ConnConfig
+	var port int
 	switch driverName {
 	case "mysql":
 		mysqlConfig = commonsql.CreateMySQLConfig(
@@ -576,12 +591,16 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 		dbName = common.GetStringConfig(mysqlDBName)
 	case "pgx":
 		var pgxConfigErr error
+		port, pgxConfigErr = configuredPostgresPort()
+		if pgxConfigErr != nil {
+			glog.Fatalf("Failed to create PostgreSQL config: %v", pgxConfigErr)
+		}
 		pgxConfig, _, pgxConfigErr = commonsql.CreatePostgreSQLConfig(
 			common.GetStringConfigWithDefault(postgresUser, "user"),
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			"postgres",
-			common.GetIntConfigWithDefault(postgresPort, 5432),
+			port,
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxConfigErr != nil {
@@ -646,7 +665,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			dbName,
-			common.GetIntConfigWithDefault(postgresPort, 5432),
+			port,
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxCfgErr != nil {

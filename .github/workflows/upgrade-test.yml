@@ -142,6 +142,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: ./.github/actions/setup-go
@@ -332,6 +334,8 @@ jobs:
     steps:
       - name: Checkout candidate
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: ./.github/actions/setup-python-pip-cache
@@ -396,6 +400,8 @@ jobs:
     steps:
       - name: Checkout candidate
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: ./.github/actions/setup-python-pip-cache
@@ -473,6 +479,8 @@ jobs:
       CLUSTER_NAME: kfp-custom-roles
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/create-cluster
         with:
           k8s_version: 'v1.36.1'
@@ -512,6 +520,8 @@ jobs:
     steps:
       - name: Checkout candidate
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: ./.github/actions/setup-python-pip-cache
         with:

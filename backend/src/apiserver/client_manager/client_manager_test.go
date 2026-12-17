@@ -27,6 +27,7 @@ import (
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -910,4 +911,23 @@ func TestBackfillPipelineRefs_RestartsAfterPartialCommit(t *testing.T) {
 	applied, err = migrationApplied(db, backfillPipelineRefsMigration)
 	require.NoError(t, err)
 	require.True(t, applied)
+}
+
+func TestConfiguredPostgresPort(t *testing.T) {
+	previous := viper.Get(postgresPort)
+	t.Cleanup(func() { viper.Set(postgresPort, previous) })
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{{"5432", 5432}, {"05432", 5432}, {"1", 1}, {"65535", 65535}} {
+		viper.Set(postgresPort, tc.value)
+		port, err := configuredPostgresPort()
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, port, tc.value)
+	}
+	for _, value := range []string{"0", "-1", "+5432", "0x1538", "65536", "not-a-port"} {
+		viper.Set(postgresPort, value)
+		_, err := configuredPostgresPort()
+		assert.ErrorContains(t, err, value)
+	}
 }

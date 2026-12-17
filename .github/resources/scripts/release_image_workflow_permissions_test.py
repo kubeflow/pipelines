@@ -28,6 +28,15 @@ def jobs(name: str) -> dict:
 
 class ReleaseImageWorkflowPermissionsTest(unittest.TestCase):
 
+    def test_upgrade_checkouts_disable_persisted_credentials(self):
+        for name, job in jobs('upgrade-test.yml').items():
+            for step in job.get('steps', []):
+                if step.get('uses', '').startswith('actions/checkout@'):
+                    with self.subTest(job=name):
+                        self.assertIs(
+                            step.get('with', {}).get('persist-credentials'),
+                            False)
+
     def test_master_jobs_require_explicit_permissions(self):
         workflow = yaml.safe_load(
             (WORKFLOWS / 'image-builds-master.yml').read_text())
