@@ -4,6 +4,11 @@ Changelog
 
 ### Upgrade notes
 
+- **PostgreSQL:** The API server now reads `DBConfig.PostgreSQLConfig.Port`
+  as a decimal integer from 1 through 65535. Leading zeros no longer imply
+  octal (`05432` means 5432 and `08080` means 8080). Before upgrading, replace
+  values such as `0x1538` or `5432.0` with `5432` to avoid startup failure.
+
 - **SDK component builds:** When using `pip_index_urls`, supply each
   `pip_trusted_hosts` entry as a hostname or IP address. Use brackets for
   IPv6 with a port. The CLI rejects malformed entries before writing build files.
