@@ -34,7 +34,9 @@ kubectl() {
     *'logs '*)
       if [[ "$*" == *--previous* && "$MISSING_PREVIOUS" == yes ]]; then return 1; fi
       if (( SECONDS < LOG_START )); then return 1; fi
-      if [[ "$*" == *--previous* ]]; then
+      if [[ "$PATCHED" == yes && -n "${REPLACEMENT_LOG:-}" ]]; then
+        echo "$REPLACEMENT_LOG"
+      elif [[ "$*" == *--previous* ]]; then
         printf '%s\n' "$PREVIOUS_LOG"
       else
         printf '%s\n' "$CURRENT_LOG"
@@ -95,6 +97,17 @@ class MySQLFixtureTest(unittest.TestCase):
             text=True,
             timeout=10,
         )
+
+    def test_replacement_abort_reports_code_without_another_retry(self) -> None:
+        result = self.deploy(
+            READY='no',
+            REPLACEMENT_LOG='[ERROR] [MY-012345] private\n[ERROR] [MY-010119] Aborting',
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.count('PATCH '), 1)
+        self.assertEqual(result.stderr.count('MY-012345'), 1)
+        self.assertNotIn('private', result.stderr)
+        self.assertIn('after recovery', result.stderr)
 
     def test_partial_initialization_retries_once_before_api(self) -> None:
         result = self.deploy()

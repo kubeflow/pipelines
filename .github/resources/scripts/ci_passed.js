@@ -367,7 +367,7 @@ function registrationWindow(github, context, pr) {
     // A label or approval can start a new check long after the SHA arrived.
     const retarget = await cutoff();
     const now = Date.now();
-    return time <= now && now - Math.max(time, retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
+    return now - Math.max(Math.min(time, now), retarget ? Date.parse(retarget) : 0) < REGISTRATION_GRACE_MS;
   }
   return {cutoff, start, open};
 }
