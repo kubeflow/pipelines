@@ -23,7 +23,7 @@ import (
 	"strings"
 )
 
-// A server on the KFP runtime (KEP-15214) executes submitted pipelines with
+// A server on the KFP runtime executes submitted pipelines with
 // the privileges of the local user, and it has no authentication. It is
 // therefore reachable from this host only, and its HTTP API additionally
 // refuses requests that a web page on another site could cause a local

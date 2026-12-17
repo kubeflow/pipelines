@@ -94,7 +94,7 @@ jobs:
     - name: Run generated API client tests
       run: uv run pytest backend/api/v2/python_http_client_smoke backend/api/hack/generate_python_compat_test.py
 
-    # The launcher behind "kfp local" (KEP-15214). Its tests start stand-in
+    # The launcher behind "kfp local". Its tests start stand-in
     # servers, so they need neither Go, Node.js nor Docker.
     - name: Run kfp-local launcher tests
       run: |

@@ -14,7 +14,7 @@
 
 package model
 
-// The KFP-owned runtime (KEP-15214) keeps its state in the tables below.
+// The KFP-owned runtime keeps its state in the tables below.
 // Argo-backed runs have no rows in them.
 //
 // Neither table declares a foreign key to run_details or tasks. Creating one

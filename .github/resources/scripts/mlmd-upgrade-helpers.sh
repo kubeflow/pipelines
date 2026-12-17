@@ -70,7 +70,7 @@ stable_fixture_schema() {
 
 verify_fixture_startup_schema() {
   local evidence="$1" table before_id ready_id added_pattern cutover_tables
-  # runtime_runs and runtime_tasks belong to the KFP runtime (KEP-15214). They
+  # runtime_runs and runtime_tasks belong to the KFP runtime. They
   # are created empty with the other models and stay empty on a cluster.
   local added_tables=(artifacts artifact_tasks artifact_write_identities mlmd_migration_complete recurring_run_report_states
     runtime_runs runtime_tasks task_log_history)

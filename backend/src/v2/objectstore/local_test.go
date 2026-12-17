@@ -145,8 +145,8 @@ func TestOpenBucket_RejectsFileConfigOutsideLocalRoot(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
-// TestLocalBucket_ArtifactsAndLogsSurviveReopen covers the KEP-15214 local blob
-// storage acceptance: blobs written before a restart are readable after it
+// TestLocalBucket_ArtifactsAndLogsSurviveReopen covers the acceptance of local blob
+// storage: blobs written before a restart are readable after it
 // without an external object store.
 func TestLocalBucket_ArtifactsAndLogsSurviveReopen(t *testing.T) {
 	ctx := context.Background()

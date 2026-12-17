@@ -75,8 +75,8 @@ type LauncherV2Options struct {
 	// assert the driver→launcher OnTaskEnd ownership handoff.
 	PluginDispatcher plugins.TaskPluginDispatcher
 	// LeaveTaskWhenContextEnds is for a caller that records the task again
-	// when a record is cut short, as the KFP runtime's coordinator does
-	// (KEP-15214). When it is set, a finalization step that fails once ctx
+	// when a record is cut short, as the KFP runtime's coordinator does.
+	// When it is set, a finalization step that fails once ctx
 	// has ended does not store the task as failed on a context of its own:
 	// the task is left as it is stored, and the error includes
 	// ErrTaskNotRecorded, also when only the statuses above the task were not
@@ -646,7 +646,7 @@ func (l *LauncherV2) publishOutputs(ctx context.Context, executorOutput *pipelin
 
 // RecordExecution records the outcome of this task's component when it ran
 // outside this process, as it does under an executor plugin of the KFP
-// runtime (KEP-15214). executorOutput carries the produced parameter values
+// runtime. executorOutput carries the produced parameter values
 // and artifacts; executionErr is the component's failure, if any.
 //
 // It performs what Execute does once the component has exited, so a task is

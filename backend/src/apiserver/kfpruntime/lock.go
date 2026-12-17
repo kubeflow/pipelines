@@ -47,7 +47,7 @@ type WorkerLock struct {
 // database server there is no such file on this machine; the lock is then
 // beside the staging directory, which still keeps apart two workers of one
 // installation, and nothing more: workers on other machines, or with other
-// directories, need the leases of a later phase of KEP-15214.
+// directories, need leases, which this runtime does not have yet.
 func ResolveWorkerLockPath(sqlitePath, stagingRoot string) (string, error) {
 	name, suffix := stagingRoot, ".lock"
 	if sqlitePath != "" {

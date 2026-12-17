@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package kfpruntime runs the real API server binary on the KFP runtime
-// (KEP-15214): SQLite, a local artifact root and the Docker executor, with no
+// Package kfpruntime runs the real API server binary on the KFP runtime:
+// SQLite, a local artifact root and the Docker executor, with no
 // Kubernetes cluster and no kubeconfig.
 //
 // The suite builds the binary and needs a Docker daemon, so it only runs when

@@ -954,7 +954,7 @@ func (s *RunStore) CreateRun(r *model.Run) (*model.Run, error) {
 	return s.createRun(r, nil)
 }
 
-// CreateRuntimeRun stores a run of the KFP runtime (KEP-15214) together with
+// CreateRuntimeRun stores a run of the KFP runtime together with
 // the record that makes it the runtime's, in one transaction. The record is
 // what the runtime's worker selects runs by, and what stopping and deleting
 // a run are routed by: a run without it is taken for one that Argo Workflows
@@ -2058,7 +2058,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 
-	// Runs the KFP runtime (KEP-15214) still holds a workload or a workspace
+	// Runs the KFP runtime still holds a workload or a workspace
 	// for are kept, see releaseRuntimeRuns. They are left out before the
 	// batch is cut: a kept run would take its place in every batch, and a
 	// batch's worth of them would stop everything behind them.
@@ -2214,7 +2214,7 @@ func (s *RunStore) DeleteExpiredArchivedRuns(deleteCutoffEpoch int64, batchSize 
 	}
 	uuids = verifiedUUIDs
 
-	// Runs of the KFP runtime (KEP-15214) are deleted with their runtime
+	// Runs of the KFP runtime are deleted with their runtime
 	// record, and not while the runtime still holds something for them: see
 	// DeleteRuntimeRun and its guards in the resource manager. This path
 	// would otherwise delete such a run past both, when retention is on in

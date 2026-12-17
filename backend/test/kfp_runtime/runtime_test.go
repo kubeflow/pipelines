@@ -42,7 +42,7 @@ func stagingEntries(t *testing.T, s *server) []string {
 	return names
 }
 
-// TestRunsPipelinesWithoutKubernetes is the KEP-15214 acceptance for
+// TestRunsPipelinesWithoutKubernetes is the acceptance test of
 // single-host execution: a pipeline whose tasks exchange an artifact and a
 // parameter runs to completion with no cluster, object store server or
 // database server, and its results, logs and failures are visible through the

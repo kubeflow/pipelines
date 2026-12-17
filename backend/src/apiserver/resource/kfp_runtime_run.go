@@ -28,7 +28,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// createKFPRuntimeRun stores a run for the KFP-owned runtime (KEP-15214).
+// createKFPRuntimeRun stores a run for the KFP-owned runtime.
 // Nothing is submitted here: inserting the pending run is what makes it
 // available to a runtime worker, which finds unfinished runs in the database.
 func (r *ResourceManager) createKFPRuntimeRun(run *model.Run, tmpl template.Template, options template.RunWorkflowOptions) (*model.Run, error) {

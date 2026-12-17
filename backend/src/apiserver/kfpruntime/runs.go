@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package kfpruntime runs the KFP-owned runtime (KEP-15214) inside the API
+// Package kfpruntime runs the KFP-owned runtime inside the API
 // server: a worker that executes the runs stored in the database.
 package kfpruntime
 

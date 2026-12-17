@@ -208,7 +208,7 @@ jobs:
       with:
         python-version: '3.11'
 
-    # Runs pipelines on the KFP runtime (KEP-15214): the API server on SQLite
+    # Runs pipelines on the KFP runtime: the API server on SQLite
     # and a local artifact root, with the Docker and subprocess executors and
     # no cluster.
     - name: Run the KFP runtime against Docker and as host processes

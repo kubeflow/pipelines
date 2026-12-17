@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package coordinator executes pipeline runs on the KFP-owned runtime
-// (KEP-15214). It interprets the pipeline and hands each resolved task to a
-// workload executor plugin.
+// Package coordinator executes pipeline runs on the KFP-owned runtime. It
+// interprets the pipeline and hands each resolved task to a workload executor
+// plugin.
 //
 // Tasks are resolved by the same driver code and recorded by the same
 // launcher code that an Argo Workflows deployment runs in pods, so a task

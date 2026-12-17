@@ -498,7 +498,7 @@ func initPodSpecPatch(
 //
 // Placeholders of outputs are left for whoever knows where the workload's
 // outputs are, as they are for the launcher. A runtime that executes the
-// container itself (KEP-15214) calls this in place of building a pod.
+// container itself calls this in place of building a pod.
 func ResolveContainer(
 	container *pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec,
 	componentSpec *pipelinespec.ComponentSpec,

@@ -230,9 +230,8 @@ func GetDurationConfigWithDefault(configName string, value time.Duration) time.D
 	return duration
 }
 
-// RuntimeExecutor names the workload executor of the KFP-owned runtime
-// (KEP-15214), such as "docker". When it is empty, runs execute on Argo
-// Workflows.
+// RuntimeExecutor names the workload executor of the KFP-owned runtime, such
+// as "docker". When it is empty, runs execute on Argo Workflows.
 const RuntimeExecutor = "Runtime.Executor"
 
 // startedWithRuntimeExecutor is the executor the server started with, once

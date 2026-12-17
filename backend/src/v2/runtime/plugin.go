@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package runtime defines the boundary between the KFP-owned pipeline runtime
-// and the backends that execute its workloads (KEP-15214).
+// and the backends that execute its workloads.
 //
 // The runtime interprets the pipeline: dependencies, conditions, loops,
 // caching, retries and run completion. Plugins run one resolved task at a

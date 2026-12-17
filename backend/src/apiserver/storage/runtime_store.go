@@ -26,8 +26,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RuntimeStore persists the coordination state of the KFP-owned runtime
-// (KEP-15214): which executor runs a run, and the attempts in flight.
+// RuntimeStore persists the coordination state of the KFP-owned runtime:
+// which executor runs a run, and the attempts in flight.
 type RuntimeStore struct {
 	db *gorm.DB
 }

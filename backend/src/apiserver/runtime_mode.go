@@ -45,7 +45,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// With the KFP-owned runtime (KEP-15214) the API server has no Kubernetes,
+// With the KFP-owned runtime the API server has no Kubernetes,
 // Argo Workflows or scheduled-workflow clients. Every API method is classified
 // below. A method that is not known to work without those clients is rejected
 // before its handler runs, so an operation that has not been ported fails with
