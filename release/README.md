@@ -1139,7 +1139,9 @@ It removes already published paragraphs and list items from the same headings
 under `Unreleased`, keeping new or edited guidance. Relative Markdown links in
 the imported section point to files at the release tag. Earlier history and
 any existing section for that version stay untouched. Start or resume sync
-with a clean working tree.
+with a clean working tree. Before creating the sync branch or generating files,
+kfpr validates the tagged changelog and refuses to downgrade the development
+version or, for combined releases, the SDK version or stable/latest docs.
 
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published

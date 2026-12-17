@@ -43,7 +43,7 @@ from .landed_attestation import (
     superseded_ci_bookkeeping,
     verify_landed_attestation,
 )
-from .metadata import ReleaseMetadata
+from .metadata import VERSION_RE, ReleaseMetadata
 from .notes import render_notes
 from .packages import clean_legacy_distributions, validate_legacy_wheels
 from .previews import _write_atomic, has_conflicts, regenerate_preview
@@ -1292,11 +1292,14 @@ def _refresh_uv_release_packages(
         )
 
 
+_SDK_VERSION_PATTERN = r"__version__\s*=\s*['\"]([^'\"]+)['\"]"
+
+
 def _set_sdk_version(root: Path, version: str) -> None:
     """Set the SDK package version and list it in the SDK docs version menu."""
     _replace(
         root / 'sdk/python/kfp/version.py',
-        r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        _SDK_VERSION_PATTERN,
         f"__version__ = '{version}'",
     )
     _update_sdk_docs_versions(root / 'docs/sdk/versions.json', version)
@@ -2131,12 +2134,40 @@ def step_create_backend_release(context: ReleaseContext) -> None:
     )
 
 
-def _sync_changelog(path: Path, tagged: str, version: str) -> None:
-    """Insert only the published section, preserving development edits."""
-    text = path.read_text(encoding='utf-8')
-    updated = sync_entry(text, tagged, version)
-    if updated != text:
-        _write_atomic(path, updated.encode('utf-8'))
+def _check_sync_versions(context: ReleaseContext) -> None:
+    """Reject delayed releases that would downgrade development metadata."""
+    root = context.root
+    target = context.metadata
+
+    def check(source: str, version: str) -> None:
+        match = re.fullmatch(VERSION_RE, version.removeprefix('v'))
+        if not match:
+            raise ValueError(f'Cannot compare {source} version {version!r}')
+        if tuple(map(int, match.groups())) > (
+            target.major,
+            target.minor,
+            target.patch,
+        ):
+            raise ValueError(
+                f'Refusing to sync {target.tag}: {source} already uses {version}'
+            )
+
+    backend = root / 'VERSION'
+    if backend.is_file():
+        check('VERSION', backend.read_text(encoding='utf-8').strip())
+    if not context.include_sdk:
+        return
+    sdk = root / 'sdk/python/kfp/version.py'
+    if sdk.is_file():
+        match = re.search(_SDK_VERSION_PATTERN, sdk.read_text(encoding='utf-8'))
+        if not match:
+            raise ValueError('Cannot read SDK version from version.py')
+        check('SDK', match.group(1))
+    menu = root / 'docs/sdk/versions.json'
+    if menu.is_file():
+        for entry in json.loads(menu.read_text(encoding='utf-8')):
+            if {'stable', 'latest'}.intersection(entry.get('aliases', [])):
+                check('SDK docs', entry['title'])
 
 
 def step_sync_master(context: ReleaseContext) -> None:
@@ -2169,12 +2200,28 @@ def step_sync_master(context: ReleaseContext) -> None:
 
     context.runner.run(['git', 'checkout', development_branch], cwd=root)
     context.runner.run(['git', 'pull', '--ff-only'], cwd=root)
+
+    # Validate against the updated development checkout before creating the
+    # named branch. A rejected input must leave the next attempt unblocked.
+    tagged = context.runner.capture(
+        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'],
+        cwd=root,
+        encoding='utf-8',
+    )
+    changelog = root / 'CHANGELOG.md'
+    if not context.runner.dry_run:
+        _check_sync_versions(context)
+        original = changelog.read_text(encoding='utf-8')
+        updated = sync_entry(original, tagged, metadata.tag)
+
     context.runner.run(['git', 'checkout', '-b', branch], cwd=root)
 
     # Keep VERSION compatible with the repository end-of-file formatting hook.
     if context.runner.dry_run:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
+        if updated != original:
+            _write_atomic(changelog, updated.encode('utf-8'))
         (root / 'VERSION').write_text(metadata.tag + '\n')
 
     # The version bump below generates the Python API client, which takes its
@@ -2196,13 +2243,6 @@ def step_sync_master(context: ReleaseContext) -> None:
         ),
         cwd=root,
     )
-    tagged = context.runner.capture(
-        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'],
-        cwd=root,
-        encoding='utf-8',
-    )
-    if not context.runner.dry_run:
-        _sync_changelog(root / 'CHANGELOG.md', tagged, metadata.tag)
     context.runner.run(['git', 'add', '-A'], cwd=root)
     _run_reviewed_commit(
         context,

@@ -1250,40 +1250,76 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             steps.step_sync_master(context)
         context.runner.run.assert_not_called()
 
-    def test_sync_preserves_utf8_notes(self) -> None:
-        with TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / 'CHANGELOG.md'
-            original = '## Unreleased\n\nRésumé\n\n'
-            path.write_bytes(original.encode('utf-8'))
-            tagged = '## 3.2.0\n\n公開\n'
-            steps._sync_changelog(path, tagged, '3.2.0')
-            self.assertEqual(
-                path.read_bytes(), (original + tagged).encode('utf-8')
-            )
+    def test_sync_preflight_leaves_checkout_clean_for_retry(self) -> None:
+        for name, current, sdk, docs, tag, error in (
+            (
+                'missing notes',
+                '3.1.0',
+                '3.1.0',
+                '3.1.0',
+                '## 3.2.01',
+                'Missing CHANGELOG',
+            ),
+            ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
+            ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
+            ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                files = {
+                    'VERSION': current + '\n',
+                    'CHANGELOG.md': 'Changelog\n\n## Unreleased\n',
+                    'sdk/python/kfp/version.py': f"__version__ = '{sdk}'\n",
+                    'docs/sdk/versions.json': json.dumps(
+                        [{'title': docs, 'aliases': ['stable', 'latest']}],
+                        indent=4,
+                    ),
+                }
+                for relative, text in files.items():
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                runner = mock.create_autospec(core.CommandRunner, instance=True)
+                runner.dry_run = False
+                runner.capture.side_effect = [
+                    '',
+                    '{"default_branch":"main"}',
+                    tag,
+                ]
+                context = core.ReleaseContext(
+                    root=root,
+                    state=core.ReleaseState(root / 'state.json'),
+                    runner=runner,
+                    metadata=core.ReleaseMetadata.from_version(
+                        'minor', '3.2.0'
+                    ),
+                    fork_remote='git@github.com:testuser/pipelines.git',
+                    include_backend=True,
+                    include_sdk=True,
+                )
+                with mock.patch.object(
+                    steps,
+                    '_run_reviewed_commit',
+                    side_effect=AssertionError('Reached commit'),
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        steps.step_sync_master(context)
+                self.assertEqual(
+                    [call.args[0] for call in runner.run.call_args_list],
+                    [['git', 'checkout', 'main'], ['git', 'pull', '--ff-only']],
+                )
+                for relative, text in files.items():
+                    self.assertEqual((root / relative).read_text(), text)
 
     def test_sync_preserves_reviewed_release_and_handles_missing_unreleased(
         self,
     ) -> None:
-        with TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / 'CHANGELOG.md'
-            history = '## 3.1.0\n\nOlder notes.\n'
-            path.write_text('Changelog\n\n' + history)
-            tagged = 'Changelog\n\n## 3.2.0\n\nPublished.'
-            steps._sync_changelog(path, tagged, '3.2.0')
-            self.assertEqual(path.read_text(), tagged + '\n\n' + history)
-            reviewed = path.read_text().replace('Published.', 'Reviewed.')
-            path.write_text(reviewed)
-            steps._sync_changelog(path, tagged, '3.2.0')
-            self.assertEqual(path.read_text(), reviewed)
-
-    def test_sync_rejects_missing_tagged_section(self) -> None:
-        with TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / 'CHANGELOG.md'
-            original = 'Changelog\n\n## Unreleased\n\nFuture work.\n'
-            path.write_text(original)
-            with self.assertRaisesRegex(ValueError, 'Missing CHANGELOG'):
-                steps._sync_changelog(path, '## 3.2.01\n', '3.2.0')
-            self.assertEqual(path.read_text(), original)
+        history = '## 3.1.0\n\nOlder notes.\n'
+        tagged = 'Changelog\n\n## 3.2.0\n\nPublished.'
+        synced = steps.sync_entry('Changelog\n\n' + history, tagged, '3.2.0')
+        self.assertEqual(synced, tagged + '\n\n' + history)
+        reviewed = synced.replace('Published.', 'Reviewed.')
+        self.assertEqual(steps.sync_entry(reviewed, tagged, '3.2.0'), reviewed)
 
     def test_resumed_sync_stops_before_checkout_with_local_edits(self) -> None:
         context = mock.Mock()
@@ -1379,10 +1415,12 @@ class SyncMasterStepTest(QualifiedPublicationTest):
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             changelog = root / 'CHANGELOG.md'
-            prefix = 'Changelog\n\n## Unreleased\n\n### Upgrade notes\n\nFuture work.\n\n'
+            prefix = (
+                'Changelog\n\n## Unreleased\n\n### Upgrade notes\n\nRésumé.\n\n'
+            )
             history = '## 3.1.0\n\nReviewed history.\n'
-            changelog.write_text(prefix + history)
-            entry = '## 3.2.0 (2026-10-27)\n\nPublished.\n\n'
+            changelog.write_bytes((prefix + history).encode('utf-8'))
+            entry = '## 3.2.0 (2026-10-27)\n\n公開.\n\n'
             tagged = 'Changelog\n\n' + entry + '## 3.1.0\n\nOld history.\n'
 
             class SyncMasterRunner(core.CommandRunner):
@@ -1443,7 +1481,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
 
             self.assertEqual((root / 'VERSION').read_bytes(), b'3.2.0\n')
 
-            self.assertEqual(changelog.read_text(), prefix + entry + history)
+            self.assertEqual(
+                changelog.read_bytes(),
+                (prefix + entry + history).encode('utf-8'),
+            )
             status_index = context.runner.commands.index(
                 ['git', 'status', '--short']
             )
