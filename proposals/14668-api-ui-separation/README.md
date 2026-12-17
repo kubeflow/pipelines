@@ -353,6 +353,7 @@ Cancel stalled I/O and discard queued data on denial or expiry.
 
 ### Task diagnostics and events
 
+Check the live status and event use cases in [#10740] before retiring either route.
 Preserve existing warnings. Report missing or stale data separately from a failed
 task. Include observation time when known. A failed lookup cannot establish a task
 outcome. Keep Kubernetes details optional on new interfaces.
@@ -530,6 +531,7 @@ For multi-user and imported reads without a recorded key, [#16476] uses the
 persisted Workflow creation time in UTC to reconstruct dated paths. A browser
 timestamp cannot replace it. Native standalone readers still differ. The direct
 reader consults the live Workflow, while the API uses the saved manifest.
+Test the standalone archive prefix separately from the dated namespace layout.
 Verify both fallbacks after Workflow deletion before switching custom layouts.
 
 In multi-user mode, a missing run or missing workflow name fails closed before
@@ -589,14 +591,22 @@ At the benchmark rate of 100 viewers each fetching 10 MiB every
 ten seconds, the API would send about 100 MiB/s before compression. A follow
 avoids repeated downloads but holds an upstream connection even while idle.
 
-Under [#15517], bound concurrent log streams per replica. In multi-user mode,
-also enforce per-caller and per-namespace limits. Reserve capacity for finite
-reads so long follows cannot starve them. Start testing with 32 active streams
-per replica, 30 minutes per stream and 10 MiB of decoded output per read.
-These are candidate limits.
-Choose the split and fair shares from measured capacity. Apply backpressure and
-stop upstream work on cancellation, timeout or revocation. Report an interrupted
-response if a limit is hit after bytes have been sent.
+[#16518] introduced [per-replica admission limits][log-admission] shared by
+both API versions. By default, 32 requests can be active, including up to 16
+follows. Multi-user mode also limits each caller to eight requests with four
+follows and each namespace to 16 requests with eight follows. Keep headroom
+for finite reads when follows are saturated.
+
+The [existing handler][log-handler] authorizes at open and applies a 30-minute
+deadline. The proposed 15-second authorization lease is a separate requirement.
+Under [#15517], recheck permission, namespace identity and source binding after
+ten seconds. Cancel stalled reads and writes on denial or expiry. Verify that
+an already open follow ends even when no new log lines arrive. A 403 on a new
+request alone cannot demonstrate revocation of an existing stream.
+
+Exercise 10 MiB decoded reads and larger compatibility cases. The 10 MiB
+workload is not an enforced cap on the current endpoint. Any future limit must
+make an incomplete response visible to the caller.
 
 Apply admission limits before expensive run lookups, access reviews and Pod reads.
 Bound pending work as well as active transfers. Preserve capacity for other API calls
@@ -775,52 +785,44 @@ and independent work can proceed while the report is pending.
 
 #### Current rollout status
 
-**The UI log switch remains opt-in.** On `main`, [#16516] bounds and coalesces Run Details
-reads per browser query client and honors retry delays. [#16517] preserves diagnostic
-causes for log access checks. [#16519] adds isolation, follow recovery and submission
-tests. The saturation checks require an API image with admission controls.
+**Keep API delivery opt-in.** [#15521] owns the [candidate report][qualification].
+The [browser scheduler][log-scheduler] ([#16516]), timeout recovery ([#16549]),
+diagnostics ([#16517], [#16553]), admission controls ([#16518]) and qualification
+harness ([#16519]) have merged.
 
-The [paired reader comparison][reader-results] used an earlier build of [#16518].
-All 12,480 finite reads matched the expected bytes. API delivery started sooner,
-but 256 KiB archived logs took about 2.5 times as long to finish in both modes.
-Some unrelated operations exceeded the 10% p95 budget against their own no-log
-baselines. This run does not qualify a release.
+The December 17 candidate included [#16562]. All 17,280 paired log reads
+matched, and the 100 MiB archive tests completed faster through the API in
+both modes. The isolated UI passed rendered log checks and a two-replica
+rollout with rollback. Two findings still block the switch.
 
-Before switching, investigate archive completion separately from startup and repeat
-the write workload on the proposed release images. Track admission verification and
-plain-read diagnostics in [#15517], refresh timeout behavior in [#15520] and the
-full rollout checks in [#15521]. Keep the other capability migrations independent.
+- At 50 staggered viewers, the API missed the background p95 budget in 19 of
+  40 comparisons across both modes. The direct reader missed 13. Compare each
+  reader to its own no-log baseline and investigate the shared costs.
+- In all four multi-user trials, fresh reads returned 403 after revocation but
+  an idle follow stayed open for the full 20-second observation. Verify the
+  15-second lease under [#15517] even when the source produces no new bytes.
 
-[#16518] has since merged. The [large-log comparison][large-logs] on merged code
-verified 1, 10 and 100 MiB live and archived reads. At 100 MiB the API delivered
-the first archived bytes sooner, but completion took about 19 times as long as the
-direct reader. Profile the required streaming path and retest it independently of
-any optional transport. Sequential reads do not establish concurrent capacity.
+Repeat on the exact rollout images with deployment identity and upstream
+cancellation verified before changing the default in [#15520].
 
-#### What the first measurements exposed
+The [initial load test][log-load], [paired comparison][reader-results] and
+[large transfers][large-logs] exposed separate constraints. Evaluate each on
+its own terms.
 
-The [local comparison in PR #16479][log-load] on [bbd4d3180][load-source] failed
-to demonstrate readiness. It exercised the Node route with synthetic live and imported
-logs. Each level kept five run lists and five task lists per second in the background.
-
-| Workload | Direct reader | API reader |
-| --- | --- | --- |
-| Standalone, 250 staggered viewers over two ten-second cycles | 500/500 reads succeeded | 304/500 succeeded, including all 250 archive reads |
-| Multi-user, 50 staggered viewers | 79/100 reads succeeded | 79/100 reads succeeded |
-| Standalone, 250 simultaneous requests | 202/250 succeeded | 119/250 succeeded |
-| Multi-user, 250 simultaneous requests | 58/250 succeeded | 59/250 succeeded |
-
-The API logged Kubernetes client waits for Pod reads in standalone and for access
-reviews in multi-user mode. Both readers request run context or authorization from
-KFP. At 50 multi-user polling viewers, each path also lost 41 of 200 background
-requests. After the 250-viewer step, all 200 background requests in each multi-user
-recovery interval timed out. During bursts, MariaDB recorded connection refusals
-and some lookups returned 403. Aggregate counters cannot explain individual errors.
-
-These short ramps used port forwarding, an eight-second deadline and a shared API
-within each mode. Queues could carry over between levels. They establish no supported
-capacity. The harness checks configured UI clients. Deployment tests must still
-prove denied infrastructure access.
+- **Archive delivery.** JSON decoding, prefix matching and small response writes
+  dominated large plain-text transfers. The [structured prototype][structured-logs]
+  reduced median completion time by 85–90% on the synthetic mixed-record workload.
+  Keep byte parity, cancellation and write error handling in the acceptance tests.
+- **Authorization.** In the [two-tenant rate sweep][log-cycles], at ten reviews
+  per second the log client's median token wait was about 860 ms. The Kubernetes
+  request took about 1.4 ms. At 50 reviews per second the token wait was negligible,
+  but some reads were rejected. Size the [separate Pod and review clients][log-clients]
+  against the cluster budget across replicas. Preserve per-request authorization.
+  These experiments do not change defaults or establish a supported request rate.
+- **Memory.** [Sustained reads][log-soak] and [four load and idle cycles][log-cycles]
+  showed stable idle JavaScript heap usage. Trimming the native allocator reclaimed
+  resident pages after the final cycle. Measure both processes under load and after
+  drain. No production allocator changes are required by this proposal.
 
 #### Evidence required for the switch
 
@@ -901,6 +903,8 @@ current default in place. Rerun after material changes to the serving path or li
   [paired reader results][reader-results] and remaining rollout checks.
 - 2026-12-17: Recorded [#16518] and the [large-log tests][large-logs]. Made API
   streaming the required baseline and delegated downloads optional.
+- 2026-12-17: Updated the log rollout criteria and [candidate evidence][qualification]
+  after archive, authorization and memory measurements.
 
 ## Drawbacks
 
@@ -954,10 +958,16 @@ implementation decisions.
 [#14031]: https://github.com/kubeflow/pipelines/issues/14031
 [#14668]: https://github.com/kubeflow/pipelines/issues/14668
 [#15516]: https://github.com/kubeflow/pipelines/issues/15516
+[qualification]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/8c6d91813078511533b07cad1ce494404ec57243/test/frontend-integration-test/log-load/results/2026-12-17-candidate/README.md
+[log-admission]: https://github.com/kubeflow/pipelines/blob/e141d3697dd66d631f04b24ce40e89ad54151532/backend/src/apiserver/server/log_admission.go#L28-L147
+[log-handler]: https://github.com/kubeflow/pipelines/blob/e141d3697dd66d631f04b24ce40e89ad54151532/backend/src/apiserver/server/run_log_server.go#L78-L171
+[log-clients]: https://github.com/kubeflow/pipelines/blob/e141d3697dd66d631f04b24ce40e89ad54151532/backend/src/apiserver/client_manager/client_manager.go#L387-L435
+[structured-logs]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/3d4da521ff94be840b7c0705ea9e49726a5a0002/test/frontend-integration-test/log-load/results/2026-12-17-structured/README.md
+[log-soak]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/22c6fe648a8be4fcbb308c33aa3517fd6178d225/test/frontend-integration-test/log-load/results/2026-12-17-soak/README.md
+[log-cycles]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/0bb58d00ec73fa2733fa0282f7b6b19a50307c17/test/frontend-integration-test/log-load/results/2026-12-17-cycles/README.md
 [large-logs]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/58fa89553e1a92df995581ae2e3ab6954f5ac5f3/test/frontend-integration-test/log-load/results/2026-12-17/README.md
 [reader-results]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/2f4ceb407257a23fff10b346d50a9646e7d4daf9/test/frontend-integration-test/log-load/results/2026-12-16/README.md
 [log-load]: https://github.com/kubeflow/pipelines/pull/16479#baseline-results
-[load-source]: https://github.com/kubeflow/pipelines/commit/bbd4d3180a2d251dcee19bdab8185b0365c8d158
 [#15517]: https://github.com/kubeflow/pipelines/issues/15517
 [#15518]: https://github.com/kubeflow/pipelines/issues/15518
 [#15519]: https://github.com/kubeflow/pipelines/issues/15519
@@ -980,3 +990,6 @@ implementation decisions.
 [#16517]: https://github.com/kubeflow/pipelines/pull/16517
 [#16518]: https://github.com/kubeflow/pipelines/pull/16518
 [#16519]: https://github.com/kubeflow/pipelines/pull/16519
+[#16562]: https://github.com/kubeflow/pipelines/pull/16562
+[#16553]: https://github.com/kubeflow/pipelines/pull/16553
+[#16549]: https://github.com/kubeflow/pipelines/pull/16549
