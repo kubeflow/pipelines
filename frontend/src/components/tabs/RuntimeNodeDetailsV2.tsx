@@ -212,6 +212,17 @@ function getLatestTaskPod(
   return undefined;
 }
 
+// A state change starts a new query. React Query drops placeholderData on error,
+// so retain the last complete read for this source while the panel is mounted.
+function useLastLogRead(source: string, data: Map<string, string> | undefined) {
+  const [last, setLast] = useState<{ source: string; data?: Map<string, string> }>({ source });
+  const complete = data?.has(LOGS_DETAILS) ? data : undefined;
+  if (source !== last.source || (complete && complete !== last.data)) {
+    setLast({ source, data: complete });
+  }
+  return complete ?? (source === last.source ? last.data : undefined);
+}
+
 function TaskNodeDetail({
   pipelineJobString,
   runId,
@@ -227,12 +238,12 @@ function TaskNodeDetail({
   const executorLogsArtifact = task
     ? getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY)
     : undefined;
-  const logsSourceIdentity = [
+  const logsSourceIdentity = JSON.stringify([
     executorPod?.name,
     driverPod?.name,
     executorLogsArtifact?.artifact_id,
     executorLogsArtifact?.uri,
-  ].join(':');
+  ]);
   // Resume on the next staggered tick instead of refreshing all viewers on reconnect.
   const [interval] = useState(() => 10_000 + Math.floor(Math.random() * 2000));
   const live = !!task && !sourceFinished && !isTaskFinished(task.state);
@@ -247,7 +258,7 @@ function TaskNodeDetail({
   };
   const {
     data: logsInfo,
-    isError: logsQueryFailed,
+    isPlaceholderData,
     error: logsQueryError,
     refetch: refetchLogs,
   } = useQuery<Map<string, string>, Error>({
@@ -323,20 +334,27 @@ function TaskNodeDetail({
     ...polling,
   });
 
-  const logsDetails = logsInfo?.get(LOGS_DETAILS);
-  const logsBannerMessage = logsQueryFailed
-    ? logsDetails
-      ? [
-          'Could not refresh logs. Showing the last successful read.',
-          logsInfo?.get(LOGS_BANNER_MESSAGE),
-        ]
-          .filter(Boolean)
-          .join(' ')
-      : 'Failed to retrieve pod logs.'
-    : logsInfo?.get(LOGS_BANNER_MESSAGE);
+  const scope = [runId, task?.task_id, namespace];
+  const lastLogs = useLastLogRead(
+    JSON.stringify([...scope, logsSourceIdentity]),
+    isPlaceholderData ? undefined : logsInfo,
+  );
+  const lastDriverLogs = useLastLogRead(JSON.stringify([...scope, driverLogUri]), driverLogsInfo);
+  const logsDetails = logsInfo?.get(LOGS_DETAILS) ?? lastLogs?.get(LOGS_DETAILS);
+  const logsQueryFailed = !!logsQueryError || !!logsInfo?.has(LOGS_BANNER_ADDITIONAL_INFO);
+  const retainedNotice = lastLogs?.get(LOGS_BANNER_MESSAGE);
+  let logsBannerMessage = logsInfo?.get(LOGS_BANNER_MESSAGE) ?? retainedNotice;
+  if (logsQueryFailed && logsDetails) {
+    logsBannerMessage = `Could not refresh logs. ${retainedNotice ?? 'Showing the last successful read.'}`;
+  } else if (logsQueryError) {
+    logsBannerMessage = 'Failed to retrieve pod logs.';
+  }
   const logsBannerAdditionalInfo =
     logsQueryError?.message || logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
-  const systemLogsInfo = driverLogUri ? driverLogsInfo : SYSTEM_LOGS_UNAVAILABLE;
+  const systemLogsInfo = driverLogUri
+    ? (lastDriverLogs ?? driverLogsInfo)
+    : SYSTEM_LOGS_UNAVAILABLE;
+  const driverFailure = driverError?.message || driverLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
 
   return (
     <div className={commonCss.page}>
@@ -390,15 +408,13 @@ function TaskNodeDetail({
           <LogsTabPanel
             details={systemLogsInfo?.get(LOGS_DETAILS)}
             bannerMessage={
-              driverError
+              driverFailure
                 ? systemLogsInfo?.get(LOGS_DETAILS)
                   ? 'Could not refresh system logs. Showing the last successful read.'
                   : 'Failed to retrieve system logs.'
                 : systemLogsInfo?.get(LOGS_BANNER_MESSAGE)
             }
-            bannerAdditionalInfo={
-              driverError?.message || systemLogsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO)
-            }
+            bannerAdditionalInfo={driverFailure}
             bannerMode={driverLogUri ? 'error' : 'info'}
             onRefresh={
               driverLogUri ? () => void refetchDriverLogs({ cancelRefetch: false }) : undefined
