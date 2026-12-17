@@ -8,7 +8,7 @@ data:
   sidecar.automountServiceAccountToken: "true"
   sidecar.container: |
     name: driver-plugin
-    image: ghcr.io/kubeflow/kfp-driver:2.17.1
+    image: ghcr.io/kubeflow/kfp-driver:2.18.0
     terminationMessagePolicy: FallbackToLogsOnError
     imagePullPolicy: IfNotPresent
     env:
