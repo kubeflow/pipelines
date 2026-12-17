@@ -1207,6 +1207,16 @@ def _update_uv_package_versions(root: Path, sdk_version: str) -> None:
     )
 
 
+def _update_sdk_version(root: Path, sdk_version: str) -> None:
+    """Move the SDK, and kfp-local with it, to the version."""
+    _replace(
+        root / 'sdk/python/kfp/version.py',
+        r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        f"__version__ = '{sdk_version}'",
+    )
+    _update_kfp_local_versions(root, sdk_version)
+
+
 def _update_kfp_local_versions(root: Path, sdk_version: str) -> None:
     """Move kfp-local, the package behind the SDK's "local" extra, to the SDK's
     version.
@@ -1333,12 +1343,7 @@ def _update_sdk_version_files(
     if context.runner.dry_run:
         print(f'[dry-run] would update SDK version files to {metadata.tag}')
     else:
-        _replace(
-            root / 'sdk/python/kfp/version.py',
-            r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
-            f"__version__ = '{metadata.tag}'",
-        )
-        _update_kfp_local_versions(root, metadata.tag)
+        _update_sdk_version(root, metadata.tag)
         if not consolidated:
             _replace(
                 root / 'kubernetes_platform/python/kfp/kubernetes/__init__.py',
@@ -2268,6 +2273,18 @@ def step_sync_master(context: ReleaseContext) -> None:
     context.runner.run(
         ['git', 'checkout', metadata.tag, '--', 'CHANGELOG.md'], cwd=root
     )
+    if context.include_sdk:
+        # The release branch has the SDK, and kfp-local with it, at the
+        # released version. The next release branch starts from this one,
+        # and the two pin each other exactly, so both move here as well. A
+        # release without the SDK released no SDK at this version.
+        if context.runner.dry_run:
+            print(
+                '[dry-run] would write the version of the SDK and of '
+                f'kfp-local: {metadata.tag}'
+            )
+        else:
+            _update_sdk_version(root, metadata.tag)
     context.runner.run(['git', 'add', '-A'], cwd=root)
     _run_reviewed_commit(
         context,

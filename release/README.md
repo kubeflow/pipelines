@@ -132,7 +132,9 @@ kfpr run \
 
 This selects Python package preparation, SDK tagging, package publication,
 Read the Docs updates, and the SDK GitHub release. It does not publish backend
-images or change the backend `VERSION`.
+images or change the backend `VERSION`. It has no `sync-master` step either:
+after a major or minor release of the SDK alone, move the version of the SDK and
+of `kfp-local` on the default branch by hand.
 
 Patch releases update the persistent `release-<major>.<minor>` documentation
 branch. Unified SDK releases include Kubernetes API documentation in the SDK
@@ -465,7 +467,10 @@ failures stop dispatch; there is no fallback to the old branch name. Promotion
 also requires execution on the current upstream default branch.
 
 The `sync-master` checkpoint keeps its existing name for saved-state compatibility,
-but opens its sync PR against the current default branch. Tooling image tags such
+but opens its sync PR against the current default branch. When the release
+included the SDK, the PR also moves the SDK and `kfp-local` to the released
+version: `sdk/python/kfp/version.py`, the version of `kfp-local`, and the exact
+pins the two have on each other. Tooling image tags such
 as `kfp-release:master` remain unchanged by the Git branch migration. Offline dry
 runs show `<repository-default>` for unresolved branch selections and do not save
 that placeholder.
