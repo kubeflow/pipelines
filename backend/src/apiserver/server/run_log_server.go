@@ -190,9 +190,9 @@ func (s *RunLogServer) ReadRunLog(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-KFP-Log-Source", "unavailable")
 			s.writeErrorToResponse(w, http.StatusNotFound, err)
 		case util.IsUserErrorCodeMatch(err, codes.PermissionDenied), util.IsUserErrorCodeMatch(err, codes.FailedPrecondition):
-			s.writeErrorToResponse(w, http.StatusForbidden, errors.New("log access denied for this run"))
+			writeRunLogError(w, http.StatusForbidden, err, "log access denied for this run")
 		default:
-			s.writeErrorToResponse(w, http.StatusInternalServerError, errors.New("failed to read run logs"))
+			writeRunLogError(w, http.StatusInternalServerError, err, "failed to read run logs")
 		}
 	}
 }
@@ -273,7 +273,7 @@ func (s *RunLogServer) writeLogAccessError(w http.ResponseWriter, err error, den
 	case util.IsUserErrorCodeMatch(err, codes.Unavailable):
 		writeRunLogError(w, http.StatusServiceUnavailable, err, "run log access checks are unavailable. Retry later")
 	default:
-		s.writeErrorToResponse(w, http.StatusForbidden, errors.New(denied))
+		writeRunLogError(w, http.StatusForbidden, err, denied)
 	}
 }
 
