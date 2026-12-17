@@ -714,7 +714,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			"postgres",
-			uint16(common.GetIntConfigWithDefault(postgresPort, 5432)),
+			common.GetIntConfigWithDefault(postgresPort, 5432),
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxConfigErr != nil {
@@ -779,7 +779,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			dbName,
-			uint16(common.GetIntConfigWithDefault(postgresPort, 5432)),
+			common.GetIntConfigWithDefault(postgresPort, 5432),
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxCfgErr != nil {
