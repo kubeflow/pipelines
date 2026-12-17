@@ -145,6 +145,7 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
     from kfpr.osv_reports import findings
 
     rows = []
+    unknown_fixability = []
     for side, report in [('baseline', baseline), ('candidate', candidate)]:
         entries = findings(report, comparison_only=True)
         rows.append(entries)
@@ -154,6 +155,14 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
             if 'missing_alpine_release' in entry
         }
         for identifier, package, release in sorted(missing):
+            unknown_fixability.append(
+                {
+                    'side': side,
+                    'id': identifier,
+                    'package': package,
+                    'missing_alpine_release': release,
+                }
+            )
             # Escape scanner data before emitting a GitHub workflow command.
             detail = json.dumps([identifier, package, release]).replace(
                 '%', '%25'
@@ -187,6 +196,7 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         return sorted(sorted(groups[key]) for key in identifiers)
 
     return {
+        'unknown_fixability': unknown_fixability,
         'baseline_occurrences': len(rows[0]),
         'candidate_occurrences': len(rows[1]),
         'baseline_advisory_groups': len(present[0]),

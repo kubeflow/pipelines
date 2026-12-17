@@ -647,6 +647,34 @@ class CheckRunsTest(unittest.TestCase):
                     self.assertLess(delay, 2 * base)
                 self.assertEqual(result['state'], 'failure')
 
+    def test_job_drift_last_retry_and_exhaustion(self) -> None:
+        first = [job(id=i + 1) for i in range(100)]
+        drift = [
+            {'data': {'total_count': 101, 'jobs': first}},
+            {'data': {'total_count': 102, 'jobs': [job()]}},
+        ]
+        for recover in (True, False):
+            with self.subTest(recover=recover):
+                last = (
+                    [{'data': {'total_count': 1, 'jobs': [job()]}}]
+                    if recover
+                    else drift
+                )
+                result = verify(
+                    checks=[check(id=101)],
+                    runs=[run(run_attempt=2)],
+                    responses={'jobs': drift * 3 + last},
+                )
+                self.assertEqual(len(result['delays']), 3)
+                self.assertEqual(
+                    result['state'], 'success' if recover else 'failure'
+                )
+                if not recover:
+                    self.assertIn(
+                        'Cannot verify workflow run 10 attempt',
+                        result['reasons'][0],
+                    )
+
     def test_current_attempt_job_metadata_must_match(self):
         for fields in [
             {'run_id': 11},

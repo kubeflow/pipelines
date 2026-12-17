@@ -168,12 +168,12 @@ behavior. Each minute and at exit, check the attempt's received bytes, average
 bytes per second and seconds since progress. The timer starts before the first
 response and also covers extraction after the last byte.
 
-Pipeline E2E jobs (including both nested runners) and API Server tests cap
-the full Deploy KFP step at 45 minutes, including image preparation and
+Pipeline E2E jobs (including both nested runners) and the API Server, SDK client
+and webhook tests cap the full deployment step at 45 minutes, including image preparation and
 installation retries. Even an active download must fit within this budget.
 The limit leaves the test steps' time budgets unchanged.
 
-If API deployment fails or times out, the next step spends up to one minute
+If an API Server, SDK client or webhook deployment fails or times out, the next step spends up to one minute
 reporting disk usage, extracted image size, and Kubernetes node and pod status.
 Compare these with the last download progress line to distinguish a slow
 transfer from a cluster startup failure. Cancelling the workflow skips
@@ -748,7 +748,9 @@ Linux AMD64 scan jobs use the checkout's release OSV tooling and retain raw JSON
 SARIF, immutable image identities and advisory-alias comparisons. If an Alpine
 advisory lists the same package only for other numbered Alpine releases, the
 comparison keeps the advisory, warns once per package, advisory and scanned
-release on each side, and treats fixability as unknown. Check the raw report
+release on each side, and records these cases in
+`comparison.json` under `comparison.unknown_fixability`. When the scanned
+release is present, only its ranges count. Check the raw report
 for the missing release before drawing conclusions about available fixes.
 Release qualification independently rejects this incomplete evidence. A green
 comparison provides no release exemption.
