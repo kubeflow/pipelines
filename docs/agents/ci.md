@@ -167,10 +167,17 @@ clears required files before its one retry. Other downloads keep their previous
 behavior. Each minute and at exit, check the attempt's received bytes, average
 bytes per second and seconds since progress. The timer starts before the first
 response and also covers extraction after the last byte.
-Pipeline E2E jobs, including both nested runners, cap the full Deploy KFP step
-at 45 minutes, including image preparation and installation retries. Even an
-active download must fit within this budget. Use the last phase message to
-locate a stall.
+
+Pipeline E2E jobs (including both nested runners) and API Server tests cap
+the full Deploy KFP step at 45 minutes, including image preparation and
+installation retries. Even an active download must fit within this budget.
+The limit leaves the test steps' time budgets unchanged.
+
+If API deployment fails or times out, the next step spends up to one minute
+reporting disk usage, extracted image size, and Kubernetes node and pod status.
+Compare these with the last download progress line to distinguish a slow
+transfer from a cluster startup failure. Cancelling the workflow skips
+these diagnostics.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
