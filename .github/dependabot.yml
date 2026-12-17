@@ -40,7 +40,6 @@ updates:
       go-api-generators:
         patterns:
           - "github.com/grpc-ecosystem/grpc-gateway/v2"
-          - "google.golang.org/protobuf"
           - "google.golang.org/grpc/cmd/protoc-gen-go-grpc"
           - "github.com/go-swagger/go-swagger"
       # Keep the golang.org/x/* modules together; they release in lockstep and
@@ -50,6 +49,15 @@ updates:
           - "golang.org/x/*"
       # Batch all remaining minor/patch bumps to limit PR volume. Major version
       # updates fall through to individual PRs so they get explicit review.
+      # google.golang.org/protobuf is deliberately NOT in go-api-generators:
+      # the protobuf runtime is required by every Go module in the repo
+      # (root backend, /api, /kubernetes_platform). Bumping it in one module
+      # alone desynchronizes the others via Go's minimal version selection and
+      # fails the `go mod tidy` CI check. Keeping it in this cross-directory
+      # group makes dependabot update every module's go.mod in a single PR.
+      # The protoc-gen-go generator version in backend/api/Dockerfile
+      # (PROTOBUF_GO) must still be aligned manually when a runtime bump
+      # changes generated output.
       go-minor-and-patch:
         patterns:
           - "*"
