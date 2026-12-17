@@ -159,7 +159,7 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 		password      string
 		host          string
 		dbName        string
-		port          uint16
+		port          int
 		extraParams   map[string]string
 		wantErr       bool
 		wantTLSNotNil bool
@@ -296,7 +296,7 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 			if cfg.Host != tt.host {
 				t.Errorf("cfg.Host = %q, want %q", cfg.Host, tt.host)
 			}
-			if cfg.Port != tt.port {
+			if int(cfg.Port) != tt.port {
 				t.Errorf("cfg.Port = %d, want %d", cfg.Port, tt.port)
 			}
 			if cfg.User != tt.user {
@@ -318,5 +318,14 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 				t.Errorf("CreatePostgreSQLConfig() redactedDSN = %q, want %q", gotRedacted, tt.wantRedacted)
 			}
 		})
+	}
+}
+
+func TestConfiguredPostgresPortDoesNotWrap(t *testing.T) {
+	for _, port := range []int{-1, 0, 65536, 65537} {
+		_, _, err := CreatePostgreSQLConfig("user", "", "localhost", "db", port, map[string]string{"sslmode": "disable"})
+		if err == nil {
+			t.Errorf("accepted port %d", port)
+		}
 	}
 }

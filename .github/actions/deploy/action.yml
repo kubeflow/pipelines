@@ -81,6 +81,7 @@ runs:
       id: runtime-image-cache-key
       shell: bash
       run: |
+        echo "KFP deploy: preparing runtime image cache"
         python3 .github/resources/scripts/runtime_base_image_artifacts.py identity >> "$GITHUB_OUTPUT"
 
     - name: Restore runtime base image cache
@@ -147,6 +148,7 @@ runs:
       run: |
         set -euo pipefail
 
+        echo "KFP deploy: loading runtime images into Kind"
         RUNTIME_BASE_IMAGE_ARCHIVE="${{ inputs.image_path }}/runtime-base-images/runtime-base-images.tar"
 
         if [[ ! -f "${RUNTIME_BASE_IMAGE_ARCHIVE}" ]]; then
@@ -177,6 +179,7 @@ runs:
     - name: Load Control Plane Images Into Kind
       shell: bash
       run: |
+        echo "KFP deploy: loading control plane images into Kind"
         # These images are deployed directly by the CI manifests and use
         # IfNotPresent in the CI install path, so loading the image archive
         # into the Kind node is sufficient. Import two at a time: this overlaps
@@ -192,6 +195,7 @@ runs:
     - name: Load Driver and Launcher Images Into Kind
       shell: bash
       run: |
+        echo "KFP deploy: loading driver and launcher images into Kind"
         # Runtime-generated workflow pods inherit these refs from the API server
         # environment. Tagging them away from `latest` makes Kubernetes default
         # them to IfNotPresent, so they can also be loaded directly into Kind.
@@ -288,6 +292,7 @@ runs:
       id: readiness-env
       shell: bash
       run: |
+        echo "KFP deploy: preparing pod readiness checks"
         venv=$(mktemp -d "$RUNNER_TEMP/kfp-readiness.XXXXXX")
         uv venv --managed-python --python 3.12 --seed "$venv"
         echo "python=$venv/bin/python" >> "$GITHUB_OUTPUT"

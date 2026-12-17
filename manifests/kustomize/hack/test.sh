@@ -65,6 +65,7 @@ do
     python3 "${DIR}/schedule_writer_rbac_test.py" multi-user
 done
 
+python3 "${DIR}/metacontroller_crd_test.py"
 python3 "${DIR}/tensorboard_signing_key_test.py"
 python3 "${DIR}/apiserver_probe_test.py"
 python3 "${DIR}/driver_plugin_test.py"

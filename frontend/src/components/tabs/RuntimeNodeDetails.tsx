@@ -15,7 +15,7 @@
  */
 
 import { getDebugPauseBarrier, requestDebugPauseResume } from 'src/lib/v2/DebugPauseUtils';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ChevronDown, ChevronRight } from 'lucide-react';
 import './RuntimeNodeDetails.css';
@@ -41,7 +41,8 @@ import {
 } from 'src/generated/platform_spec/kubernetes_platform';
 import { PlatformDeploymentConfig } from 'src/generated/pipeline_spec/pipeline_spec';
 import { queryKeys } from 'src/hooks/queryKeys';
-import { Apis, LogSourceUnavailableError } from 'src/lib/Apis';
+import { logReads } from 'src/lib/LogReadScheduler';
+import { Apis, LogSourceUnavailableError, RateLimitError } from 'src/lib/Apis';
 import { KeyValue } from 'src/lib/DetailsTableTypes';
 import { errorToMessage, formatDateString } from 'src/lib/Utils';
 import { readArtifactFile } from 'src/lib/v2/ArtifactFileUtils';
@@ -285,6 +286,27 @@ function historicalLogSources(sources: TaskLogSource[], displayedUri?: string): 
   return sources.filter((source) => !displayedUri || source.artifact?.uri !== displayedUri);
 }
 
+function useLogLoader(
+  task: V2PipelineTask | undefined,
+  runId: string | undefined,
+  namespace: string | undefined,
+  terminal: boolean,
+  source?: TaskLogSource,
+) {
+  const client = useQueryClient();
+  return async (driver: boolean, signal = new AbortController().signal) => {
+    if (!task) throw new Error('No task is found.');
+    if (!driver && !source && task.state === PipelineTaskTaskState.CACHED) return getLogsInfo(task);
+    if (!onlineManager.isOnline()) throw new Error('Offline. Reconnect to load logs.');
+    const read = driver ? getTaskDriverLogsInfo : getLogsInfo;
+    return logReads(client).run(
+      signal,
+      (active, checkCooldown) => read(task, runId, namespace, source, active, checkCooldown),
+      terminal,
+    );
+  };
+}
+
 function HistoricalLogSection({
   source,
   task,
@@ -304,10 +326,7 @@ function HistoricalLogSection({
   const contentId = useId();
   const kind = driver ? 'Driver' : 'Component';
   const label = `${kind} · ${source.label.replace(' · archived', '')}`;
-  const load = (signal?: AbortSignal) =>
-    driver
-      ? getTaskDriverLogsInfo(task, runId, namespace, source, signal)
-      : getLogsInfo(task, runId, namespace, source, signal);
+  const load = useLogLoader(task, runId, namespace, true, source);
   const sourceIdentity = JSON.stringify([
     runId,
     namespace,
@@ -317,13 +336,16 @@ function HistoricalLogSection({
   ]);
   const { data, isError, error, refetch } = useQuery<Map<string, string>, Error>({
     queryKey: (driver ? queryKeys.driverLogs : queryKeys.taskLogs)(
+      runId,
       task.task_id,
       task.state,
       namespace,
       sourceIdentity,
       true,
     ),
-    queryFn: ({ signal }) => load(signal),
+    queryFn: ({ signal }) => load(driver, signal),
+    retry: false,
+    subscribed: expanded && !namespacePending,
     enabled: expanded && !namespacePending,
   });
   return (
@@ -347,7 +369,7 @@ function HistoricalLogSection({
           label={`${label} logs`}
           text={data?.get(LOGS_DETAILS)}
           disabled={namespacePending}
-          load={load}
+          load={() => load(driver)}
         />
       </div>
       {expanded && (
@@ -371,7 +393,7 @@ function HistoricalLogSection({
               }
               bannerAdditionalInfo={data?.get(LOGS_BANNER_ADDITIONAL_INFO) || error?.message}
               bannerMode={isError || data?.has(LOGS_BANNER_ADDITIONAL_INFO) ? 'error' : 'info'}
-              onRefresh={() => void refetch()}
+              onRefresh={() => void refetch({ cancelRefetch: false })}
             />
           )}
         </div>
@@ -417,6 +439,20 @@ function TaskNodeDetail({
     executorLogsArtifact?.artifact_id,
     executorLogsArtifact?.uri,
   ]);
+  // Resume on the next staggered tick instead of refreshing all viewers on reconnect.
+  const [interval] = useState(() => 10_000 + Math.floor(Math.random() * 2000));
+  const live = !!task && !sourceFinished && !isTaskFinished(task.state);
+  const polling = {
+    retry: false,
+    // Paused queries resume immediately on reconnect even with refetchOnReconnect off.
+    // Keep live reads on their own ticks and skip transport while offline.
+    networkMode: live ? ('always' as const) : ('online' as const),
+    refetchOnReconnect: !live,
+    refetchOnWindowFocus: false,
+    refetchInterval: live ? interval : (false as const),
+  };
+  const load = useLogLoader(task, runId, namespace, !live);
+  const showLogs = !!task && selectedTab === 2 && !namespacePending;
   const {
     data: logsInfo,
     isError: logsQueryFailed,
@@ -424,20 +460,16 @@ function TaskNodeDetail({
     refetch: refetchLogs,
   } = useQuery<Map<string, string>, Error>({
     queryKey: queryKeys.taskLogs(
+      runId,
       task?.task_id,
       task?.state,
       namespace,
       logsSourceIdentity,
       sourceFinished,
     ),
-    queryFn: ({ signal }) => {
-      if (!task) {
-        throw new Error('No task is found.');
-      }
-      return getLogsInfo(task, runId, namespace, undefined, signal);
-    },
-    // Experiment metadata may still be resolving the namespace used by pod and artifact reads.
-    enabled: !!task && selectedTab === 2 && taskExpanded && !namespacePending,
+    queryFn: ({ signal }) => load(false, signal),
+    enabled: showLogs && taskExpanded,
+    subscribed: showLogs && taskExpanded,
     // Preserve output only while refreshing the same pod. A newly discovered pod is a
     // different attempt and must never temporarily display the previous attempt's output.
     placeholderData: (previousLogs, previousQuery) => {
@@ -451,19 +483,26 @@ function TaskNodeDetail({
         : undefined;
     },
     // Live logs and transient "not available yet" responses must recover while the task runs.
-    refetchInterval:
-      taskExpanded && task && !sourceFinished && !isTaskFinished(task.state) ? 10000 : false,
+    ...polling,
+    networkMode: task?.state === PipelineTaskTaskState.CACHED ? 'always' : polling.networkMode,
   });
 
   const logsDetails = logsInfo?.get(LOGS_DETAILS);
-  const logsBannerMessage =
-    logsInfo?.get(LOGS_BANNER_MESSAGE) ||
-    (logsQueryFailed ? 'Failed to retrieve component logs.' : undefined);
+  const logsBannerMessage = logsQueryFailed
+    ? logsDetails
+      ? [
+          'Could not refresh logs. Showing the last successful read.',
+          logsInfo?.get(LOGS_BANNER_MESSAGE),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : 'Failed to retrieve component logs.'
+    : logsInfo?.get(LOGS_BANNER_MESSAGE);
   const logsBannerAdditionalInfo =
-    logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO) || logsQueryError?.message;
+    logsQueryError?.message || logsInfo?.get(LOGS_BANNER_ADDITIONAL_INFO);
   const taskLogsUnavailable =
     (!executorPod?.name && !executorLogsArtifact?.uri) ||
-    logsQueryFailed ||
+    (logsQueryFailed && !logsDetails) ||
     (logsInfo !== undefined && !logsDetails?.trim());
   const driverExpanded =
     driverChoice?.taskId === task?.task_id && driverChoice !== undefined
@@ -490,17 +529,23 @@ function TaskNodeDetail({
     runId,
     namespace,
   ]);
-  const { data: driverLogsInfo, refetch: refetchDriverLogs } = useQuery({
+  const {
+    data: driverLogsInfo,
+    error: driverError,
+    refetch: refetchDriverLogs,
+  } = useQuery({
     queryKey: queryKeys.driverLogs(
+      runId,
       task?.task_id,
       task?.state,
       namespace,
       driverSourceIdentity,
       sourceFinished,
     ),
-    queryFn: ({ signal }) => getTaskDriverLogsInfo(task!, runId, namespace, undefined, signal),
-    enabled: !!task && hasDriverSource && selectedTab === 2 && driverExpanded && !namespacePending,
-    refetchInterval: task && !sourceFinished && !isTaskFinished(task.state) ? 10000 : false,
+    queryFn: ({ signal }) => load(true, signal),
+    enabled: showLogs && hasDriverSource && driverExpanded,
+    subscribed: showLogs && hasDriverSource && driverExpanded,
+    ...polling,
   });
   const driverLogsState = hasDriverSource ? driverLogsInfo : DRIVER_LOGS_UNAVAILABLE;
 
@@ -565,7 +610,7 @@ function TaskNodeDetail({
                     label='Driver logs'
                     text={driverLogsState?.get(LOGS_DETAILS)}
                     disabled={namespacePending || !task}
-                    load={() => getTaskDriverLogsInfo(task!, runId, namespace)}
+                    load={() => load(true)}
                   />
                 </div>
                 {driverExpanded && (
@@ -575,18 +620,32 @@ function TaskNodeDetail({
                     </p>
                     {namespacePending ? (
                       <p role='status'>Loading experiment namespace…</p>
-                    ) : !driverLogsState ? (
+                    ) : !driverLogsState && !driverError ? (
                       <p role='status'>Loading driver logs…</p>
                     ) : (
                       <LogsTabPanel
                         label='Driver logs'
-                        details={driverLogsState.get(LOGS_DETAILS)}
-                        bannerMessage={driverLogsState.get(LOGS_BANNER_MESSAGE)}
-                        bannerAdditionalInfo={driverLogsState.get(LOGS_BANNER_ADDITIONAL_INFO)}
-                        bannerMode={
-                          driverLogsState.has(LOGS_BANNER_ADDITIONAL_INFO) ? 'error' : 'info'
+                        details={driverLogsState?.get(LOGS_DETAILS)}
+                        bannerMessage={
+                          driverError
+                            ? driverLogsState?.get(LOGS_DETAILS)
+                              ? 'Could not refresh driver logs. Showing the last successful read.'
+                              : 'Failed to retrieve driver logs.'
+                            : driverLogsState?.get(LOGS_BANNER_MESSAGE)
                         }
-                        onRefresh={hasDriverSource ? () => void refetchDriverLogs() : undefined}
+                        bannerAdditionalInfo={
+                          driverError?.message || driverLogsState?.get(LOGS_BANNER_ADDITIONAL_INFO)
+                        }
+                        bannerMode={
+                          driverError || driverLogsState?.has(LOGS_BANNER_ADDITIONAL_INFO)
+                            ? 'error'
+                            : 'info'
+                        }
+                        onRefresh={
+                          hasDriverSource
+                            ? () => void refetchDriverLogs({ cancelRefetch: false })
+                            : undefined
+                        }
                       />
                     )}
                   </div>
@@ -624,7 +683,7 @@ function TaskNodeDetail({
                     text={logsDetails}
                     archived={!!displayedArchiveUri}
                     disabled={namespacePending || !task}
-                    load={() => getLogsInfo(task!, runId, namespace)}
+                    load={() => load(false)}
                   />
                 </div>
                 {taskExpanded && (
@@ -642,7 +701,11 @@ function TaskNodeDetail({
                         bannerMessage={logsBannerMessage}
                         bannerAdditionalInfo={logsBannerAdditionalInfo}
                         bannerMode={logsBannerAdditionalInfo ? 'error' : 'info'}
-                        onRefresh={logsDetails ? undefined : () => void refetchLogs()}
+                        onRefresh={
+                          logsDetails && !logsQueryFailed
+                            ? undefined
+                            : () => void refetchLogs({ cancelRefetch: false })
+                        }
                       />
                     )}
                   </div>
@@ -993,6 +1056,8 @@ export async function getDriverLogsInfo(
       logsInfo.set(LOGS_BANNER_MESSAGE, 'Driver logs are not available yet.');
     }
   } catch (error) {
+    if (error instanceof RateLimitError) throw error;
+    signal?.throwIfAborted();
     logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve driver logs.');
     logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
   }
@@ -1006,24 +1071,23 @@ export async function getTaskDriverLogsInfo(
   namespace?: string,
   source?: TaskLogSource,
   signal?: AbortSignal,
+  checkCooldown?: (artifactNamespace?: string) => void,
 ): Promise<Map<string, string>> {
   const archive = source
     ? source.artifact
     : getTaskLogSources(task, PipelineTaskTaskPodType.DRIVER)[0]?.artifact;
   const uri = source ? archive?.uri : getDriverLogUri(task) || archive?.uri;
-  const artifactResult = uri
-    ? await getDriverLogsInfo(
-        uri,
-        namespace || (archive?.uri === uri ? archive.namespace : undefined),
-        signal,
-      )
-    : undefined;
+  const artifactNamespace =
+    namespace || (archive && archive.uri === uri ? archive.namespace : undefined);
+  if (uri) checkCooldown?.(artifactNamespace || '');
+  const artifactResult = uri ? await getDriverLogsInfo(uri, artifactNamespace, signal) : undefined;
   if (artifactResult?.has(LOGS_DETAILS) || artifactResult?.has(LOGS_BANNER_ADDITIONAL_INFO)) {
     return artifactResult;
   }
   signal?.throwIfAborted();
   const pod = source ? source.pod : getLatestTaskPod(task, PipelineTaskTaskPodType.DRIVER);
   if (!runId || !pod?.name) return artifactResult ?? new Map(DRIVER_LOGS_UNAVAILABLE);
+  checkCooldown?.();
   try {
     const createdAt =
       task.create_time && !Number.isNaN(task.create_time.getTime())
@@ -1034,6 +1098,8 @@ export async function getTaskDriverLogsInfo(
       ? new Map([[LOGS_DETAILS, details]])
       : (artifactResult ?? new Map(DRIVER_LOGS_UNAVAILABLE));
   } catch (error) {
+    if (error instanceof RateLimitError) throw error;
+    signal?.throwIfAborted();
     return new Map([
       [LOGS_BANNER_MESSAGE, 'Failed to retrieve driver logs.'],
       [
@@ -1055,6 +1121,7 @@ export async function getLogsInfo(
   namespace?: string,
   source?: TaskLogSource,
   signal?: AbortSignal,
+  checkCooldown?: (artifactNamespace?: string) => void,
 ): Promise<Map<string, string>> {
   const logsInfo = new Map<string, string>();
   if (!source && task.state === PipelineTaskTaskState.CACHED) {
@@ -1083,6 +1150,8 @@ export async function getLogsInfo(
       logsInfo.set(LOGS_DETAILS, details);
       return logsInfo;
     } catch (error) {
+      if (error instanceof RateLimitError) throw error;
+      signal?.throwIfAborted();
       if (!(error instanceof LogSourceUnavailableError)) {
         logsInfo.set(LOGS_BANNER_MESSAGE, 'Failed to retrieve pod logs.');
         logsInfo.set(LOGS_BANNER_ADDITIONAL_INFO, `Error response: ${await errorToMessage(error)}`);
@@ -1098,6 +1167,7 @@ export async function getLogsInfo(
     : getOutputArtifactByName(task, EXECUTOR_LOGS_ARTIFACT_KEY);
   let artifactLogsError: unknown;
   if (executorLogsArtifact?.uri) {
+    checkCooldown?.(namespace || executorLogsArtifact.namespace || '');
     try {
       const details = await readArtifactFile(executorLogsArtifact, namespace, signal);
       if (details.trim()) {
@@ -1106,6 +1176,8 @@ export async function getLogsInfo(
         return logsInfo;
       }
     } catch (error) {
+      if (error instanceof RateLimitError) throw error;
+      signal?.throwIfAborted();
       artifactLogsError = error;
     }
   }

@@ -32,6 +32,7 @@ import (
 type ExperimentStoreInterface interface {
 	CreateExperiment(*model.Experiment) (*model.Experiment, error)
 	GetExperiment(uuid string) (*model.Experiment, error)
+	GetExperimentContext(ctx context.Context, uuid string) (*model.Experiment, error)
 	GetExperimentByNameNamespace(name string, namespace string) (*model.Experiment, error)
 	ListExperiments(filterContext *model.FilterContext, opts *list.Options) ([]*model.Experiment, int, string, error)
 	ArchiveExperiment(expID string, jobGenerations map[string]int64) error
@@ -154,6 +155,10 @@ func (s *ExperimentStore) ListExperiments(filterContext *model.FilterContext, op
 }
 
 func (s *ExperimentStore) GetExperiment(uuid string) (*model.Experiment, error) {
+	return s.GetExperimentContext(context.Background(), uuid)
+}
+
+func (s *ExperimentStore) GetExperimentContext(ctx context.Context, uuid string) (*model.Experiment, error) {
 	q := s.dbDialect.QuoteIdentifier
 	qb := s.dbDialect.QueryBuilder()
 	cols := make([]string, len(experimentColumns))
@@ -169,7 +174,7 @@ func (s *ExperimentStore) GetExperiment(uuid string) (*model.Experiment, error) 
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
 	}
-	r, err := s.db.Query(sql, args...)
+	r, err := s.db.QueryContext(ctx, sql, args...)
 	if err != nil {
 		return nil, util.NewInternalServerError(err, "Failed to get experiment: %v", err.Error())
 	}

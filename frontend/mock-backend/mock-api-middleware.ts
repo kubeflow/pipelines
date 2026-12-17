@@ -180,6 +180,10 @@ const mockV2Tasks: V2PipelineTask[] = [
     run_id: mockNativeRunId,
     scope_path: 'root.chicago-taxi-trips-dataset',
     state: PipelineTaskTaskState.SUCCEEDED,
+    state_history: [
+      { state: PipelineTaskTaskState.RUNNING, update_time: new Date('2026-01-01T00:00:10.000Z') },
+      { state: PipelineTaskTaskState.SUCCEEDED, update_time: new Date('2026-01-01T00:01:00.000Z') },
+    ],
     task_id: 'mock-task-producer',
     type: PipelineTaskTaskType.RUNTIME,
   },
@@ -214,13 +218,19 @@ const mockV2Tasks: V2PipelineTask[] = [
     run_id: mockNativeRunId,
     scope_path: 'root.convert-csv-to-apache-parquet',
     state: PipelineTaskTaskState.SUCCEEDED,
+    state_history: [
+      { state: PipelineTaskTaskState.RUNNING, update_time: new Date('2026-01-01T00:01:05.000Z') },
+      { state: PipelineTaskTaskState.FAILED, update_time: new Date('2026-01-01T00:01:20.000Z') },
+      { state: PipelineTaskTaskState.RUNNING, update_time: new Date('2026-01-01T00:01:30.000Z') },
+      { state: PipelineTaskTaskState.SUCCEEDED, update_time: new Date('2026-01-01T00:02:00.000Z') },
+    ],
     task_id: 'mock-task-consumer',
     type: PipelineTaskTaskType.RUNTIME,
   },
   {
     create_time: new Date('2026-01-01T00:02:05.000Z'),
-    display_name: 'XGBoost train',
-    end_time: new Date('2026-01-01T00:02:30.000Z'),
+    display_name: 'XGBoost train (cached)',
+    end_time: new Date('2026-01-01T00:02:07.000Z'),
     name: 'xgboost-train',
     outputs: {
       artifacts: [
@@ -234,7 +244,11 @@ const mockV2Tasks: V2PipelineTask[] = [
     parent_task_id: 'mock-task-root',
     run_id: mockNativeRunId,
     scope_path: 'root.xgboost-train',
-    state: PipelineTaskTaskState.SUCCEEDED,
+    state: PipelineTaskTaskState.CACHED,
+    state_history: [
+      { state: PipelineTaskTaskState.RUNNING, update_time: new Date('2026-01-01T00:02:05.000Z') },
+      { state: PipelineTaskTaskState.CACHED, update_time: new Date('2026-01-01T00:02:07.000Z') },
+    ],
     task_id: 'mock-task-trainer',
     type: PipelineTaskTaskType.RUNTIME,
   },
@@ -677,7 +691,10 @@ export default (app: express.Application) => {
       (task) => task.task_id === req.params.taskId,
     );
     if (!task) {
-      res.status(404).json({ message: 'Task not found. Select a task from this run.' });
+      res
+        .status(404)
+        .type('text/plain')
+        .send(`No task was found with ID: ${req.params.taskId} in run: ${req.params.rid}`);
       return;
     }
     res.json(task);
@@ -713,7 +730,10 @@ export default (app: express.Application) => {
       (candidate) => candidate.artifact_id === req.params.artifactId,
     );
     if (!artifact) {
-      res.status(404).send(`No artifact was found with ID: ${req.params.artifactId}`);
+      res
+        .status(404)
+        .type('text/plain')
+        .send(`No artifact was found with ID: ${req.params.artifactId}`);
       return;
     }
     res.json(artifact);

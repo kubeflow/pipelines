@@ -130,7 +130,7 @@ jobs:
         proxy: [ "false" ]
         # Automatic runs split the dominant Critical suite across two Kind
         # runners. Manual dispatch retains the historical unsharded labels.
-        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB", "E2EEssential"]') }}
+        test_label: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')) && '["E2ECritical", "E2EEssential", "E2EParallelNested"]' || '["E2ECriticalShardA", "E2ECriticalShardB"]') }}
         pod_to_pod_tls_enabled: [ "false" ]
         include:
           - k8s_version: "v1.33.12"
@@ -236,6 +236,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' && steps.install-dra-driver.outcome != 'failure' }}
         id: deploy
         with:
@@ -318,7 +319,7 @@ jobs:
           tls_enabled: ${{ matrix.pod_to_pod_tls_enabled }}
           ca_cert_path: ${{ env.CA_CERT_PATH }}
 
-  # Keep the retry decision local to each nested configuration. Manual
+  # Keep the retry decision local to each Essential and nested configuration. Manual
   # dispatch continues to use the operator's label and worker count above.
   nested-pipelines:
     if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
@@ -332,9 +333,14 @@ jobs:
         k8s_version: ["v1.36.1"]
         cache_enabled: ["true", "false"]
         argo_version: [ "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}", "${{ needs.image-artifacts-ready.outputs.argo_version }}" ]
-    name: End to End E2EParallelNested Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }}
+        suite:
+          - {label: E2EParallelNested, workers: '3'}
+          - {label: E2EEssential, workers: '10'}
+    name: End to End ${{ matrix.suite.label }} Tests - K8s ${{ matrix.k8s_version }} cacheEnabled=${{ matrix.cache_enabled }} argoVersion=${{ matrix.argo_version }}
     uses: ./.github/workflows/e2e-nested.yml
     with:
+      test_label: ${{ matrix.suite.label }}
+      num_parallel_nodes: ${{ matrix.suite.workers }}
       image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
       k8s_version: ${{ matrix.k8s_version }}
       cache_enabled: ${{ format('{0}', matrix.cache_enabled) }}
@@ -362,6 +368,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         with:
           image_ready_state: ${{ needs.image-artifacts-ready.outputs.state }}
           cache_enabled: "false"
@@ -411,6 +418,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:
@@ -544,6 +552,7 @@ jobs:
 
       - name: Deploy KFP
         uses: ./.github/actions/deploy
+        timeout-minutes: 45
         if: ${{ steps.create-cluster.outcome == 'success' }}
         id: deploy
         with:

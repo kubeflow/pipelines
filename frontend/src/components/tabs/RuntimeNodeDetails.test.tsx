@@ -15,6 +15,7 @@
  */
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { dump, loadAll } from 'js-yaml';
 import {
   ArtifactArtifactType,
@@ -41,7 +42,7 @@ import {
   RuntimeNodeDetails,
 } from 'src/components/tabs/RuntimeNodeDetails';
 import v2PvcYamlString from 'src/data/test/create_mount_delete_dynamic_pvc.yaml?raw';
-import { Apis, LogSourceUnavailableError } from 'src/lib/Apis';
+import { Apis, LogSourceUnavailableError, RateLimitError } from 'src/lib/Apis';
 import { OutputArtifactLoader } from 'src/lib/OutputArtifactLoader';
 import { getNodeRuntimeInfo } from 'src/lib/v2/DynamicFlow';
 import * as WorkflowUtils from 'src/lib/v2/WorkflowUtils';
@@ -332,8 +333,8 @@ describe('RuntimeNodeDetails', () => {
       await act(async () => vi.advanceTimersByTimeAsync(1));
       expect(screen.getByText('Failed to retrieve driver logs.')).toBeVisible();
 
-      await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      // Flush AutoSizer after the recovered log viewer mounts.
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      // Flush AutoSizer's animation frame after the recovered log viewer mounts.
       await act(async () => vi.advanceTimersByTimeAsync(20));
       expect(screen.getByText('live driver logs')).toBeVisible();
       expect(screen.queryByText('Failed to retrieve driver logs.')).not.toBeInTheDocument();
@@ -411,6 +412,120 @@ describe('RuntimeNodeDetails', () => {
       expect(screen.queryByText('Driver logs are not available yet.')).not.toBeInTheDocument();
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps a throttle when the deadline interrupts its response body', async () => {
+      const controller = new AbortController();
+      const throttle = new RateLimitError('busy', '60');
+      vi.spyOn(Apis, 'readFile').mockImplementationOnce(async () => {
+        controller.abort();
+        throw throttle;
+      });
+      await expect(getDriverLogsInfo(driverLogUri, TEST_NAMESPACE, controller.signal)).rejects.toBe(
+        throttle,
+      );
+    });
+
+    it.each(['Component', 'Driver'])('keeps %s visible after a refresh timeout', async (tab) => {
+      if (tab === 'Driver') vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('component output');
+      vi.useFakeTimers();
+      renderTask(createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING }));
+      vi.spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response('last complete output'))
+        .mockImplementation(
+          (_url, init) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            }),
+        );
+      if (tab === 'Driver') openDriverLogs();
+      else fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      await act(async () => vi.advanceTimersByTimeAsync(42_000));
+      expect(screen.getByText('last complete output')).toBeVisible();
+      expect(screen.getByText(/Showing the last successful read/)).toBeVisible();
+    });
+
+    it.each(['Component', 'Driver'])(
+      'keeps the last complete %s visible through throttled refreshes',
+      async (tab) => {
+        if (tab === 'Driver') vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('component output');
+        vi.useFakeTimers();
+        renderTask(
+          createSystemLogsTask(driverLogUri, {
+            state: PipelineTaskTaskState.RUNNING,
+          }),
+        );
+        const read =
+          tab === 'Component' ? vi.spyOn(Apis, 'getPodLogs') : vi.spyOn(Apis, 'readFile');
+        read
+          .mockResolvedValueOnce('last complete output')
+          .mockImplementationOnce(async () => {
+            throw new RateLimitError('busy', '30');
+          })
+          .mockResolvedValue('fresh output');
+        if (tab === 'Driver') openDriverLogs();
+        else fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        await act(async () => vi.advanceTimersByTimeAsync(20));
+        expect(screen.getByText('last complete output')).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(12_000));
+        expect(screen.getByText('last complete output')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await act(async () => vi.advanceTimersByTimeAsync(24_000));
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(screen.getByText('last complete output')).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(24_000));
+        expect(screen.getByText('fresh output')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+      },
+    );
+
+    it.each(['executor', 'driver'])(
+      'isolates a throttled %s artifact from pods and other namespaces',
+      async (source) => {
+        const task = createSystemLogsTask(source === 'driver' ? driverLogUri : null, {
+          pods:
+            source === 'executor'
+              ? []
+              : [{ name: TEST_POD_NAME, type: PipelineTaskTaskPodType.EXECUTOR }],
+          outputs:
+            source === 'driver'
+              ? undefined
+              : {
+                  artifacts: [
+                    { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://bucket/logs.txt' }] },
+                  ],
+                },
+        });
+        const tab = source === 'executor' ? 'Component' : 'Driver';
+        const view = renderTask(task);
+        const read = vi
+          .spyOn(Apis, 'readFile')
+          .mockRejectedValueOnce(new RateLimitError('busy', '600'))
+          .mockResolvedValue('healthy namespace');
+        vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('healthy pod');
+
+        if (tab === 'Driver') openDriverLogs();
+        else fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
+        const region = within(screen.getByRole('region', { name: tab + ' logs' }));
+        fireEvent.click(await region.findByRole('button', { name: 'Refresh' }));
+        await screen.findByText(
+          source === 'executor'
+            ? 'Failed to retrieve component logs.'
+            : 'Failed to retrieve driver logs.',
+        );
+        expect(read).toHaveBeenCalledTimes(1);
+        view.rerender(taskView(createTask({ task_id: 'other' })));
+        fireEvent.click(screen.getByText('Logs'));
+        expect(await screen.findByText('healthy pod')).toBeVisible();
+        view.rerender(taskView(task, { namespace: 'other-ns' }));
+        if (tab === 'Driver') openDriverLogs();
+        else fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
+        expect(await screen.findByText('healthy namespace')).toBeVisible();
+        expect(read).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('fetches final driver logs when the parent run finishes and stops polling', async () => {
       vi.useFakeTimers();
@@ -1033,24 +1148,27 @@ describe('RuntimeNodeDetails', () => {
     ).toBeInTheDocument();
   });
 
-  it('keeps legacy driver pod output out of component logs and retrieves it as driver logs', async () => {
-    const getPodLogsSpy = vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('driver diagnostics');
-    const task = createTask({
-      pods: [{ name: 'driver-pod', type: PipelineTaskTaskPodType.DRIVER }],
-    });
-    const taskLogs = await getLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
-    expect(taskLogs.get(LOGS_BANNER_MESSAGE)).toBe('Component logs are not available yet.');
-    expect(getPodLogsSpy).not.toHaveBeenCalled();
-    const driverLogs = await getTaskDriverLogsInfo(task, TEST_RUN_ID, TEST_NAMESPACE);
-    expect(driverLogs.get(LOGS_DETAILS)).toBe('driver diagnostics');
-    expect(getPodLogsSpy).toHaveBeenCalledExactlyOnceWith(
-      TEST_RUN_ID,
-      'driver-pod',
-      TEST_NAMESPACE,
-      '2026-08-11',
-      undefined,
-    );
-  });
+  it.each([TEST_NAMESPACE, undefined])(
+    'keeps legacy driver pod output separate with namespace %s',
+    async (namespace) => {
+      const getPodLogsSpy = vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('driver diagnostics');
+      const task = createTask({
+        pods: [{ name: 'driver-pod', type: PipelineTaskTaskPodType.DRIVER }],
+      });
+      const taskLogs = await getLogsInfo(task, TEST_RUN_ID, namespace);
+      expect(taskLogs.get(LOGS_BANNER_MESSAGE)).toBe('Component logs are not available yet.');
+      expect(getPodLogsSpy).not.toHaveBeenCalled();
+      const driverLogs = await getTaskDriverLogsInfo(task, TEST_RUN_ID, namespace);
+      expect(driverLogs.get(LOGS_DETAILS)).toBe('driver diagnostics');
+      expect(getPodLogsSpy).toHaveBeenCalledExactlyOnceWith(
+        TEST_RUN_ID,
+        'driver-pod',
+        namespace || '',
+        '2026-08-11',
+        undefined,
+      );
+    },
+  );
 
   it('automatically expands driver diagnostics without duplicating them as component logs', async () => {
     vi.spyOn(Apis, 'getPodLogs').mockResolvedValue('driver diagnostics');
@@ -1247,6 +1365,180 @@ describe('RuntimeNodeDetails', () => {
 
     await act(async () => resolveSecondTaskLogs?.('second component logs'));
     expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+  });
+
+  it('shares an in-flight source within a run and separates different runs', async () => {
+    const pending = Promise.withResolvers<string>();
+    const read = vi.spyOn(Apis, 'getPodLogs').mockReturnValue(pending.promise);
+    const task = createTask();
+    render(
+      <CommonTestWrapper>
+        {[TEST_RUN_ID, TEST_RUN_ID, 'other-run'].map((runId, index) => (
+          <RuntimeNodeDetails
+            key={index}
+            layers={['root']}
+            runId={runId}
+            element={executionElement}
+            elementRuntimeInfo={{ task: { ...task, run_id: runId } }}
+            namespace={TEST_NAMESPACE}
+          />
+        ))}
+      </CommonTestWrapper>,
+    );
+    for (const tab of screen.getAllByText('Logs')) fireEvent.click(tab);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(read.mock.calls.map(([runId]) => runId)).toEqual([TEST_RUN_ID, 'other-run']);
+    await act(async () => pending.resolve('done'));
+  });
+
+  it('waits for the next staggered tick after reconnecting and coalesces in-flight reads', async () => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<string>();
+    const read = vi.spyOn(Apis, 'getPodLogs').mockReturnValue(pending.promise);
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    try {
+      onlineManager.setOnline(false);
+      fireEvent.click(screen.getByText('Logs'));
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(read).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(12_000));
+      expect(read).toHaveBeenCalledTimes(1);
+      pending.resolve('recovered');
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(screen.queryByText('Failed to retrieve component logs.')).toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it('shows cached output during another task’s log cooldown', async () => {
+    const view = renderTask(createTask());
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+      );
+    fireEvent.click(screen.getByText('Logs'));
+    await screen.findByText('Failed to retrieve component logs.');
+    view.rerender(
+      taskView(createTask({ task_id: 'cached-task', state: PipelineTaskTaskState.CACHED })),
+    );
+    expect(await screen.findByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['artifact', 'driver'])(
+    'blocks a pending %s fallback during another task’s log cooldown',
+    async (source) => {
+      const waiting = createTask({
+        pods: [
+          { name: 'executor', type: PipelineTaskTaskPodType.EXECUTOR },
+          { name: 'driver', type: PipelineTaskTaskPodType.DRIVER },
+        ],
+        outputs:
+          source === 'artifact'
+            ? {
+                artifacts: [
+                  { artifact_key: 'executor-logs', artifacts: [{ uri: 's3://bucket/logs.txt' }] },
+                ],
+              }
+            : undefined,
+      });
+      render(
+        <CommonTestWrapper>
+          {[waiting, createTask({ task_id: 'busy-task' })].map((task) => (
+            <RuntimeNodeDetails
+              key={task.task_id}
+              layers={['root']}
+              runId={TEST_RUN_ID}
+              element={executionElement}
+              elementRuntimeInfo={{ task }}
+              namespace={TEST_NAMESPACE}
+            />
+          ))}
+        </CommonTestWrapper>,
+      );
+      const pending = Promise.withResolvers<Response>();
+      const fetch = vi
+        .spyOn(window, 'fetch')
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(
+          new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+        )
+        .mockResolvedValueOnce(new Response('unexpected fallback'));
+      for (const tab of screen.getAllByText('Logs')) fireEvent.click(tab);
+      await screen.findByText('Failed to retrieve component logs.');
+      await act(async () => pending.resolve(unavailableLogSource()));
+      if (source === 'driver') await screen.findByText('Failed to retrieve driver logs.');
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await waitFor(() =>
+        expect(screen.getAllByText('Failed to retrieve component logs.')).toHaveLength(
+          source === 'driver' ? 1 : 2,
+        ),
+      );
+    },
+  );
+
+  it('honors Retry-After across manual and automatic refresh and resumes on the same source', async () => {
+    vi.useFakeTimers();
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('busy', { status: 429, headers: { 'Retry-After': '25' } }),
+      )
+      .mockResolvedValueOnce(new Response('recovered'));
+    fireEvent.click(screen.getByText('Logs'));
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(screen.getByText('Failed to retrieve component logs.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await act(async () => vi.advanceTimersByTimeAsync(25_000));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    expect(screen.queryByText('Failed to retrieve component logs.')).toBeNull();
+  });
+
+  it('discards an interrupted snapshot and recovers from the same pod on the next poll', async () => {
+    vi.useFakeTimers();
+    renderTask(createTask({ state: PipelineTaskTaskState.RUNNING }));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial output'));
+      },
+      pull(controller) {
+        controller.error(new TypeError('connection reset'));
+      },
+    });
+    const fetch = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(new Response(body))
+      .mockResolvedValueOnce(new Response('complete output'));
+    fireEvent.click(screen.getByText('Logs'));
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(screen.getByText('Failed to retrieve pod logs.')).toBeVisible();
+    expect(screen.queryByTestId(TEST_LOG_VIEW_ID)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+    expect(screen.queryByText('Failed to retrieve pod logs.')).toBeNull();
+    expect(screen.getByTestId(TEST_LOG_VIEW_ID)).toBeVisible();
+  });
+
+  it('cancels a pending read when leaving the Logs tab', async () => {
+    renderTask(createTask());
+    const read = vi.spyOn(Apis, 'getPodLogs').mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(screen.getByText('Logs'));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('Task Details'));
+    expect(read.mock.calls[0][4]?.aborted).toBe(true);
   });
 
   it('stops log polling when the parent run is terminal', async () => {

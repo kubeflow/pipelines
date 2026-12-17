@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -54,6 +55,7 @@ import (
 	"github.com/kubeflow/pipelines/backend/src/common/s3bucket"
 	"github.com/kubeflow/pipelines/backend/src/common/util"
 	k8sapi "github.com/kubeflow/pipelines/backend/src/crd/kubernetes/v2beta1"
+	"github.com/spf13/viper"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -348,10 +350,7 @@ func (c *ClientManager) init(options *Options) error {
 	// for every invocation. In multi-user mode, each request also requires Kubernetes
 	// authentication and authorization, so client-go's 5 QPS / 10 burst defaults are
 	// insufficient for highly parallel workloads.
-	clientParams := util.ClientParameters{
-		QPS:   common.GetFloat64ConfigWithDefault(clientQPS, 10),
-		Burst: common.GetIntConfigWithDefault(clientBurst, 20),
-	}
+	clientParams := kubernetesClientParameters()
 
 	c.execClient = util.NewExecutionClientOrFatal(util.CurrentExecutionType(), common.GetDurationConfig(initConnectionTimeout), clientParams)
 
@@ -383,6 +382,57 @@ func (c *ClientManager) init(options *Options) error {
 	glog.Infof("Client manager initialized successfully")
 
 	return nil
+}
+
+func kubernetesClientParameters() util.ClientParameters {
+	return util.ClientParameters{
+		QPS:   common.GetFloat64ConfigWithDefault(clientQPS, 10),
+		Burst: common.GetIntConfigWithDefault(clientBurst, 20),
+	}
+}
+
+func logClientParameters(prefix string, defaults util.ClientParameters) (util.ClientParameters, error) {
+	qpsKey, burstKey := prefix+"_QPS", prefix+"_BURST"
+	if viper.IsSet(qpsKey) {
+		// client-go consumes float32. Reject overflow and values that round to zero.
+		qps, err := strconv.ParseFloat(strings.TrimSpace(viper.GetString(qpsKey)), 32)
+		if err != nil || qps <= 0 || math.IsNaN(qps) || math.IsInf(qps, 0) {
+			return util.ClientParameters{}, fmt.Errorf("%s must be a positive finite number", qpsKey)
+		}
+		defaults.QPS = qps
+	}
+	if viper.IsSet(burstKey) {
+		burst, err := strconv.Atoi(strings.TrimSpace(viper.GetString(burstKey)))
+		if err != nil || burst <= 0 {
+			return util.ClientParameters{}, fmt.Errorf("%s must be a positive integer", burstKey)
+		}
+		defaults.Burst = burst
+	}
+	return defaults, nil
+}
+
+// LogResourceManager reserves the ordinary API clients for non-log traffic.
+func (c *ClientManager) LogResourceManager() *resource.ResourceManager {
+	timeout := common.GetDurationConfig(initConnectionTimeout)
+	defaults := kubernetesClientParameters()
+	podParams, err := logClientParameters("KFP_LOG_POD_CLIENT", defaults)
+	if err != nil {
+		glog.Fatalf("Invalid log Pod client configuration: %v", err)
+	}
+	core := client.CreateKubernetesCoreOrFatal(timeout, podParams)
+	var sar client.SubjectAccessReviewInterface
+	var authenticators []auth.Authenticator
+	if common.IsMultiUserMode() {
+		sarParams, err := logClientParameters("KFP_LOG_SAR_CLIENT", defaults)
+		if err != nil {
+			glog.Fatalf("Invalid log authorization client configuration: %v", err)
+		}
+		sar = client.CreateSubjectAccessReviewClientOrFatal(timeout, sarParams)
+		authenticators = auth.GetAuthenticators(client.CreateTokenReviewClientOrFatal(timeout, defaults))
+	}
+	manager := resource.NewLogResourceManager(c, core, sar, authenticators)
+	manager.SetLogPoolBudget(c.db.Stats().MaxOpenConnections)
+	return manager
 }
 
 func (c *ClientManager) Close() {
@@ -664,7 +714,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			"postgres",
-			uint16(common.GetIntConfigWithDefault(postgresPort, 5432)),
+			common.GetIntConfigWithDefault(postgresPort, 5432),
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxConfigErr != nil {
@@ -729,7 +779,7 @@ func initDBDriver(driverName string, initConnectionTimeout time.Duration) string
 			common.GetStringConfigWithDefault(postgresPassword, "password"),
 			common.GetStringConfigWithDefault(postgresHost, "postgresql"),
 			dbName,
-			uint16(common.GetIntConfigWithDefault(postgresPort, 5432)),
+			common.GetIntConfigWithDefault(postgresPort, 5432),
 			common.GetMapConfig(postgresExtraParams),
 		)
 		if pgxCfgErr != nil {

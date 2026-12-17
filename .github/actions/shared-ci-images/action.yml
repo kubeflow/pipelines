@@ -62,6 +62,7 @@ runs:
       id: download
       uses: ./.github/actions/download-artifact-with-retry
       with:
+        idle-timeout-seconds: '300'
         artifact-ids: ${{ steps.resolve.outputs.artifact-ids }}
         repository: ${{ steps.resolve.outputs.repository }}
         run-id: ${{ steps.resolve.outputs.run-id }}
@@ -89,6 +90,7 @@ runs:
         IMAGE_LAYOUT: ${{ inputs.layout }}
         IMAGE_KIND: ${{ inputs.kind }}
       run: |
+        echo "Shared images: verifying source, attempt and archive checksums"
         python3 .github/resources/scripts/shared_ci_images.py verify \
           --state "$PRODUCER_STATE" --directory "$IMAGE_DIRECTORY" \
           --layout "$IMAGE_LAYOUT" --kind "$IMAGE_KIND"

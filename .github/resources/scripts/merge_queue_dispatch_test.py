@@ -279,9 +279,11 @@ const core = {{setFailed:message=>operations.push({{route:"setFailed",message}})
 }},warning:()=>{{}},error:()=>{{}}}};
 const workspaceRoot = {json.dumps(str(root))};
 process.env.GITHUB_WORKSPACE = f.omitRoot ? workspaceRoot : workspaceRoot + '/unused';
+process.env.GITHUB_RUN_ATTEMPT = '2';
 gate[f.method]({{github, context:{{eventName:f.eventName || 'schedule',payload:f.payload || {{}},repo:{{owner:'owner',repo:'repo'}},runId:123}},
   workflowPaths:new Set(f.workflowFiles.map(file=>file.path)), group:f.group, ...(f.omitRoot ? {{}} : {{root:workspaceRoot}}), core, loadInventory,
-  queueOnly:f.queueOnly, now:()=>Date.parse({json.dumps(NOW)})}})
+  queueOnly:f.queueOnly, now:()=>Date.parse(
+    writes.length && f.nowAfterWrite || {json.dumps(NOW)})}})
 .then(result=>console.log(JSON.stringify({{result,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})))
 .catch(error=>console.log(JSON.stringify({{error:error.message,workspaceRoot,summaries,writes,dispatches,requests,inventoryRequests,operations,peakWrites,activeDispatches,peakDispatches,completedDispatches}})));
 """
@@ -308,6 +310,7 @@ class QueueRecoveryTest(unittest.TestCase):
             head_sha=HEAD,
             status='completed',
             conclusion='failure',
+            completed_at='2026-11-13T11:45:01Z',
             runner_name='GitHub Actions 123',
             steps=[
                 dict(status='in_progress', conclusion=None, name='Deploy KFP')
@@ -340,8 +343,44 @@ class QueueRecoveryTest(unittest.TestCase):
         self.assertEqual(result['operations'][1]['options']['job_id'], 741)
         self.assertEqual(result['writes'][0]['sha'], HEAD)
         self.assertEqual(result['writes'][0]['state'], 'pending')
+        self.assertEqual(
+            result['writes'][0]['description'],
+            'Reserved recovery for job 741 by run 123 attempt 2.',
+        )
+        # A long-running sibling delays retry eligibility for the whole matrix.
+        slow = dict(job, id=742, conclusion='success')
+        early = dict(job, completed_at='2026-11-13T11:20:00Z')
+        delayed = dispatch(**{**fixture, 'jobs': [slow, early]})
+        self.assertEqual(
+            [op['route'] for op in delayed['operations']], ['status', 'retry']
+        )
+        # The list API still reports the failed first attempt after the POST.
+        sweep = dispatch(method='dispatchCandidates', **fixture)
+        self.assertNotIn('error', sweep)
+        self.assertEqual(
+            [op['route'] for op in sweep['operations']], ['status', 'retry']
+        )
+        self.assertEqual(sweep['writes'], result['writes'])
         for change in [
             dict(eventName='workflow_run'),
+            dict(statuses=[dict(receipt, created_at='2026-11-01T12:00:01Z')]),
+            dict(nowAfterWrite='2026-11-13T12:00:01Z'),
+            dict(jobs=[job, dict(slow, completed_at=None)]),
+            dict(jobs=[dict(job, completed_at='2026-11-13T11:45:00Z')]),
+            dict(jobs=[dict(job, completed_at=None)]),
+            dict(jobs=[dict(job, completed_at='invalid')]),
+            dict(jobs=[dict(job, runner_name='self-hosted')]),
+            dict(
+                jobs=[
+                    dict(
+                        job,
+                        steps=[
+                            dict(status='completed', conclusion='failure'),
+                            *job['steps'],
+                        ],
+                    )
+                ]
+            ),
             dict(statuses=[]),
             dict(statuses=[receipt, result['writes'][0]]),
             dict(statuses=[dict(receipt, creator={'login': 'other'})]),

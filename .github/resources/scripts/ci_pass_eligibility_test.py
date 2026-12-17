@@ -56,6 +56,7 @@ def exercise(
     script = r"""
 const gate = require(process.argv[1]);
 const options = JSON.parse(process.argv[2]);
+if (options.now) Date.now = () => Date.parse(options.now);
 const root = process.argv[3];
 const HEAD = options.mergedRecovery || options.verifyRecovery ? 'a'.repeat(40) : 'head';
 const calls = [], outputs = {}, descriptions = [], targetUrls = [];
@@ -191,10 +192,17 @@ jobs:
     const conclusion = status !== 'completed' ? null :
       published && options.drift === 'external-failure' ? 'failure' :
       options.checkConclusion || (options.checksPassed === false && !(options.recoverLast && cycle === options.cycles - 1) ? 'failure' : 'success');
-    return {data: {total_count: 1, check_runs: [{id: 700, name: 'DCO',
+    const checks = [{id: 700, name: 'DCO',
       head_sha: HEAD, app: {id: 1861, slug: 'dco'}, status, conclusion,
       started_at: '2026-09-07T11:00:00Z', completed_at: status === 'completed' ? '2026-09-07T12:00:00Z' : null,
-      check_suite: {id: 900}}]}};
+      check_suite: {id: 900}}];
+    if (options.actionsCheck && (!options.onlyAfterGreen || published)) {
+      checks.push({id: 701, name: 'Unit tests', head_sha: HEAD,
+        app: {id: 15368, slug: 'github-actions'}, check_suite: {id: 901},
+        status: 'completed', conclusion: 'success', ...options.actionsCheck,
+        ...(options.recentCheck ? {started_at:new Date().toISOString()} : {})});
+    }
+    return {data: {total_count: checks.length, check_runs: checks}};
   }},
   issues: {listEventsForTimeline: methods.timeline,
     addLabels: async request => {
@@ -256,7 +264,11 @@ jobs:
     if (options.queueRulesFailure) throw Error('Queue rules unavailable');
     return published && options.queueRemovedAfterSuccess ? [] : (options.queueRules || []);
   }
-  if (method === methods.statuses) {requestCounts.history++; return statusHistory;}
+  if (method === methods.statuses) {
+    requestCounts.history++;
+    if (options.afterHistory) options.now = options.afterHistory;
+    return statusHistory;
+  }
   if (method === methods.files) {requestCounts.files++; return [{filename: 'frontend/src/mlmd/Api.ts'}];}
   if (method === methods.pulls) {
     requestCounts.pulls++;
@@ -371,6 +383,13 @@ class MergedReleaseRecoveryTest(unittest.TestCase):
         return exercise(
             dict(mergedRecovery=True, initialStatus='pending', **kwargs)
         )
+
+    def test_unmatched_success_cannot_recover_merged_release(self) -> None:
+        result = self.recover(actionsCheck={})
+        self.assertIn(
+            'Required merged-head CI evidence failed', result['error']
+        )
+        self.assertEqual(result['status'], 'pending')
 
     def test_late_success_recovers_pending_merged_release(self):
         result = self.recover()
@@ -1507,6 +1526,132 @@ async function run(liveTip) {
         result = exercise({'checkApiFailure': True})
         self.assert_last_status(result, 'failure')
         self.assertNotIn(['status', 'success', 'head'], result['calls'])
+
+    def test_unmatched_actions_check_waits_for_its_suite(self) -> None:
+        for patch in [
+            {},
+            {'status': 'queued', 'conclusion': None},
+            {'conclusion': 'skipped'},
+        ]:
+            with self.subTest(patch=patch):
+                result = exercise({'actionsCheck': patch})
+                self.assert_last_status(result, 'pending')
+                self.assertNotIn(['add-label', ['ci-passed']], result['calls'])
+                self.assertIn('Unit tests', result['descriptions'][-1])
+        run = {
+            'id': 10,
+            'workflow_id': 7,
+            'path': '.github/workflows/tests.yml',
+            'check_suite_id': 901,
+            'head_sha': 'head',
+            'event': 'pull_request',
+            'run_attempt': 1,
+            'created_at': '2026-09-27T10:00:00Z',
+            'run_started_at': '2026-09-27T10:00:00Z',
+            'status': 'completed',
+            'conclusion': 'success',
+        }
+        recovered = exercise(
+            {
+                'actionsCheck': {},
+                'cycles': 2,
+                'discoveredRunsByCycle': [[], [run]],
+            }
+        )
+        self.assert_last_status(recovered, 'success')
+        self.assertNotIn(['status', 'failure', 'head'], recovered['calls'])
+
+    def test_unmatched_actions_check_respects_deadline_and_failures(
+        self,
+    ) -> None:
+        expired = exercise(
+            {
+                'actionsCheck': {},
+                'statusHistory': [
+                    {
+                        'context': 'ci-passed',
+                        'created_at': '2026-09-07T11:00:00Z',
+                    },
+                ],
+            }
+        )
+        self.assert_last_status(expired, 'failure')
+        self.assertIn('15 minutes', expired['descriptions'][-1])
+        for options in [
+            {'actionsCheck': {'conclusion': 'failure'}},
+            {'actionsCheck': {'check_suite': {}}},
+            {'actionsCheck': {}, 'checksPassed': False},
+            {'actionsCheck': {}, 'discoveredRunsFailure': True},
+            {'actionsCheck': {}, 'registrationStartedAt': 'invalid'},
+        ]:
+            with self.subTest(options=options):
+                self.assert_last_status(exercise(options), 'failure')
+
+    def test_late_check_has_its_own_bounded_registration_window(self) -> None:
+        for conclusion in ('success', 'cancelled'):
+            for recent in (True, False):
+                with self.subTest(conclusion=conclusion, recent=recent):
+                    result = exercise(
+                        {
+                            'actionsCheck': {
+                                'name': 'queue_admission / reconcile',
+                                'conclusion': conclusion,
+                                'started_at': '2026-09-07T11:00:00Z',
+                            },
+                            'recentCheck': recent,
+                            'registrationStartedAt': '2026-09-07T10:00:00Z',
+                        }
+                    )
+                    self.assert_last_status(
+                        result, 'pending' if recent else 'failure'
+                    )
+
+    def test_check_clock_skew(self) -> None:
+        for timestamp, state in (
+            ('2026-09-07T12:00:01Z', 'pending'),
+            ('2026-09-07T12:01:01Z', 'failure'),
+            ('invalid', 'failure'),
+        ):
+            with self.subTest(timestamp=timestamp):
+                result = exercise(
+                    {
+                        'actionsCheck': {'started_at': timestamp},
+                        'now': '2026-09-07T12:00:00.500Z',
+                    }
+                )
+                self.assert_last_status(result, state)
+                if state == 'failure':
+                    self.assertIn('start time', result['descriptions'][-1])
+
+    def test_registration_expires_during_status_lookup(self) -> None:
+        result = exercise(
+            {
+                'actionsCheck': {},
+                'initialStatus': True,
+                'registrationStartedAt': '2026-09-07T12:00:00Z',
+                'now': '2026-09-07T12:14:59Z',
+                'afterHistory': '2026-09-07T12:15:01Z',
+            }
+        )
+        self.assert_last_status(result, 'failure')
+        self.assertIn('15 minutes', result['descriptions'][-1])
+
+    def test_retarget_restarts_registration_for_an_older_check(self) -> None:
+        result = exercise(
+            {
+                'retarget': True,
+                'fresh': True,
+                'now': '2026-09-07T12:02:00Z',
+                'actionsCheck': {'started_at': '2026-09-07T11:00:00Z'},
+            }
+        )
+        self.assert_last_status(result, 'pending')
+
+    def test_unmatched_actions_check_after_green_revokes_success(self) -> None:
+        result = exercise({'actionsCheck': {}, 'onlyAfterGreen': True})
+        self.assertIn(['status', 'success', 'head'], result['calls'])
+        self.assert_last_status(result, 'pending')
+        self.assertNotIn({'name': 'ci-passed'}, result['labels'])
 
     def test_registration_deadline_uses_earliest_status_not_latest(self):
         result = exercise(

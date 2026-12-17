@@ -566,3 +566,28 @@ func TestNormalizeBucketURLForBlobOpen(t *testing.T) {
 		assert.Equal(t, "s3://mlpipeline?prefix=v2/artifacts/root", got)
 	})
 }
+
+func TestGetGCSTokenClientOmitsConfiguredTokenKeyFromErrors(t *testing.T) {
+	const key = "custom-token-field"
+	session := &SessionInfo{Params: map[string]string{"secretName": "gcs-provider", "tokenKey": key}}
+	for _, tc := range []struct {
+		name string
+		data map[string][]byte
+	}{
+		{name: "missing"},
+		{name: "empty", data: map[string][]byte{key: {}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewClientset(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "gcs-provider", Namespace: "testnamespace"},
+				Data:       tc.data,
+			})
+			_, err := getGCSTokenClient(context.Background(), "testnamespace", session, client)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), key)
+			assert.Contains(t, err.Error(), `name="gcs-provider"`)
+			assert.Contains(t, err.Error(), `namespace="testnamespace"`)
+			assert.Contains(t, err.Error(), "missing or empty token")
+		})
+	}
+}

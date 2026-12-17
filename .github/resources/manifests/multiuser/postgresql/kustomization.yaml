@@ -2,10 +2,13 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 # CI overlay for Multi-user + PostgreSQL testing
-# This CI overlay does three things:
+# In addition to preloading Alpine helpers and disabling TLS for Kind, the overlay:
 # 1. It uses `platform-agnostic-multi-user-postgresql` as its base
 # 2. It applies CI-specific environment variables
 # 3. It overrides image names to use locally built images from Kind registry
+components:
+  - ../../components/preloaded-alpine
+
 resources:
   - ../../base
   - ../../../../../manifests/kustomize/env/platform-agnostic-multi-user-postgresql

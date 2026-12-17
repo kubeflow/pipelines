@@ -621,3 +621,49 @@ func TestJobServer_CreateRecurringRun_NamespaceResolution(t *testing.T) {
 		})
 	}
 }
+
+type countingJobStore struct {
+	storage.JobStoreInterface
+	getJobCalls int
+}
+
+func (s *countingJobStore) GetJob(id string) (*model.Job, error) {
+	s.getJobCalls++
+	return s.JobStoreInterface.GetJob(id)
+}
+
+func TestGetRecurringRun_MultiUser_SingleLookup(t *testing.T) {
+	initEnvVars()
+	viper.Set(common.MultiUserMode, "true")
+	defer viper.Set(common.MultiUserMode, "false")
+
+	md := metadata.New(map[string]string{common.GoogleIAPUserIdentityHeader: common.GoogleIAPUserIdentityPrefix + "user@google.com"})
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	clientManager := resource.NewFakeClientManagerOrFatal(util.NewFakeTimeForEpoch())
+	defer clientManager.Close()
+	countingStore := &countingJobStore{JobStoreInterface: clientManager.JobStore()}
+	clientManager.SetJobStore(countingStore)
+	manager := resource.NewResourceManager(clientManager, &resource.ResourceManagerOptions{CollectMetrics: false})
+
+	exp, err := manager.CreateExperiment(&model.Experiment{Name: "exp", Namespace: "ns1"})
+	require.NoError(t, err)
+	createdJob, err := manager.CreateJob(ctx, &model.Job{
+		DisplayName:    "single-lookup-job",
+		K8SName:        "single-lookup-job",
+		Namespace:      "ns1",
+		ExperimentId:   exp.UUID,
+		Enabled:        true,
+		MaxConcurrency: 1,
+		PipelineSpec:   model.PipelineSpec{PipelineSpecManifest: model.LargeText(testIRPipeline)},
+	})
+	require.NoError(t, err)
+
+	server := createJobServer(manager)
+	countingStore.getJobCalls = 0
+
+	got, err := server.GetRecurringRun(ctx, &apiv2.GetRecurringRunRequest{RecurringRunId: createdJob.UUID})
+	require.NoError(t, err)
+	assert.Equal(t, createdJob.UUID, got.GetRecurringRunId())
+	assert.Equal(t, 1, countingStore.getJobCalls, "expected exactly 1 job DB lookup on authorized GetRecurringRun")
+}
