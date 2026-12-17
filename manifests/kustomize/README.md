@@ -6,20 +6,6 @@ For an upgrade from KFP 2.18.0 to the native metadata schema, follow the
 Kubeflow Pipelines can be installed standalone and as part of the [community distribution](https://github.com/kubeflow/community-distribution).
 [Installation Options for Kubeflow Pipelines](https://www.kubeflow.org/docs/components/pipelines/operator-guides/installation/).
 
-## Upgrading an existing MySQL installation to 2.18.0
-
-Before applying these manifests, check the
-[MySQL upgrade and recovery guide](../../docs/operator-guides/mysql-2.18-upgrade.md).
-The 2.18.0 API server runs a pending pipeline reference backfill before readiness.
-On large InnoDB databases it can block writes from replicas already serving traffic.
-For a pending backfill, prefer a patched release with the background migration.
-
-Before continuing the rollout, verify that the `backfill_pipeline_refs` marker
-is committed in `migration_statuses`. If you roll back, check `innodb_trx` until
-the backfill transaction and any rollback finish. In either case, create a test
-run and confirm its status updates through the API. Healthy pods alone cannot
-confirm that writes have recovered.
-
 ## Multi-user profile-controller ingress
 
 KFP's multi-user manifests include a component-scoped NetworkPolicy for the
