@@ -140,15 +140,14 @@ it('does not auto-drain pagination and stops repeated cursors visibly', async ()
 });
 
 it('keeps loaded relationships on a failed next page and can recover', async () => {
-  let failed = false;
+  const requestedTokens: string[] = [];
   vi.spyOn(Apis.artifactServiceApiV2, 'artifactTasks').mockImplementation(
     async (tasks, _runs, _artifacts, _type, token) => {
       if (tasks) return { artifact_tasks: [] };
-      if (token && !failed) {
-        failed = true;
-        throw new Error('temporary');
-      }
-      return { artifact_tasks: [produced], next_page_token: failed ? undefined : 'next' };
+      if (!token) return { artifact_tasks: [produced], next_page_token: 'next' };
+      requestedTokens.push(token);
+      if (requestedTokens.length === 1) throw new Error('temporary');
+      return { artifact_tasks: [{ ...produced, id: 'second', task_id: 'other' }] };
     },
   );
   mount();
@@ -159,7 +158,9 @@ it('keeps loaded relationships on a failed next page and can recover', async () 
   await waitFor(() =>
     expect(screen.queryByText(/Some relationships could not/)).not.toBeInTheDocument(),
   );
-  expect(failed).toBe(true);
+  expect(requestedTokens).toEqual(['next', 'next']);
+  expect(await screen.findByRole('link', { name: 'Task other' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Task producer' })).toBeInTheDocument();
 });
 
 it('loads consumer outputs, keeps failed artifact identities usable, and resets', async () => {
