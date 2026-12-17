@@ -305,7 +305,7 @@ func getGCSTokenClient(ctx context.Context, namespace string, sessionInfo *Sessi
 	}
 	secret, err := clientSet.CoreV1().Secrets(namespace).Get(ctx, params.SecretName, metav1.GetOptions{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get GCS credential secret name=%q namespace=%q: %w", params.SecretName, namespace, err)
 	}
 	tokenJSON, ok := secret.Data[params.TokenKey]
 	if !ok || len(tokenJSON) == 0 {

@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -590,4 +591,14 @@ func TestGetGCSTokenClientOmitsConfiguredTokenKeyFromErrors(t *testing.T) {
 			assert.Contains(t, err.Error(), "missing or empty token")
 		})
 	}
+}
+
+func TestGetGCSTokenClientSecretLookupError(t *testing.T) {
+	session := &SessionInfo{Params: map[string]string{"secretName": "gcs-provider", "tokenKey": "custom-token-field"}}
+	_, err := getGCSTokenClient(context.Background(), "testnamespace", session, fake.NewClientset())
+	require.Error(t, err)
+	assert.True(t, apierrors.IsNotFound(err))
+	assert.Contains(t, err.Error(), `name="gcs-provider"`)
+	assert.Contains(t, err.Error(), `namespace="testnamespace"`)
+	assert.NotContains(t, err.Error(), "custom-token-field")
 }
