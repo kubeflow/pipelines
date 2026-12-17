@@ -734,8 +734,13 @@ token Secrets can precede it in reconciliation output. The workflow is registere
 in the trigger inventory and the CI Check completion subscription.
 
 Linux AMD64 scan jobs use the checkout's release OSV tooling and retain raw JSON,
-SARIF, immutable image identities and advisory-alias comparisons. Success means
-complete evidence, not zero findings, applicability exemptions or release approval.
+SARIF, immutable image identities and advisory-alias comparisons. If an Alpine
+advisory lists the same package only for other numbered Alpine releases, the
+comparison keeps the advisory, warns once per package, advisory and scanned
+release on each side, and treats fixability as unknown. Check the raw report
+for the missing release before drawing conclusions about available fixes.
+Release qualification independently rejects this incomplete evidence. A green
+comparison provides no release exemption.
 
 OSV archive verification accepts classic Docker config IDs and containerd
 manifest/index IDs only when SHA-256-verified archived descriptors bind the

@@ -85,10 +85,15 @@ class ReportsTest(unittest.TestCase):
         other = vuln['affected'][0]
         other['package']['ecosystem'] = 'Alpine:v3.25'
         other['ranges'][0]['events'][1]['fixed'] = '1.38.0-r11'
-        (finding,) = osv_reports.findings(data)
+        with self.assertRaisesRegex(
+            ValueError, 'scanned package and ecosystem'
+        ):
+            osv_reports.findings(data)
+        (finding,) = osv_reports.findings(data, comparison_only=True)
         self.assertEqual(finding['id'], vuln['id'])
-        self.assertEqual(finding['fixed_versions'], [])
-        self.assertFalse(finding['fixable'])
+        self.assertIsNone(finding['fixed_versions'])
+        self.assertIsNone(finding['fixable'])
+        self.assertEqual(finding['missing_alpine_release'], 'Alpine:v3.24')
         self.assertNotIn('support_channel_evidence', finding)
 
         vuln['affected'].append(same)
@@ -104,10 +109,10 @@ class ReportsTest(unittest.TestCase):
                 ]
                 item['affected'][0]['package'][key] = value
                 with self.assertRaises(ValueError):
-                    osv_reports.findings(invalid)
+                    osv_reports.findings(invalid, comparison_only=True)
         other['ranges'] = []
         with self.assertRaises(ValueError):
-            osv_reports.findings(data)
+            osv_reports.findings(data, comparison_only=True)
 
     def test_ubuntu_lts_alias_retains_release_and_support_channel(self):
         data = report('util-linux', 'Ubuntu:22.04')
