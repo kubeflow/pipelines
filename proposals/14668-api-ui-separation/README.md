@@ -17,6 +17,12 @@ to inspect runs, preview artifacts, launch viewers and read logs when the UI has
 no Kubernetes workload permissions, storage credentials or direct network access
 to Kubernetes or object storage.
 
+**API streaming is the default delivery design.** After cutover, live logs always
+stream through the API.
+Archived logs and artifact downloads may support [optional delegation](#content-delivery)
+later. Every installation must work with storage unreachable from the browser.
+The existing log reader switch stays opt-in until the rollout checks pass.
+
 ## Contents
 
 <details>
@@ -25,7 +31,7 @@ to Kubernetes or object storage.
 - [Motivation](#motivation) · [Security examples](#recent-security-examples) ·
   [Proposal](#proposal) · [Design details](#design-details)
 - [API changes](#api-change-inventory) · [Compatibility](#transport-and-compatibility) ·
-  [Permissions](#shared-identity-authorization-and-error-contracts) ·
+  [Content delivery](#content-delivery) · [Permissions](#shared-identity-authorization-and-error-contracts) ·
   [Diagnostics](#task-diagnostics-and-events) ·
   [Artifacts](#artifact-content-api-and-storage-authority) ·
   [Viewers](#viewer-lifecycle-and-proxy-sessions) · [Logs](#logs-and-source-identity) ·
@@ -88,7 +94,7 @@ flowchart LR
     API1 --> K1
     API1 --> S1
   end
-  subgraph target["Target"]
+  subgraph target["Target with default API streaming"]
     direction TB
     B2[Browser] --> UI2[Node UI server]
     UI2 -->|Forward| API2[KFP API]
@@ -226,6 +232,51 @@ routes. Neither an expanded events UI nor a general discovery registry gates sep
   cancellation behavior on both prefixes. Keep the frozen descriptor unchanged.
   An old client need not understand added fields. A new UI must establish backend
   support before switching a route. An arbitrary 404 cannot establish lack of support.
+
+### Content delivery
+
+The backend authenticates the original caller, authorizes the operation and resolves
+the exact source before choosing how to deliver bytes. On the default path Node forwards
+the request and response. Node never redeems a delegated grant or contacts storage
+on behalf of a delegated client.
+
+| Operation | Required delivery | Eligible for future delegation |
+| --- | --- | --- |
+| Live Pod logs, including follows | API stream with cancellation and admission limits | Never |
+| Archived log text | API stream with the requested decoding, formatting and source checks | Only an equivalent, immutable representation |
+| Raw artifact downloads | API stream with authorized ranges and validators | Only an authorized object version with equivalent HTTP behavior |
+| Previews, listings, generated archives and legacy JSON/base64 reads | Backend produces the contracted response | No direct object substitution |
+
+**Default path.** Keep existing HTTP bindings, media types, response bodies and error
+semantics. Existing clients receive content without a redirect or an extra resolution
+step. Cluster-internal storage works without public endpoints, browser storage access
+or CORS configuration. The default transport for backend reads is distinct from
+turning on `STREAM_LOGS_FROM_SERVER_API` in the UI. That change still requires
+[rollout qualification](#load-testing-before-changing-the-log-default).
+
+**Optional path.** A future extension could let a client request a short-lived
+download from an approved storage endpoint or transfer service. Require explicit
+operator enablement and client opt-in. Review the separate grant operation with its
+first consumer. Neither delegation nor a transfer service is required for 3.0,
+UI separation or retirement of the direct Node reader.
+
+- The backend selects the destination and representation. Verify the caller, tenant,
+  resource ownership, operation and applicable storage grant before each issuance.
+  Scope access to one immutable object version, read method and permitted range.
+  A locator or historical `content_ref` cannot itself authorize a download.
+- Treat a signed URL as a bearer secret. Use HTTPS, approved origins and narrowly
+  scoped CORS where needed. Never forward KFP credentials to storage, follow arbitrary
+  redirects or persist grants in logs, telemetry, referrers or caches. Audit issuance
+  separately from delivery. Require equivalent transfer accounting and limits.
+- Expiring a URL may leave an active transfer running. Require the same caller binding,
+  lease renewal, revocation, cancellation and response controls as API streaming.
+  A provider that checks a reusable URL only at open cannot satisfy those guarantees
+  alone. A backend-managed transfer service could enforce them.
+- Select streaming up front when delegation is disabled, unsupported or unsuitable.
+  For example, a compressed archive or container log wrapper needs backend processing
+  unless an equivalent authorized representation already exists. Never switch paths
+  to bypass denial, expiry or overload, or splice a new source into a partial response.
+  A new request must pass authorization again.
 
 ### Shared identity, authorization and error contracts
 
@@ -678,6 +729,13 @@ requests after denial, test slow consumers and concurrent previews, and record p
 memory, latency and limits. Verify the deployed service account, mounts, image contents
 and denied egress in both installation modes.
 
+Run the required suite with delegation disabled and browser access to storage
+blocked. If delegation is offered, test it separately against the same allowed and
+denied resources. Compare bytes, formatting, ranges, validators and cancellation.
+Test grant replay across callers, expiry, mid-transfer revocation, destination and
+header restrictions, audit redaction and rollback to streaming for new requests.
+Delegated results cannot replace the API streaming report.
+
 ### Load testing before changing the log default
 
 **Require a passing report from [#15521] before making
@@ -687,21 +745,26 @@ and independent work can proceed while the report is pending.
 
 #### Current rollout status
 
-**API delivery remains opt-in.** On `main`, [#16516] bounds and coalesces Run Details
+**The UI log switch remains opt-in.** On `main`, [#16516] bounds and coalesces Run Details
 reads per browser query client and honors retry delays. [#16517] preserves diagnostic
 causes for log access checks. [#16519] adds isolation, follow recovery and submission
 tests. The saturation checks require an API image with admission controls.
 
-The [paired reader comparison][reader-results] used a candidate build with earlier
-versions of the changes in [#16518]. All 12,480 finite reads matched the expected
+The [paired reader comparison][reader-results] used an earlier build of [#16518]. All 12,480 finite reads matched the expected
 bytes. API delivery started sooner, but 256 KiB archived logs took about 2.5 times
 as long to finish in both modes. Some unrelated operations exceeded the 10% p95
 budget against their own no-log baselines. This run does not qualify a release.
 
 Before switching, investigate archive completion separately from startup and repeat
-the write workload on the proposed release images. Track backend admission and
+the write workload on the proposed release images. Track admission verification and
 plain-read diagnostics in [#15517], refresh timeout behavior in [#15520] and the
 full rollout checks in [#15521]. Keep the other capability migrations independent.
+
+[#16518] has since merged. The [large-log comparison][large-logs] on merged code
+verified 1, 10 and 100 MiB live and archived reads. At 100 MiB the API delivered
+the first archived bytes sooner, but completion took about 19 times as long as the
+direct reader. Profile the required streaming path and retest it independently of
+any optional transport. Sequential reads do not establish concurrent capacity.
 
 #### What the first measurements exposed
 
@@ -765,9 +828,10 @@ current default in place. Rerun after material changes to the serving path or li
 
 ## Graduation Criteria
 
+- API streaming works in both modes without delegation or browser access to storage.
 - Each supported operation passes equivalent allow, deny and recovery tests through
   both the UI and backend. Retired routes have a documented disposition.
-- The production UI has no Kubernetes workload privileges, mounted storage secrets,
+- The production UI server has no Kubernetes workload privileges, mounted storage secrets,
   unnecessary service-account token or direct infrastructure egress. Any projected
   forwarding token is restricted to the backend audience.
 - Both installation modes pass denied-access tests, upgrade rehearsal and rollback.
@@ -804,6 +868,8 @@ current default in place. Rerun after material changes to the serving path or li
 - 2026-12-15: Documented authorization failures across UI, gateway and API routes.
 - 2026-12-16: [#16516], [#16517] and [#16519] merged. Recorded the
   [paired reader results][reader-results] and remaining rollout checks.
+- 2026-12-17: Recorded [#16518] and the [large-log tests][large-logs]. Made API
+  streaming the required baseline and delegated downloads optional.
 
 ## Drawbacks
 
@@ -812,6 +878,10 @@ During migration each adapter adds a compatibility path to test. Define when
 each adapter can be retired and measure the cost of each operation before rollout.
 
 ## Alternatives
+
+Requiring signed downloads would exclude installations with internal storage and
+could weaken revocation or change log formatting. Requiring a dedicated transfer
+service adds an operational dependency before its benefit is established.
 
 Keeping infrastructure access in Node preserves two authorization implementations.
 Removing every handler at once makes mixed-version recovery difficult. Designing all
@@ -853,6 +923,7 @@ implementation decisions.
 [#14031]: https://github.com/kubeflow/pipelines/issues/14031
 [#14668]: https://github.com/kubeflow/pipelines/issues/14668
 [#15516]: https://github.com/kubeflow/pipelines/issues/15516
+[large-logs]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/58fa89553e1a92df995581ae2e3ab6954f5ac5f3/test/frontend-integration-test/log-load/results/2026-12-17/README.md
 [reader-results]: https://github.com/jeffspahr/jeffspahr-pipelines/blob/2f4ceb407257a23fff10b346d50a9646e7d4daf9/test/frontend-integration-test/log-load/results/2026-12-16/README.md
 [log-load]: https://github.com/kubeflow/pipelines/pull/16479#baseline-results
 [load-source]: https://github.com/kubeflow/pipelines/commit/bbd4d3180a2d251dcee19bdab8185b0365c8d158
