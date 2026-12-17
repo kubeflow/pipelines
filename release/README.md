@@ -610,8 +610,15 @@ pinned to the qualified merged commit. The current `publish-packages.yml` also a
 tool setup is independent of the selected checkout, and package builds use that
 tag's Makefiles or a setuptools-compatible source-path build. Use `dry_run=true`
 to build and validate distributions without uploading them to PyPI.
-For unified tags, `all` selects only `kfp`; explicitly selecting a retired
-distribution is an error. After SDK tag creation, the current CLI inspects
+For unified tags, `all` selects `kfp` and, when the tag has a `local` directory,
+`kfp-local`; explicitly selecting a retired distribution, or `kfp-local` for a
+tag without it, is an error. `kfp-local` contains a compiled API server and the
+UI, so it is published as four wheels and no source distribution: Linux and
+macOS, each on x86_64 and ARM64. Each wheel is built on its own platform, the
+Linux ones in a `manylinux_2_28` image, whose glibc is the oldest they run with,
+and each is uploaded by a job of its own. The `kfp-local` project on PyPI must
+trust `publish-packages.yml` as a publisher before its first release.
+After SDK tag creation, the current CLI inspects
 `sdk/python/kfp` at that tag through the GitHub API. This selects installation
 instructions, PyPI polling/retries, and documentation projects from the target
 layout, regardless of which checkout supplied the running CLI. Missing or

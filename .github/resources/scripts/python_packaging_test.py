@@ -41,6 +41,23 @@ PACKAGE_PATHS = {
     'kfp': 'sdk/python',
     'kfp-kubernetes': 'kubernetes_platform/python',
 }
+# The builds of kfp-local, by artifact: where the wheel's sources are, the
+# runner, and the image the build runs in, if any. The glibc of that image
+# is the oldest the wheel runs with.
+KFP_LOCAL_BUILDS = {
+    'kfp-local-linux-x86_64': (
+        'local',
+        'ubuntu-24.04',
+        'quay.io/pypa/manylinux_2_28_x86_64',
+    ),
+    'kfp-local-linux-aarch64': (
+        'local',
+        'ubuntu-24.04-arm',
+        'quay.io/pypa/manylinux_2_28_aarch64',
+    ),
+    'kfp-local-macos-x86_64': ('local', 'macos-15-intel', ''),
+    'kfp-local-macos-arm64': ('local', 'macos-15', ''),
+}
 
 
 class PythonPackagingTest(unittest.TestCase):
@@ -139,7 +156,24 @@ class PythonPackagingTest(unittest.TestCase):
     def test_publishing_setup_is_independent_of_source_tag(self) -> None:
         """Keep legacy tag setup independent and publishing dry-run guarded."""
         workflow = (ROOT / '.github/workflows/publish-packages.yml').read_text()
-        self.assertNotIn('uses: ./', workflow)
+        # The one local action sets up Go for kfp-local, which only a tag
+        # that has that action can select. For any other tag the step is
+        # skipped, and a skipped step's action is never looked for.
+        local_actions = [
+            step
+            for job in yaml.safe_load(workflow)['jobs'].values()
+            for step in job['steps']
+            if step.get('uses', '').startswith('./')
+        ]
+        self.assertEqual(
+            [(step['uses'], step['if']) for step in local_actions],
+            [
+                (
+                    './.github/actions/setup-go',
+                    "${{ matrix.package.name == 'kfp-local' }}",
+                )
+            ],
+        )
         self.assertNotIn('uv sync', workflow)
         self.assertIn('uses: actions/setup-python@', workflow)
         self.assertIn('uses: astral-sh/setup-uv@', workflow)
@@ -165,11 +199,16 @@ class PythonPackagingTest(unittest.TestCase):
         ).group(1)
         import json
 
-        for unified in (False, True):
-            for selected in ('all', *PACKAGE_PATHS):
-                with self.subTest(unified=unified, selected=selected):
+        for unified, local in ((False, False), (True, False), (True, True)):
+            for selected in ('all', *PACKAGE_PATHS, 'kfp-local'):
+                with self.subTest(
+                    unified=unified, local=local, selected=selected
+                ):
                     with tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)
+                        if local:
+                            (root / 'local').mkdir()
+                            (root / 'local/pyproject.toml').touch()
                         if unified:
                             initializer = (
                                 root / 'sdk/python/kfp/server_api/__init__.py'
@@ -189,9 +228,10 @@ class PythonPackagingTest(unittest.TestCase):
                             },
                             check=False,
                         )
-                        incompatible = unified and selected not in (
-                            'all',
-                            'kfp',
+                        incompatible = (
+                            not local
+                            if selected == 'kfp-local'
+                            else unified and selected not in ('all', 'kfp')
                         )
                         self.assertEqual(
                             result.returncode != 0, incompatible, result.stderr
@@ -205,12 +245,132 @@ class PythonPackagingTest(unittest.TestCase):
                             expected = (
                                 ['kfp'] if unified else list(PACKAGE_PATHS)
                             )
+                            if local:
+                                # One build for each platform.
+                                expected += ['kfp-local'] * len(
+                                    KFP_LOCAL_BUILDS
+                                )
                             if selected != 'all':
-                                expected = [selected]
+                                expected = [
+                                    name
+                                    for name in expected
+                                    if name == selected
+                                ]
                             self.assertCountEqual(
                                 [package['name'] for package in actual],
                                 expected,
                             )
+                            # Artifacts are named after it, so no two
+                            # builds may share one.
+                            artifacts = [
+                                package['artifact'] for package in actual
+                            ]
+                            self.assertEqual(
+                                len(set(artifacts)), len(artifacts)
+                            )
+                            self.assertEqual(
+                                {
+                                    package['artifact']: (
+                                        package['path'],
+                                        package['runner'],
+                                        package['container'].split(':')[0],
+                                    )
+                                    for package in actual
+                                    if package['name'] == 'kfp-local'
+                                },
+                                KFP_LOCAL_BUILDS
+                                if 'kfp-local' in expected
+                                else {},
+                            )
+                            for package in actual:
+                                if package['name'] != 'kfp-local':
+                                    self.assertEqual(
+                                        package['artifact'], package['name']
+                                    )
+                                    self.assertNotIn('runner', package)
+                                    self.assertNotIn('container', package)
+                                elif package['container']:
+                                    # A release is not built in an image
+                                    # that can change under its tag.
+                                    self.assertRegex(
+                                        package['container'],
+                                        r':[0-9.]+-[0-9]+@sha256:[0-9a-f]{64}$',
+                                    )
+
+    def test_publishing_builds_the_kfp_local_wheel_with_its_build_script(
+        self,
+    ) -> None:
+        """A plain build of kfp-local has no server or UI to put in the
+        wheel."""
+        workflow = (ROOT / '.github/workflows/publish-packages.yml').read_text()
+        build = textwrap.dedent(
+            workflow.split('      - name: Build selected distribution\n', 1)[1]
+            .split('        run: |\n', 1)[1]
+            .split('      - name:', 1)[0]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'local').mkdir()
+            fake_bin = root / 'bin'
+            fake_bin.mkdir()
+            uv = fake_bin / 'uv'
+            uv.write_text(
+                f'#!{sys.executable}\n'
+                + textwrap.dedent("""
+                from pathlib import Path
+                import os
+                import sys
+                assert sys.argv[1:] == ['run', '--no-project', '--python', '3.11', 'local/build.py'], sys.argv
+                assert os.environ['GOPROXY'] == 'https://proxy.golang.org|direct'
+                # In a container the checkout belongs to another user, and
+                # git, which the Go build asks for the commit, refuses it
+                # unless the directory is marked safe.
+                import subprocess
+                safe = subprocess.check_output(['git', 'config', '--global', '--get-all', 'safe.directory'], text=True).split()
+                assert os.path.realpath(safe[0]) == os.path.realpath(os.getcwd()), safe
+                output = Path('local/dist')
+                output.mkdir()
+                (output / 'kfp_local-1.0-py3-none-macosx_13_0_arm64.whl').touch()
+            """)
+            )
+            uv.chmod(0o755)
+            uvx = fake_bin / 'uvx'
+            uvx.write_text(
+                f'#!{sys.executable}\n'
+                + textwrap.dedent("""
+                from pathlib import Path
+                import sys
+                assert sys.argv[1:7] == ['--python', '3.12', '--from', 'twine==7.0.0', 'twine', 'check']
+                assert sys.argv[7:] == ['local/dist/kfp_local-1.0-py3-none-macosx_13_0_arm64.whl'], sys.argv
+                Path('checked').touch()
+            """)
+            )
+            uvx.chmod(0o755)
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if key != 'GOPROXY'
+            }
+            result = subprocess.run(
+                ['bash', '-e', '-c', build],
+                cwd=root,
+                env={
+                    **environment,
+                    'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}',
+                    # Not the configuration of whoever runs the test.
+                    'GIT_CONFIG_GLOBAL': str(root / 'gitconfig'),
+                    'PACKAGE_NAME': 'kfp-local',
+                    'PACKAGE_PATH': 'local',
+                    'PYTHON_VERSION': '3.11',
+                    'TWINE_VERSION': '7.0.0',
+                    'TWINE_PYTHON_VERSION': '3.12',
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / 'checked').is_file())
 
     def test_publishing_builds_each_selected_tag_once(self) -> None:
         """Execute tag-owned builds once for old and unified layouts."""
