@@ -2128,6 +2128,30 @@ def step_create_backend_release(context: ReleaseContext) -> None:
     )
 
 
+def _sync_changelog(path: Path, tagged: str, version: str) -> None:
+    """Insert only the published section, preserving development edits."""
+    text = path.read_text()
+    heading = re.compile(rf'(?m)^## {re.escape(version)}(?=[ \t]|$)')
+    if heading.search(text):
+        # A manually synced section may contain reviewed, branch-specific links.
+        return
+    start = heading.search(tagged)
+    if not start:
+        raise ValueError(f'Missing CHANGELOG.md section for {version} in tag')
+    next_heading = re.compile(r'(?m)^## ')
+    end = next_heading.search(tagged, start.end())
+    entry = tagged[start.start() : end.start() if end else len(tagged)].rstrip()
+
+    unreleased = re.search(r'(?m)^## Unreleased[ \t]*$', text)
+    history = next_heading.search(text, unreleased.end() if unreleased else 0)
+    index = history.start() if history else len(text)
+    prefix = text[:index]
+    if prefix and not prefix.endswith('\n\n'):
+        prefix += '\n' if prefix.endswith('\n') else '\n\n'
+    suffix = '\n\n' + text[index:] if history else '\n'
+    _write_atomic(path, (prefix + entry + suffix).encode('utf-8'))
+
+
 def step_sync_master(context: ReleaseContext) -> None:
     """Sync release version to the upstream default branch.
 
@@ -2140,9 +2164,16 @@ def step_sync_master(context: ReleaseContext) -> None:
             'Patch release: preserving development version and changelog; no sync required.'
         )
         return
-    _ensure_release_tag(context, context.metadata.tag)
     metadata = context.metadata
     root = context.root
+    # A resumed run may have completed preflight in an earlier session.
+    if not context.runner.dry_run and context.runner.capture(
+        ['git', 'status', '--porcelain'], cwd=root
+    ):
+        raise RuntimeError(
+            'git working tree is dirty; commit or stash changes before sync'
+        )
+    _ensure_release_tag(context, metadata.tag)
     development_branch = upstream_default_branch(context.runner, root)
     branch = f'chore-release-{metadata.tag}-{development_branch}'
 
@@ -2175,9 +2206,11 @@ def step_sync_master(context: ReleaseContext) -> None:
         ),
         cwd=root,
     )
-    context.runner.run(
-        ['git', 'checkout', metadata.tag, '--', 'CHANGELOG.md'], cwd=root
+    tagged = context.runner.capture(
+        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'], cwd=root
     )
+    if not context.runner.dry_run:
+        _sync_changelog(root / 'CHANGELOG.md', tagged, metadata.tag)
     context.runner.run(['git', 'add', '-A'], cwd=root)
     _run_reviewed_commit(
         context,

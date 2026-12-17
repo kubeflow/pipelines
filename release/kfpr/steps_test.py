@@ -1228,6 +1228,38 @@ class PublishSdksStepTest(QualifiedPublicationTest):
 
 
 class SyncMasterStepTest(QualifiedPublicationTest):
+    def test_sync_preserves_reviewed_release_and_handles_missing_unreleased(
+        self,
+    ):
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'CHANGELOG.md'
+            history = '## 3.1.0\n\nOlder notes.\n'
+            path.write_text('Changelog\n\n' + history)
+            tagged = 'Changelog\n\n## 3.2.0\n\nPublished.'
+            steps._sync_changelog(path, tagged, '3.2.0')
+            self.assertEqual(path.read_text(), tagged + '\n\n' + history)
+            reviewed = path.read_text().replace('Published.', 'Reviewed.')
+            path.write_text(reviewed)
+            steps._sync_changelog(path, tagged, '3.2.0')
+            self.assertEqual(path.read_text(), reviewed)
+
+    def test_sync_rejects_missing_tagged_section(self):
+        with TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'CHANGELOG.md'
+            original = 'Changelog\n\n## Unreleased\n\nFuture work.\n'
+            path.write_text(original)
+            with self.assertRaisesRegex(ValueError, 'Missing CHANGELOG'):
+                steps._sync_changelog(path, '## 3.2.01\n', '3.2.0')
+            self.assertEqual(path.read_text(), original)
+
+    def test_resumed_sync_stops_before_checkout_with_local_edits(self):
+        context = mock.Mock()
+        context.runner.dry_run = False
+        context.runner.capture.return_value = ' M sdk/python/kfp/version.py'
+        with self.assertRaisesRegex(RuntimeError, 'working tree is dirty'):
+            steps.step_sync_master(context)
+        context.runner.run.assert_not_called()
+
     def test_sync_master_opens_pr_and_waits_for_merge(self):
         development_branch = getattr(self, 'development_branch', 'master')
         with TemporaryDirectory() as tmpdir:
@@ -1236,6 +1268,8 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             class SyncMasterRunner(core.CommandRunner):
                 def capture(self, command, cwd=None):
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return ''
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps(
                             {'default_branch': development_branch}
@@ -1271,7 +1305,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 context.runner.commands,
             )
             self.assertIn(
-                ['git', 'checkout', '3.2.0', '--', 'CHANGELOG.md'],
+                ['git', 'show', '3.2.0:CHANGELOG.md'],
                 context.runner.commands,
             )
             self.assertIn(
@@ -1300,17 +1334,33 @@ class SyncMasterStepTest(QualifiedPublicationTest):
         self.development_branch = 'main'
         self.test_sync_master_opens_pr_and_waits_for_merge()
 
-    def test_sync_master_prompts_for_local_review_before_commit(self):
+    def test_sync_master_preserves_unreleased_and_prompts_before_commit(self):
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            changelog = root / 'CHANGELOG.md'
+            prefix = 'Changelog\n\n## Unreleased\n\n### Upgrade notes\n\nFuture work.\n\n'
+            history = '## 3.1.0\n\nReviewed history.\n'
+            changelog.write_text(prefix + history)
+            entry = '## 3.2.0 (2026-10-27)\n\nPublished.\n\n'
+            tagged = 'Changelog\n\n' + entry + '## 3.1.0\n\nOld history.\n'
 
             class SyncMasterRunner(core.CommandRunner):
                 def run(self, command, cwd=None, check=True):
+                    if command == [
+                        'git',
+                        'checkout',
+                        '3.2.0',
+                        '--',
+                        'CHANGELOG.md',
+                    ]:
+                        changelog.write_text(tagged)
                     self.commands.append(command)
                     return subprocess.CompletedProcess(command, 0, '', '')
 
                 def capture(self, command, cwd=None):
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return tagged
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps({'default_branch': 'master'})
                     if command[:3] == ['gh', 'pr', 'create']:
@@ -1337,6 +1387,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
 
             self.assertEqual((root / 'VERSION').read_bytes(), b'3.2.0\n')
 
+            self.assertEqual(changelog.read_text(), prefix + entry + history)
             status_index = context.runner.commands.index(
                 ['git', 'status', '--short']
             )
@@ -1355,6 +1406,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
     def test_sync_master_skip_local_review_bypasses_commit_prompt(self):
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            (root / 'CHANGELOG.md').write_text('Changelog\n')
             state = core.ReleaseState(root / 'state.json')
             state.answers['skip_local_review'] = True
 
@@ -1365,6 +1417,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
 
                 def capture(self, command, cwd=None):
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return (
+                            'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
+                        )
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps({'default_branch': 'master'})
                     if command[:3] == ['gh', 'pr', 'create']:
@@ -1401,6 +1457,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
         """
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            (root / 'CHANGELOG.md').write_text('Changelog\n')
             version_file = root / 'sdk/python/kfp/version.py'
             version_file.parent.mkdir(parents=True)
             version_file.write_text("__version__ = '3.1.0'\n")
@@ -1431,6 +1488,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
 
                 def capture(self, command, cwd=None):
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return (
+                            'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
+                        )
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps({'default_branch': 'main'})
                     if command[:3] == ['gh', 'pr', 'create']:
