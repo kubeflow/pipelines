@@ -106,6 +106,9 @@ flowchart LR
   before ~~~ target
 ```
 
+The target removes the per-namespace `ml-pipeline-ui-artifact` proxy. Only storage
+that requires [namespace-local access](#artifact-reader-placement) needs a local reader.
+
 The [API inventory](#api-change-inventory) describes which operations to reuse,
 extend or add. The [route matrix](#frontend-route-replacement-matrix) maps each
 UI route to its replacement.
@@ -290,8 +293,8 @@ In standalone mode bind the local principal to the configured installation. A ca
 cannot select this principal by sending a header.
 
 A backend service can run inside the API server or behind an authenticated
-internal call. A namespace-local receiver must authenticate the calling service
-and enforce the original caller's authorized operation and resource scope.
+internal call. If a namespace-local receiver is required, it must authenticate
+the calling service and enforce the original caller's authorized operation and resource scope.
 Moving the receiver to a separate image alone does not enforce these checks.
 
 For each operation, determine what the caller may do and which resource the
@@ -387,7 +390,23 @@ grant content access. Do not reveal credentials or private locations in warnings
 Start with [the existing registered preview][preview]. Under [#14031], use the artifact ID
 to authorize the exact producer sidecar on the backend. Test both producer layouts,
 bounded decoding, fresh standalone and profile installs and a denied second tenant.
-Prove the UI can display it without storage credentials or Kubernetes access.
+Prove the UI can display it without storage credentials or Kubernetes access and
+without deploying an artifact proxy in either tenant namespace.
+
+#### Artifact reader placement
+
+Prefer a shared backend reader. Use a tenant-scoped workload identity or short-lived
+storage credentials for the approved allocation. Keep the API in the data path.
+Removing a proxy must never require broadening storage permissions.
+
+Allow an operator to enable a dedicated receiver only for a source that requires
+namespace-local access, such as a private endpoint reachable only from that namespace
+or a volume that can only be mounted there. Bind that choice to the namespace UID
+and source in trusted configuration. The API authorizes the request before forwarding
+it. The receiver enforces the same scope. A denial or outage cannot trigger a retry
+through another identity or route.
+
+#### Storage allocation and grants
 
 Prefer a durable allocation managed by the backend. A grant records operator
 approval for that allocation. Its representation remains open. Retain enough evidence to
@@ -668,7 +687,7 @@ legacy callers until their migration or documented retirement.
 | `GET /k8s/pod/logs` | Map `runid` and `podname` to the run/node log route. Forward supported stream options. | Live, deleted Pod and imported reads work. A denied read causes no alternate request. |
 | `GET /artifacts/:artifactId/preview` | Registered `content:preview`. | Both producer layouts work with UI storage access denied. |
 | `GET /artifacts/get` | Content by ID or scoped historical reference. Preserve bounded text extraction and peek behavior in the backend. | Compare bytes, limits, encoding and errors on legacy inputs. |
-| `GET /artifacts/:source/:bucket/*` and `/artifacts/*` proxy | Content or archive operation through the authenticated backend and receiver. | Verify downloads, directory archives and cross-tenant denial at both hops. |
+| `GET /artifacts/:source/:bucket/*` and `/artifacts/*` proxy | Content or archive operation through the backend with a local receiver only where required. | Verify downloads, directory archives and cross-tenant denial on each supported path. |
 | `GET`, `POST`, `DELETE /apps/tensorboard` | Map authorized source context to viewer lookup, creation or deletion. | Existing launch, lookup, restart and cleanup work with approved customization. |
 | `/apps/tensorboard/proxy/*` | Backend session proxy on the isolated viewer origin. | Existing links, HTTP, WebSocket and revocation work without a UI signing key. |
 | `GET /k8s/pod` and `GET /k8s/pod/events` | Use task state or scoped diagnostics and events for retained consumers. Otherwise retire with notice. | Inventory external users. Verify warnings and reject ambiguous Pod ownership. |
@@ -685,9 +704,14 @@ publish a migration path and retirement date before removing the old response.
 
 Keep static assets, rendering, navigation, login and authenticated transport in the
 UI. Start it without infrastructure clients. Move storage SDKs, launcher parsing,
-credential selection and volume host-Pod lookup into backend readers. Move the
-profile controller's namespace receivers and the signing-key Job to separate images,
-configuration and scoped service accounts. [#15521] verifies the final deployment
+credential selection and volume host-Pod lookup into backend readers. Give the signing-key
+Job its own image, configuration and scoped service account.
+
+Under [#14031], have the profile controller omit the artifact Deployment and Service
+by default. For upgrades with `ARTIFACTS_PROXY_ENABLED=true`, inventory each source
+and verify equivalent reads and denials before retiring the old proxy. Where local
+access is required, replace the frontend image with a dedicated receiver image,
+configuration and scoped service account. [#15521] verifies the final deployment
 after the last consumer leaves each shared dependency.
 
 ## KFP Local Considerations
@@ -722,8 +746,11 @@ session cannot reach a different viewer and a Pod outside the run cannot supply
 its logs. Confirm that legitimate requests still work in every case.
 
 Run two namespaces with similar resource names. Test revoked access, recreated namespaces,
-missing sources, forged metadata, stale credentials and failed renewals. Verify backend
-and receiver decisions agree. Exercise signing-key rotation and interrupted upgrades.
+missing sources, forged metadata, stale credentials and failed renewals. Verify previews
+and downloads with no proxy Deployment or Service. Then enable a local-only source
+in one namespace. Verify only that namespace gets a receiver, both hops enforce
+tenant isolation and stopping the receiver fails closed. Exercise signing-key
+rotation and interrupted upgrades.
 
 ### End-to-end and scale tests
 
