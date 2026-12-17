@@ -256,15 +256,47 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
             '[External](https://example.org/) [Here](#notes) [Mail](mailto:a@example.org)\n'
             'Example: `[code](docs/example.md)`\n\n'
             '```md\n## Example\n[example](docs/example.md)\n```\n\n'
-            '[guide]: docs/guide.md\n\n## 2.1.0\n'
+            '[guide][]\n\n[guide]: docs/guide.md\n\n## 2.1.0\n'
         )
         result = steps.sync_entry(original, tagged, '2.2.0')
         base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
         expected = tagged.split('## 2.1.0')[0].rstrip() + '\n'
         expected = expected.replace('docs/upgrade.md', base + 'docs/upgrade.md')
         expected = expected.replace('./sdk/README.md', base + 'sdk/README.md')
-        expected = expected.replace('docs/guide.md', base + 'docs/guide.md')
+        expected = (
+            expected.split('[guide][]', 1)[0]
+            + f'[guide](<{base}docs/guide.md>)\n'
+        )
         self.assertEqual(result, original + expected)
+
+    def test_sync_keeps_notes_with_changed_reference_targets(self) -> None:
+        notes = 'Read [guide][g].\n\n- See [g][].\n\n'
+        original = '## Unreleased\n\n' + notes + '[g]: docs/new.md\n\n'
+        tagged = '## 2.2.0\n\n' + notes + '[g]: docs/old.md\n'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.startswith(original))
+        self.assertEqual(result.count('/blob/2.2.0/docs/old.md'), 2)
+
+    def test_sync_isolates_references_from_preserved_history(self) -> None:
+        history = '## 2.1.0\n\nRead [g].\n\n[g]: docs/history.md\n'
+        original = '## Unreleased\n\n' + history
+        tagged = (
+            '## 2.2.0\n\n[Intro][g] and [outside].\n\n'
+            '[g]: docs/release.md\n\n## 2.1.0\n\n'
+            '[outside]: docs/guide.md#steps "Guide"\n'
+        )
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.endswith(history))
+        self.assertEqual(result.count('[g]:'), 1)
+        from markdown_it import MarkdownIt
+
+        rendered = MarkdownIt('commonmark').render(result)
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        self.assertIn(
+            f'href="{base}docs/guide.md#steps" title="Guide"', rendered
+        )
+        self.assertIn(f'href="{base}docs/release.md"', rendered)
+        self.assertIn('href="docs/history.md"', rendered)
 
     def test_backend_preparation_retries_after_interrupted_write(self):
         path = self.root / 'CHANGELOG.md'

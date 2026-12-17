@@ -2,18 +2,22 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
+from typing import TYPE_CHECKING
 
 from .github_api import REPO
 
+if TYPE_CHECKING:
+    from markdown_it.rules_inline import StateInline
 
-def _sections(lines: list[str]) -> Iterator[tuple[str, int, int]]:
+
+def _sections(lines: list[str], env: dict) -> Iterator[tuple[str, int, int]]:
     """Find level-two headings outside code samples."""
     from markdown_it import MarkdownIt
 
     headings = [
         token.map[0]
-        for token in MarkdownIt('commonmark').parse(''.join(lines))
+        for token in MarkdownIt('commonmark').parse(''.join(lines), env)
         if token.type == 'heading_open'
         and token.tag == 'h2'
         and token.level == 0
@@ -22,13 +26,15 @@ def _sections(lines: list[str]) -> Iterator[tuple[str, int, int]]:
         yield lines[start].strip(), start, end
 
 
-def _notes(lines: list[str]) -> Iterator[tuple[tuple[str, ...], int, int]]:
+def _notes(lines: list[str], env: dict) -> Iterator[tuple[Hashable, int, int]]:
     """Identify whole paragraphs and list items by heading path and source
     text."""
     from markdown_it import MarkdownIt
 
     scope: dict[int, str] = {}
-    for token in MarkdownIt('commonmark').parse(''.join(lines)):
+    # Reference definitions can live anywhere in the original document.
+    parser = MarkdownIt('commonmark')
+    for token in parser.parse(''.join(lines)):
         if token.type == 'heading_open' and token.level == 0:
             depth = int(token.tag[1:])
             scope = {
@@ -40,17 +46,32 @@ def _notes(lines: list[str]) -> Iterator[tuple[tuple[str, ...], int, int]]:
             ('list_item_open', 1),
         ):
             start, end = token.map
-            key = (*scope.values(), ''.join(lines[start:end]).rstrip())
+            source = ''.join(lines[start:end]).rstrip()
+            targets = [
+                (
+                    link.attrGet('href') or link.attrGet('src'),
+                    link.attrGet('title'),
+                )
+                for block in parser.parseInline(source, env)
+                for link in block.children or []
+                if link.type in ('link_open', 'image')
+            ]
+            key = (tuple(scope.values()), source, tuple(targets))
             yield key, start, end
 
 
-def _remaining_notes(lines: list[str], published: list[str]) -> list[str]:
+def _remaining_notes(
+    lines: list[str],
+    published: list[str],
+    development_env: dict,
+    release_env: dict,
+) -> list[str]:
     """Keep new or edited notes, including changes within a shared list."""
     from markdown_it import MarkdownIt
 
-    shipped = Counter(key for key, _, _ in _notes(published))
+    shipped = Counter(key for key, _, _ in _notes(published, release_env))
     remaining = lines.copy()
-    for key, start, end in _notes(lines):
+    for key, start, end in _notes(lines, development_env):
         if not shipped[key]:
             continue
         shipped[key] -= 1
@@ -80,31 +101,75 @@ def _remaining_notes(lines: list[str], published: list[str]) -> list[str]:
     return remaining
 
 
-def _pin_links(entry: str, version: str) -> str:
-    """Resolve repository links against the release, leaving code untouched."""
+def _pin_links(entry: str, version: str, env: dict) -> str:
+    """Inline references from the full tag and pin relative link targets."""
     from markdown_it import MarkdownIt
+    from markdown_it.rules_inline import image, link
 
     base = f'https://github.com/{REPO}/blob/{version}/'
-    lines = entry.splitlines(keepends=True)
-    # Match code spans before links. Only prefix relative destinations, keeping
-    # the original fragments, optional titles and surrounding Markdown intact.
-    pattern = re.compile(
-        r'(?P<ticks>`+).*?(?P=ticks)|'
-        r'(?P<link>\]\(\s*<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?)'
-        r'(?![a-zA-Z][\w+.-]*:|[/#?<>\s)]|\.\./)(?:\./)?',
-        re.MULTILINE | re.DOTALL,
+    parser = MarkdownIt(
+        'commonmark', {'inline_definitions': True, 'store_labels': True}
     )
+    lines = entry.splitlines(keepends=True)
+    edits: list[tuple[int, int, str]] = []
 
-    def pin(match: re.Match[str]) -> str:
-        return match['link'] + base if match['link'] else match[0]
+    def record_link(state: 'StateInline', silent: bool) -> bool:
+        # Delegate Markdown syntax (including nested labels and escapes) to
+        # the parser. Record only destination edits to preserve authored text.
+        start = state.pos
+        is_image = state.src[start] == '!'
+        rule = image if is_image else link
+        count = len(state.tokens)
+        if not rule(state, silent):
+            return False
+        if silent or state.src != source:
+            return True
+        token = next(
+            t for t in state.tokens[count:] if t.type in ('link_open', 'image')
+        )
+        href = token.attrGet('src' if is_image else 'href') or ''
+        relative = href and not re.match(
+            r'^(?:[a-zA-Z][\w+.-]*:|[/#?]|\.\./)', href
+        )
+        label_end = (
+            state.md.helpers.parseLinkLabel(state, start + int(is_image)) + 1
+        )
+        if token.meta.get('label'):
+            if relative:
+                href = base + href.removeprefix('./')
+            title = token.attrGet('title')
+            suffix = ''
+            if title:
+                escaped = title.replace('\\', '\\\\').replace('"', '\\"')
+                suffix = f' "{escaped}"'
+            edits.append((label_end, state.pos, f'(<{href}>{suffix})'))
+        elif relative:
+            dest = label_end + 1
+            while state.src[dest].isspace() or state.src[dest] == '<':
+                dest += 1
+            skip = 2 if state.src.startswith('./', dest) else 0
+            edits.append((dest, dest + skip, base))
+        return True
 
-    env = {}
-    tokens = MarkdownIt('commonmark').parse(entry, env)
-    spans = [token.map for token in tokens if token.type == 'inline']
-    spans.extend(ref['map'] for ref in env.get('references', {}).values())
-    for start, end in sorted(spans, reverse=True):
-        lines[start:end] = [pattern.sub(pin, ''.join(lines[start:end]))]
-    return ''.join(lines)
+    # Work on the original lines rather than re-rendering Markdown tokens.
+    blocks = parser.parse(entry)
+    parser.inline.ruler.at('link', record_link)
+    parser.inline.ruler.disable('image')  # record_link dispatches both forms.
+    for block in reversed(blocks):
+        if block.type not in ('inline', 'definition'):
+            continue
+        start, end = block.map
+        if block.type == 'definition':
+            # Imported definitions must never shadow development/history links.
+            del lines[start:end]
+            continue
+        source = ''.join(lines[start:end])
+        edits.clear()
+        parser.parseInline(source, env)
+        for left, right, replacement in sorted(edits, reverse=True):
+            source = source[:left] + replacement + source[right:]
+        lines[start:end] = [source]
+    return ''.join(lines).rstrip()
 
 
 def sync_entry(text: str, tagged: str, version: str) -> str:
@@ -112,9 +177,11 @@ def sync_entry(text: str, tagged: str, version: str) -> str:
     lines = text.splitlines(keepends=True)
     release = tagged.splitlines(keepends=True)
     heading = re.compile(rf'^## {re.escape(version)}(?:\s|$)')
+    development_env: dict = {}
+    release_env: dict = {}
     unreleased = None
     insert = len(lines)
-    for title, start, end in _sections(lines):
+    for title, start, end in _sections(lines, development_env):
         if heading.match(title):
             return text
         if title == '## Unreleased':
@@ -123,17 +190,22 @@ def sync_entry(text: str, tagged: str, version: str) -> str:
         elif insert == len(lines):
             insert = start
 
-    for title, start, end in _sections(release):
+    for title, start, end in _sections(release, release_env):
         if heading.match(title):
             break
     else:
         raise ValueError(f'Missing CHANGELOG.md section for {version} in tag')
 
-    entry = _pin_links(''.join(release[start:end]).rstrip(), version)
+    entry = _pin_links(
+        ''.join(release[start:end]).rstrip(), version, release_env
+    )
     before = lines[:insert]
     if unreleased is not None:
         before[unreleased:] = _remaining_notes(
-            lines[unreleased:insert], release[start + 1 : end]
+            lines[unreleased:insert],
+            release[start + 1 : end],
+            development_env,
+            release_env,
         )
     prefix = ''.join(before)
     suffix = ''.join(lines[insert:])

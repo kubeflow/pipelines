@@ -1136,7 +1136,9 @@ and build the SDK tag on Read the Docs. Sync checks that the exact
 
 Sync inserts the tagged section below `## Unreleased` in `CHANGELOG.md`.
 It removes already published paragraphs and list items from the same headings
-under `Unreleased`, keeping new or edited guidance. Relative Markdown links in
+under `Unreleased`, keeping new or edited guidance, including changes to link
+destinations. Sync resolves reference links against the whole tagged changelog
+and writes them inline to avoid label collisions. Relative Markdown links in
 the imported section point to files at the release tag. Earlier history and
 any existing section for that version stay untouched. Start or resume sync
 with a clean working tree. Before creating the sync branch or generating files,
