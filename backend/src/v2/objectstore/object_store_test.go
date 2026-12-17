@@ -229,6 +229,7 @@ func TestGetS3BucketCredentialReportsMissingRoleWithoutConfiguredKeyNames(t *tes
 }
 
 func TestOpenBucketUsesExplicitS3ClientForEnvCredentials(t *testing.T) {
+	t.Setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true")
 	t.Setenv("AWS_REGION", "us-east-1")
 
 	tests := []struct {
