@@ -15,10 +15,12 @@
 package sql
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateMySQLConfig(t *testing.T) {
@@ -324,8 +326,11 @@ func TestCreatePostgreSQLConfig(t *testing.T) {
 func TestConfiguredPostgresPortDoesNotWrap(t *testing.T) {
 	for _, port := range []int{-1, 0, 65536, 65537} {
 		_, _, err := CreatePostgreSQLConfig("user", "", "localhost", "db", port, map[string]string{"sslmode": "disable"})
-		if err == nil {
-			t.Errorf("accepted port %d", port)
-		}
+		require.ErrorContains(t, err, fmt.Sprintf("PostgreSQL port %d must be between 1 and 65535", port))
+	}
+	for _, port := range []int{1, 65535} {
+		cfg, _, err := CreatePostgreSQLConfig("user", "", "localhost", "db", port, map[string]string{"sslmode": "disable"})
+		require.NoError(t, err)
+		require.Equal(t, port, int(cfg.Port))
 	}
 }
