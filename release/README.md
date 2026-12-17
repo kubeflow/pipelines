@@ -1129,7 +1129,12 @@ SDK GitHub releases always use `--latest=false` to preserve the shared backend d
 
 For major and minor releases, `sync-master` updates the backend version on the
 development branch. When the release includes the SDK, it also updates the SDK
-version and the SDK documentation version menu. Sync inserts the tagged release
+version and the SDK documentation version menu. Before starting sync, activate
+and build the SDK tag on Read the Docs. Sync checks that the exact
+`https://kubeflow-pipelines.readthedocs.io/en/sdk-<version>/` URL returns HTTP
+200 without redirecting before promoting the stable and latest aliases.
+
+Sync inserts the tagged release
 section below `## Unreleased` in `CHANGELOG.md`, preserving development notes,
 earlier history and any existing section for that version. Start or resume sync
 with a clean working tree.

@@ -91,7 +91,9 @@ def manual_checklist(
     if step_id == 'confirm-rtd':
         checklist = f"""ReadTheDocs manual checkpoint:
 1. Open https://app.readthedocs.org/projects/kubeflow-pipelines/
-2. Confirm {metadata.release_branch} build succeeded.
+2. Confirm {metadata.release_branch} build succeeded. For a major or minor release,
+   activate and build {metadata.sdk_tag} and check that
+   https://kubeflow-pipelines.readthedocs.io/en/{metadata.sdk_tag}/ loads without redirecting.
 3. Set Default version to {metadata.release_branch}.
 4. Set Default branch to {metadata.release_branch}."""
         if consolidated is not True:
@@ -2130,7 +2132,7 @@ def step_create_backend_release(context: ReleaseContext) -> None:
 
 def _sync_changelog(path: Path, tagged: str, version: str) -> None:
     """Insert only the published section, preserving development edits."""
-    text = path.read_text()
+    text = path.read_text(encoding='utf-8')
     heading = re.compile(rf'(?m)^## {re.escape(version)}(?=[ \t]|$)')
     if heading.search(text):
         # A manually synced section may contain reviewed, branch-specific links.
@@ -2173,6 +2175,9 @@ def step_sync_master(context: ReleaseContext) -> None:
         raise RuntimeError(
             'git working tree is dirty; commit or stash changes before sync'
         )
+    if context.include_sdk and not context.runner.dry_run:
+        # A release-branch build does not guarantee the SDK menu target exists.
+        rtd.verify_tag_url(metadata.sdk_tag)
     _ensure_release_tag(context, metadata.tag)
     development_branch = upstream_default_branch(context.runner, root)
     branch = f'chore-release-{metadata.tag}-{development_branch}'
@@ -2207,7 +2212,9 @@ def step_sync_master(context: ReleaseContext) -> None:
         cwd=root,
     )
     tagged = context.runner.capture(
-        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'], cwd=root
+        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'],
+        cwd=root,
+        encoding='utf-8',
     )
     if not context.runner.dry_run:
         _sync_changelog(root / 'CHANGELOG.md', tagged, metadata.tag)
