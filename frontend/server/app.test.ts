@@ -940,6 +940,8 @@ describe('UIServer apis', () => {
 
     describe.each(['', '/pipeline'])('with base path "%s"', (prefix) => {
       it.each([
+        '/apis/v1beta1/workflows?marker=private-query',
+        '/apis/v2beta1/workflows?marker=private-query',
         '/apis/v1beta1/runs/a-random-run-id:reportMetrics',
         '/apis/v1beta1/runs/a-random-run-id:reportMetrics/',
         '/apis/v1beta1/workflows',
@@ -984,7 +986,10 @@ describe('UIServer apis', () => {
         '/apis/v1beta1//workflows',
         '/apis/v1beta1/runs/%E0%A4%A',
       ])('rejects ambiguous api path %s without proxying', async (path) => {
-        await request.post(`${prefix}${path}`).expect(400, 'Invalid API path.');
+        await request
+          .post(`${prefix}${path}`)
+          .expect('Content-Type', /^text\/plain\b/)
+          .expect(400, 'Invalid API path.');
         expect(upstreamRequests).toEqual([]);
       });
 
