@@ -331,6 +331,7 @@ if arguments[0] == 'save':
             'test_data/sdk_compiled_pipelines/valid/critical/modelcar/Dockerfile',
             builds[0])
         self.assertIn(MODELCAR_IMAGE, builds[0])
+        self.assertIn('--network=none', builds[0])
         saves = [command for command in commands if command[0] == 'save']
         self.assertEqual(len(saves), 2)
         self.assertEqual(saves[0][1], '--platform=linux/amd64')
