@@ -348,6 +348,49 @@ describe('RuntimeNodeDetailsV2', () => {
       expect(readFileSpy).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['Logs', 'System Logs'])('clears retained %s on a forbidden refresh', async (tab) => {
+      const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
+      const view = renderTask(task);
+      vi.spyOn(window, 'fetch')
+        .mockResolvedValueOnce(new Response('live output'))
+        .mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+      fireEvent.click(screen.getByText(tab));
+      expect(await screen.findByText('live output')).toBeVisible();
+      view.rerender(taskView({ ...task, state: PipelineTaskTaskState.SUCCEEDED }));
+      expect(await screen.findByText(/Failed to retrieve (pod|system) logs/)).toBeVisible();
+      expect(screen.queryByText('live output')).toBeNull();
+    });
+
+    it.each(['Logs', 'System Logs'])(
+      'clears retained %s when the deadline interrupts a 403 body',
+      async (tab) => {
+        vi.useFakeTimers();
+        const task = createSystemLogsTask(driverLogUri, { state: PipelineTaskTaskState.RUNNING });
+        const view = renderTask(task);
+        vi.spyOn(window, 'fetch')
+          .mockResolvedValueOnce(new Response('live output'))
+          .mockImplementationOnce(async (_url, init) => {
+            const body = new ReadableStream({
+              start(controller) {
+                init?.signal?.addEventListener('abort', () =>
+                  controller.error(init.signal?.reason),
+                );
+              },
+            });
+            return new Response(body, { status: 403 });
+          });
+
+        fireEvent.click(screen.getByText(tab));
+        await act(async () => vi.advanceTimersByTimeAsync(120));
+        expect(screen.getByText('live output')).toBeVisible();
+
+        view.rerender(taskView({ ...task, state: PipelineTaskTaskState.SUCCEEDED }));
+        await act(async () => vi.advanceTimersByTimeAsync(120_100));
+        expect(screen.queryByText('live output')).toBeNull();
+        expect(screen.getByText(/Failed to retrieve (pod|system) logs/)).toBeVisible();
+      },
+    );
+
     it.each(['Logs', 'System Logs'])(
       'gives terminal %s 120 seconds and retains the live output on timeout',
       async (tab) => {

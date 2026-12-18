@@ -579,11 +579,19 @@ func TestRunLogAuthorizationOutage(t *testing.T) {
 }
 
 // Capture glog in a child process without redirecting the whole test suite's stderr.
+func TestUnexpectedLogDenial(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeRunLogError(w, http.StatusForbidden, fmt.Errorf("unexpected denial cause"), "forbidden")
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.NotContains(t, w.Body.String(), "unexpected denial cause")
+}
+
 func TestRunLogDatabaseDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		name, pattern, cause string
 		count                int
 	}{
+		{"unexpected", "^TestUnexpectedLogDenial$", "unexpected denial cause", 1},
 		{"standalone", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=false$", "database is closed", 2},
 		{"multi_user", "^TestRunLogArchiveContextDatabaseFailure$/^multiUser=true$", "database is closed", 1},
 		{"review_timeout", "^TestRunLogAuthorizationOutage$/^timeout$", "context deadline exceeded", 1},

@@ -631,10 +631,11 @@ func TestCopyLogFromArchiveReaderMixedRecords(t *testing.T) {
 		stamp + "\tstderr\tF\ttabs",
 		"  {\"log\":\"wrapped\"}",
 		"{\"msg\":\"embedded stdout F text\"}",
+		`{"log":5,"msg":"a stdout F b"}`,
 		"202x-12-10T00:00:00Z invalid",
 		"last",
 	}, "\n")
-	want := "plain café\nmessage\ncomplete\npartial\nnested\ntabs\nwrapped\n{\"msg\":\"embedded stdout F text\"}\n202x-12-10T00:00:00Z invalid\nlast\n"
+	want := "plain café\nmessage\ncomplete\npartial\nnested\ntabs\nwrapped\n{\"msg\":\"embedded stdout F text\"}\n{\"log\":5,\"msg\":\"a stdout F b\"}\n202x-12-10T00:00:00Z invalid\nlast\n"
 	for _, src := range [][]byte{[]byte(input), compressInput(t, input), compressTarInput(t, "main.log", input)} {
 		var dst bytes.Buffer
 		err := NewLogArchive("", "").CopyLogFromArchiveReader(bytes.NewReader(src), &dst, ExtractLogOptions{LogFormat: LogFormatText})
@@ -646,6 +647,8 @@ func TestCopyLogFromArchiveReaderMixedRecords(t *testing.T) {
 // Check the shortcut against the original prefix expressions in their
 // original order. Scanner supplies one line without the trailing newline.
 func FuzzSplitTextRecord(f *testing.F) {
+	f.Add([]byte("2026-12-10T message"))
+	f.Add([]byte("2026-12-10T00:00:00Z stdout F "))
 	for _, seed := range []string{"plain", "2026-12-10T00:00:00Z message", "2026-12-10T00:00:00Z stderr P partial", "2026-12-10Tx stdout F outer stderr F inner", "2026-12-10Tx\tstdout F tabs", "  {\"log\":\"wrapped\"}"} {
 		f.Add([]byte(seed))
 	}
@@ -667,4 +670,23 @@ func FuzzSplitTextRecord(f *testing.F) {
 			t.Fatalf("unexpected prefix split for %q", line)
 		}
 	})
+}
+
+func BenchmarkArchiveRecord(b *testing.B) {
+	for _, tc := range []struct{ name, line string }{
+		{"plain", "message"},
+		{"kubernetes", "2026-12-10T00:00:00Z message"},
+		{"cri", "2026-12-10T00:00:00Z stdout F message"},
+		{"fallback", "message mentioning stderr"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			line := []byte(tc.line)
+			b.SetBytes(int64(len(line)))
+			for b.Loop() {
+				if err := writeArchiveRecord(io.Discard, line, ExtractLogOptions{LogFormat: LogFormatText}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
