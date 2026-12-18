@@ -598,6 +598,52 @@ func addModelcarsToPodSpec(
 
 	slices.Sort(modelcarArtifactNames)
 
+	// Determine which legacy paths can be mounted without collisions.
+	canonicalMountPaths := make([]string, 0, len(modelcarArtifactNames))
+	legacyCandidates := make(map[string]string)
+	legacyPathCounts := make(map[string]int)
+
+	for _, artifactName := range modelcarArtifactNames {
+		artifact := modelcarArtifacts[artifactName]
+		localPath, err := component.LocalPathForURI(artifact.Uri)
+		if err != nil {
+			continue
+		}
+		canonicalPath := strings.TrimSuffix(localPath, "/models")
+		canonicalMountPaths = append(canonicalMountPaths, canonicalPath)
+		legacyPath := legacyModelcarMountPath(artifact.Uri)
+		if legacyPath == canonicalPath || len(strings.TrimPrefix(legacyPath, "/oci/")) > 255 {
+			continue
+		}
+		legacyCandidates[artifactName] = legacyPath
+		legacyPathCounts[legacyPath]++
+	}
+
+	legacyMountPaths := make(map[string]string)
+	for artifactName, legacyPath := range legacyCandidates {
+		if legacyPathCounts[legacyPath] != 1 {
+			continue
+		}
+		safe := true
+		for _, canonicalPath := range canonicalMountPaths {
+			if modelcarMountPathsOverlap(legacyPath, canonicalPath) {
+				safe = false
+				break
+			}
+		}
+		if safe {
+			for otherName, otherPath := range legacyCandidates {
+				if otherName != artifactName && modelcarMountPathsOverlap(legacyPath, otherPath) {
+					safe = false
+					break
+				}
+			}
+		}
+		if safe {
+			legacyMountPaths[artifactName] = legacyPath
+		}
+	}
+
 	for i, name := range modelcarArtifactNames {
 		inputArtifact := modelcarArtifacts[name]
 
@@ -667,6 +713,16 @@ func addModelcarsToPodSpec(
 		}
 
 		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, emptyDirVolumeMount)
+		sidecarVolumeMounts := []k8score.VolumeMount{emptyDirVolumeMount}
+		sidecarCommand := fmt.Sprintf("ln -s /proc/$$$$/root/models \"%s\" && ", localPath)
+		if legacyPath, ok := legacyMountPaths[name]; ok {
+			legacyMount := emptyDirVolumeMount
+			legacyMount.MountPath = legacyPath
+			podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, legacyMount)
+			sidecarVolumeMounts = append(sidecarVolumeMounts, legacyMount)
+			sidecarCommand += fmt.Sprintf("ln -s /proc/$$$$/root/models \"%s/models\" && ", legacyPath)
+		}
+		sidecarCommand += fmt.Sprintf("echo \"Running Modelcar container...\" && "+"until [ -f \"%s/launcher-complete\" ]; do sleep 1; done", mountPath)
 
 		podSpec.Containers = append(
 			podSpec.Containers,
@@ -675,7 +731,7 @@ func addModelcarsToPodSpec(
 				Image:           image,
 				ImagePullPolicy: "IfNotPresent",
 				Env:             userEnvVar,
-				VolumeMounts:    []k8score.VolumeMount{emptyDirVolumeMount},
+				VolumeMounts:    sidecarVolumeMounts,
 				SecurityContext: modelcarSecurityContext,
 				Command: []string{
 					"sh",
@@ -689,12 +745,7 @@ func addModelcarsToPodSpec(
 					// depending on the security context restrictions.
 					// This approach is inspired by KServe:
 					// https://github.com/kserve/kserve/blob/v0.14.1/pkg/webhook/admission/pod/storage_initializer_injector.go#L732
-					fmt.Sprintf(
-						"ln -s /proc/$$$$/root/models \"%s\" && "+
-							"echo \"Running Modelcar container...\" && "+
-							"until [ -f \"%s/launcher-complete\" ]; do sleep 1; done",
-						localPath, mountPath,
-					),
+					sidecarCommand,
 				},
 				TerminationMessagePolicy: k8score.TerminationMessageFallbackToLogsOnError,
 			},
@@ -797,4 +848,17 @@ func validateVolumeMounts(podSpec *k8score.PodSpec) error {
 	}
 
 	return nil
+}
+
+func legacyModelcarMountPath(uri string) string {
+	escapedURI := strings.ReplaceAll(
+		strings.TrimPrefix(uri, "oci://"),
+		"/",
+		"_",
+	)
+	return "/oci/" + escapedURI
+}
+
+func modelcarMountPathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }

@@ -1972,6 +1972,29 @@ func (l *LauncherV2) getExecutorOutputFile(path string) (*pipelinespec.ExecutorO
 	return executorOutput, nil
 }
 
+func splitOCIPathComponent(encoded string) string {
+	const maxComponentBytes = 200
+
+	if len(encoded) <= maxComponentBytes {
+		return encoded
+	}
+
+	var result strings.Builder
+	componentBytes := 0
+
+	for _, r := range encoded {
+		runeBytes := len(string(r))
+		if componentBytes+runeBytes > maxComponentBytes {
+			result.WriteByte('/')
+			componentBytes = 0
+		}
+		result.WriteRune(r)
+		componentBytes += runeBytes
+	}
+
+	return result.String()
+}
+
 func LocalPathForURI(uri string) (string, error) {
 	// Used for local debugging
 	rootPath := os.Getenv("ARTIFACT_LOCAL_PATH")
@@ -1991,6 +2014,7 @@ func LocalPathForURI(uri string) (string, error) {
 			"_", "%5F",
 			"/", "_",
 		).Replace(strings.TrimPrefix(uri, "oci://"))
+		escapedURI = splitOCIPathComponent(escapedURI)
 		return fmt.Sprintf("%s/oci/", rootPath) + escapedURI + "/models", nil
 	}
 	return "", fmt.Errorf("failed to generate local path for URI %s: unsupported storage scheme", uri)

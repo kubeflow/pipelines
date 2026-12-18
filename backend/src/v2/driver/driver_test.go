@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	apiv2 "github.com/kubeflow/pipelines/backend/api/v2/go_client"
@@ -2503,4 +2504,129 @@ func Test_initPodSpecPatch_keepsUserEnvOrder(t *testing.T) {
 		{Name: "B", Value: "$(A)"},
 		{Name: "A", Value: "x"},
 	}, userEnv)
+}
+
+func Test_initPodSpecPatch_modelcar_long_input_artifact_path(t *testing.T) {
+	containerSpec := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+		Image:   "python:3.11",
+		Args:    []string{"--function_to_execute", "add"},
+		Command: []string{"sh", "-ec", "python3 -m kfp.components.executor_main"},
+	}
+
+	uri := "oci://registry.domain.local/" + strings.Repeat("a_", 60) + "a:latest"
+	image := strings.TrimPrefix(uri, "oci://")
+
+	executorInput := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			Artifacts: map[string]*pipelinespec.ArtifactList{
+				"my-model": {
+					Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}},
+				},
+			},
+		},
+	}
+
+	podSpec, err := initPodSpecPatch(
+		containerSpec, &pipelinespec.ComponentSpec{}, executorInput,
+		"27", "", "test", "0254beba-0be4-4065-8d97-7dc5e3adf300",
+		"my-run-name", "1", "false", "false", &TaskConfig{}, "",
+		nil, "", false, "", "ml-pipeline.kubeflow", "8887",
+		nil, proxy.EmptyConfig(),
+	)
+	require.NoError(t, err)
+
+	require.Len(t, podSpec.Containers, 2)
+	mainMount := podSpec.Containers[0].VolumeMounts[0]
+	sidecarMount := podSpec.Containers[1].VolumeMounts[0]
+
+	require.Equal(t, mainMount.MountPath, sidecarMount.MountPath)
+	require.Equal(t, mainMount.SubPath, sidecarMount.SubPath)
+	require.Equal(t, "oci-0", mainMount.Name)
+	require.Equal(t, "oci-0", sidecarMount.Name)
+
+	for _, component := range strings.Split(mainMount.SubPath, "/") {
+		require.LessOrEqual(t, len(component), 200)
+	}
+
+	require.Equal(t, "/oci/"+mainMount.SubPath, mainMount.MountPath)
+	require.Equal(t, image, podSpec.InitContainers[0].Image)
+}
+
+func Test_initPodSpecPatch_modelcar_legacy_alias_mount(t *testing.T) {
+	containerSpec := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+		Image:   "python:3.11",
+		Args:    []string{"--function_to_execute", "add"},
+		Command: []string{"sh", "-ec", "python3 -m kfp.components.executor_main"},
+	}
+	uri := "oci://registry.domain.local/my_model:latest"
+	executorInput := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			Artifacts: map[string]*pipelinespec.ArtifactList{
+				"my-model": {
+					Artifacts: []*pipelinespec.RuntimeArtifact{{Uri: uri}},
+				},
+			},
+		},
+	}
+
+	podSpec, err := initPodSpecPatch(
+		containerSpec, &pipelinespec.ComponentSpec{}, executorInput,
+		"27", "", "test", "0254beba-0be4-4065-8d97-7dc5e3adf300",
+		"my-run-name", "1", "false", "false", &TaskConfig{}, "",
+		nil, "", false, "", "ml-pipeline.kubeflow", "8887",
+		nil, proxy.EmptyConfig(),
+	)
+	require.NoError(t, err)
+	require.Len(t, podSpec.Containers, 2)
+
+	mainMounts := podSpec.Containers[0].VolumeMounts
+	sidecarMounts := podSpec.Containers[1].VolumeMounts
+	require.Len(t, mainMounts, 2)
+	require.Len(t, sidecarMounts, 2)
+
+	canonicalPath := "/oci/registry.domain.local_my%5Fmodel:latest"
+	legacyPath := "/oci/registry.domain.local_my_model:latest"
+
+	require.Equal(t, canonicalPath, mainMounts[0].MountPath)
+	require.Equal(t, legacyPath, mainMounts[1].MountPath)
+	require.Equal(t, mainMounts[0].SubPath, mainMounts[1].SubPath)
+	require.Equal(t, mainMounts[1].MountPath, sidecarMounts[1].MountPath)
+	require.Equal(t, mainMounts[1].SubPath, sidecarMounts[1].SubPath)
+	require.Contains(t, podSpec.Containers[1].Command[2], legacyPath+"/models")
+}
+
+func Test_initPodSpecPatch_modelcar_legacy_alias_collision(t *testing.T) {
+	containerSpec := &pipelinespec.PipelineDeploymentConfig_PipelineContainerSpec{
+		Image:   "python:3.11",
+		Args:    []string{"--function_to_execute", "add"},
+		Command: []string{"sh", "-ec", "python3 -m kfp.components.executor_main"},
+	}
+	executorInput := &pipelinespec.ExecutorInput{
+		Inputs: &pipelinespec.ExecutorInput_Inputs{
+			Artifacts: map[string]*pipelinespec.ArtifactList{
+				"my-model": {
+					Artifacts: []*pipelinespec.RuntimeArtifact{
+						{Uri: "oci://registry.domain.local/a_b:latest"},
+						{Uri: "oci://registry.domain.local/a/b:latest"},
+					},
+				},
+			},
+		},
+	}
+
+	podSpec, err := initPodSpecPatch(
+		containerSpec, &pipelinespec.ComponentSpec{}, executorInput,
+		"27", "", "test", "0254beba-0be4-4065-8d97-7dc5e3adf300",
+		"my-run-name", "1", "false", "false", &TaskConfig{}, "",
+		nil, "", false, "", "ml-pipeline.kubeflow", "8887",
+		nil, proxy.EmptyConfig(),
+	)
+	require.NoError(t, err)
+	require.Len(t, podSpec.Containers, 3)
+
+	// Both artifacts retain only their canonical mounts; the colliding
+	// legacy alias must not be added.
+	require.Len(t, podSpec.Containers[0].VolumeMounts, 2)
+	require.Len(t, podSpec.Containers[1].VolumeMounts, 1)
+	require.Len(t, podSpec.Containers[2].VolumeMounts, 1)
 }

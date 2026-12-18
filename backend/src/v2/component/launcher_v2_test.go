@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kubeflow/pipelines/backend/src/common/util"
@@ -2361,9 +2362,9 @@ func TestLocalPathForURI_OCINoCollision(t *testing.T) {
 	}{
 		{"underscore", "oci://quay.io/org/my_model:latest", "/oci/quay.io_org_my%5Fmodel:latest/models"},
 		{"nested path", "oci://quay.io/org/my/model:latest", "/oci/quay.io_org_my_model:latest/models"},
-                {"adjacent underscore then slash", "oci://quay.io/org/a_/b:latest", "/oci/quay.io_org_a%5F_b:latest/models"},
-                {"slash then adjacent underscore", "oci://quay.io/org/a/_b:latest", "/oci/quay.io_org_a_%5Fb:latest/models"},
-                {"percent and underscore", "oci://quay.io/org/a%_b/c:latest", "/oci/quay.io_org_a%25%5Fb_c:latest/models"},
+		{"adjacent underscore then slash", "oci://quay.io/org/a_/b:latest", "/oci/quay.io_org_a%5F_b:latest/models"},
+		{"slash then adjacent underscore", "oci://quay.io/org/a/_b:latest", "/oci/quay.io_org_a_%5Fb:latest/models"},
+		{"percent and underscore", "oci://quay.io/org/a%_b/c:latest", "/oci/quay.io_org_a%25%5Fb_c:latest/models"},
 		{"unchanged URI", "oci://quay.io/org/repo:latest", "/oci/quay.io_org_repo:latest/models"},
 	}
 	for _, tt := range tests {
@@ -2373,4 +2374,29 @@ func TestLocalPathForURI_OCINoCollision(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestLocalPathForURI_OCILongPathComponents(t *testing.T) {
+	t.Setenv("ARTIFACT_LOCAL_PATH", "")
+
+	uri := "oci://quay.io/org/" + strings.Repeat("a_", 60) + "a:latest"
+
+	got, err := LocalPathForURI(uri)
+	require.NoError(t, err)
+
+	encodedPath := strings.TrimPrefix(got, "/oci/")
+	encodedPath = strings.TrimSuffix(encodedPath, "/models")
+	components := strings.Split(encodedPath, "/")
+
+	for _, component := range components {
+		require.LessOrEqual(t, len(component), 200)
+	}
+
+	wantEncoded := strings.NewReplacer(
+		"%", "%25",
+		"_", "%5F",
+		"/", "_",
+	).Replace(strings.TrimPrefix(uri, "oci://"))
+
+	require.Equal(t, wantEncoded, strings.Join(components, ""))
 }

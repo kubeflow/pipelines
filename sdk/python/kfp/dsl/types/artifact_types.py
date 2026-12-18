@@ -26,6 +26,25 @@ _S3_LOCAL_MOUNT_PREFIX = '/s3/'
 _OCI_LOCAL_MOUNT_PREFIX = '/oci/'
 
 
+def _split_oci_path_component(encoded: str) -> str:
+    max_component_bytes = 200
+    components = []
+    current = []
+    current_bytes = 0
+
+    for char in encoded:
+        char_bytes = len(char.encode('utf-8'))
+        if current and current_bytes + char_bytes > max_component_bytes:
+            components.append(''.join(current))
+            current = []
+            current_bytes = 0
+        current.append(char)
+        current_bytes += char_bytes
+
+    components.append(''.join(current))
+    return '/'.join(components)
+
+
 class RemotePrefix(enum.Enum):
     GCS = 'gs://'
     MINIO = 'minio://'
@@ -124,6 +143,7 @@ class Artifact:
                 .replace('_', '%5F')
                 .replace('/', '_')
             )
+            escaped_uri = _split_oci_path_component(escaped_uri)
             local_path = _OCI_LOCAL_MOUNT_PREFIX + escaped_uri
 
         # If the artifact is already present in the pipeline workspace, map to the workspace path.
@@ -168,6 +188,7 @@ def convert_local_path_to_remote_path(path: str) -> str:
         encoded_path = path[len(_OCI_LOCAL_MOUNT_PREFIX) :]
         if encoded_path.endswith("/models"):
             encoded_path = encoded_path[:-len("/models")]
+        encoded_path = encoded_path.replace('/', '')
         decoded_chars = []
         index = 0
         while index < len(encoded_path):
