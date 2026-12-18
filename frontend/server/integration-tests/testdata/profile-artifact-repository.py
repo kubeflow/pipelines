@@ -40,12 +40,16 @@ def main():
     spec = importlib.util.spec_from_file_location("profile_sync", producer_path)
     producer = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
-    with patch.dict(sys.modules, {
-            "botocore": botocore,
-            "botocore.session": botocore.session,
-    }):
+    with patch.dict(
+            sys.modules, {
+                "botocore": botocore,
+                "botocore.session": botocore.session,
+                "botocore.config": Mock(Config=dict),
+            }):
         spec.loader.exec_module(producer)
 
+    producer.policy_client = SimpleNamespace(
+        get_bucket_policy=Mock(return_value={'Policy': '{"Statement": []}'}))
     controller_env = {
         "KFP_VERSION":
             "test-version",

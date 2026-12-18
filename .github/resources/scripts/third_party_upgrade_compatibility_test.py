@@ -30,6 +30,17 @@ import third_party_upgrade_compatibility as compatibility
 
 class CompatibilityTest(unittest.TestCase):
 
+    def test_root_browse_propagates_late_page_failure(self):
+
+        def pages(**parameters):
+            yield {'CommonPrefixes': [{'Prefix': 'shared/'}]}
+            raise RuntimeError('Failed to fetch next page')
+
+        user = Mock()
+        user.get_paginator.return_value.paginate.side_effect = pages
+        with self.assertRaisesRegex(RuntimeError, 'Failed to fetch next page'):
+            compatibility.verify_root_browse(user)
+
     def test_baseline_render_uses_loaded_migrator_without_replacing_storage(
             self) -> None:
         deployment = {
@@ -941,17 +952,24 @@ class CompatibilityTest(unittest.TestCase):
                 ),
                 patch.object(
                     compatibility, 'sync_profile', return_value=secret) as sync,
-                patch.object(compatibility, 'client'),
+                patch.object(compatibility, 'client') as client,
+                patch.object(compatibility, 'verify_root_browse') as browse,
                 patch.object(compatibility, 'verify_payload'),
                 patch.object(compatibility, 'verify_state'),
         ):
             self.assertEqual(
-                compatibility.exercise_profile(
-                    ('admin', 'key'),
-                    Path(directory),
-                    namespace='compat-after-upgrade'),
+                compatibility.exercise_profile(('admin', 'key'),
+                                               Path(directory),
+                                               namespace='compat-after-upgrade',
+                                               retained_secret=secret),
                 secret,
             )
+            self.assertEqual(browse.call_count, 2)
+            client.return_value.put_bucket_policy.assert_called_once()
+            policy = json.loads(client.return_value.put_bucket_policy.call_args
+                                .kwargs['Policy'])
+            self.assertIn('AllowTopLevelDelimitedBrowse',
+                          [rule['Sid'] for rule in policy['Statement']])
             self.assertTrue((Path(directory) / 'profile-runtime.json').exists())
         container = profile[0]['spec']['template']['spec']['containers'][0]
         self.assertEqual(container['image'], receipt['image'])
