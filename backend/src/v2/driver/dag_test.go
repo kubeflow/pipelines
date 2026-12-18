@@ -1715,6 +1715,78 @@ func TestCollectedLoopCacheHitsKeepEveryInstance(t *testing.T) {
 	})
 }
 
+// The output of the nested pipeline is a dsl.OneOf, which has one selector
+// per branch, so the trace has to follow the branch that ran.
+func TestCollectedOneOfLoopCacheHitsKeepEveryInstance(t *testing.T) {
+	tc, want, cacheHits := runOneOfLoop(t, []int{2, 2})
+	require.Equal(t, 1, cacheHits)
+	assert.Equal(t, want, collectedModelIDs(tc))
+}
+
+func TestCollectedOneOfLoopKeepsIterationOrderAcrossBranches(t *testing.T) {
+	tc, want, cacheHits := runOneOfLoop(t, []int{0, 2})
+	require.Equal(t, 0, cacheHits)
+	assert.Equal(t, want, collectedModelIDs(tc))
+}
+
+// runOneOfLoop runs the loop of collected_oneof_cached_loop.yaml over items.
+// It returns the model that each iteration produced, in iteration order, and
+// the number of iterations that hit the cache.
+func runOneOfLoop(t *testing.T, items []int) (*TestContext, []string, int) {
+	values := make([]any, len(items))
+	for i, item := range items {
+		values[i] = item
+	}
+	itemList, err := structpb.NewList(values)
+	require.NoError(t, err)
+	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{
+		ParameterValues: map[string]*structpb.Value{"items": structpb.NewListValue(itemList)},
+	}, "test_data/collected_oneof_cached_loop.yaml")
+
+	_, loop := tc.RunDagDriver("for-loop-1", tc.RootTask)
+	var models []string
+	cacheHits := 0
+	for iteration, item := range items {
+		_, branch := tc.RunDagDriver("branch", loop, int64(iteration))
+		_, branches := tc.RunDagDriver("condition-branches-1", branch)
+		for _, candidate := range []struct {
+			condition, task string
+			taken           bool
+		}{
+			{condition: "condition-2", task: "make", taken: item > 1},
+			{condition: "condition-3", task: "make-2", taken: item <= 1},
+		} {
+			execution, condition := tc.RunDagDriver(candidate.condition, branches)
+			require.Equal(t, candidate.taken, *execution.Condition)
+			if candidate.taken {
+				made, task := tc.RunContainerDriver(candidate.task, condition, nil, false)
+				if made.Cached != nil && *made.Cached {
+					tc.ExitDag()
+					cacheHits++
+				} else {
+					task = tc.RunLauncher(made, map[string][]byte{"/tmp/kfp_outputs/output_metadata.json": []byte("{}")}, true).Task
+				}
+				models = append(models, outputArtifactIDs(task, "model")...)
+			}
+			tc.ExitDag()
+		}
+		tc.ExitDag()
+		tc.ExitDag()
+	}
+	tc.ExitDag()
+	require.Len(t, models, len(items))
+	return tc, models, cacheHits
+}
+
+func collectedModelIDs(tc *TestContext) []string {
+	execution, _ := tc.RunContainerDriver("summarize", tc.RootTask, nil, true)
+	var ids []string
+	for _, model := range execution.ExecutorInput.GetInputs().GetArtifacts()["models"].GetArtifacts() {
+		ids = append(ids, model.GetArtifactId())
+	}
+	return ids
+}
+
 func TestWorkspaceImportedArtifactIsReadFromWorkspaceInNestedDAG(t *testing.T) {
 	tc := NewTestContextWithRootExecuted(t, &pipelinespec.PipelineJob_RuntimeConfig{}, "test_data/workspace_artifact_nested.yaml")
 	// The importer launcher records its output after downloading it into the workspace.

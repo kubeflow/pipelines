@@ -192,6 +192,9 @@
   `dsl.Collected` also keeps every member when loop iterations are cache hits,
   and a collection passed into a nested pipeline keeps its order. The cache
   keys of tasks that consume collected Metrics change once.
+* On KFP backend 3.0.0 or later, `dsl.Collected` over the `dsl.OneOf` output of
+  a nested pipeline in a loop keeps every member when iterations are cache
+  hits, and keeps iteration order when iterations take different branches.
 
 * Compiling a component whose `NamedTuple` return annotation contains a custom
   artifact type or a `pydantic.BaseModel` no longer fails on Python 3.14 with
