@@ -75,6 +75,13 @@ def storage_error_code(error):
     return response.get('Error', {}).get('Code') or type(error).__name__
 
 
+BUCKET_LIST_ACTIONS = (
+    's3:listbucket',
+    's3:listbucketversions',
+    's3:listbucketmultipartuploads',
+)
+
+
 def has_listing_isolation(statements, managed_rules):
     """Require the KFP deny and reject unrecognized bucket listing grants."""
     if managed_rules['DenyOtherDeepList'] not in statements:
@@ -86,8 +93,12 @@ def has_listing_isolation(statements, managed_rules):
         actions = rule.get('Action')
         if isinstance(actions, str):
             actions = [actions]
-        if not actions or any(
-            fnmatchcase('s3:listbucket', action.lower()) for action in actions
+        if not isinstance(actions, list) or not actions:
+            return False
+        if any(
+            not isinstance(action, str) or fnmatchcase(name, action.lower())
+            for action in actions
+            for name in BUCKET_LIST_ACTIONS
         ):
             return False
     return True
@@ -95,9 +106,13 @@ def has_listing_isolation(statements, managed_rules):
 
 def reconcile_stored_policy(stored_policy, desired_policy, *, provisioning):
     """Verify new-key isolation and migrate recognized 4.54 policies."""
+    if not isinstance(stored_policy, dict):
+        raise BucketPolicyUnavailable('Expected a bucket policy object')
     statements = stored_policy.get('Statement', [])
-    if not isinstance(statements, list):
-        statements = []
+    if not isinstance(statements, list) or not all(
+        isinstance(rule, dict) for rule in statements
+    ):
+        raise BucketPolicyUnavailable('Invalid bucket policy statements')
     managed_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}
     current_root_id = 'AllowEmptyPrefixDelimitedBrowse'
     current_root_rule = managed_rules[current_root_id]
@@ -115,7 +130,7 @@ def reconcile_stored_policy(stored_policy, desired_policy, *, provisioning):
             'Cannot verify listing isolation; review the mlpipeline bucket policy'
         )
 
-    # Remove the legacy rule and migration once supported upgrades start on 4.55+.
+    # TODO(#16581): Remove this migration once upgrades from 4.54 end.
     statement_ids = {rule.get('Sid') for rule in statements}
     if legacy_root_id not in statement_ids or current_root_id in statement_ids:
         return None
@@ -606,9 +621,8 @@ def server_factory(
                 ],
             }
             try:
-                stored = policy_client.get_bucket_policy(Bucket=bucket_name)[
-                    'Policy'
-                ]
+                response = policy_client.get_bucket_policy(Bucket=bucket_name)
+                stored = json.loads(response['Policy'])
             except Exception as error:
                 code = storage_error_code(error)
                 if code != 'NoSuchBucketPolicy':
@@ -617,7 +631,7 @@ def server_factory(
                     ) from error
             else:
                 policy = reconcile_stored_policy(
-                    json.loads(stored), policy, provisioning=provisioning
+                    stored, policy, provisioning=provisioning
                 )
                 if policy is None:
                     return

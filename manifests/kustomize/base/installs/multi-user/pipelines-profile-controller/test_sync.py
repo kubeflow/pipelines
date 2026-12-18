@@ -276,7 +276,17 @@ def test_preserve_operator_changes_to_managed_rules(
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('change', ['missing', 'modified', 'wide', 'wildcard'])
+@pytest.mark.parametrize(
+    'change',
+    [
+        'missing',
+        'modified',
+        's3:ListBucket',
+        's3:ListBucketVersions',
+        's3:ListBucketMultipartUploads',
+        ['s3:GetBucketLocation', 's3:List*'],
+    ],
+)
 def test_new_profile_requires_listing_isolation(
     sync_server, bucket_client, legacy_policy, change
 ):
@@ -290,9 +300,7 @@ def test_new_profile_requires_listing_isolation(
         rules.append(
             {
                 'Effect': 'Allow',
-                'Action': 's3:ListBucket'
-                if change == 'wide'
-                else ['s3:GetBucketLocation', 's3:List*'],
+                'Action': change,
                 'Principal': '*',
                 'Resource': deny['Resource'],
             }
@@ -308,6 +316,27 @@ def test_new_profile_requires_listing_isolation(
         }
         with pytest.raises(requests.HTTPError, match='503'):
             post_sync(sync_server, PARENT, attachments)
+        iam.create_access_key.assert_not_called()
+    bucket_client.put_bucket_policy.assert_not_called()
+
+
+@pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
+@pytest.mark.parametrize('stored', ['{', '[]', '{"Statement": [null]}'])
+@pytest.mark.parametrize('existing_secret', [False, True])
+def test_invalid_bucket_policy_preserves_existing_profiles(
+    sync_server, bucket_client, stored, existing_secret
+):
+    bucket_client.get_bucket_policy.return_value = {'Policy': stored}
+    attachments = observed_attachments()
+    with mock.patch.object(sync, 'iam') as iam:
+        if existing_secret:
+            result = post_sync(sync_server, PARENT, attachments)
+            assert EXISTING_SECRET in result['attachments']
+            assert_profile_resources(result, expected_image=None)
+        else:
+            attachments['Secret.v1'].clear()
+            with pytest.raises(requests.HTTPError, match='503'):
+                post_sync(sync_server, PARENT, attachments)
         iam.create_access_key.assert_not_called()
     bucket_client.put_bucket_policy.assert_not_called()
 
