@@ -96,7 +96,7 @@ def incomplete_alpine_envelope(image_id: str) -> dict:
     package = envelope['report']['results'][0]['packages'][0]
     package['package'].update(name='busybox', ecosystem='Alpine:v3.24')
     advisory = package['vulnerabilities'][0]
-    advisory['id'] = 'ALPINE-CVE-2025-60876'
+    advisory['id'] = 'ALPINE-CVE-2026-124747'
     advisory['affected'][0]['package'].update(
         name='busybox', ecosystem='Alpine:v3.25'
     )

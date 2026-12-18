@@ -296,8 +296,15 @@ jobs). Randomized exponential backoff adds less than 3.5 seconds of sleep
 per collection across all retries. Other collections keep their own results.
 The initial gate stays pending during these reads. Persistent drift fails
 closed. API errors, malformed pages, duplicate IDs within a page and the
-1,000-record boundary do not trigger these retries.
+1,000-record boundary do not trigger these retries. A short page with fewer
+records than the advertised total fails immediately. Without a changed total
+or a repeated ID across pages, there is no evidence of pagination drift.
 
+The post-publication recheck uses the same retry policy. A published success
+remains visible while the reader retries, which can delay revocation by up to
+3.5 seconds of backoff per drifting collection plus request time. This avoids
+revoking success on transient drift. If the recheck cannot verify a complete
+snapshot after retries, the publisher revokes success.
 
 The publisher is excluded by its exact workflow path and associated suite, so
 its own execution cannot hold the aggregate pending.
