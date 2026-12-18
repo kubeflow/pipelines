@@ -99,7 +99,8 @@ jobs:
       - name: Start real SeaweedFS using the stock release image
         run: |
           set -euo pipefail
-          image=$(python3 -c 'import re; from pathlib import Path; print(re.search(r"image: \"([^\"]+)\"", Path("manifests/kustomize/third-party/seaweedfs/base/seaweedfs/seaweedfs-deployment.yaml").read_text()).group(1))')
+          image=$(yq -er '.spec.template.spec.containers[] | select(.name == "seaweedfs") | .image' \
+            manifests/kustomize/third-party/seaweedfs/base/seaweedfs/seaweedfs-deployment.yaml)
           printf '%s\n' '{"identities":[{"name":"fixture","credentials":[{"accessKey":"fixture","secretKey":"fixture-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > /tmp/artifact-s3.json
           docker run --detach --name artifact-seaweedfs -p 127.0.0.1:8333:8333 \
             -v /tmp/artifact-s3.json:/etc/seaweedfs/s3.json:ro "$image" \

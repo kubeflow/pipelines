@@ -51,6 +51,21 @@ class DependabotConfigTest(unittest.TestCase):
         cls.ci_scripts_workflow = CI_SCRIPTS_WORKFLOW_PATH.read_text(
             encoding='utf-8')
 
+    def test_third_party_images_are_unquoted_for_dependabot(self):
+        # Dependabot parses quoted images but cannot rewrite them in YAML.
+        root = REPOSITORY_ROOT / 'manifests/kustomize/third-party'
+        quoted_image = re.compile(
+            r"""^\s*(?:-\s+)?image:\s+["']""", re.MULTILINE
+        )
+        for manifest in root.rglob('*'):
+            if manifest.suffix in {'.yaml', '.yml'}:
+                with self.subTest(manifest=manifest.relative_to(root)):
+                    self.assertIsNone(
+                        quoted_image.search(
+                            manifest.read_text(encoding='utf-8')
+                        )
+                    )
+
     def test_projects_select_compatible_updater_python(self):
         projects = {
             '/backend': '3.11',
