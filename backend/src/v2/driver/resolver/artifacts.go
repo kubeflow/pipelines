@@ -796,8 +796,10 @@ func (r *runIndex) withEveryOccurrence(
 
 // collectionOccurrences returns the outputs that the leaf task instances
 // under group contributed to its output key, with loop iterations in
-// ascending order. It reports false when they cannot be traced: the output
-// has no single selector, as for a OneOf output, or the run holds more than
+// ascending order. An output with several selectors, as for a dsl.OneOf, is
+// traced through the one selector whose branch produced artifacts. It reports
+// false when the outputs cannot be traced: the output has no selector, more
+// than one of its selectors produced artifacts, or the run holds more than
 // one instance of a task for one iteration.
 func (r *runIndex) collectionOccurrences(
 	scope util.ScopePath,
@@ -812,10 +814,33 @@ func (r *runIndex) collectionOccurrences(
 		return nil, false
 	}
 	selectors := groupScope.GetLast().GetComponentSpec().GetDag().GetOutputs().GetArtifacts()[outputKey].GetArtifactSelectors()
-	if len(selectors) != 1 {
+	if len(selectors) == 0 {
 		return nil, false
 	}
-	childName, childKey := selectors[0].GetProducerSubtask(), selectors[0].GetOutputArtifactKey()
+	var traced []collectionOccurrence
+	for _, selector := range selectors {
+		occurrences, found := r.selectorOccurrences(scope, group, selector.GetProducerSubtask(), selector.GetOutputArtifactKey())
+		if !found {
+			return nil, false
+		}
+		if len(occurrences) == 0 {
+			continue
+		}
+		if traced != nil {
+			return nil, false
+		}
+		traced = occurrences
+	}
+	return traced, true
+}
+
+// selectorOccurrences returns the outputs that the leaf task instances under
+// the childName tasks of group contributed to childKey.
+func (r *runIndex) selectorOccurrences(
+	scope util.ScopePath,
+	group *apiv2.PipelineTask,
+	childName, childKey string,
+) ([]collectionOccurrence, bool) {
 	var children []*apiv2.PipelineTask
 	for _, child := range r.childrenOf(group) {
 		if child.GetName() == childName {
