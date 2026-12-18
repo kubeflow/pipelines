@@ -15,6 +15,7 @@
 package clientmanager
 
 import (
+	"strconv"
 	"testing"
 
 	mysqlStd "github.com/go-sql-driver/mysql"
@@ -151,15 +152,26 @@ func TestConfiguredPostgresPort(t *testing.T) {
 	previous := viper.Get(postgresPort)
 	t.Cleanup(func() { viper.Set(postgresPort, previous) })
 	for _, tc := range []struct {
-		value string
+		value any
 		want  int
-	}{{"5432", 5432}, {"05432", 5432}, {"1", 1}, {"65535", 65535}} {
+	}{
+		{nil, 5432},
+		{6432, 6432},
+		{"5432", 5432},
+		{"05432", 5432},
+		{"08080", 8080},
+		{"1", 1},
+		{"65535", 65535},
+	} {
 		viper.Set(postgresPort, tc.value)
 		port, err := configuredPostgresPort()
 		require.NoError(t, err)
-		assert.Equal(t, tc.want, port, tc.value)
+		assert.Equal(t, tc.want, port, "port %v", tc.value)
+		target, err := postgresTargetFromConfig(dbSettings())
+		require.NoError(t, err)
+		assert.Equal(t, strconv.Itoa(tc.want), target.Port, "port %v", tc.value)
 	}
-	for _, value := range []string{"0", "-1", "+5432", "0x1538", "65536", "not-a-port"} {
+	for _, value := range []string{"0", "-1", "+5432", "5432.0", "0x1538", "65536", "65537", "not-a-port"} {
 		viper.Set(postgresPort, value)
 		_, err := configuredPostgresPort()
 		assert.ErrorContains(t, err, value)
