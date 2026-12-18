@@ -128,7 +128,35 @@ def resolve_self_references_in_executor_input(
                     pipeline_task_id=pipeline_task_id,
                 )
             )
+        elif isinstance(v, (list, dict)):
+            _validate_authored_workspace_path(v)
     return executor_input_dict
+
+
+def _validate_authored_workspace_path(value: Any) -> None:
+    """Raise when an authored collection value uses the workspace path.
+
+    List and dict parameter values selected for execution must not carry
+    the workspace placeholder or mount path when no workspace is
+    configured. The upfront spec expansion leaves them unchanged in that
+    case so overridden defaults do not fail, so the check happens here,
+    where the value is actually about to be used. Runtime-provided
+    collection values are not authored in the spec and keep passing
+    through untouched, because this only runs on executor input
+    assembled from the spec constants and defaults for this task.
+    """
+    if isinstance(value, str):
+        if (
+            _replace_workspace_path(value, raise_if_not_configured=True)
+            != value
+        ):
+            return
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_authored_workspace_path(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _validate_authored_workspace_path(item)
 
 
 def expand_authored_workspace_paths(
@@ -170,10 +198,20 @@ def _expand_workspace_paths(
     value: struct_pb2.Value, include_string: bool
 ) -> None:
     """Expands the workspace path in the strings of a list or struct at any
-    depth, and in value itself if include_string is set."""
+    depth, and in value itself if include_string is set.
+
+    Expansion here is upfront and speculative: it covers every component
+    default and task constant in the spec, including defaults that a task
+    overrides. With no workspace configured it therefore leaves values
+    unchanged instead of raising, so an overridden default does not fail
+    the run. A value that is actually used still raises at task time in
+    resolve_individual_placeholder.
+    """
     kind = value.WhichOneof('kind')
     if kind == 'string_value' and include_string:
-        expanded = _replace_workspace_path(value.string_value)
+        expanded = _replace_workspace_path(
+            value.string_value, raise_if_not_configured=False
+        )
         if expanded != value.string_value:
             value.string_value = expanded
     elif kind == 'list_value':
@@ -184,12 +222,19 @@ def _expand_workspace_paths(
             _expand_workspace_paths(field, include_string=True)
 
 
-def _replace_workspace_path(text: str) -> str:
+def _replace_workspace_path(
+    text: str, raise_if_not_configured: bool = True
+) -> str:
     """Returns text with the workspace mount path and the workspace path
     placeholder replaced by the path that a task sees."""
     if (
         dsl.WORKSPACE_PATH_PLACEHOLDER not in text
         and not dsl_constants.WORKSPACE_MOUNT_PATH_PATTERN.search(text)
+    ):
+        return text
+    if not raise_if_not_configured and not (
+        config.LocalExecutionConfig.instance
+        and config.LocalExecutionConfig.instance.workspace_root
     ):
         return text
     workspace_path = _get_workspace_path()

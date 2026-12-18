@@ -31,27 +31,84 @@ from kfp.dsl import (
 from kfp.pipeline_spec import pipeline_spec_pb2
 
 
-def _refers_to_workspace(value: Any) -> bool:
+def _is_workspace_path_character(character: str) -> bool:
+    """Whether character can be part of a workspace path.
+
+    This mirrors isPathCharacter in the backend driver and the
+    WORKSPACE_MOUNT_PATH_PATTERN character classes: ASCII letters and
+    digits plus ``/._-~``. Anything else, including a non-ASCII
+    character, ends the path.
+    """
+    return (
+        'a' <= character <= 'z'
+        or 'A' <= character <= 'Z'
+        or '0' <= character <= '9'
+        or character in '/._-~'
+    )
+
+
+def _has_workspace_path_boundary(text: str, prefix: str) -> bool:
+    """Whether text holds prefix at a directory boundary.
+
+    The character after the prefix must be a path separator, the end of
+    the text, or a character that cannot be part of a path. A longer
+    directory name such as
+    file:///kfp-workspace-backup/x
+    does not count.
+    """
+    start = 0
+    while True:
+        found = text.find(prefix, start)
+        if found < 0:
+            return False
+        end = found + len(prefix)
+        if (
+            end == len(text)
+            or text[end] == '/'
+            or not _is_workspace_path_character(text[end])
+        ):
+            return True
+        start = found + 1
+
+
+def _refers_to_workspace(value: Any, _is_top_level: bool = True) -> bool:
     """Reports whether a task input value refers to the workspace.
 
     Args:
         value: A task input value. Lists and dicts, such as static
             collections, refer to the workspace when any of their values do.
+        _is_top_level: Whether value itself is the task input, rather than a
+            member of a list or dict parameter. The backend driver mounts the
+            workspace for a plain string input that contains the workspace
+            mount path anywhere, such as a file URI or a compact flag
+            argument, so the top-level check matches that. Members of a list
+            or dict keep the stricter path-of-its-own check, plus the file
+            URI and compact flag forms that the driver mounts for.
 
     Returns:
         True if a string in value contains the workspace path placeholder
         or a path under the workspace mount path, False otherwise.
     """
     if isinstance(value, str):
+        if dsl.WORKSPACE_PATH_PLACEHOLDER in value:
+            return True
+        mount_path = dsl.constants.WORKSPACE_MOUNT_PATH
+        if _is_top_level:
+            return mount_path in value
         return (
-            dsl.WORKSPACE_PATH_PLACEHOLDER in value
-            or dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value)
-            is not None
+            dsl.constants.WORKSPACE_MOUNT_PATH_PATTERN.search(value) is not None
+            or _has_workspace_path_boundary(value, 'file://' + mount_path)
+            or _has_workspace_path_boundary(value, '-o' + mount_path)
         )
     if isinstance(value, (list, tuple)):
-        return any(_refers_to_workspace(item) for item in value)
+        return any(
+            _refers_to_workspace(item, _is_top_level=False) for item in value
+        )
     if isinstance(value, dict):
-        return any(_refers_to_workspace(item) for item in value.values())
+        return any(
+            _refers_to_workspace(item, _is_top_level=False)
+            for item in value.values()
+        )
     return False
 
 
