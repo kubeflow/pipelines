@@ -1228,14 +1228,123 @@ class PublishSdksStepTest(QualifiedPublicationTest):
 
 
 class SyncMasterStepTest(QualifiedPublicationTest):
-    def test_sync_master_opens_pr_and_waits_for_merge(self):
+    def setUp(self) -> None:
+        super().setUp()
+        self.open_docs = self.enterContext(mock.patch('urllib.request.urlopen'))
+        self.response = self.open_docs.return_value.__enter__.return_value
+        self.response.status = 200
+        self.response.geturl.return_value = (
+            'https://kubeflow-pipelines.readthedocs.io/en/sdk-3.2.0/'
+        )
+
+    def test_sync_rejects_sdk_docs_redirect_before_checkout(self) -> None:
+        self.response.geturl.return_value = (
+            'https://kubeflow-pipelines.readthedocs.io/en/latest/'
+        )
+        context = mock.Mock()
+        context.metadata = core.ReleaseMetadata.from_version('minor', '3.2.0')
+        context.include_sdk = True
+        context.runner.dry_run = False
+        context.runner.capture.return_value = ''
+        with self.assertRaisesRegex(steps.rtd.ReadTheDocsError, 'sdk-3.2.0'):
+            steps.step_sync_master(context)
+        context.runner.run.assert_not_called()
+
+    def test_sync_preflight_leaves_checkout_clean_for_retry(self) -> None:
+        for name, current, sdk, docs, tag, error in (
+            (
+                'missing notes',
+                '3.1.0',
+                '3.1.0',
+                '3.1.0',
+                '## 3.2.01',
+                'Missing CHANGELOG',
+            ),
+            ('newer SDK', '3.1.0', '3.10.0', '3.1.0', '## 3.2.0', '3.10.0'),
+            ('newer docs', '3.1.0', '3.1.0', '3.10.0', '## 3.2.0', '3.10.0'),
+            ('newer backend', '4.0.0', '3.1.0', '3.1.0', '## 3.2.0', '4.0.0'),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                files = {
+                    'VERSION': current + '\n',
+                    'CHANGELOG.md': 'Changelog\n\n## Unreleased\n',
+                    'sdk/python/kfp/version.py': f"__version__ = '{sdk}'\n",
+                    'docs/sdk/versions.json': json.dumps(
+                        [{'title': docs, 'aliases': ['stable', 'latest']}],
+                        indent=4,
+                    ),
+                }
+                for relative, text in files.items():
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                runner = mock.create_autospec(core.CommandRunner, instance=True)
+                runner.dry_run = False
+                runner.capture.side_effect = [
+                    '',
+                    '{"default_branch":"main"}',
+                    tag,
+                ]
+                context = core.ReleaseContext(
+                    root=root,
+                    state=core.ReleaseState(root / 'state.json'),
+                    runner=runner,
+                    metadata=core.ReleaseMetadata.from_version(
+                        'minor', '3.2.0'
+                    ),
+                    fork_remote='git@github.com:testuser/pipelines.git',
+                    include_backend=True,
+                    include_sdk=True,
+                )
+                with mock.patch.object(
+                    steps,
+                    '_run_reviewed_commit',
+                    side_effect=AssertionError('Reached commit'),
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        steps.step_sync_master(context)
+                self.assertEqual(
+                    [call.args[0] for call in runner.run.call_args_list],
+                    [['git', 'checkout', 'main'], ['git', 'pull', '--ff-only']],
+                )
+                for relative, text in files.items():
+                    self.assertEqual((root / relative).read_text(), text)
+
+    def test_sync_preserves_reviewed_release_and_handles_missing_unreleased(
+        self,
+    ) -> None:
+        history = '## 3.1.0\n\nOlder notes.\n'
+        tagged = 'Changelog\n\n## 3.2.0\n\nPublished.'
+        synced = steps.sync_entry('Changelog\n\n' + history, tagged, '3.2.0')
+        self.assertEqual(synced, tagged + '\n\n' + history)
+        reviewed = synced.replace('Published.', 'Reviewed.')
+        self.assertEqual(steps.sync_entry(reviewed, tagged, '3.2.0'), reviewed)
+
+    def test_resumed_sync_stops_before_checkout_with_local_edits(self) -> None:
+        context = mock.Mock()
+        context.runner.dry_run = False
+        context.runner.capture.return_value = ' M sdk/python/kfp/version.py'
+        with self.assertRaisesRegex(RuntimeError, 'working tree is dirty'):
+            steps.step_sync_master(context)
+        context.runner.run.assert_not_called()
+
+    def test_sync_master_opens_pr_and_waits_for_merge(self) -> None:
         development_branch = getattr(self, 'development_branch', 'master')
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
 
             class SyncMasterRunner(core.CommandRunner):
-                def capture(self, command, cwd=None):
+                def capture(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    *,
+                    encoding: str | None = None,
+                ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return ''
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps(
                             {'default_branch': development_branch}
@@ -1271,7 +1380,7 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 context.runner.commands,
             )
             self.assertIn(
-                ['git', 'checkout', '3.2.0', '--', 'CHANGELOG.md'],
+                ['git', 'show', '3.2.0:CHANGELOG.md'],
                 context.runner.commands,
             )
             self.assertIn(
@@ -1296,21 +1405,56 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 context.runner, 'https://github.com/kubeflow/pipelines/pull/123'
             )
 
-    def test_sync_master_targets_main_after_rename(self):
+    def test_sync_master_targets_main_after_rename(self) -> None:
         self.development_branch = 'main'
         self.test_sync_master_opens_pr_and_waits_for_merge()
 
-    def test_sync_master_prompts_for_local_review_before_commit(self):
+    def test_sync_master_preserves_unreleased_and_prompts_before_commit(
+        self,
+    ) -> None:
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            changelog = root / 'CHANGELOG.md'
+            prefix = (
+                'Changelog\n\n## Unreleased\n\n### Upgrade notes\n\nRésumé.\n\n'
+            )
+            history = '## 3.1.0\n\nReviewed history.\n'
+            changelog.write_bytes((prefix + history).encode('utf-8'))
+            entry = '## 3.2.0 (2026-10-27)\n\n公開.\n\n'
+            tagged = 'Changelog\n\n' + entry + '## 3.1.0\n\nOld history.\n'
 
             class SyncMasterRunner(core.CommandRunner):
-                def run(self, command, cwd=None, check=True):
+                def run(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    check: bool = True,
+                ) -> subprocess.CompletedProcess[str]:
+                    if command == [
+                        'git',
+                        'checkout',
+                        '3.2.0',
+                        '--',
+                        'CHANGELOG.md',
+                    ]:
+                        changelog.write_text(tagged)
                     self.commands.append(command)
                     return subprocess.CompletedProcess(command, 0, '', '')
 
-                def capture(self, command, cwd=None):
+                def capture(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    *,
+                    encoding: str | None = None,
+                ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        if encoding != 'utf-8':
+                            raise AssertionError(
+                                'Expected UTF-8 tagged changelog'
+                            )
+                        return tagged
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps({'default_branch': 'master'})
                     if command[:3] == ['gh', 'pr', 'create']:
@@ -1337,6 +1481,10 @@ class SyncMasterStepTest(QualifiedPublicationTest):
 
             self.assertEqual((root / 'VERSION').read_bytes(), b'3.2.0\n')
 
+            self.assertEqual(
+                changelog.read_bytes(),
+                (prefix + entry + history).encode('utf-8'),
+            )
             status_index = context.runner.commands.index(
                 ['git', 'status', '--short']
             )
@@ -1352,19 +1500,35 @@ class SyncMasterStepTest(QualifiedPublicationTest):
             self.assertLess(status_index, commit_index)
             input_mock.assert_called()
 
-    def test_sync_master_skip_local_review_bypasses_commit_prompt(self):
+    def test_sync_master_skip_local_review_bypasses_commit_prompt(self) -> None:
         with TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            (root / 'CHANGELOG.md').write_text('Changelog\n')
             state = core.ReleaseState(root / 'state.json')
             state.answers['skip_local_review'] = True
 
             class SyncMasterRunner(core.CommandRunner):
-                def run(self, command, cwd=None, check=True):
+                def run(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    check: bool = True,
+                ) -> subprocess.CompletedProcess[str]:
                     self.commands.append(command)
                     return subprocess.CompletedProcess(command, 0, '', '')
 
-                def capture(self, command, cwd=None):
+                def capture(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    *,
+                    encoding: str | None = None,
+                ) -> str:
                     self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return (
+                            'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
+                        )
                     if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
                         return json.dumps({'default_branch': 'master'})
                     if command[:3] == ['gh', 'pr', 'create']:
@@ -1392,6 +1556,147 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 ['git', 'status', '--short'], context.runner.commands
             )
             input_mock.assert_not_called()
+
+    def _sync_sdk_files(self, include_sdk: bool) -> tuple[str, str, str]:
+        """Sync 3.2.0 over a 3.1.0 checkout.
+
+        Returns version.py as the version bump container saw it, then
+        version.py and versions.json as they were committed.
+        """
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / 'CHANGELOG.md').write_text('Changelog\n')
+            version_file = root / 'sdk/python/kfp/version.py'
+            version_file.parent.mkdir(parents=True)
+            version_file.write_text("__version__ = '3.1.0'\n")
+            docs_versions = root / 'docs/sdk/versions.json'
+            docs_versions.parent.mkdir(parents=True)
+            docs_versions.write_text(
+                json.dumps(
+                    [
+                        {
+                            'version': 'https://kubeflow-pipelines.readthedocs.io/en/sdk-3.1.0/',
+                            'title': '3.1.0',
+                            'aliases': ['stable', 'latest'],
+                        }
+                    ],
+                    indent=4,
+                )
+            )
+            state = core.ReleaseState(root / 'state.json')
+            state.answers['skip_local_review'] = True
+            seen_by_bump = []
+
+            class SyncMasterRunner(core.CommandRunner):
+                def run(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    check: bool = True,
+                ) -> subprocess.CompletedProcess[str]:
+                    self.commands.append(command)
+                    if command[:2] == ['docker', 'run']:
+                        seen_by_bump.append(version_file.read_text())
+                    return subprocess.CompletedProcess(command, 0, '', '')
+
+                def capture(
+                    self,
+                    command: list[str],
+                    cwd: Path | None = None,
+                    *,
+                    encoding: str | None = None,
+                ) -> str:
+                    self.commands.append(command)
+                    if command == ['git', 'show', '3.2.0:CHANGELOG.md']:
+                        return (
+                            'Changelog\n\n## 3.2.0 (2026-10-27)\n\nPublished.'
+                        )
+                    if command == ['gh', 'api', 'repos/kubeflow/pipelines']:
+                        return json.dumps({'default_branch': 'main'})
+                    if command[:3] == ['gh', 'pr', 'create']:
+                        return 'https://github.com/kubeflow/pipelines/pull/123'
+                    return ''
+
+            context = core.ReleaseContext(
+                root=root,
+                state=state,
+                runner=SyncMasterRunner(dry_run=False),
+                metadata=core.ReleaseMetadata.from_version('minor', '3.2.0'),
+                fork_remote='git@github.com:testuser/pipelines.git',
+                include_backend=True,
+                include_sdk=include_sdk,
+            )
+            with (
+                mock.patch.object(steps, 'watch_pr_ci'),
+                mock.patch.object(steps, 'wait_for_pr_merge'),
+            ):
+                steps.step_sync_master(context)
+
+            self.assertEqual(len(seen_by_bump), 1)
+            return (
+                seen_by_bump[0],
+                version_file.read_text(),
+                docs_versions.read_text(),
+            )
+
+    def test_promote_listed_sdk_docs_without_duplicating_entry(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            menu = Path(tmpdir) / 'versions.json'
+            entries = [
+                {'title': '3.2.0', 'aliases': ['preview']},
+                {'title': '3.1.0', 'aliases': ['stable', 'lts']},
+                {'title': '3.0.0', 'aliases': ['latest']},
+            ]
+            menu.write_text(json.dumps(entries))
+            steps._update_sdk_docs_versions(menu, '3.2.0')
+            promoted = menu.read_text()
+            self.assertEqual(
+                json.loads(promoted),
+                [
+                    {
+                        'title': '3.2.0',
+                        'aliases': ['preview', 'stable', 'latest'],
+                    },
+                    {'title': '3.1.0', 'aliases': ['lts']},
+                    {'title': '3.0.0', 'aliases': []},
+                ],
+            )
+            steps._update_sdk_docs_versions(menu, '3.2.0')
+            self.assertEqual(menu.read_text(), promoted)
+
+    def test_sync_master_updates_sdk_version_before_generating_clients(
+        self,
+    ) -> None:
+        seen_by_bump, version, docs_versions = self._sync_sdk_files(
+            include_sdk=True
+        )
+
+        self.open_docs.assert_called_once()
+        self.assertEqual(
+            self.open_docs.call_args.args[0].full_url,
+            self.response.geturl.return_value,
+        )
+        self.assertEqual(version, "__version__ = '3.2.0'\n")
+        # The bump stamps the Python API client with the version in version.py.
+        self.assertEqual(seen_by_bump, "__version__ = '3.2.0'\n")
+        self.assertEqual(
+            [
+                (entry['title'], entry['aliases'])
+                for entry in json.loads(docs_versions)
+            ],
+            [('3.2.0', ['stable', 'latest']), ('3.1.0', [])],
+        )
+
+    def test_sync_master_keeps_sdk_version_for_backend_only_release(
+        self,
+    ) -> None:
+        _, version, docs_versions = self._sync_sdk_files(include_sdk=False)
+        self.open_docs.assert_not_called()
+
+        self.assertEqual(version, "__version__ = '3.1.0'\n")
+        self.assertEqual(
+            [entry['title'] for entry in json.loads(docs_versions)], ['3.1.0']
+        )
 
 
 class PrepareReleaseBranchStepTest(unittest.TestCase):

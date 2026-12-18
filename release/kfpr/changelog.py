@@ -1,0 +1,287 @@
+"""Merge published changelog entries without reformatting development notes."""
+
+import re
+from collections import Counter
+from collections.abc import Hashable, Iterator
+from io import StringIO
+from typing import TYPE_CHECKING
+
+from .github_api import REPO
+
+if TYPE_CHECKING:
+    from markdown_it.rules_inline import StateInline
+
+
+def _markdown_lines(text: str) -> list[str]:
+    """Match MarkdownIt's LF, CR and CRLF boundaries without changing the text."""
+    return StringIO(text, newline='').readlines()
+
+
+def _sections(lines: list[str], env: dict) -> Iterator[tuple[str, int, int]]:
+    """Find level-two headings outside code samples."""
+    from markdown_it import MarkdownIt
+
+    headings = [
+        token.map[0]
+        for token in MarkdownIt('commonmark').parse(''.join(lines), env)
+        if token.type == 'heading_open'
+        and token.tag == 'h2'
+        and token.level == 0
+    ]
+    for start, end in zip(headings, headings[1:] + [len(lines)]):
+        yield lines[start].strip(), start, end
+
+
+def _notes(lines: list[str], env: dict) -> Iterator[tuple[Hashable, int, int]]:
+    """Identify whole paragraphs and list items by heading path and source
+    text."""
+    from markdown_it import MarkdownIt
+
+    scope: dict[int, str] = {}
+    # Reference definitions can live anywhere in the original document.
+    parser = MarkdownIt('commonmark')
+    for token in parser.parse(''.join(lines)):
+        if token.type == 'heading_open' and token.level == 0:
+            depth = int(token.tag[1:])
+            scope = {
+                level: title for level, title in scope.items() if level < depth
+            }
+            scope[depth] = lines[token.map[0]].strip()
+        elif (token.type, token.level) in (
+            ('paragraph_open', 0),
+            ('list_item_open', 1),
+        ):
+            start, end = token.map
+            source = ''.join(lines[start:end]).rstrip()
+            targets = [
+                (
+                    link.attrGet('href') or link.attrGet('src'),
+                    link.attrGet('title'),
+                )
+                for block in parser.parse(source, dict(env))
+                for link in block.children or []
+                if link.type in ('link_open', 'image')
+            ]
+            key = (tuple(scope.values()), source, tuple(targets))
+            yield key, start, end
+
+
+def _remaining_notes(
+    lines: list[str],
+    published: list[str],
+    development_env: dict,
+    release_env: dict,
+) -> list[str]:
+    """Keep new or edited notes, including changes within a shared list."""
+    from markdown_it import MarkdownIt
+
+    shipped = Counter(key for key, _, _ in _notes(published, release_env))
+    remaining = lines.copy()
+    for key, start, end in _notes(lines, development_env):
+        if not shipped[key]:
+            continue
+        shipped[key] -= 1
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        remaining[start:end] = [''] * (end - start)
+
+    # Remove only headings emptied by the sync. Process children before parents.
+    headings = [
+        token
+        for token in MarkdownIt('commonmark').parse(''.join(lines))
+        if token.type == 'heading_open' and token.level == 0
+    ]
+    for heading in reversed(headings):
+        start, end = heading.map
+        stop = next(
+            (
+                h.map[0]
+                for h in headings
+                if h.map[0] > start and h.tag <= heading.tag
+            ),
+            len(lines),
+        )
+        body = remaining[end:stop]
+        if '' in body and not ''.join(body).strip():
+            remaining[start:stop] = [''] * (stop - start)
+    return remaining
+
+
+def _shared_definitions(lines: list[str], kept: list[str], env: dict) -> str:
+    """Keep definitions in removed items if another block still uses them."""
+    from markdown_it import MarkdownIt
+
+    # Removed lines are empty placeholders, so original token maps still apply.
+    removed = {
+        key: ref['map'][0]
+        for key, ref in env.get('references', {}).items()
+        if not kept[ref['map'][0]]
+    }
+    if not removed:
+        return ''
+
+    parser = MarkdownIt(
+        'commonmark', {'inline_definitions': True, 'store_labels': True}
+    )
+    blocks = parser.parse(''.join(lines))
+    used = {
+        child.meta.get('label')
+        for block in blocks
+        if block.type == 'inline' and kept[block.map[0]]
+        for child in block.children or []
+    }
+    definitions = []
+    for block in blocks:
+        if block.type != 'definition':
+            continue
+        meta = block.meta
+        key = meta['id']
+        if key in used and removed.get(key) == block.map[0]:
+            # Lift out of the list without copying its indentation or markers.
+            dest = _destination(meta['url'], meta['title'])
+            definitions.append(f'[{meta["label"]}]: {dest}\n')
+    return ''.join(definitions)
+
+
+def _destination(href: str, title: str | None) -> str:
+    dest = f'<{href}>'
+    if title:
+        escaped = title.replace('\\', '\\\\').replace('"', '\\"')
+        dest += f' "{escaped}"'
+    return dest
+
+
+def _pin_links(entry: str, version: str, env: dict) -> str:
+    """Inline references from the full tag and pin relative link targets."""
+    from markdown_it import MarkdownIt
+    from markdown_it.rules_inline import image, link
+
+    base = f'https://github.com/{REPO}/blob/{version}/'
+    parser = MarkdownIt(
+        'commonmark', {'inline_definitions': True, 'store_labels': True}
+    )
+    lines = _markdown_lines(entry)
+    edits: list[tuple[int, int, str]] = []
+
+    def record_link(state: 'StateInline', silent: bool) -> bool:
+        # Delegate Markdown syntax (including nested labels and escapes) to
+        # the parser. Record only destination edits to preserve authored text.
+        start = state.pos
+        is_image = state.src[start] == '!'
+        rule = image if is_image else link
+        count = len(state.tokens)
+        if not rule(state, silent):
+            return False
+        if silent or state.src != source:
+            return True
+        token = next(
+            t for t in state.tokens[count:] if t.type in ('link_open', 'image')
+        )
+        href = token.attrGet('src' if is_image else 'href') or ''
+        relative = href and not re.match(
+            r'^(?:[a-zA-Z][\w+.-]*:|[/#?]|\.\./)', href
+        )
+        label_end = (
+            state.md.helpers.parseLinkLabel(state, start + int(is_image)) + 1
+        )
+        if token.meta.get('label'):
+            if relative:
+                href = base + href.removeprefix('./')
+            dest = _destination(href, token.attrGet('title'))
+            edits.append((label_end, state.pos, f'({dest})'))
+        elif relative:
+            dest = label_end + 1
+            while state.src[dest].isspace() or state.src[dest] == '<':
+                dest += 1
+            skip = 2 if state.src.startswith('./', dest) else 0
+            edits.append((dest, dest + skip, base))
+        return True
+
+    # Work on the original lines rather than re-rendering Markdown tokens.
+    blocks = parser.parse(entry)
+    parser.inline.ruler.at('link', record_link)
+    parser.inline.ruler.disable('image')  # record_link dispatches both forms.
+    for block in reversed(blocks):
+        if block.type not in ('inline', 'definition'):
+            continue
+        start, end = block.map
+        if block.type == 'definition':
+            # Imported definitions must never shadow development/history links.
+            del lines[start:end]
+            continue
+        # Only block parsing knows which quote/list prefixes are Markdown
+        # syntax. Map the normalized inline offsets back to the original
+        # lines so untouched text, indentation and line endings survive.
+        source = block.content
+        edits.clear()
+        parser.parseInline(source, env)
+        if not edits:
+            continue
+        raw = lines[start:end]
+        offsets = []
+        for pos, content in enumerate(source.split('\n')):
+            # Tabs in a container prefix may turn into leading spaces.
+            text = content.lstrip(' \t')
+            column = raw[pos].rindex(text) - (len(content) - len(text))
+            offsets.append(column)
+
+        def location(offset: int) -> tuple[int, int]:
+            row = source.count('\n', 0, offset)
+            col = offset - source.rfind('\n', 0, offset) - 1
+            return row, offsets[row] + col
+
+        for left, right, replacement in sorted(edits, reverse=True):
+            first, begin = location(left)
+            last, finish = location(right)
+            raw[first : last + 1] = [
+                raw[first][:begin] + replacement + raw[last][finish:]
+            ]
+        lines[start:end] = raw
+    return ''.join(lines).rstrip()
+
+
+def sync_entry(text: str, tagged: str, version: str) -> str:
+    """Import one tagged release and retain later development edits."""
+    lines = _markdown_lines(text)
+    release = _markdown_lines(tagged)
+    heading = re.compile(rf'^## {re.escape(version)}(?:\s|$)')
+    development_env: dict = {}
+    release_env: dict = {}
+    unreleased = None
+    insert = len(lines)
+    for title, start, end in _sections(lines, development_env):
+        if heading.match(title):
+            return text
+        if title == '## Unreleased':
+            unreleased = start + 1
+            insert = end
+        elif insert == len(lines):
+            insert = start
+
+    for title, start, end in _sections(release, release_env):
+        if heading.match(title):
+            break
+    else:
+        raise ValueError(f'Missing CHANGELOG.md section for {version} in tag')
+
+    entry = _pin_links(
+        ''.join(release[start:end]).rstrip(), version, release_env
+    )
+    before = lines[:insert]
+    if unreleased is not None:
+        before[unreleased:] = _remaining_notes(
+            lines[unreleased:insert],
+            release[start + 1 : end],
+            development_env,
+            release_env,
+        )
+        definitions = _shared_definitions(
+            lines, before + lines[insert:], development_env
+        )
+        if definitions:
+            before.insert(unreleased, '\n' + definitions + '\n')
+    prefix = ''.join(before)
+    suffix = ''.join(lines[insert:])
+    if prefix and not prefix.endswith('\n\n'):
+        prefix += '\n' if prefix.endswith('\n') else '\n\n'
+    return prefix + entry + ('\n\n' + suffix if suffix else '\n')

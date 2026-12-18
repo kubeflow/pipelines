@@ -1127,6 +1127,24 @@ Thus 2.17.3 can become latest after 2.17.2, but cannot replace stable 2.18.0 or 
 Malformed or unavailable discovery stops publication; dry runs perform no query.
 SDK GitHub releases always use `--latest=false` to preserve the shared backend designation.
 
+For major and minor releases, `sync-master` updates the backend version on the
+development branch. When the release includes the SDK, it also updates the SDK
+version and the SDK documentation version menu. Before starting sync, activate
+and build the SDK tag on Read the Docs. Sync checks that the exact
+`https://kubeflow-pipelines.readthedocs.io/en/sdk-<version>/` URL returns HTTP
+200 without redirecting before promoting the stable and latest aliases.
+
+Sync inserts the tagged section below `## Unreleased` in `CHANGELOG.md`.
+It removes already published paragraphs and list items from the same headings
+under `Unreleased`, keeping new or edited guidance, including changes to link
+destinations. Sync resolves reference links against the whole tagged changelog
+and writes them inline to avoid label collisions. Relative Markdown links in
+the imported section point to files at the release tag. Earlier history and
+any existing section for that version stay untouched. Start or resume sync
+with a clean working tree. Before creating the sync branch or generating files,
+kfpr validates the tagged changelog and refuses to downgrade the development
+version or, for combined releases, the SDK version or stable/latest docs.
+
 Maintenance patches still leave development-branch version files, changelog and Read the Docs
 defaults unchanged. At the final website checkpoint, update the installation shortcode to the published
 backend release when GitHub marks it Latest. A patch on an older maintenance line

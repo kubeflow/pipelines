@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import qualification, rtd
+from .changelog import sync_entry
 from .commands import (
     image_workflow_command,
     kfp_kubernetes_docs_build_command,
@@ -42,7 +43,7 @@ from .landed_attestation import (
     superseded_ci_bookkeeping,
     verify_landed_attestation,
 )
-from .metadata import ReleaseMetadata
+from .metadata import VERSION_RE, ReleaseMetadata
 from .notes import render_notes
 from .packages import clean_legacy_distributions, validate_legacy_wheels
 from .previews import _write_atomic, has_conflicts, regenerate_preview
@@ -91,7 +92,9 @@ def manual_checklist(
     if step_id == 'confirm-rtd':
         checklist = f"""ReadTheDocs manual checkpoint:
 1. Open https://app.readthedocs.org/projects/kubeflow-pipelines/
-2. Confirm {metadata.release_branch} build succeeded.
+2. Confirm {metadata.release_branch} build succeeded. For a major or minor release,
+   activate and build {metadata.sdk_tag} and check that
+   https://kubeflow-pipelines.readthedocs.io/en/{metadata.sdk_tag}/ loads without redirecting.
 3. Set Default version to {metadata.release_branch}.
 4. Set Default branch to {metadata.release_branch}."""
         if consolidated is not True:
@@ -922,25 +925,25 @@ def _replace(path: Path, pattern: str, replacement: str) -> None:
 def _update_sdk_docs_versions(path: Path, version: str) -> None:
     if not path.exists():
         return
-    text = path.read_text()
-    if f'"title": "{version}"' in text:
-        return
-    text = re.sub(
-        r'"aliases": \[\s*"stable",\s*"latest"\s*\]',
-        '"aliases": []',
-        text,
-        count=1,
-    )
-    entry = f'''    {{
-      "version": "https://kubeflow-pipelines.readthedocs.io/en/sdk-{version}/",
-      "title": "{version}",
-      "aliases": [
-        "stable",
-        "latest"
-      ]
-    }},
-'''
-    path.write_text(text.replace('[\n', '[\n' + entry, 1))
+    entries = json.loads(path.read_text(encoding='utf-8'))
+    target = next((item for item in entries if item['title'] == version), None)
+    if target is None:
+        target = {
+            'version': f'https://kubeflow-pipelines.readthedocs.io/en/sdk-{version}/',
+            'title': version,
+        }
+        entries.insert(0, target)
+
+    # A listed version need not own either public alias yet.
+    public = ('stable', 'latest')
+    for item in entries:
+        aliases = item.get('aliases', [])
+        if item is target or any(alias in public for alias in aliases):
+            item['aliases'] = [
+                alias for alias in aliases if alias not in public
+            ]
+    target['aliases'].extend(public)
+    path.write_text(json.dumps(entries, indent=4) + '\n', encoding='utf-8')
 
 
 def _update_kfp_kubernetes_docs_versions(path: Path, version: str) -> None:
@@ -1289,6 +1292,19 @@ def _refresh_uv_release_packages(
         )
 
 
+_SDK_VERSION_PATTERN = r"__version__\s*=\s*['\"]([^'\"]+)['\"]"
+
+
+def _set_sdk_version(root: Path, version: str) -> None:
+    """Set the SDK package version and list it in the SDK docs version menu."""
+    _replace(
+        root / 'sdk/python/kfp/version.py',
+        _SDK_VERSION_PATTERN,
+        f"__version__ = '{version}'",
+    )
+    _update_sdk_docs_versions(root / 'docs/sdk/versions.json', version)
+
+
 def _update_sdk_version_files(
     context: ReleaseContext, selected: ReleaseRange | None = None
 ) -> None:
@@ -1308,11 +1324,7 @@ def _update_sdk_version_files(
     if context.runner.dry_run:
         print(f'[dry-run] would update SDK version files to {metadata.tag}')
     else:
-        _replace(
-            root / 'sdk/python/kfp/version.py',
-            r"__version__\s*=\s*['\"]([^'\"]+)['\"]",
-            f"__version__ = '{metadata.tag}'",
-        )
+        _set_sdk_version(root, metadata.tag)
         if not consolidated:
             _replace(
                 root / 'kubernetes_platform/python/kfp/kubernetes/__init__.py',
@@ -1354,7 +1366,6 @@ def _update_sdk_version_files(
                 r'kfp>=[^,\n]+,<\d+',
                 f'kfp>={metadata.tag},<{next_major}',
             )
-        _update_sdk_docs_versions(root / 'docs/sdk/versions.json', metadata.tag)
         if not consolidated:
             _update_kfp_kubernetes_docs_versions(
                 root / 'kubernetes_platform/python/docs/conf.py', metadata.tag
@@ -2123,6 +2134,42 @@ def step_create_backend_release(context: ReleaseContext) -> None:
     )
 
 
+def _check_sync_versions(context: ReleaseContext) -> None:
+    """Reject delayed releases that would downgrade development metadata."""
+    root = context.root
+    target = context.metadata
+
+    def check(source: str, version: str) -> None:
+        match = re.fullmatch(VERSION_RE, version.removeprefix('v'))
+        if not match:
+            raise ValueError(f'Cannot compare {source} version {version!r}')
+        if tuple(map(int, match.groups())) > (
+            target.major,
+            target.minor,
+            target.patch,
+        ):
+            raise ValueError(
+                f'Refusing to sync {target.tag}: {source} already uses {version}'
+            )
+
+    backend = root / 'VERSION'
+    if backend.is_file():
+        check('VERSION', backend.read_text(encoding='utf-8').strip())
+    if not context.include_sdk:
+        return
+    sdk = root / 'sdk/python/kfp/version.py'
+    if sdk.is_file():
+        match = re.search(_SDK_VERSION_PATTERN, sdk.read_text(encoding='utf-8'))
+        if not match:
+            raise ValueError('Cannot read SDK version from version.py')
+        check('SDK', match.group(1))
+    menu = root / 'docs/sdk/versions.json'
+    if menu.is_file():
+        for entry in json.loads(menu.read_text(encoding='utf-8')):
+            if {'stable', 'latest'}.intersection(entry.get('aliases', [])):
+                check('SDK docs', entry['title'])
+
+
 def step_sync_master(context: ReleaseContext) -> None:
     """Sync release version to the upstream default branch.
 
@@ -2135,21 +2182,55 @@ def step_sync_master(context: ReleaseContext) -> None:
             'Patch release: preserving development version and changelog; no sync required.'
         )
         return
-    _ensure_release_tag(context, context.metadata.tag)
     metadata = context.metadata
     root = context.root
+    # A resumed run may have completed preflight in an earlier session.
+    if not context.runner.dry_run and context.runner.capture(
+        ['git', 'status', '--porcelain'], cwd=root
+    ):
+        raise RuntimeError(
+            'git working tree is dirty; commit or stash changes before sync'
+        )
+    if context.include_sdk and not context.runner.dry_run:
+        # A release-branch build does not guarantee the SDK menu target exists.
+        rtd.verify_tag_url(metadata.sdk_tag)
+    _ensure_release_tag(context, metadata.tag)
     development_branch = upstream_default_branch(context.runner, root)
     branch = f'chore-release-{metadata.tag}-{development_branch}'
 
     context.runner.run(['git', 'checkout', development_branch], cwd=root)
     context.runner.run(['git', 'pull', '--ff-only'], cwd=root)
+
+    # Validate against the updated development checkout before creating the
+    # named branch. A rejected input must leave the next attempt unblocked.
+    tagged = context.runner.capture(
+        ['git', 'show', f'{metadata.tag}:CHANGELOG.md'],
+        cwd=root,
+        encoding='utf-8',
+    )
+    changelog = root / 'CHANGELOG.md'
+    if not context.runner.dry_run:
+        _check_sync_versions(context)
+        original = changelog.read_text(encoding='utf-8')
+        updated = sync_entry(original, tagged, metadata.tag)
+
     context.runner.run(['git', 'checkout', '-b', branch], cwd=root)
 
     # Keep VERSION compatible with the repository end-of-file formatting hook.
     if context.runner.dry_run:
         print(f'[dry-run] would write VERSION: {metadata.tag}')
     else:
+        if updated != original:
+            _write_atomic(changelog, updated.encode('utf-8'))
         (root / 'VERSION').write_text(metadata.tag + '\n')
+
+    # The version bump below generates the Python API client, which takes its
+    # package version from the SDK, so the SDK version has to change first.
+    if context.include_sdk:
+        if context.runner.dry_run:
+            print(f'[dry-run] would set the SDK version: {metadata.tag}')
+        else:
+            _set_sdk_version(root, metadata.tag)
 
     release_image_tag = (
         'master'
@@ -2161,9 +2242,6 @@ def step_sync_master(context: ReleaseContext) -> None:
             root, metadata.release_branch, release_image_tag
         ),
         cwd=root,
-    )
-    context.runner.run(
-        ['git', 'checkout', metadata.tag, '--', 'CHANGELOG.md'], cwd=root
     )
     context.runner.run(['git', 'add', '-A'], cwd=root)
     _run_reviewed_commit(
