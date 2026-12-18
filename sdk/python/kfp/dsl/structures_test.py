@@ -707,6 +707,33 @@ class TestConvertDurationToSeconds(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsupported duration unit:'):
             structures.convert_duration_to_seconds('1 year')
 
+    @parameterized.parameters(
+        ['1 ms', '500 milliseconds', '1 month', '2 months', '1 hourz', '1 H']
+    )
+    def test_unit_with_supported_first_letter_raises(self, duration: str):
+        with self.assertRaisesRegex(ValueError, 'Unsupported duration unit:'):
+            structures.convert_duration_to_seconds(duration)
+
+    @parameterized.parameters(
+        [
+            ('30 sec', 30),
+            ('30 secs', 30),
+            ('1 second', 1),
+            ('5 min', 300),
+            ('5 mins', 300),
+            ('1 minute', 60),
+            ('2 hr', 7200),
+            ('2 hrs', 7200),
+            ('1 day', 86400),
+            ('1 week', 604800),
+            ('2 weeks', 1209600),
+        ]
+    )
+    def test_supported_unit_spellings(self, duration: str, seconds: int):
+        self.assertEqual(
+            structures.convert_duration_to_seconds(duration), seconds
+        )
+
     @parameterized.parameters(['0.5s', '2.5s', '1.5s'])
     def test_non_whole_second_result_raises(self, duration: str):
         with self.assertRaisesRegex(
