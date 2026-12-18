@@ -141,8 +141,15 @@ jobs:
             cache_enabled: "false"
             proxy: "true"
             test_label: "E2EProxy"
+          # Failing fixtures assert that cleanup runs after an upstream failure,
+          # which depends on Argo exit hooks, so cover both supported versions.
           - k8s_version: "v1.36.1"
             cache_enabled: "false"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_compatibility_version }}"
+            test_label: "E2EFailure"
+          - k8s_version: "v1.36.1"
+            cache_enabled: "false"
+            argo_version: "${{ needs.image-artifacts-ready.outputs.argo_version }}"
             test_label: "E2EFailure"
           - k8s_version: "v1.36.1"
             cache_enabled: "true"

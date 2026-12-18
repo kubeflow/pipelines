@@ -183,11 +183,17 @@ from test_data.sdk_compiled_pipelines.valid.essential.container_no_input import 
 from test_data.sdk_compiled_pipelines.valid.essential.dict_input import (
     dict_input,
 )
+from test_data.sdk_compiled_pipelines.valid.essential.exit_tasks_sharing_producer import (
+    my_pipeline as exit_tasks_sharing_producer_pipeline,
+)
 from test_data.sdk_compiled_pipelines.valid.essential.lightweight_python_functions_pipeline import (
     pipeline as lightweight_python_pipeline,
 )
 from test_data.sdk_compiled_pipelines.valid.essential.lightweight_python_functions_with_outputs import (
     pipeline as lightweight_python_with_outputs_pipeline,
+)
+from test_data.sdk_compiled_pipelines.valid.essential.multi_upstream_ignore_upstream_failure import (
+    my_pipeline as multi_upstream_ignore_upstream_failure_pipeline,
 )
 from test_data.sdk_compiled_pipelines.valid.essential.pipeline_with_after import (
     my_pipeline as after_pipeline,
@@ -215,6 +221,9 @@ from test_data.sdk_compiled_pipelines.valid.essential.pipeline_with_params_conta
 )
 from test_data.sdk_compiled_pipelines.valid.essential.pipeline_with_reused_component import (
     my_pipeline as reused_component_pipeline,
+)
+from test_data.sdk_compiled_pipelines.valid.failing.multi_upstream_ignore_upstream_failure_with_failing_producer import (
+    my_pipeline as multi_upstream_ignore_upstream_failure_with_failing_producer_pipeline,
 )
 from test_data.sdk_compiled_pipelines.valid.failing.pipeline_with_exit_handler import (
     my_pipeline as exit_handler_pipeline,
@@ -1197,6 +1206,27 @@ class TestPipelineCompilation:
                 pipeline_func_args={'sample_input': 'test message'},
                 compiled_file_name='pipeline_with_task_using_ignore_upstream_failure.yaml',
                 expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/pipeline_with_task_using_ignore_upstream_failure.yaml',
+            ),
+            TestData(
+                pipeline_name='multi-upstream-ignore-upstream-failure',
+                pipeline_func=multi_upstream_ignore_upstream_failure_pipeline,
+                pipeline_func_args=None,
+                compiled_file_name='multi_upstream_ignore_upstream_failure.yaml',
+                expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/essential/multi_upstream_ignore_upstream_failure.yaml',
+            ),
+            TestData(
+                pipeline_name='multi-upstream-ignore-upstream-failure-with-failing-producer',
+                pipeline_func=multi_upstream_ignore_upstream_failure_with_failing_producer_pipeline,
+                pipeline_func_args=None,
+                compiled_file_name='multi_upstream_ignore_upstream_failure_with_failing_producer.yaml',
+                expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/failing/multi_upstream_ignore_upstream_failure_with_failing_producer.yaml',
+            ),
+            TestData(
+                pipeline_name='exit-tasks-sharing-producer',
+                pipeline_func=exit_tasks_sharing_producer_pipeline,
+                pipeline_func_args=None,
+                compiled_file_name='exit_tasks_sharing_producer.yaml',
+                expected_compiled_file_path=f'{_VALID_PIPELINE_FILES}/essential/exit_tasks_sharing_producer.yaml',
             ),
             TestData(
                 pipeline_name='pipeline-with-concat-placeholder',
