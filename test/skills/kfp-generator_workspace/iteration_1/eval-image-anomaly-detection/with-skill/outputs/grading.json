@@ -1,0 +1,26 @@
+{
+  "assertion_results": [
+    {
+      "text": "Pipeline file exists on disk",
+      "passed": true,
+      "evidence": "Found pipeline file at /home/shristi/pipelines/test/skills/kfp-generator_workspace/iteration_1/eval-image-anomaly-detection/with-skill/outputs/pipeline.py"
+    },
+    {
+      "text": "Pipeline compiles successfully into a valid KFP v2 YAML workflow",
+      "passed": true,
+      "evidence": ""
+    },
+    {
+      "text": "Compiled YAML artifact generated successfully",
+      "passed": true,
+      "evidence": "Found artifact /home/shristi/pipelines/test/skills/kfp-generator_workspace/iteration_1/eval-image-anomaly-detection/with-skill/outputs/pipeline.py.yaml (19072 bytes)"
+    }
+  ],
+  "summary": {
+    "passed": 3,
+    "failed": 0,
+    "total": 3,
+    "pass_rate": 1.0
+  }
+
+}
