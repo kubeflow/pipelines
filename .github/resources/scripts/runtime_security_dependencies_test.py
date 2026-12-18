@@ -67,12 +67,6 @@ class RuntimeSecurityDependenciesTest(unittest.TestCase):
         version = (
             (ROOT / 'frontend/.nvmrc').read_text().strip().removeprefix('v')
         )
-        if version.startswith('26.'):
-            self.assertGreaterEqual(
-                tuple(map(int, version.split('.'))),
-                (26, 15, 1),
-                'CVE-2026-143945',
-            )
         self.assertRegex(
             frontend,
             rf'(?m)^FROM node:{re.escape(version)}-alpine@sha256:[0-9a-f]{{64}} AS pinned-runtime$',
@@ -80,6 +74,17 @@ class RuntimeSecurityDependenciesTest(unittest.TestCase):
         self.assertIn(
             f'ARG CUSTOM_TAG=${{RUNTIME_TAG#{version}-alpine}}', frontend
         )
+
+    def test_frontend_node_cve_2026_143945_floor(self) -> None:
+        version = (
+            (ROOT / 'frontend/.nvmrc').read_text().strip().removeprefix('v')
+        )
+        if version.startswith('26.'):
+            self.assertGreaterEqual(
+                tuple(map(int, version.split('.'))),
+                (26, 15, 1),
+                'CVE-2026-143945',
+            )
 
     def test_cert_manager_install_paths_use_qualified_release(self):
         makefile = (ROOT / 'backend/Makefile').read_text()
