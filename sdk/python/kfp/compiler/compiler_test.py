@@ -1015,6 +1015,41 @@ class TestCompilePipeline(parameterized.TestCase):
             ):
                 task = print_and_return(text='Hello')
 
+    def test_pipeline_int_default_above_max_safe_int_raises(self):
+
+        @dsl.component
+        def comp(x: int) -> int:
+            return x
+
+        with self.assertRaisesRegex(ValueError, 'str instead'):
+
+            @dsl.pipeline
+            def my_pipeline(ts: int = 2**53):
+                comp(x=ts)
+
+    def test_component_int_default_above_max_safe_int_raises(self):
+        with self.assertRaisesRegex(ValueError, 'str instead'):
+
+            @dsl.component
+            def comp(x: int = 2**53) -> int:
+                return x
+
+            @dsl.pipeline
+            def my_pipeline():
+                comp()
+
+    def test_task_int_constant_above_max_safe_int_raises(self):
+
+        @dsl.component
+        def comp(x: int) -> int:
+            return x
+
+        with self.assertRaisesRegex(ValueError, 'str instead'):
+
+            @dsl.pipeline
+            def my_pipeline():
+                comp(x=2**53)
+
     def test_pipeline_reusing_other_pipeline_multiple_times(self):
 
         @dsl.pipeline()

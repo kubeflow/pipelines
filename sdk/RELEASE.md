@@ -128,6 +128,10 @@
 
 ## Bug fixes and other changes
 
+* Integer parameter defaults and constants outside ±(2**53 - 1) now raise a
+  `ValueError` at compile time instead of being silently rounded to a float
+  (#16505).
+
 * Reject non-finite float values (`nan`, `inf`, `-inf`) in `dsl.If`, `dsl.Elif` and
   `dsl.Condition` comparisons with a clear `ValueError` at compile time, instead of
   generating an invalid CEL condition.
