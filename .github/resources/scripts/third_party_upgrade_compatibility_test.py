@@ -25,6 +25,16 @@ import third_party_upgrade_compatibility as compatibility
 
 
 class CompatibilityTest(unittest.TestCase):
+    def test_root_browse_propagates_late_page_failure(self):
+        def pages(**parameters):
+            yield {'CommonPrefixes': [{'Prefix': 'shared/'}]}
+            raise RuntimeError('Failed to fetch next page')
+
+        user = Mock()
+        user.get_paginator.return_value.paginate.side_effect = pages
+        with self.assertRaisesRegex(RuntimeError, 'Failed to fetch next page'):
+            compatibility.verify_root_browse(user)
+
     def test_secret_credentials_string_and_encoded_data(self):
         self.assertEqual(
             compatibility.secret_credentials(
@@ -170,8 +180,9 @@ class CompatibilityTest(unittest.TestCase):
                 'seed_old_store',
                 return_value=(('user', 'key'), 'pvc'),
             ) as seed,
-            patch.object(compatibility, 'upgrade_store') as upgrade,
-            patch.object(compatibility, 'exercise_profile', return_value={}),
+            patch.object(
+                compatibility, 'exercise_profile', return_value={}
+            ) as profile,
             patch.object(compatibility, 'verify_after_restart'),
             patch.object(compatibility, 'write_result') as result,
         ):
@@ -182,7 +193,12 @@ class CompatibilityTest(unittest.TestCase):
             / compatibility.SEAWEED.relative_to(compatibility.ROOT),
         )
         self.assertEqual(seed.call_args.args[1], 'baseline:4.49')
-        upgrade.assert_called_once_with('candidate:4.50')
+        profile.assert_called_once_with(
+            ('user', 'key'),
+            Path('evidence'),
+            Path('baseline'),
+            'candidate:4.50',
+        )
         result.assert_called_once_with(
             Path('evidence'), 'baseline:4.49', 'candidate:4.50', 'pvc'
         )
@@ -238,6 +254,8 @@ class CompatibilityTest(unittest.TestCase):
                 compatibility, 'sync_profile', return_value=secret
             ) as sync,
             patch.object(compatibility, 'client'),
+            patch.object(compatibility, 'verify_root_browse') as browse,
+            patch.object(compatibility, 'upgrade_store') as upgrade,
             patch.object(compatibility, 'verify_payload'),
             patch.object(compatibility, 'verify_state'),
             patch.object(
@@ -246,7 +264,10 @@ class CompatibilityTest(unittest.TestCase):
         ):
             self.assertEqual(
                 compatibility.exercise_profile(
-                    ('admin', 'key'), Path(directory)
+                    ('admin', 'key'),
+                    Path(directory),
+                    Path('baseline'),
+                    'candidate:4.55',
                 ),
                 secret,
             )
@@ -273,7 +294,13 @@ class CompatibilityTest(unittest.TestCase):
         rollback.assert_called_once_with(
             receipt['image'], secret, ('admin', 'key'), Path(directory)
         )
-        self.assertEqual(sync.call_count, 3)
+        upgrade.assert_called_once_with('candidate:4.55')
+        self.assertEqual(browse.call_count, 3)
+        self.assertEqual(sync.call_count, 6)
+        self.assertEqual(sync.call_args_list[3].args[1:], ('compat-new-user',))
+        self.assertEqual(
+            sync.call_args_list[4].args[1:], ('compat-new-user', secret)
+        )
         self.assertEqual(sync.call_args.args[-1], secret)
 
     def test_profile_rollback_preserves_credentials_and_objects_both_ways(
