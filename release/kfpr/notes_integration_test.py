@@ -288,6 +288,49 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
             + history,
         )
 
+    def test_sync_treats_unicode_separator_as_inline_content(self) -> None:
+        original = '## Unreleased\n\nKeep\u2028this note.\n\n## 2.1.0\n'
+        tagged = (
+            '## 2.2.0\n\nRead [a](a.md).\u2028Keep this guidance.\n\n'
+            'See [b](b.md).\n\n## 2.1.0\n'
+        )
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        for newline in ('\n', '\r\n', '\r'):
+            with self.subTest(newline=newline):
+                result = steps.sync_entry(
+                    original, tagged.replace('\n', newline), '2.2.0'
+                )
+                self.assertEqual(
+                    result,
+                    '## Unreleased\n\nKeep\u2028this note.\n\n'
+                    f'## 2.2.0{newline}{newline}Read [a]({base}a.md).\u2028Keep this guidance.'
+                    f'{newline}{newline}See [b]({base}b.md).\n\n## 2.1.0\n',
+                )
+
+    def test_sync_keeps_shared_definition_from_pruned_list_item(self) -> None:
+        from markdown_it import MarkdownIt
+
+        shipped = (
+            '- Shipped [Guide].\n\n  [Guide]: docs/shared.md "Shared"\n'
+            '  [diagram]: docs/history.png "Diagram"\n'
+            '  [unused]: docs/unused.md\n\n'
+        )
+        history = '## 2.1.0\n\n![figure][diagram]\n'
+        original = (
+            '## Unreleased\n\n' + shipped + '- Keep [guide].\n\n' + history
+        )
+        tagged = '## 2.2.0\n\n' + shipped
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(result.count('Shipped'), 1)
+        self.assertNotIn('unused.md', result)
+        self.assertTrue(result.endswith(history))
+        rendered = MarkdownIt('commonmark').render(result)
+        self.assertIn('href="docs/shared.md" title="Shared"', rendered)
+        self.assertIn(
+            'src="docs/history.png" alt="figure" title="Diagram"', rendered
+        )
+        self.assertIn('/blob/2.2.0/docs/shared.md', rendered)
+
     def test_sync_keeps_changed_nested_reference_target(self) -> None:
         note = '- > Read [guide\n  > name].\n\n'
         original = '## Unreleased\n\n' + note + '[guide name]: next.md\n\n'

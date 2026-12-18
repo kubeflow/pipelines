@@ -3,12 +3,18 @@
 import re
 from collections import Counter
 from collections.abc import Hashable, Iterator
+from io import StringIO
 from typing import TYPE_CHECKING
 
 from .github_api import REPO
 
 if TYPE_CHECKING:
     from markdown_it.rules_inline import StateInline
+
+
+def _markdown_lines(text: str) -> list[str]:
+    """Match MarkdownIt's LF, CR and CRLF boundaries without changing the text."""
+    return StringIO(text, newline='').readlines()
 
 
 def _sections(lines: list[str], env: dict) -> Iterator[tuple[str, int, int]]:
@@ -101,6 +107,50 @@ def _remaining_notes(
     return remaining
 
 
+def _shared_definitions(lines: list[str], kept: list[str], env: dict) -> str:
+    """Keep definitions in removed items if another block still uses them."""
+    from markdown_it import MarkdownIt
+
+    # Removed lines are empty placeholders, so original token maps still apply.
+    removed = {
+        key: ref['map'][0]
+        for key, ref in env.get('references', {}).items()
+        if not kept[ref['map'][0]]
+    }
+    if not removed:
+        return ''
+
+    parser = MarkdownIt(
+        'commonmark', {'inline_definitions': True, 'store_labels': True}
+    )
+    blocks = parser.parse(''.join(lines))
+    used = {
+        child.meta.get('label')
+        for block in blocks
+        if block.type == 'inline' and kept[block.map[0]]
+        for child in block.children or []
+    }
+    definitions = []
+    for block in blocks:
+        if block.type != 'definition':
+            continue
+        meta = block.meta
+        key = meta['id']
+        if key in used and removed.get(key) == block.map[0]:
+            # Lift out of the list without copying its indentation or markers.
+            dest = _destination(meta['url'], meta['title'])
+            definitions.append(f'[{meta["label"]}]: {dest}\n')
+    return ''.join(definitions)
+
+
+def _destination(href: str, title: str | None) -> str:
+    dest = f'<{href}>'
+    if title:
+        escaped = title.replace('\\', '\\\\').replace('"', '\\"')
+        dest += f' "{escaped}"'
+    return dest
+
+
 def _pin_links(entry: str, version: str, env: dict) -> str:
     """Inline references from the full tag and pin relative link targets."""
     from markdown_it import MarkdownIt
@@ -110,7 +160,7 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
     parser = MarkdownIt(
         'commonmark', {'inline_definitions': True, 'store_labels': True}
     )
-    lines = entry.splitlines(keepends=True)
+    lines = _markdown_lines(entry)
     edits: list[tuple[int, int, str]] = []
 
     def record_link(state: 'StateInline', silent: bool) -> bool:
@@ -137,12 +187,8 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
         if token.meta.get('label'):
             if relative:
                 href = base + href.removeprefix('./')
-            title = token.attrGet('title')
-            suffix = ''
-            if title:
-                escaped = title.replace('\\', '\\\\').replace('"', '\\"')
-                suffix = f' "{escaped}"'
-            edits.append((label_end, state.pos, f'(<{href}>{suffix})'))
+            dest = _destination(href, token.attrGet('title'))
+            edits.append((label_end, state.pos, f'({dest})'))
         elif relative:
             dest = label_end + 1
             while state.src[dest].isspace() or state.src[dest] == '<':
@@ -196,8 +242,8 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
 
 def sync_entry(text: str, tagged: str, version: str) -> str:
     """Import one tagged release and retain later development edits."""
-    lines = text.splitlines(keepends=True)
-    release = tagged.splitlines(keepends=True)
+    lines = _markdown_lines(text)
+    release = _markdown_lines(tagged)
     heading = re.compile(rf'^## {re.escape(version)}(?:\s|$)')
     development_env: dict = {}
     release_env: dict = {}
@@ -229,6 +275,11 @@ def sync_entry(text: str, tagged: str, version: str) -> str:
             development_env,
             release_env,
         )
+        definitions = _shared_definitions(
+            lines, before + lines[insert:], development_env
+        )
+        if definitions:
+            before.insert(unreleased, '\n' + definitions + '\n')
     prefix = ''.join(before)
     suffix = ''.join(lines[insert:])
     if prefix and not prefix.endswith('\n\n'):
