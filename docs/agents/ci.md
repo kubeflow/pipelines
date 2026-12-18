@@ -179,6 +179,15 @@ Compare these with the last download progress line to distinguish a slow
 transfer from a cluster startup failure. Cancelling the workflow skips
 these diagnostics.
 
+When an API test fails, `diagnose-api-control-plane.sh` uses Docker to query
+the Kind control plane even if kubectl is unavailable. Correlate the timestamps
+of etcd and API server warnings with the failed request and runner telemetry.
+WAL fsync and backend commit histograms cover the lifetime of the etcd process.
+Disk usage and I/O pressure are snapshots at collection time. Neither alone
+proves contention at the time of the failure. Each probe has a five-second
+timeout. The script prints only fixed warning categories and timestamps from
+the logs. It never retries a write or changes the test result.
+
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,
 application download plus verification therefore uses four REST requests instead
