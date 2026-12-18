@@ -110,7 +110,8 @@ def reconcile_stored_policy(stored_policy, desired_policy, *, provisioning):
         raise BucketPolicyUnavailable('Expected a bucket policy object')
     statements = stored_policy.get('Statement', [])
     if not isinstance(statements, list) or not all(
-        isinstance(rule, dict) for rule in statements
+        isinstance(rule, dict) and isinstance(rule.get('Sid', ''), str)
+        for rule in statements
     ):
         raise BucketPolicyUnavailable('Invalid bucket policy statements')
     managed_rules = {rule['Sid']: rule for rule in desired_policy['Statement']}

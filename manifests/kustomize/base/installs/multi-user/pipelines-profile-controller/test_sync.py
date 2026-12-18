@@ -321,7 +321,10 @@ def test_new_profile_requires_listing_isolation(
 
 
 @pytest.mark.parametrize('sync_server', [ENV_BASE], indirect=True)
-@pytest.mark.parametrize('stored', ['{', '[]', '{"Statement": [null]}'])
+@pytest.mark.parametrize(
+    'stored',
+    ['{', '[]', '{"Statement": [null]}', '{"Statement": [{"Sid": []}]}'],
+)
 @pytest.mark.parametrize('existing_secret', [False, True])
 def test_invalid_bucket_policy_preserves_existing_profiles(
     sync_server, bucket_client, stored, existing_secret
