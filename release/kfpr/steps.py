@@ -925,25 +925,25 @@ def _replace(path: Path, pattern: str, replacement: str) -> None:
 def _update_sdk_docs_versions(path: Path, version: str) -> None:
     if not path.exists():
         return
-    text = path.read_text()
-    if f'"title": "{version}"' in text:
-        return
-    text = re.sub(
-        r'"aliases": \[\s*"stable",\s*"latest"\s*\]',
-        '"aliases": []',
-        text,
-        count=1,
-    )
-    entry = f'''    {{
-      "version": "https://kubeflow-pipelines.readthedocs.io/en/sdk-{version}/",
-      "title": "{version}",
-      "aliases": [
-        "stable",
-        "latest"
-      ]
-    }},
-'''
-    path.write_text(text.replace('[\n', '[\n' + entry, 1))
+    entries = json.loads(path.read_text(encoding='utf-8'))
+    target = next((item for item in entries if item['title'] == version), None)
+    if target is None:
+        target = {
+            'version': f'https://kubeflow-pipelines.readthedocs.io/en/sdk-{version}/',
+            'title': version,
+        }
+        entries.insert(0, target)
+
+    # A listed version need not own either public alias yet.
+    public = ('stable', 'latest')
+    for item in entries:
+        aliases = item.get('aliases', [])
+        if item is target or any(alias in public for alias in aliases):
+            item['aliases'] = [
+                alias for alias in aliases if alias not in public
+            ]
+    target['aliases'].extend(public)
+    path.write_text(json.dumps(entries, indent=4) + '\n', encoding='utf-8')
 
 
 def _update_kfp_kubernetes_docs_versions(path: Path, version: str) -> None:

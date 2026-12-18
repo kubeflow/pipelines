@@ -1639,6 +1639,31 @@ class SyncMasterStepTest(QualifiedPublicationTest):
                 docs_versions.read_text(),
             )
 
+    def test_promote_listed_sdk_docs_without_duplicating_entry(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            menu = Path(tmpdir) / 'versions.json'
+            entries = [
+                {'title': '3.2.0', 'aliases': ['preview']},
+                {'title': '3.1.0', 'aliases': ['stable', 'lts']},
+                {'title': '3.0.0', 'aliases': ['latest']},
+            ]
+            menu.write_text(json.dumps(entries))
+            steps._update_sdk_docs_versions(menu, '3.2.0')
+            promoted = menu.read_text()
+            self.assertEqual(
+                json.loads(promoted),
+                [
+                    {
+                        'title': '3.2.0',
+                        'aliases': ['preview', 'stable', 'latest'],
+                    },
+                    {'title': '3.1.0', 'aliases': ['lts']},
+                    {'title': '3.0.0', 'aliases': []},
+                ],
+            )
+            steps._update_sdk_docs_versions(menu, '3.2.0')
+            self.assertEqual(menu.read_text(), promoted)
+
     def test_sync_master_updates_sdk_version_before_generating_clients(
         self,
     ) -> None:
