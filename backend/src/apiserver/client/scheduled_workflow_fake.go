@@ -71,8 +71,26 @@ func (c *FakeScheduledWorkflowClient) Get(ctx context.Context, name string, opti
 }
 
 func (c *FakeScheduledWorkflowClient) Update(_ context.Context, scheduledWorkflow *v1beta1.ScheduledWorkflow) (*v1beta1.ScheduledWorkflow, error) {
-	c.scheduledWorkflows[scheduledWorkflow.Name] = scheduledWorkflow
-	return scheduledWorkflow, nil
+	updated := scheduledWorkflow.DeepCopy()
+	if existing, ok := c.scheduledWorkflows[scheduledWorkflow.Name]; ok {
+		// Mirror the /status subresource: main-resource updates preserve server status.
+		updated.Status = *existing.Status.DeepCopy()
+	} else {
+		updated.Status = v1beta1.ScheduledWorkflowStatus{}
+	}
+	c.scheduledWorkflows[scheduledWorkflow.Name] = updated
+	return updated.DeepCopy(), nil
+}
+
+func (c *FakeScheduledWorkflowClient) UpdateStatus(_ context.Context, scheduledWorkflow *v1beta1.ScheduledWorkflow) (*v1beta1.ScheduledWorkflow, error) {
+	existing, ok := c.scheduledWorkflows[scheduledWorkflow.Name]
+	if !ok {
+		return nil, k8errors.NewNotFound(k8schema.ParseGroupResource("scheduledworkflows.kubeflow.org"), scheduledWorkflow.Name)
+	}
+	updated := existing.DeepCopy()
+	updated.Status = *scheduledWorkflow.Status.DeepCopy()
+	c.scheduledWorkflows[scheduledWorkflow.Name] = updated
+	return updated.DeepCopy(), nil
 }
 
 func (c *FakeScheduledWorkflowClient) DeleteCollection(ctx context.Context, options *v1.DeleteOptions, listOptions v1.ListOptions) error {
