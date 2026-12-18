@@ -3,6 +3,7 @@ kind: Kustomization
 
 components:
   - ../../components/preloaded-alpine
+  - ../../components/preloaded-storage-bootstrap
 
 resources:
   - ../../../../../manifests/kustomize/env/cert-manager/platform-agnostic-standalone-tls-postgresql

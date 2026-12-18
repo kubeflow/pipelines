@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[3]
 BUILDS = {
     'backend/Dockerfile': (
         './backend/src/apiserver',
+        './backend/src/agent/credentialrotation/cmd',
         './backend/src/apiserver/migration/mlmd/cmd/mlmd-migrate',
     ),
     'backend/Dockerfile.driver': ('./backend/src/driver',),
