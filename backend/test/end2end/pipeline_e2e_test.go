@@ -269,6 +269,7 @@ var _ = Describe("Upload and Verify Pipeline Run >", Label(FullRegression), func
 				updatedRun := testutil.GetPipelineRun(runClient, &createdRunID)
 				Expect(updatedRun.State).NotTo(BeNil(), "Updated pipeline run state is Nil")
 				Expect(*updatedRun.State).To(Equal(run_model.V2RuntimeStateFAILED), "Pipeline run was expected to fail, but is "+*updatedRun.State)
+				validateTaskRuns(pipelineFile, createdRunID)
 
 			})
 		}
@@ -323,7 +324,49 @@ func validatePipelineRunSuccess(pipelineFile string, pipelineDir string, testCon
 	}
 	compiledWorkflow := workflowutils.UnmarshallWorkflowYAML(filepath.Join(testutil.GetCompiledWorkflowsFilesDir(), pipelineFile))
 	e2e_utils.ValidateComponentStatuses(runClient, k8Client, testContext, createdRunID, compiledWorkflow)
+	validateTaskRuns(pipelineFile, createdRunID)
 	return createdRunID
+}
+
+// expectedTaskRuns lists tasks that the run state and task count cannot vouch for, with the number of times each must
+// run and finish successfully: once per loop iteration inside a loop. Tasks that use .ignore_upstream_failure() run
+// even when their upstream tasks fail, so a run can end as expected while one of them never ran or ran twice.
+var expectedTaskRuns = map[string]map[string]int{
+	"pipeline_with_ignore_upstream_failure_after_several_tasks.yaml": {
+		"check-both": 1, "check-collected": 1, "check-value": 1, "check-value-2": 1, "check-positive": 2, "check-positive-2": 2,
+	},
+	"pipeline_with_ignore_upstream_failure_after_failed_tasks.yaml": {
+		"cleanup": 1, "cleanup-2": 2, "cleanup-3": 2, "cleanup-4": 1,
+	},
+}
+
+// validateTaskRuns checks that each task expectedTaskRuns lists for the pipeline finished successfully, or came from
+// the cache, exactly as many times as expected.
+func validateTaskRuns(pipelineFile string, runID string) {
+	expected, found := expectedTaskRuns[filepath.Base(pipelineFile)]
+	if !found {
+		return
+	}
+	run := testutil.GetPipelineRun(runClient, &runID)
+	finished := map[string]int{}
+	states := map[string][]string{}
+	for _, task := range run.Tasks {
+		if _, listed := expected[task.Name]; !listed {
+			continue
+		}
+		state := "UNKNOWN"
+		if task.State != nil {
+			state = string(*task.State)
+		}
+		states[task.Name] = append(states[task.Name], state)
+		if state == string(run_model.PipelineTaskTaskStateSUCCEEDED) || state == string(run_model.PipelineTaskTaskStateCACHED) {
+			finished[task.Name]++
+		}
+	}
+	for taskName, count := range expected {
+		Expect(finished[taskName]).To(Equal(count),
+			"run %s: task %q must finish successfully %d time(s), but its runs ended %v", runID, taskName, count, states[taskName])
+	}
 }
 
 func cleanupE2ETestResources(testContext *apitests.TestContext) {
