@@ -144,7 +144,24 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
     """
     from kfpr.osv_reports import findings
 
-    rows = [findings(baseline), findings(candidate)]
+    rows = []
+    for side, report in [('baseline', baseline), ('candidate', candidate)]:
+        entries = findings(report, comparison_only=True)
+        rows.append(entries)
+        missing = {
+            (entry['id'], entry['package'], entry['missing_alpine_release'])
+            for entry in entries
+            if 'missing_alpine_release' in entry
+        }
+        for identifier, package, release in sorted(missing):
+            # Escape scanner data before emitting a GitHub workflow command.
+            detail = json.dumps([identifier, package, release]).replace(
+                '%', '%25'
+            )
+            print(
+                f'::warning::{side} OSV advisory lacks the scanned Alpine release '
+                f'{detail}. Retained for comparison only. Fixability is unknown.'
+            )
     parents = {}
 
     # Join aliases across both reports before comparing their connected groups.
@@ -238,9 +255,15 @@ def capture(checkout: Path, target: str, output: Path) -> tuple[dict, dict]:
     for report_format in ('json', 'sarif'):
         directory = output / report_format
         directory.mkdir()
-        scan_image(image_id, PLATFORM, directory, report_format=report_format)
+        scan_image(
+            image_id,
+            PLATFORM,
+            directory,
+            report_format=report_format,
+            comparison_only=True,
+        )
         envelope = json.loads((directory / 'scan.json').read_text())
-        validate_report(envelope, image_id, report_format)
+        validate_report(envelope, image_id, report_format, comparison_only=True)
         if report_format == 'json':
             report = envelope['report']
     return subject, report
