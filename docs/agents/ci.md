@@ -330,7 +330,9 @@ can use that image without contacting the registry. The shipped bootstrap
 keeps `Always`. The rendered manifest tests check both policies.
 The Kind component check preserves seeded S3 objects, admin access and lifecycle
 rules on the same PVC across a SeaweedFS upgrade and restart. It issues reusable
-profile IAM credentials on the candidate and verifies them after restart. It invokes
+profile IAM credentials, restores the 4.54 bucket policy and checks root
+browsing with the same key before and after the upgrade and restart. Changes
+under `test/seaweedfs/` also trigger these checks. The test invokes
 the actual profile webhook without Metacontroller; it does not run an MLMD,
 whole-installation or Argo upgrade. Existing API/E2E lanes cover Argo behavior.
 The helper phases retain command stderr and make cluster deletion best-effort.
