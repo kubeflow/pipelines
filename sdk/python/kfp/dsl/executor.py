@@ -24,6 +24,15 @@ from kfp.dsl.task_config import TaskConfig
 from kfp.dsl.types import artifact_types, type_annotations, type_utils
 
 
+def _is_list_of_artifacts_annotation(annotation: Any) -> bool:
+    """Returns True if annotation is a list of artifacts, such as
+    Input[List[Dataset]] or List[Dataset]."""
+    return (
+        type_annotations.is_Input_Output_artifact_annotation(annotation)
+        and type_annotations.is_list_of_artifacts(annotation.__origin__)
+    ) or type_annotations.is_list_of_artifacts(annotation)
+
+
 class Executor:
     """Executor executes Python function components."""
 
@@ -80,15 +89,7 @@ class Executor:
                         annotation
                     )
                 )
-                is_list_of_artifacts = (
-                    type_annotations.is_Input_Output_artifact_annotation(
-                        annotation
-                    )
-                    and type_annotations.is_list_of_artifacts(
-                        annotation.__origin__
-                    )
-                ) or type_annotations.is_list_of_artifacts(annotation)
-                if is_list_of_artifacts:
+                if _is_list_of_artifacts_annotation(annotation):
                     inner_annotation = self._resolve_list_artifact_inner_type(
                         input_name=name, list_annotation=annotation
                     )
@@ -108,6 +109,14 @@ class Executor:
                         name,
                         self.func,
                     )
+            elif _is_list_of_artifacts_annotation(
+                type_annotations.maybe_strip_optional_from_annotation(
+                    self.func.__annotations__.get(name)
+                )
+            ):
+                # An empty list of artifacts, such as dsl.Collected from a
+                # dsl.ParallelFor with zero iterations, is passed as [].
+                self.input_artifacts[name] = []
 
         for name, artifacts in (
             self.executor_input.get('outputs', {}).get('artifacts', {}).items()
