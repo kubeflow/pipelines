@@ -60,11 +60,17 @@ case "$3 $4" in
     echo 'etcd_disk_wal_fsync_duration_seconds_bucket{le="0.128"} 17'
     echo 'etcd_disk_backend_commit_duration_seconds_count 19'
     echo 'other_metric{key="PRIVATE"} 12' ;;
-  "crictl ps") echo abc123 ;;
+  "crictl ps")
+    echo abc123
+    case "$*" in *" ps -a "*" --last 2 "*) echo def456 ;; esac ;;
   "crictl logs")
-    echo '2026-12-17T23:42:38.123Z etcdserver: request timed out PRIVATE' >&2
-    echo '2026-12-17T23:42:39.123Z apply request took too long PRIVATE'
-    echo 'unrelated PRIVATE' ;;
+    echo '2026-12-17T23:42:37.123Z {"msg":"ok","request":"slow fdatasync PRIVATE"}'
+    echo '2026-12-17T23:42:39.123Z {"msg":"apply request took too long","request":"PRIVATE"}'
+    echo '2026-12-17T23:42:40.123Z {"msg":"slow fdatasync","path":"PRIVATE"}'
+    echo '2026-12-17T23:42:41.123Z malformed slow disk PRIVATE'
+    if [ "$8" = def456 ]; then
+      echo '2026-12-17T23:42:38.123Z {"msg":"failed","error":"etcdserver: request timed out","key":"PRIVATE"}' >&2
+    fi ;;
   *) exit 3 ;;
 esac
 """)
@@ -86,8 +92,17 @@ esac
                 self.assertIn('avg10=0.20', output)
                 self.assertEqual('fsync_duration' in output, metrics == 'up')
                 self.assertEqual('commit_duration' in output, metrics == 'up')
-                self.assertIn('kube-apiserver 2026-12-17T23:42:38.123Z', output)
-                self.assertIn('etcd 2026-12-17T23:42:39.123Z', output)
+                self.assertIn(
+                    'etcd 2026-12-17T23:42:39.123Z slow request', output
+                )
+                self.assertIn('etcd 2026-12-17T23:42:40.123Z slow disk', output)
+                self.assertNotIn('23:42:37', output)
+                self.assertNotIn('23:42:41', output)
+                for component in ('etcd', 'kube-apiserver'):
+                    self.assertIn(
+                        f'{component} 2026-12-17T23:42:38.123Z etcd request timeout',
+                        output,
+                    )
                 self.assertNotIn('PRIVATE', output)
 
     @unittest.skipUnless(shutil.which('timeout'), 'requires GNU timeout')

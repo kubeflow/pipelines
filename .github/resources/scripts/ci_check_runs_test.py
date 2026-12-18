@@ -665,6 +665,19 @@ class CheckRunsTest(unittest.TestCase):
                     runs=[run(run_attempt=2)],
                     responses={'jobs': drift * 3 + last},
                 )
+                pages = [1, 2] * 3 + ([1] if recover else [1, 2])
+                requests = [
+                    r['options']
+                    for r in result['requests']
+                    if r['field'] == 'jobs'
+                ]
+                self.assertEqual(
+                    [
+                        (r['run_id'], r['attempt_number'], r['page'])
+                        for r in requests
+                    ],
+                    [(10, 2, page) for page in pages],
+                )
                 self.assertEqual(len(result['delays']), 3)
                 self.assertEqual(
                     result['state'], 'success' if recover else 'failure'

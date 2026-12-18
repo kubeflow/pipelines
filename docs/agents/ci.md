@@ -185,8 +185,11 @@ of etcd and API server warnings with the failed request and runner telemetry.
 WAL fsync and backend commit histograms cover the lifetime of the etcd process.
 Disk usage and I/O pressure are snapshots at collection time. Neither alone
 proves contention at the time of the failure. Each probe has a five-second
-timeout. The script prints only fixed warning categories and timestamps from
-the logs. It never retries a write or changes the test result.
+timeout. Probe the two newest container attempts, including stopped containers.
+Only etcd's JSON message and error fields contribute to its warning categories.
+A slow apply request can be a read, so it is reported separately from a slow
+disk sync. Only timestamps and fixed categories are printed from the logs.
+The script never retries a write or changes the test result.
 
 The application bundle reduces the downloader selection from eight artifact IDs
 to one (two with runtime on an AMD64 cache miss). For a single-page inventory,

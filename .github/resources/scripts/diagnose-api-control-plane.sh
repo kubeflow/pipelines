@@ -22,16 +22,27 @@ probe curl -fsS --max-time 4 http://127.0.0.1:2381/metrics |
 # request bodies, keys and identities. crictl forwards both container streams.
 for component in etcd kube-apiserver; do
   echo "=== $component warnings from the last 1000 lines ==="
-  id=$(probe crictl ps --name "^$component$" -q | head -n 1)
-  if [[ ! "$id" =~ ^[0-9a-f]+$ ]]; then
+  # Include the previous attempt when a container has just restarted.
+  ids=$(probe crictl ps -a --name "^$component$" --last 2 -q)
+  if [[ -z "$ids" ]]; then
     echo "$component container unavailable"
     continue
   fi
-  probe crictl logs --timestamps --tail 1000 "$id" 2>&1 |
-    awk -v component="$component" '
-      $1 !~ /^[0-9-]+T[0-9:.+-]+Z?$/ { next }
-      /etcdserver: request timed out/ { print component, $1, "etcd request timeout"; next }
-      /apply request took too long|slow fdatasync|slow disk/ { print component, $1, "slow storage operation"; next }
-      /context deadline exceeded|request timed out/ { print component, $1, "request deadline exceeded" }
-    ' | tail -n 20 || echo "$component logs unavailable"
+  while read -r id; do
+    [[ "$id" =~ ^[0-9a-f]+$ ]] || continue
+    probe crictl logs --timestamps --tail 1000 "$id" 2>&1 |
+      jq -Rr --arg component "$component" '
+        capture("^(?<time>[0-9-]+T[0-9:.+-]+Z?) (?<line>.*)$")
+        | (if $component == "etcd" then
+             # Request payloads can contain arbitrary warning text.
+             (.line | fromjson? | objects) | [.msg, .error] | map(strings) | join(" ")
+           else .line end) as $message
+        | (if $message | contains("etcdserver: request timed out") then "etcd request timeout"
+           elif $message | test("context deadline exceeded|request timed out") then "request deadline exceeded"
+           elif $component == "etcd" and ($message | contains("apply request took too long")) then "slow request"
+           elif $component == "etcd" and ($message | test("slow fdatasync|slow disk")) then "slow disk"
+           else empty end) as $category
+        | "\($component) \(.time) \($category)"
+      ' | tail -n 20 || echo "$component logs unavailable"
+  done <<< "$ids"
 done
