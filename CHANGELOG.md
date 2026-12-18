@@ -12,10 +12,9 @@ leaves the server running. Follow the [cleanup commands](https://github.com/kube
 including the Istio step where applicable. V2 artifact viewers and TensorBoard
 continue to work independently. [#16390](https://github.com/kubeflow/pipelines/pull/16390)
 
-For PostgreSQL preview deployments, set the port to an integer from 1 to 65535
-before upgrading. The API server reads port strings in base 10. In YAML, quote
-ports with leading zeros (for example, `"05432"`) or use `5432`.
-[#16559](https://github.com/kubeflow/pipelines/pull/16559)
+### Bug fixes
+
+* **backend**: parse PostgreSQL port strings with leading zeros as base 10 in preview deployments ([#16559](https://github.com/kubeflow/pipelines/pull/16559))
 
 ## 2.18.3 (2026-12-02)
 
