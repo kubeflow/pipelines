@@ -376,3 +376,61 @@ func TestDAGDriverTemplate_OmitsPipelineJobTimeArgs(t *testing.T) {
 	assert.NotContains(t, args, "pipeline_job_create_time_utc")
 	assert.NotContains(t, args, "pipeline_job_schedule_time_epoch_seconds")
 }
+
+func TestTaskDepends(t *testing.T) {
+	tests := []struct {
+		name           string
+		iterationIndex string
+		task           *pipelinespec.PipelineTaskSpec
+		expected       string
+	}{
+		{
+			name:     "nil task returns empty",
+			task:     nil,
+			expected: "",
+		},
+		{
+			name:     "no dependent tasks",
+			task:     &pipelinespec.PipelineTaskSpec{},
+			expected: "",
+		},
+		{
+			name: "single dependent task",
+			task: &pipelinespec.PipelineTaskSpec{
+				DependentTasks: []string{"producer"},
+			},
+			expected: "producer.Succeeded",
+		},
+		{
+			name: "multiple dependent tasks",
+			task: &pipelinespec.PipelineTaskSpec{
+				DependentTasks: []string{"first", "second"},
+			},
+			expected: "first.Succeeded && second.Succeeded",
+		},
+		{
+			name:           "iteration task skips dependent tasks",
+			iterationIndex: "{{item}}",
+			task: &pipelinespec.PipelineTaskSpec{
+				DependentTasks: []string{"producer"},
+			},
+			expected: "",
+		},
+		{
+			name: "exit hook skips dependent tasks",
+			task: &pipelinespec.PipelineTaskSpec{
+				DependentTasks: []string{"producer"},
+				TriggerPolicy: &pipelinespec.PipelineTaskSpec_TriggerPolicy{
+					Strategy: pipelinespec.PipelineTaskSpec_TriggerPolicy_ALL_UPSTREAM_TASKS_COMPLETED,
+				},
+			},
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, taskDepends(tt.iterationIndex, tt.task))
+		})
+	}
+}

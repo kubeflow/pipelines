@@ -333,6 +333,7 @@ spec:
             value: '{{workflow.parameters.implementations-comp-importer-2}}'
           - name: parent-dag-task-id
             value: '{{inputs.parameters.parent-dag-task-id}}'
+        depends: make-name.Succeeded
         name: importer-2
         template: system-importer
       - arguments:

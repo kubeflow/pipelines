@@ -230,11 +230,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 		if err != nil {
 			return nil, err
 		}
-		// iterations belong to a sub-DAG, no need to add dependent tasks
-		// Also skip adding dependencies when it's an exit hook
-		if inputs.iterationIndex == "" && task.GetTriggerPolicy().GetStrategy().String() != "ALL_UPSTREAM_TASKS_COMPLETED" {
-			driver.Depends = depends(task.GetDependentTasks())
-		}
+		driver.Depends = taskDepends(inputs.iterationIndex, task)
 		dag := c.dagTask(name, componentName, dagInputs{
 			parentTaskID:    driverOutputs.taskID,
 			exitTemplate:    inputs.exitTemplate,
@@ -268,11 +264,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			if task.GetTriggerPolicy().GetCondition() == "" {
 				driverOutputs.condition = ""
 			}
-			// iterations belong to a sub-DAG, no need to add dependent tasks
-			// Also skip adding dependencies when it's an exit hook
-			if inputs.iterationIndex == "" && task.GetTriggerPolicy().GetStrategy().String() != "ALL_UPSTREAM_TASKS_COMPLETED" {
-				driver.Depends = depends(task.GetDependentTasks())
-			}
+			driver.Depends = taskDepends(inputs.iterationIndex, task)
 
 			// When using a dummy image, this means this task is for Kubernetes configs.
 			// In this case skip executor(launcher).
@@ -302,6 +294,7 @@ func (c *workflowCompiler) task(name string, task *pipelinespec.PipelineTaskSpec
 			if err != nil {
 				return nil, err
 			}
+			importer.Depends = taskDepends(inputs.iterationIndex, task)
 			return []wfapi.DAGTask{*importer}, nil
 		case *pipelinespec.PipelineDeploymentConfig_ExecutorSpec_Resolver:
 			return nil, fmt.Errorf("resolver executors not implemented")
@@ -701,6 +694,15 @@ func depends(deps []string) string {
 		builder.WriteString(".Succeeded")
 	}
 	return builder.String()
+}
+
+// taskDepends builds the Argo depends expression unless the task runs in a
+// sub-DAG iteration or as an exit lifecycle hook whose upstream lives in the parent DAG.
+func taskDepends(iterationIndex string, task *pipelinespec.PipelineTaskSpec) string {
+	if iterationIndex != "" || task.GetTriggerPolicy().GetStrategy().String() == "ALL_UPSTREAM_TASKS_COMPLETED" {
+		return ""
+	}
+	return depends(task.GetDependentTasks())
 }
 
 func (c *workflowCompiler) syncTemplate(name string) {
