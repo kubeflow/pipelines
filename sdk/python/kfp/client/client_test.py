@@ -12,12 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
+import zipfile
 from logging import WARNING
 from unittest.mock import MagicMock, Mock, patch
 
@@ -458,6 +461,106 @@ class TestExtractPipelineYAML(parameterized.TestCase):
                     'deploymentSpec'
                 ]['executors']['exec-foo']['pvcMount'][0]['constant'],
             )
+
+    @staticmethod
+    def _minimal_pipeline_yaml(name: str = 'my-pipeline') -> str:
+        return textwrap.dedent(f"""
+            components:
+              comp-foo:
+                executorLabel: exec-foo
+            deploymentSpec:
+              executors:
+                exec-foo:
+                  container:
+                    command:
+                    - sh
+                    - -c
+                    - echo hi
+                    image: alpine
+            pipelineInfo:
+              name: {name}
+            root:
+              dag:
+                tasks:
+                  foo:
+                    componentRef:
+                      name: comp-foo
+                    taskInfo:
+                      name: foo
+            schemaVersion: 2.1.0
+            sdkVersion: kfp-2.0.0-beta.13
+            """)
+
+    @staticmethod
+    def _create_package(package_path: str, files: dict[str, str]) -> None:
+        if package_path.endswith('.zip'):
+            with zipfile.ZipFile(package_path, 'w') as zf:
+                for arcname, content in files.items():
+                    zf.writestr(arcname, content)
+        else:
+            with tarfile.open(package_path, 'w:gz') as tf:
+                for arcname, content in files.items():
+                    data = content.encode('utf-8')
+                    info = tarfile.TarInfo(name=arcname)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+    @parameterized.parameters('.zip', '.tar.gz', '.tgz')
+    def test_extract_pipeline_yaml_accepts_yml_in_package(
+        self, ext: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            package_path = os.path.join(tempdir, f'package{ext}')
+            self._create_package(
+                package_path,
+                {'pipeline.yml': self._minimal_pipeline_yaml('yml-pipeline')},
+            )
+            pipeline_dict = client._extract_pipeline_yaml(
+                package_path
+            ).to_dict()
+            self.assertEqual(
+                'yml-pipeline', pipeline_dict['pipelineInfo']['name']
+            )
+
+    @parameterized.parameters('.zip', '.tar.gz', '.tgz')
+    def test_extract_pipeline_yaml_prefers_pipeline_yaml_over_yml(
+        self, ext: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            package_path = os.path.join(tempdir, f'package{ext}')
+            self._create_package(
+                package_path,
+                {
+                    'other.yml': self._minimal_pipeline_yaml('other-pipeline'),
+                    'pipeline.yaml': self._minimal_pipeline_yaml(
+                        'preferred-pipeline'
+                    ),
+                },
+            )
+            pipeline_dict = client._extract_pipeline_yaml(
+                package_path
+            ).to_dict()
+            self.assertEqual(
+                'preferred-pipeline', pipeline_dict['pipelineInfo']['name']
+            )
+
+    @parameterized.parameters('.zip', '.tar.gz', '.tgz')
+    def test_extract_pipeline_yaml_multiple_yaml_files_error(
+        self, ext: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            package_path = os.path.join(tempdir, f'package{ext}')
+            self._create_package(
+                package_path,
+                {
+                    'first.yml': self._minimal_pipeline_yaml('first'),
+                    'second.yaml': self._minimal_pipeline_yaml('second'),
+                },
+            )
+            with self.assertRaisesRegex(
+                ValueError, r'first\.yml.*second\.yaml'
+            ):
+                client._extract_pipeline_yaml(package_path)
 
 
 class TestClient(parameterized.TestCase):
