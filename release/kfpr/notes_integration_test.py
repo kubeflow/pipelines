@@ -269,6 +269,33 @@ class ReleaseNotesIntegrationTest(unittest.TestCase):
         )
         self.assertEqual(result, original + expected)
 
+    def test_sync_pins_multiline_references_inside_blocks(self) -> None:
+        history = '## 2.1.0\n\nRead [guide name].\n\n[guide name]: old.md\n'
+        original = '## Unreleased\n\n' + history
+        tagged = (
+            '## 2.2.0\n\n'
+            '> Read [guide\n> name].\n\n'
+            '- > See ![diagram][guide\n  > name] and [more](./more.md).\n\n'
+            '[guide name]: docs/guide.md\n'
+        )
+        base = 'https://github.com/kubeflow/pipelines/blob/2.2.0/'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertEqual(
+            result,
+            '## Unreleased\n\n## 2.2.0\n\n'
+            f'> Read [guide\n> name](<{base}docs/guide.md>).\n\n'
+            f'- > See ![diagram](<{base}docs/guide.md>) and [more]({base}more.md).\n\n'
+            + history,
+        )
+
+    def test_sync_keeps_changed_nested_reference_target(self) -> None:
+        note = '- > Read [guide\n  > name].\n\n'
+        original = '## Unreleased\n\n' + note + '[guide name]: next.md\n\n'
+        tagged = '## 2.2.0\n\n' + note + '[guide name]: shipped.md\n'
+        result = steps.sync_entry(original, tagged, '2.2.0')
+        self.assertTrue(result.startswith(original))
+        self.assertIn('/blob/2.2.0/shipped.md', result)
+
     def test_sync_keeps_notes_with_changed_reference_targets(self) -> None:
         notes = 'Read [guide][g].\n\n- See [g][].\n\n'
         original = '## Unreleased\n\n' + notes + '[g]: docs/new.md\n\n'

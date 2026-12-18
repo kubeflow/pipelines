@@ -52,7 +52,7 @@ def _notes(lines: list[str], env: dict) -> Iterator[tuple[Hashable, int, int]]:
                     link.attrGet('href') or link.attrGet('src'),
                     link.attrGet('title'),
                 )
-                for block in parser.parseInline(source, env)
+                for block in parser.parse(source, dict(env))
                 for link in block.children or []
                 if link.type in ('link_open', 'image')
             ]
@@ -163,12 +163,34 @@ def _pin_links(entry: str, version: str, env: dict) -> str:
             # Imported definitions must never shadow development/history links.
             del lines[start:end]
             continue
-        source = ''.join(lines[start:end])
+        # Only block parsing knows which quote/list prefixes are Markdown
+        # syntax. Map the normalized inline offsets back to the original
+        # lines so untouched text, indentation and line endings survive.
+        source = block.content
         edits.clear()
         parser.parseInline(source, env)
+        if not edits:
+            continue
+        raw = lines[start:end]
+        offsets = []
+        for pos, content in enumerate(source.split('\n')):
+            # Tabs in a container prefix may turn into leading spaces.
+            text = content.lstrip(' \t')
+            column = raw[pos].rindex(text) - (len(content) - len(text))
+            offsets.append(column)
+
+        def location(offset: int) -> tuple[int, int]:
+            row = source.count('\n', 0, offset)
+            col = offset - source.rfind('\n', 0, offset) - 1
+            return row, offsets[row] + col
+
         for left, right, replacement in sorted(edits, reverse=True):
-            source = source[:left] + replacement + source[right:]
-        lines[start:end] = [source]
+            first, begin = location(left)
+            last, finish = location(right)
+            raw[first : last + 1] = [
+                raw[first][:begin] + replacement + raw[last][finish:]
+            ]
+        lines[start:end] = raw
     return ''.join(lines).rstrip()
 
 
