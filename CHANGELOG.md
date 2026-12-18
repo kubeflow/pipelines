@@ -12,6 +12,10 @@ leaves the server running. Follow the [cleanup commands](https://github.com/kube
 including the Istio step where applicable. V2 artifact viewers and TensorBoard
 continue to work independently. [#16390](https://github.com/kubeflow/pipelines/pull/16390)
 
+### Bug fixes
+
+* **backend**: parse PostgreSQL port strings with leading zeros as base 10 in preview deployments ([#16559](https://github.com/kubeflow/pipelines/pull/16559))
+
 ## 2.18.3 (2026-12-02)
 
 ### Performance

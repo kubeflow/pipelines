@@ -334,3 +334,15 @@ func TestConfiguredPostgresPortDoesNotWrap(t *testing.T) {
 		require.Equal(t, port, int(cfg.Port))
 	}
 }
+
+func TestPostgreSQLPortRange(t *testing.T) {
+	for _, value := range []string{"-1", "0", "65536", "65537", "+5432", "not-a-port"} {
+		_, err := ParsePostgreSQLPort(value)
+		require.Error(t, err, value)
+	}
+	for value, want := range map[string]int{"1": 1, "5432": 5432, "05432": 5432, "65535": 65535} {
+		port, err := ParsePostgreSQLPort(value)
+		require.NoError(t, err)
+		require.Equal(t, want, port)
+	}
+}
