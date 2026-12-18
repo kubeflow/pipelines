@@ -100,6 +100,33 @@ class ExecutorTest(parameterized.TestCase):
             {'parameterValues': {'Output': 'Hello, KFP'}}, output_metadata
         )
 
+    def test_write_output_parameter_value_rejects_unsupported_type(self):
+        executor_input = {
+            'inputs': {},
+            'outputs': {
+                'parameters': {
+                    'Output': {'outputFile': 'gs://some-bucket/output'}
+                },
+                'outputFile': os.path.join(
+                    self._test_dir, 'output_metadata.json'
+                ),
+            },
+        }
+
+        def test_func() -> str:
+            return 'unused'
+
+        test_executor = executor.Executor(
+            executor_input=executor_input, function_to_execute=test_func
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Unable to serialize output parameter 'Output' of type "
+            r"<class 'set'>: \{1\}",
+        ):
+            test_executor.write_output_parameter_value('Output', {1})
+
     def test_builtin_generic_list_parameter(self):
         if sys.version_info < (3, 9):
             self.skipTest('Built-in generics require Python >= 3.9')
