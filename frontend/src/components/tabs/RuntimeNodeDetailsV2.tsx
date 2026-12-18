@@ -706,8 +706,12 @@ export function getDriverLogUri(task?: V2PipelineTask): string | undefined {
 
 function handleLogReadError(error: unknown, logsInfo: Map<string, string>, signal?: AbortSignal) {
   if (error instanceof RateLimitError) throw error;
+  // A 403 remains authoritative even if the deadline interrupted its body.
+  if (error instanceof LogAccessDeniedError) {
+    logsInfo.set(LOGS_FORBIDDEN, 'true');
+    return;
+  }
   signal?.throwIfAborted();
-  if (error instanceof LogAccessDeniedError) logsInfo.set(LOGS_FORBIDDEN, 'true');
 }
 
 // Uses the same keys as getLogsInfo so both log tabs render through LogsTabPanel.
